@@ -1,0 +1,604 @@
+//! JavaScript has no types to write, so a relation comes only from `extends` and from a field that is given a `new Line()`.
+//!
+//! In older files a function is a class once the same file gives it a `prototype`. What such a file adds to it comes after
+//! it, so the statements are read twice: first what is declared, then what is given to it.
+
+use std::collections::HashSet;
+
+use kw_core::classes::{Amount, ClassKind, MemberKind, Visibility};
+use tree_sitter::Node;
+
+use super::attribute;
+use super::typescript::{exported, import, module, passed_on};
+use crate::link::WHOLE;
+use crate::source::{Alias, At, Bound, Path, ReadMember, Reader, Super, child, children, has_token};
+use crate::written::Mention;
+
+pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
+    let at = reader.top();
+    let statements = children(root);
+    let mut file = File { at, classes: HashSet::new() };
+    for call in statements.iter().filter_map(|node| given(reader, *node)) {
+        file.classes.extend(call.owner());
+    }
+    for node in &statements {
+        file.declaration(reader, *node, *node);
+    }
+    for node in statements {
+        if let Some(given) = given(reader, node) {
+            file.take(reader, node, given);
+        }
+    }
+}
+
+struct File {
+    at: At,
+    /// Functions that have a prototype.
+    classes: HashSet<String>,
+}
+
+/// What a statement outside of all functions does to something else.
+enum Given<'t> {
+    /// `a = b = value`, with what stands left of each sign.
+    Value(Vec<Path>, Node<'t>),
+    /// `util.inherits(Order, Base)`
+    Above(Path, Path),
+    /// `Object.assign(Order.prototype, { pay() {} }, Other.prototype)`
+    Mixed(Path, Vec<Node<'t>>),
+    /// `Object.defineProperty(Order.prototype, 'total', {})`
+    Property(Path, String),
+}
+
+impl Given<'_> {
+    /// The function that this makes a class.
+    fn owner(&self) -> Vec<String> {
+        let of = |path: &Path| {
+            let at = path.iter().position(|name| name == "prototype")?;
+            (at == 1).then(|| path[0].clone())
+        };
+        match self {
+            Self::Value(targets, _) => targets.iter().filter_map(of).collect(),
+            Self::Above(own, _) if own.len() == 1 => own.clone(),
+            Self::Above(own, _) | Self::Mixed(own, _) | Self::Property(own, _) => of(own).into_iter().collect(),
+        }
+    }
+}
+
+/// The names of `a.b.c`. None when one of them is only known while the program runs.
+fn names(reader: &Reader<'_>, node: Node<'_>) -> Option<Path> {
+    let (mut names, mut next) = (Path::new(), node);
+    while next.kind() == "member_expression" {
+        names.push(reader.field(next, "property")?);
+        next = next.child_by_field_name("object")?;
+    }
+    if !matches!(next.kind(), "identifier" | "this") {
+        return None;
+    }
+    names.push(reader.owned(next));
+    names.reverse();
+    Some(names)
+}
+
+fn is_function(node: &Node<'_>) -> bool {
+    matches!(node.kind(), "arrow_function" | "function_expression" | "generator_function")
+}
+
+/// `exports.Order` and `module.exports.Order` are `Order` here. The first is empty for `exports` itself.
+fn own_name(path: &[String]) -> (&[String], bool) {
+    match path {
+        [module, exports, rest @ ..] if module == "module" && exports == "exports" => (rest, true),
+        [exports, rest @ ..] if exports == "exports" => (rest, true),
+        _ => (path, false),
+    }
+}
+
+/// What stands left of each `=`, and the value.
+fn chain<'t>(reader: &Reader<'_>, mut value: Node<'t>) -> (Vec<Path>, Node<'t>) {
+    let mut targets = Vec::new();
+    while value.kind() == "assignment_expression" {
+        let (Some(left), Some(right)) = (value.child_by_field_name("left"), value.child_by_field_name("right")) else {
+            break;
+        };
+        targets.extend(names(reader, left));
+        value = right;
+    }
+    (targets, value)
+}
+
+fn given<'t>(reader: &Reader<'_>, statement: Node<'t>) -> Option<Given<'t>> {
+    let node = Some(statement).filter(|node| node.kind() == "expression_statement")?;
+    let node = children(node).into_iter().find(|node| node.kind() != "comment")?;
+    if node.kind() == "assignment_expression" {
+        let (targets, value) = chain(reader, node);
+        // Only how a name is used counts below, not that it is exported.
+        let plain = |path: Path| {
+            let (own, is_exported) = own_name(&path);
+            if own.iter().any(|name| name == "prototype") && is_exported { own.to_vec() } else { path }
+        };
+        return Some(Given::Value(targets.into_iter().map(plain).collect(), value));
+    }
+    let called = Some(node).filter(|node| node.kind() == "call_expression")?;
+    let function = names(reader, called.child_by_field_name("function")?)?;
+    let arguments: Vec<_> = children(called.child_by_field_name("arguments")?);
+    let named = |at: usize| {
+        let path = names(reader, *arguments.get(at)?)?;
+        let own = own_name(&path).0.to_vec();
+        Some(own).filter(|own| !own.is_empty())
+    };
+    let is_prototype = |path: &Path| path.last().is_some_and(|name| name == "prototype");
+    let words: Vec<_> = function.iter().map(String::as_str).collect();
+    match words[..] {
+        ["inherits"] | ["util", "inherits"] if arguments.len() == 2 => Some(Given::Above(named(0)?, named(1)?)),
+        ["Object" | "Reflect", "setPrototypeOf"] => {
+            let (own, above) = (named(0).filter(is_prototype)?, named(1).filter(is_prototype)?);
+            Some(Given::Above(own, above[..above.len() - 1].to_vec()))
+        }
+        ["Object", "assign"] => Some(Given::Mixed(named(0).filter(is_prototype)?, arguments[1..].to_vec())),
+        ["Object", "defineProperty"] => {
+            let name = arguments.get(1).filter(|name| name.kind() == "string")?;
+            Some(Given::Property(named(0).filter(is_prototype)?, module(reader, *name)))
+        }
+        _ => None,
+    }
+}
+
+/// `new Line()`
+fn made(reader: &Reader<'_>, value: Node<'_>) -> Option<Mention> {
+    let class = Some(value).filter(|value| value.kind() == "new_expression")?.child_by_field_name("constructor")?;
+    Some(mentioned(names(reader, class)?))
+}
+
+/// `require('./order')` or `require('./order').Order`: the file and the name.
+fn required(reader: &Reader<'_>, value: Node<'_>) -> Option<(String, Option<String>)> {
+    let (call, name) = match value.kind() {
+        "member_expression" => (value.child_by_field_name("object")?, reader.field(value, "property")),
+        _ => (value, None),
+    };
+    let function = Some(call).filter(|call| call.kind() == "call_expression")?.child_by_field_name("function")?;
+    let arguments = children(call.child_by_field_name("arguments")?);
+    let [file] = arguments[..] else { return None };
+    (reader.written(function) == "require" && file.kind() == "string").then(|| (module(reader, file), name))
+}
+
+/// `Base.prototype`, without the last name.
+fn before_prototype(mut path: Path) -> Option<Path> {
+    (path.len() > 1 && path.pop()? == "prototype").then_some(path)
+}
+
+/// What `Order.prototype` is made of: `Object.create(Base.prototype)` or `new Base()`.
+fn base(reader: &Reader<'_>, value: Node<'_>) -> Option<Path> {
+    if let Some(made) = made(reader, value) {
+        return Some(made.path);
+    }
+    let function = Some(value).filter(|value| value.kind() == "call_expression")?.child_by_field_name("function")?;
+    let is_create = names(reader, function)? == ["Object", "create"];
+    let first = children(value.child_by_field_name("arguments")?).into_iter().next().filter(|_| is_create)?;
+    before_prototype(names(reader, first)?)
+}
+
+/// Takes the place of an earlier one, as an assignment does.
+fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) {
+    reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
+    let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
+    reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
+}
+
+/// The name that others know something by. None when this does not export it.
+fn exported_name(target: &[String]) -> Option<String> {
+    match own_name(target) {
+        // To `exports` alone nothing can be given.
+        ([], true) => (target.len() == 2).then(|| WHOLE.to_owned()),
+        ([name], true) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+fn mentioned(path: Path) -> Mention {
+    Mention { path, amount: Amount::One, is_direct: true }
+}
+
+fn hold(reader: &Reader<'_>, member: &mut ReadMember, value: Option<Node<'_>>) {
+    if let Some(made) = value.and_then(|value| made(reader, value)) {
+        member.member.of = Some(made.path.join("."));
+        member.mentions.push(made);
+    }
+}
+
+/// A function, or something else that has a name.
+fn valued(reader: &Reader<'_>, span: Node<'_>, name: String, value: Option<Node<'_>>) -> ReadMember {
+    if let Some(function) = value.filter(is_function) {
+        let mut member = reader.member(span, name, MemberKind::Method);
+        member.member.parameters = Some(parameters(reader, function));
+        return member;
+    }
+    let mut member = reader.member(span, name, MemberKind::Field);
+    hold(reader, &mut member, value);
+    member
+}
+
+fn parameters(reader: &Reader<'_>, function: Node<'_>) -> Vec<String> {
+    // `order => order.total` has no brackets.
+    if let Some(one) = function.child_by_field_name("parameter") {
+        return vec![reader.line(one)];
+    }
+    let all = function.child_by_field_name("parameters").map(children).unwrap_or_default();
+    let all = all.into_iter().filter(|parameter| parameter.kind() != "comment");
+    all.map(|parameter| reader.line(parameter.child_by_field_name("left").unwrap_or(parameter))).collect()
+}
+
+/// The parts of `{ pay() {}, total: 1, [name]: 2 }` that have a name.
+fn parts<'t>(reader: &Reader<'_>, object: Node<'t>) -> Vec<(Node<'t>, String, Option<Node<'t>>)> {
+    let part = |node: Node<'t>| {
+        let (name, value) = match node.kind() {
+            "pair" => (node.child_by_field_name("key")?, node.child_by_field_name("value")),
+            "method_definition" => (node.child_by_field_name("name")?, None),
+            "shorthand_property_identifier" => (node, Some(node)),
+            _ => return None,
+        };
+        let is_known = name.kind() != "computed_property_name";
+        is_known.then(|| (node, reader.written(name).trim_matches(['"', '\'']).to_owned(), value))
+    };
+    children(object).into_iter().filter_map(part).collect()
+}
+
+fn method(reader: &Reader<'_>, node: Node<'_>, name: String) -> ReadMember {
+    let kind = if has_token(node, "get") || has_token(node, "set") {
+        MemberKind::Property
+    } else if name == "constructor" {
+        MemberKind::Constructor
+    } else {
+        MemberKind::Method
+    };
+    let is_plain = kind != MemberKind::Property;
+    let mut member = reader.member(node, name, kind);
+    member.member.parameters = if is_plain { Some(parameters(reader, node)) } else { None };
+    member
+}
+
+/// A part of an object as a member.
+fn part(reader: &Reader<'_>, (node, name, value): (Node<'_>, String, Option<Node<'_>>)) -> ReadMember {
+    if node.kind() == "method_definition" { method(reader, node, name) } else { valued(reader, node, name, value) }
+}
+
+fn class(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, name: String) {
+    let own = reader.add_type(at, span, name, ClassKind::Class, vec![]);
+    if let Some(above) =
+        child(node, "class_heritage").and_then(|part| children(part).into_iter().find(|part| part.kind() != "comment"))
+    {
+        // `extends Loud(Base)` is a class that only exists while the program runs.
+        let path = names(reader, above).unwrap_or_else(|| vec![reader.line(above)]);
+        reader.source.types[own].supers.push((Super::Extends, mentioned(path)));
+    }
+    let mut start = None;
+    for node in node.child_by_field_name("body").map(children).unwrap_or_default() {
+        let name = node.child_by_field_name("name").or_else(|| node.child_by_field_name("property"));
+        let Some(name) = name.map(|name| reader.written(name).trim_matches(['"', '\'']).to_owned()) else { continue };
+        let mut member = match node.kind() {
+            "field_definition" => valued(reader, node, name.clone(), node.child_by_field_name("value")),
+            "method_definition" => method(reader, node, name.clone()),
+            _ => continue,
+        };
+        member.member.visibility = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
+        member.member.is_static = has_token(node, "static");
+        if member.member.kind == MemberKind::Constructor {
+            start = node.child_by_field_name("body");
+        }
+        reader.add_member(Some(own), node, member);
+    }
+    if let Some(start) = start {
+        attributes(reader, own, start);
+    }
+}
+
+/// What a constructor gives to `this`.
+fn attributes(reader: &mut Reader<'_>, own: usize, body: Node<'_>) {
+    let (mut open, mut found) = (vec![body], Vec::new());
+    while let Some(node) = open.pop() {
+        match node.kind() {
+            "assignment_expression" => found.push(node),
+            "function_expression"
+            | "function_declaration"
+            | "arrow_function"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "class"
+            | "class_declaration"
+            | "method_definition" => {}
+            _ => open.extend(children(node).into_iter().rev()),
+        }
+    }
+    for node in found {
+        let (targets, value) = chain(reader, node);
+        for target in targets {
+            let [this, name] = &target[..] else { continue };
+            if this != "this" {
+                continue;
+            }
+            let seen = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
+            attribute(reader, own, valued(reader, node, name.clone(), Some(value)), seen);
+        }
+    }
+}
+
+impl File {
+    /// `span` is the whole statement, with `export`.
+    fn declaration(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>) {
+        let at = &self.at;
+        match node.kind() {
+            "import_statement" => import(reader, at, node),
+            "export_statement" => {
+                if let Some(module) = node.child_by_field_name("source") {
+                    passed_on(reader, at, node, module);
+                } else if let Some(inner) = node.child_by_field_name("declaration") {
+                    if has_token(node, "default") {
+                        reader.source.default = reader.field(inner, "name");
+                    }
+                    self.named(reader, node, inner);
+                } else if let Some(value) = node.child_by_field_name("value") {
+                    match value.kind() {
+                        "identifier" => reader.source.default = Some(reader.owned(value)),
+                        // It has no other name.
+                        "class" => {
+                            reader.source.default = Some("default".to_owned());
+                            class(reader, at, node, value, "default".to_owned());
+                        }
+                        _ => {}
+                    }
+                } else if let Some(list) = child(node, "export_clause") {
+                    exported(reader, at, list);
+                }
+            }
+            _ => self.named(reader, span, node),
+        }
+    }
+
+    fn named(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>) {
+        match node.kind() {
+            "class_declaration" => {
+                let Some(name) = reader.field(node, "name") else { return };
+                class(reader, &self.at, span, node, name);
+            }
+            "function_declaration" | "generator_function_declaration" => {
+                let Some(name) = reader.field(node, "name") else { return };
+                self.function(reader, span, node, name);
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                for declared in children(node).into_iter().filter(|child| child.kind() == "variable_declarator") {
+                    self.variable(reader, span, declared);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn function(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>, name: String) {
+        let is_class = self.classes.contains(&name);
+        let kind = if is_class { MemberKind::Constructor } else { MemberKind::Method };
+        let mut member = reader.member(span, if is_class { "constructor".to_owned() } else { name.clone() }, kind);
+        member.member.parameters = Some(parameters(reader, node));
+        if !is_class {
+            reader.add_member(None, span, member);
+            return;
+        }
+        let own = reader.add_type(&self.at, span, name, ClassKind::Class, vec![]);
+        reader.add_member(Some(own), span, member);
+        if let Some(body) = node.child_by_field_name("body") {
+            attributes(reader, own, body);
+        }
+    }
+
+    fn variable(&self, reader: &mut Reader<'_>, span: Node<'_>, node: Node<'_>) {
+        let Some(name) = node.child_by_field_name("name") else { return };
+        let (targets, value) = match node.child_by_field_name("value") {
+            Some(value) => {
+                let (targets, value) = chain(reader, value);
+                (targets, Some(value))
+            }
+            None => (vec![], None),
+        };
+        let required = value.and_then(|value| required(reader, value));
+        if name.kind() == "object_pattern" {
+            if let Some((module, None)) = required {
+                self.taken_apart(reader, name, &module);
+            }
+            return;
+        }
+        if name.kind() != "identifier" {
+            return;
+        }
+        let name = reader.owned(name);
+        match (required, value) {
+            (Some((module, part)), _) => {
+                self.bind(reader, name.clone(), module, part.unwrap_or_else(|| WHOLE.to_owned()), false);
+            }
+            (None, Some(value)) if value.kind() == "class" => class(reader, &self.at, span, value, name.clone()),
+            (None, Some(value)) if is_function(&value) => self.function(reader, span, value, name.clone()),
+            (None, value) => {
+                let member = valued(reader, span, name.clone(), value);
+                reader.add_member(None, span, member);
+            }
+        }
+        for name_of_others in targets.iter().filter_map(|target| exported_name(target)) {
+            alias(reader, &self.at, name_of_others, vec![name.clone()]);
+        }
+    }
+
+    fn bind(&self, reader: &mut Reader<'_>, name: String, module: String, part: String, is_passed_on: bool) {
+        reader.import(&self.at, Bound::Name(vec![name]), Some(module), vec![part]);
+        if let Some(import) = reader.source.imports.last_mut() {
+            import.is_passed_on = is_passed_on;
+        }
+    }
+
+    /// `const { Order, Line: Row } = require('./order')`
+    fn taken_apart(&self, reader: &mut Reader<'_>, pattern: Node<'_>, module: &str) {
+        for part in children(pattern) {
+            let (name, bound) = match part.kind() {
+                "shorthand_property_identifier_pattern" => (reader.owned(part), Some(reader.owned(part))),
+                "pair_pattern" => {
+                    let bound = part.child_by_field_name("value").filter(|value| value.kind() == "identifier");
+                    (reader.field(part, "key").unwrap_or_default(), bound.map(|bound| reader.owned(bound)))
+                }
+                _ => continue,
+            };
+            if let Some(bound) = bound {
+                self.bind(reader, bound, module.to_owned(), name, false);
+            }
+        }
+    }
+
+    fn local(&self, reader: &Reader<'_>, path: &[String]) -> Option<usize> {
+        let [name] = path else { return None };
+        reader.source.types.iter().position(|class| class.outer.is_none() && class.name == *name)
+    }
+
+    /// Gives something to a class, which can be one of another file.
+    fn give(
+        &self,
+        reader: &mut Reader<'_>,
+        span: Node<'_>,
+        owner: Path,
+        supers: Vec<Path>,
+        members: Vec<(Node<'_>, ReadMember)>,
+    ) {
+        let supers: Vec<_> = supers.into_iter().map(|path| (Super::Extends, mentioned(path))).collect();
+        let Some(own) = self.local(reader, &owner) else {
+            reader.add_detached(&self.at, span, (mentioned(owner), supers), vec![], members, &[]);
+            return;
+        };
+        reader.source.types[own].supers.extend(supers);
+        for (node, member) in members {
+            reader.cover(None, node);
+            reader.source.types[own].members.push(member);
+        }
+    }
+
+    fn take(&self, reader: &mut Reader<'_>, span: Node<'_>, given: Given<'_>) {
+        match given {
+            Given::Value(targets, value) => self.value(reader, span, &targets, value),
+            Given::Above(own, above) => {
+                let own = before_prototype(own.clone()).unwrap_or(own);
+                self.give(reader, span, own, vec![above], vec![]);
+            }
+            Given::Mixed(own, from) => {
+                let Some(own) = before_prototype(own) else { return };
+                let supers = from.iter().filter_map(|from| before_prototype(names(reader, *from)?)).collect();
+                let objects = from.into_iter().filter(|from| from.kind() == "object");
+                let parts = objects.flat_map(|object| parts(reader, object));
+                let members = parts.map(|it| (it.0, part(reader, it))).collect();
+                self.give(reader, span, own, supers, members);
+            }
+            Given::Property(own, name) => {
+                let Some(own) = before_prototype(own) else { return };
+                let member = reader.member(span, name, MemberKind::Property);
+                self.give(reader, span, own, vec![], vec![(span, member)]);
+            }
+        }
+    }
+
+    fn value(&self, reader: &mut Reader<'_>, span: Node<'_>, targets: &[Path], value: Node<'_>) {
+        let mut others = Vec::new();
+        for target in targets {
+            let prototype = target.iter().position(|name| name == "prototype").filter(|at| *at > 0);
+            if let Some(name) = exported_name(target) {
+                others.push(name);
+            } else if let Some(at) = prototype {
+                let owner = target[..at].to_vec();
+                match &target[at + 1..] {
+                    [] if value.kind() == "object" => {
+                        let is_new = |it: &(Node<'_>, String, _)| it.1 != "constructor";
+                        let parts = parts(reader, value).into_iter().filter(is_new);
+                        let members = parts.map(|it| (it.0, part(reader, it))).collect();
+                        self.give(reader, span, owner, vec![], members);
+                    }
+                    [] => {
+                        if let Some(base) = base(reader, value) {
+                            self.give(reader, span, owner, vec![base], vec![]);
+                        }
+                    }
+                    [name] if name == "constructor" => {}
+                    [name] if name == "__proto__" => {
+                        if let Some(base) = names(reader, value).and_then(before_prototype) {
+                            self.give(reader, span, owner, vec![base], vec![]);
+                        }
+                    }
+                    [name] => {
+                        let member = valued(reader, span, name.clone(), Some(value));
+                        self.give(reader, span, owner, vec![], vec![(span, member)]);
+                    }
+                    _ => {}
+                }
+            } else if let [owner @ .., name] = &target[..]
+                && let Some(own) = self.local(reader, owner)
+            {
+                if value.kind() == "class" {
+                    reader.cover(None, span);
+                    let inside = At { space: self.at.space.clone(), outer: Some(own) };
+                    class(reader, &inside, span, value, name.clone());
+                } else {
+                    let mut member = valued(reader, span, name.clone(), Some(value));
+                    member.member.is_static = true;
+                    self.give(reader, span, owner.to_vec(), vec![], vec![(span, member)]);
+                }
+            }
+        }
+        self.export(reader, span, others, value);
+    }
+
+    /// `exports.a = exports.b = value`
+    fn export(&self, reader: &mut Reader<'_>, span: Node<'_>, others: Vec<String>, value: Node<'_>) {
+        let Some(first) = others.first().cloned() else { return };
+        if let Some((module, part)) = required(reader, value) {
+            for name in others {
+                if name == WHOLE && part.is_none() {
+                    reader.import(&self.at, Bound::Wildcard, Some(module.clone()), vec![]);
+                }
+                self.bind(reader, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
+            }
+            return;
+        }
+        let path = names(reader, value).filter(|path| path[0] != "this");
+        if let Some(path) = path {
+            for name in others {
+                alias(reader, &self.at, name, path.clone());
+            }
+            return;
+        }
+        // Its own name, or the one it is exported by.
+        let called = others.iter().find(|name| *name != WHOLE).cloned();
+        let called = called.or_else(|| reader.field(value, "name")).unwrap_or_else(|| "default".to_owned());
+        match value.kind() {
+            "class" => class(reader, &self.at, span, value, called.clone()),
+            "object" if first == WHOLE => {
+                for (node, name, value) in parts(reader, value) {
+                    self.exported_part(reader, node, name, value);
+                }
+                return;
+            }
+            _ if is_function(&value) => self.function(reader, span, value, called.clone()),
+            _ if called != "default" => {
+                let member = valued(reader, span, called, Some(value));
+                reader.add_member(None, span, member);
+                return;
+            }
+            _ => return,
+        }
+        for name in others.into_iter().filter(|name| *name != called) {
+            alias(reader, &self.at, name, vec![called.clone()]);
+        }
+    }
+
+    /// `module.exports = { Order, pay() {} }`
+    fn exported_part(&self, reader: &mut Reader<'_>, node: Node<'_>, name: String, value: Option<Node<'_>>) {
+        let Some(value) = value else {
+            let member = method(reader, node, name);
+            reader.add_member(None, node, member);
+            return;
+        };
+        if node.kind() == "shorthand_property_identifier" {
+            alias(reader, &self.at, name.clone(), vec![name]);
+        } else {
+            self.export(reader, node, vec![name], value);
+        }
+    }
+}

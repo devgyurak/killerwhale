@@ -72,7 +72,8 @@ fn item(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
                     member.member.visibility = Visibility::Public;
                 }
             }
-            reader.add_detached(at, node, (owner, interface), hidden, members);
+            let supers = interface.map(|interface| (Super::Implements, interface)).into_iter().collect();
+            reader.add_detached(at, node, (owner, supers), hidden, members, &[]);
         }
         "type_item" => {
             let (Some(name), Some(of)) = (reader.field(node, "name"), node.child_by_field_name("type")) else { return };

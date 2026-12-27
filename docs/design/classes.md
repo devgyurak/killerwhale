@@ -9,8 +9,19 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 
 ## Languages
 
-- Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
+- Java, Kotlin, C#, TypeScript, JavaScript with JSX, Python, C++, Rust, Go, Swift, PHP, and Ruby. <!-- sync: crates/kw-classes/src/lib.rs::Language --> Each has its own rules for names, packages, and imports.
 - Code of a file outside of every class stands in a class for the file.
+- Extensions of Swift, parts of a class of Ruby, and what an older file of JavaScript gives to a `prototype` belong to their class, also from another file. <!-- sync: crates/kw-classes/src/source.rs::Detached -->
+- A trait of PHP and a module of Ruby count as supertypes of the classes that take them in. A module of Ruby that only holds classes together is no class.
+- In JavaScript and Ruby no type can be written for a field. There `new Line()` and `Line.new` say what it holds, in the constructor, too. In other languages a field without a written type says nothing.
+- A function of JavaScript is a class when the same file gives it a prototype. `require` and `module.exports` are followed like imports.
+
+### What is not read
+
+- **JavaScript.** Types in comments (JSDoc), files that stand in a function as a whole, mixins such as `extends Loud(Base)` and `Object.assign(Order.prototype, Loud)`, and files that end with `.min.js`.
+- **Swift.** What a macro writes. Without a `Package.swift` all files count as one module.
+- **PHP.** Types in comments such as `@var Line[]`, and classes declared inside of an `if` or a function.
+- **Ruby.** Whatever only exists while the program runs: `define_method`, `class_eval`, `Order.include(Loud)` from outside, and what Rails makes of `has_many`. Parts of one class count as one within the folder of a `Gemfile` or a gemspec. <!-- sync: crates/kw-classes/src/link.rs::Projects -->
 
 ## Only what the source says
 

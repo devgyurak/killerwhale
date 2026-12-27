@@ -183,6 +183,17 @@ fn given_text_that_is_not_utf8_or_broken_when_reading_then_the_rest_is_still_fou
 #[case::pointers("order.h", "struct Order { int ", "*", "a", "", "; };")]
 #[case::spaces("order.h", "", "namespace a { ", "", "}", "")]
 #[case::cpp_classes("order.h", "", "struct A { ", "", "};", "")]
+#[case::javascript_calls("order.js", "", "f(", "1", ")", "")]
+#[case::javascript_names("order.js", "", "a.", "b", "", " = class {}")]
+#[case::javascript_values("order.js", "", "a = ", "class {}", "", "")]
+#[case::javascript_constructor("order.js", "class Order { constructor() { ", "{", "", "}", "} }")]
+#[case::swift_classes("Order.swift", "", "class A { ", "", "}", "")]
+#[case::swift_types("Order.swift", "class A { let b: ", "[", "C", "]", " }")]
+#[case::php_types("Order.php", "<?php class A { public ", "(", "B", ")", " $b; }")]
+#[case::php_blocks("Order.php", "<?php ", "{", "", "}", "")]
+#[case::ruby_modules("order.rb", "", "module A; ", "", "end; ", "")]
+#[case::ruby_names("order.rb", "class ", "A::", "B", "", "; end")]
+#[case::ruby_calls("order.rb", "class A; ", "private ", "def b; end", "", "; end")]
 #[case::go("order.go", "package a\ntype Order struct { A ", "[]", "B", "", " }")]
 fn given_very_deep_text_when_reading_then_it_ends(
     #[case] path: &str,
@@ -229,6 +240,10 @@ fn given_text_that_keeps_the_parser_busy_when_reading_then_it_ends_and_the_file_
 #[case::remark_of_a_section("A.java", "class A {\n  // Money\n\n  void pay() {}\n}\n", (4, 4))]
 #[case::remark_of_the_row_before("a.ts", "class A {\n  one: B; // why\n  pay: C;\n}\n", (3, 3))]
 #[case::member_before("A.java", "class A {\n  int one;\n  void pay() {}\n}\n", (3, 3))]
+#[case::swift("a.swift", "class A {\n  /// Pays.\n  @objc\n  func pay() {}\n}\n", (2, 4))]
+#[case::php("a.php", "<?php\nclass A {\n  /** Pays. */\n  #[Old]\n  function pay() {}\n}\n", (3, 5))]
+#[case::ruby("a.rb", "class A\n  # Pays.\n  private def pay\n  end\nend\n", (2, 4))]
+#[case::javascript("a.js", "class A {\n  /** Pays. */\n  @old\n  pay() {}\n}\n", (2, 4))]
 #[case::python("a.py", "class A:\n    # Pays.\n    def pay(self):\n        pass\n\n    def other(self):\n        pass\n", (2, 4))]
 #[case::python_beside_the_class("a.py", "class A:  # Shop\n    def pay(self):\n        pass\n", (2, 3))]
 fn given_member_when_reading_then_its_place_has_what_stands_directly_above_it(
@@ -300,4 +315,243 @@ fn given_text_in_a_type_of_typescript_when_reading_then_it_names_no_class() {
 
     // Then
     assert_eq!(relations(&map), []);
+}
+
+/// The name, how it is seen, and whether it belongs to the class itself.
+fn members(class: &Class) -> Vec<String> {
+    let line = |member: &Member| {
+        let place = if member.is_static { " static" } else { "" };
+        format!("{:?}{place} {:?} {}", member.visibility, member.kind, member.signature())
+    };
+    class.members.iter().map(line).collect()
+}
+
+#[test]
+fn given_older_javascript_when_a_function_has_a_prototype_then_it_is_a_class() {
+    // Given
+    let text = "function Order(lines) {\n  this.lines = lines;\n}\nfunction format() {}\nOrder.prototype = {\n  constructor: Order,\n  add: function (line) {},\n  sum() {}\n};\nOrder.prototype.last = null;\nObject.defineProperty(Order.prototype, 'total', { get: format });\nObject.assign(Order.prototype, { pay: (card) => 1 }, Loud.prototype);\nOrder.of = function () {};\nOrder.Line = class {};\nOrder.prototype.__proto__ = Base.prototype;\nfunction Loud() {}\nLoud.prototype.shout = function () {};\nclass Base {}\n";
+
+    // When
+    let map = map(&[("a.js", text)]);
+
+    // Then
+    let order = class(&map, "Order");
+    let expected = [
+        "Public Constructor constructor(lines)",
+        "Public Field lines",
+        "Public Method add(line)",
+        "Public Method sum()",
+        "Public Field last",
+        "Public Property total",
+        "Public Method pay(card)",
+        "Public static Method of()",
+    ];
+    assert_eq!(members(order), expected);
+    assert_eq!(
+        relations(&map),
+        [("a/Order", RelationKind::Extends, "a/Base"), ("a/Order", RelationKind::Extends, "a/Loud")]
+    );
+    assert_eq!(class(&map, "Order.Line").kind, ClassKind::Class);
+    assert_eq!(members(class(&map, "a.js")), ["Public Method format()"]);
+}
+
+/// How the class is called where all of its module was taken.
+fn name_after(import: &str) -> &str {
+    if import.contains("lib =") { "lib.Order" } else { "Order" }
+}
+
+#[rstest]
+#[case::whole(&[("lib/order.js", "class Order {}\nmodule.exports = Order;")], "const Order = require('./lib/order');")]
+#[case::name(&[("lib/order.js", "exports.Order = class {};")], "const { Order } = require('./lib/order');")]
+#[case::name_behind_a_dot(&[("lib/order.js", "exports.Order = class {};")], "const Order = require('./lib/order').Order;")]
+#[case::another_name(&[("lib/order.js", "class Order {}\nmodule.exports = { Bill: Order };")], "const { Bill: Order } = require('./lib/order.js');")]
+#[case::module(&[("lib/order.js", "class Order {}\nmodule.exports = { Order };")], "const lib = require('./lib/order');\nconst Order = 1;")]
+#[case::passed_on(&[("lib/order.js", "module.exports = class Order {};"), ("lib/index.js", "module.exports = require('./order');")], "const Order = require('./lib');")]
+#[case::by_import(&[("lib/order.js", "module.exports = class Order {};")], "import Order from './lib/order.js';")]
+#[case::imported_and_given_on(&[("lib/order.js", "export class Order {}"), ("lib/index.js", "import { Order } from './order';\nexport default Order;")], "import Order from './lib';")]
+#[case::types_beside_it(&[("lib/order.js", "exports.Order = class Order {};"), ("lib/order.d.ts", "export class Order {}")], "import { Order } from './lib/order';")]
+fn given_module_of_javascript_when_its_class_is_taken_then_it_is_followed(
+    #[case] lib: &[(&str, &str)],
+    #[case] import: &str,
+) {
+    // Given
+    let class = name_after(import);
+    let shop = format!("{import}\nclass Shop {{\n  last;\n  constructor() {{ this.last = new {class}(); }}\n}}\n");
+    let files: Vec<_> = lib.iter().copied().chain([("shop.js", shop.as_str())]).collect();
+
+    // When
+    let map = map(&files);
+
+    // Then
+    let found: Vec<_> = relations(&map).into_iter().map(|it| (it.0, it.1)).collect();
+    assert_eq!(found, [("shop/Shop", RelationKind::Holds)]);
+    assert!(map.relations[0].to.starts_with("lib/order/Order"), "{}", map.relations[0].to);
+}
+
+/// What is only known while the program runs is not guessed.
+#[rstest]
+#[case::made_by_a_function("a.js", "class Base {}\nclass Order extends Loud(Base) {}")]
+#[case::object_mixed_in("a.js", "const Loud = {};\nclass Order {}\nObject.assign(Order.prototype, Loud);")]
+#[case::plain_function("a.js", "function Base() {}\nclass Order { constructor() { this.base = Base(); } }")]
+#[case::another_function("a.js", "class Base {}\nclass Order { run() { this.base = new Base(); } }")]
+#[case::call_of_swift("a.swift", "class Base {}\nclass Order { let base = Base.shared }")]
+#[case::comment_of_php("a.php", "<?php\nclass Base {}\nclass Order {\n  /** @var Base */\n  private $base;\n}")]
+#[case::rails("a.rb", "class Base; end\nclass Order\n  belongs_to :base\nend")]
+#[case::from_the_outside("a.rb", "module Base; end\nclass Order; end\nOrder.include(Base)")]
+fn given_relation_that_only_running_shows_when_reading_then_none_is_drawn(#[case] path: &str, #[case] text: &str) {
+    // Given
+    let files = [(path, text)];
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), []);
+    assert_eq!(class(&map, "Order").name, "Order");
+}
+
+#[test]
+fn given_extensions_of_swift_when_reading_then_they_belong_to_their_type() {
+    // Given
+    let order = "public struct Order {\n  var a = 1, b: Line?\n  private(set) var c: Int\n}\nstruct Line {}\nprotocol Payable {\n  func pay()\n}\n";
+    let more = "public extension Order: Payable, Codable {\n  func pay() {}\n  fileprivate static var last: Line { Line() }\n  enum Kind {\n    case one(Line)\n  }\n}\nextension Int {\n  func asLine() -> Line { Line() }\n}\n";
+
+    // When
+    let map = map(&[("Order.swift", order), ("Order+Pay.swift", more)]);
+
+    // Then
+    let order = class(&map, "Order");
+    let expected = [
+        "Internal Field a",
+        "Internal Field b: Line?",
+        "Internal Field c: Int",
+        "Public Method pay()",
+        "Private static Property last: Line",
+    ];
+    assert_eq!(members(order), expected);
+    assert_eq!((order.places.len(), &order.outside[..]), (2, &["Codable".to_owned()][..]));
+    let expected = [
+        ("Order", RelationKind::Implements, "Payable"),
+        ("Order", RelationKind::Holds, "Line"),
+        ("Order/Kind", RelationKind::Holds, "Line"),
+    ];
+    assert_eq!(relations(&map), expected);
+    assert_eq!(members(class(&map, "Order+Pay.swift")), ["Internal Method Int.asLine(): Line"]);
+}
+
+#[test]
+fn given_class_of_ruby_in_several_files_when_reading_then_it_is_one() {
+    // Given
+    let first = "class Order\n  attr_reader :lines, :total\n  def initialize(lines, now: nil, *rest, &block)\n    @lines = lines\n    @total = Money.new\n  end\n  class << self\n    def last; end\n    private\n    def find; end\n  end\n  protected\n  def sum; end\n  private\n  def check; end\n  public def pay(card = nil); end\n  def hidden; end\nend\nclass Money; end\n";
+    let second = "class Order\n  LARGEST = 3\n  def self.of(line); end\n  def more; end\n  alias_method :plus, :more\n  private_class_method :of\n  private :more\n  private_constant :LARGEST\nend\n";
+
+    // When
+    let map = map(&[("a/order.rb", first), ("b/order.rb", second)]);
+
+    // Then
+    let order = class(&map, "Order");
+    let expected = [
+        "Public Property lines",
+        "Public Property total: Money",
+        "Public Constructor initialize(lines, now:, *rest, &block)",
+        "Public static Method last()",
+        "Private static Method find()",
+        "Protected Method sum()",
+        "Private Method check()",
+        "Public Method pay(card)",
+        "Private Method hidden()",
+        "Private static Constant constant LARGEST",
+        "Private static Method of(line)",
+        "Private Method more()",
+        "Public Method plus",
+    ];
+    assert_eq!((order.places.len(), members(order)), (2, expected.map(str::to_owned).to_vec()));
+    assert_eq!(relations(&map), [("Order", RelationKind::Holds, "Money")]);
+}
+
+#[test]
+fn given_module_that_only_holds_classes_when_reading_ruby_then_it_is_no_class() {
+    // Given
+    let text = "module Shop\n  # One.\n  class Order; end\nend\nmodule Loud\n  def shout; end\n  class Error < StandardError; end\nend\nmodule Empty; end\n";
+
+    // When
+    let map = map(&[("a.rb", text)]);
+
+    // Then
+    let shown: Vec<_> = map.classes.iter().map(|class| (class.id.as_str(), class.space.as_str(), class.kind)).collect();
+    let expected = [
+        ("Shop/Order", "Shop", ClassKind::Class),
+        ("Loud", "", ClassKind::Trait),
+        ("Loud/Error", "Loud", ClassKind::Class),
+        ("Empty", "", ClassKind::Trait),
+        ("file:a.rb", "", ClassKind::File),
+    ];
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn given_class_of_php_when_reading_then_its_members_are_as_written() {
+    // Given
+    let text = "<?php\nabstract class Order {\n  final protected const int A = 1, B = 2;\n  var $old;\n  public private(set) string $name = '';\n  public string $full { get => $this->name; }\n  public function __construct(private ?Line $line, $count = 0) {}\n  abstract protected static function of(Line &$line, int ...$counts): static;\n}\nclass Line {}\nconst TOP = 1;\nfunction sum(array $all) {}\n";
+
+    // When
+    let map = map(&[("a.php", text)]);
+
+    // Then
+    let order = class(&map, "Order");
+    let expected = [
+        "Protected static Constant A: int",
+        "Protected static Constant B: int",
+        "Public Field old",
+        "Public Field name: string",
+        "Public Property full: string",
+        "Public Constructor __construct(?Line, $count)",
+        "Private Field line: ?Line",
+        "Protected static Method of(Line, int...): static",
+    ];
+    assert_eq!((order.kind, members(order)), (ClassKind::AbstractClass, expected.map(str::to_owned).to_vec()));
+    assert_eq!(members(class(&map, "a.php")), ["Public Constant constant TOP", "Public Method sum(array)"]);
+}
+
+/// A part of a class that stands outside of it is not in its outline twice, nor missed.
+#[rstest]
+#[case::swift(
+    "a.swift",
+    "class A {}\nextension A {\n  func b() {}\n}\n",
+    "class A {}\nextension A {\n  func b() {}\n  func c() {}\n}\n",
+    true
+)]
+#[case::swift_condition(
+    "a.swift",
+    "class A {}\nextension A {\n  func b() {}\n}\n",
+    "class A {}\nextension A where B: C {\n  func b() {}\n}\n",
+    false
+)]
+#[case::prototype(
+    "a.js",
+    "function A() {}\nA.prototype.b = 1;\n",
+    "function A() {}\nA.prototype.b = 1;\nA.prototype.c = 1;\nA.D = class {};\n",
+    true
+)]
+#[case::module_of_ruby(
+    "a.rb",
+    "module A\n  def b; end\n  class C; end\nend\n",
+    "module A\n  def b; end\n  class C\n    def d; end\n  end\nend\n",
+    true
+)]
+#[case::macro_of_ruby("a.rb", "class A\n  def b; end\nend\n", "class A\n  has_many :c\n  def b; end\nend\n", false)]
+fn given_new_text_when_it_belongs_to_a_member_then_the_outline_stays(
+    #[case] path: &str,
+    #[case] before: &str,
+    #[case] after: &str,
+    #[case] is_same: bool,
+) {
+    // Given
+    let before = map(&[(path, before)]);
+
+    // When
+    let after = map(&[(path, after)]);
+
+    // Then
+    assert_eq!(class(&after, "A").outline == class(&before, "A").outline, is_same);
 }

@@ -57,7 +57,18 @@ fn class<'a>(map: &'a ClassMap, name: &str) -> &'a Class {
 /// What is in the files was compared by hand with what they say.
 #[rstest]
 fn given_shop_when_linking_then_the_relations_are_those_its_source_states(
-    #[values("java", "kotlin", "csharp", "typescript", "python", "cpp")] language: &str,
+    #[values(
+        "java",
+        "kotlin",
+        "csharp",
+        "typescript",
+        "javascript",
+        "python",
+        "cpp",
+        "swift",
+        "php",
+        "ruby"
+    )] language: &str,
 ) {
     // Given
     let expected = std::fs::read_to_string(shop().join("expected").join(language).with_extension("txt")).unwrap();
@@ -97,6 +108,8 @@ fn given_shop_when_reading_then_each_class_has_its_kind(
 #[case::kotlin("kotlin", ["NEW", "PAID", "SHIPPED"])]
 #[case::csharp("csharp", ["New", "Paid", "Shipped"])]
 #[case::typescript("typescript", ["New", "Paid", "Shipped"])]
+#[case::swift("swift", ["new", "paid", "shipped"])]
+#[case::php("php", ["New", "Paid", "Shipped"])]
 #[case::python("python", ["NEW", "PAID", "SHIPPED"])]
 #[case::cpp("cpp", ["New", "Paid", "Shipped"])]
 fn given_shop_when_reading_an_enum_then_its_values_are_constants(#[case] language: &str, #[case] values: [&str; 3]) {
@@ -116,6 +129,9 @@ fn given_shop_when_reading_an_enum_then_its_values_are_constants(#[case] languag
 #[case::kotlin("kotlin", "addLine")]
 #[case::csharp("csharp", "AddLine")]
 #[case::typescript("typescript", "addLine")]
+#[case::javascript("javascript", "addLine")]
+#[case::php("php", "addLine")]
+#[case::ruby("ruby", "add_line")]
 #[case::python("python", "add_line")]
 #[case::cpp("cpp", "addLine")]
 fn given_method_when_reading_then_it_has_one_parameter_and_the_lines_it_stands_on(

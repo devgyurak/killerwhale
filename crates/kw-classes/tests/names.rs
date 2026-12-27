@@ -346,3 +346,132 @@ fn given_many_levels_of_interfaces_when_linking_then_each_type_in_them_is_found_
     of_cart.retain(|relation| relation.contains("Cart "));
     assert_eq!(of_cart, ["a/Cart Holds a/A40/Inner", "a/Cart Implements a/A0"]);
 }
+
+const SWIFT: (&str, &str) = ("Package.swift", "let package = Package(name: \"Shop\")");
+const ORDER_SWIFT: &str = "public class Order {}";
+
+#[rstest]
+#[case::another_target(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::with_the_name_of_the_target(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Core.Order }")],
+    &["Cart Holds Order"]
+)]
+#[case::target_that_is_not_imported(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "class Cart { let order: Order }")],
+    &[]
+)]
+#[case::own_target_first(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Sources/App/Order.swift", "class Order {}"), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order@Sources/App/Order.swift"]
+)]
+#[case::the_imported_one(
+    &[SWIFT, ("Sources/Core/Order.swift", ORDER_SWIFT), ("Sources/Old/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order@Sources/Core/Order.swift"]
+)]
+#[case::two_of_one_name(
+    &[("a/Order.swift", ORDER_SWIFT), ("b/Order.swift", ORDER_SWIFT), ("Cart.swift", "class Cart { let order: Order }")],
+    &[]
+)]
+#[case::type_and_not_a_value(
+    &[("Cart.swift", "class Order {}\nclass Cart { let kind: Order.Type }")],
+    &["Cart Uses Order"]
+)]
+#[case::associated_type(
+    &[("Cart.swift", "class Order {}\nprotocol Cart { associatedtype Order\n  func add(_ order: Order) }")],
+    &[]
+)]
+#[case::in_the_class_above(
+    &[("Cart.swift", "class Order { class Line {} }\nclass Cart: Order { var line: Line? }\nclass Line {}")],
+    &["Cart Extends Order", "Cart Holds Order/Line"]
+)]
+fn given_swift_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
+    // Given
+    let files = files.to_vec();
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+const ORDER_PHP: &str = "<?php\nnamespace Shop;\nclass Order {}";
+
+#[rstest]
+#[case::imported(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nuse Shop\\Order;\nclass Cart { public Order $order; }")],
+    &["App/Cart Holds Shop/Order"]
+)]
+#[case::space_imported(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nuse Shop;\nclass Cart { public Shop\\Order $order; }")],
+    &["App/Cart Holds Shop/Order"]
+)]
+#[case::from_the_outermost(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nclass Cart { public \\Shop\\Order $order; }")],
+    &["App/Cart Holds Shop/Order"]
+)]
+#[case::from_here(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nclass Cart { public Shop\\Order $order; }")],
+    &[]
+)]
+#[case::outer_space_is_not_looked_at(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace Shop\\Web;\nclass Cart { public Order $order; }")],
+    &[]
+)]
+#[case::without_a_space(
+    &[("a.php", "<?php\nclass Order {}"), ("b.php", "<?php\nnamespace Shop;\nclass Cart { public Order $order; }"), ("c.php", "<?php\nclass Bag { public Order $order; }")],
+    &["Bag Holds Order"]
+)]
+#[case::function_of_that_name(
+    &[("a.php", ORDER_PHP), ("b.php", "<?php\nnamespace App;\nuse function Shop\\Order;\nuse Shop\\{function Order as sum};\nclass Cart { public Order $order; }")],
+    &[]
+)]
+fn given_php_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
+    // Given
+    let files = files.to_vec();
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
+const GEMS: &[(&str, &str)] = &[("a/Gemfile", ""), ("b/b.gemspec", "")];
+const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
+
+#[rstest]
+#[case::around_it(&[("a.rb", LINES_RB), ("b.rb", "module Shop\n  class Cart < Line; end\nend")], &["Shop/Cart Extends Shop/Line"])]
+#[case::written_in_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart < Line; end")], &["Shop/Cart Extends Line"])]
+#[case::inside_of_one_name(&[("a.rb", LINES_RB), ("b.rb", "class Shop::Cart\n  ONE = Line.new\nend")], &["Shop/Cart Holds Line"])]
+#[case::from_the_outermost(&[("a.rb", LINES_RB), ("b.rb", "module Shop\n  class Cart < ::Line; end\nend")], &["Shop/Cart Extends Line"])]
+#[case::around_before_above(
+    &[("a.rb", "class Base\n  class Line; end\nend\nmodule Shop\n  class Line; end\n  class Cart < Base\n    ONE = Line.new\n  end\nend")],
+    &["Shop/Cart Extends Base", "Shop/Cart Holds Shop/Line"]
+)]
+#[case::above_before_outside(
+    &[("a.rb", "class Line; end\nclass Base\n  class Line; end\nend\nclass Cart < Base\n  ONE = Line.new\nend")],
+    &["Cart Extends Base", "Cart Holds Base/Line"]
+)]
+#[case::module_in_the_class(
+    &[("a.rb", "module Loud; end\nclass Cart\n  module Loud; end\n  include Loud\nend")],
+    &["Cart Implements Cart/Loud"]
+)]
+#[case::elsewhere(&[("a.rb", "module Shop\n  class Line; end\nend\nclass Cart < Line; end")], &[])]
+#[case::own_program_first(
+    &[GEMS[0], GEMS[1], ("a/line.rb", "class Line; end"), ("b/line.rb", "class Line; end"), ("b/cart.rb", "class Cart < Line; end")],
+    &["Cart Extends Line@b/line.rb"]
+)]
+fn given_ruby_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
+    // Given
+    let files = files.to_vec();
+
+    // When
+    let map = map(&files);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}

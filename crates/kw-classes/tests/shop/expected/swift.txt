@@ -1,0 +1,22 @@
+BaseEntity/Listener Holds 0..1 BaseEntity entity
+Customer Extends BaseEntity
+Customer Holds * Order orders
+Customer Holds 0..1 BaseEntity/Listener listener
+Order Extends BaseEntity
+Order Holds * OrderLine lines
+Order Holds 0..1 Receipt receipt
+Order Holds 1 Customer customer
+Order Holds 1 Money total
+Order Holds 1 Status status
+Order Implements Auditable
+Order Uses Order/Audit changed
+Order/Audit Holds 1 Order order
+OrderLine Holds * Receipt/Refund refunds
+OrderLine Holds 1 Money price
+PaymentGateway Uses Order charge
+PaymentGateway Uses Receipt charge
+Receipt Holds 1 Money paid
+Receipt/Refund Holds 1 PaymentGateway of
+StripeGateway Implements PaymentGateway
+StripeGateway Uses Order charge
+StripeGateway Uses Receipt onPaid, charge

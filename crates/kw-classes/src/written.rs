@@ -40,6 +40,9 @@ fn container(name: &str) -> Option<Container> {
         | "ImmutableArray" | "ObservableCollection" | "IQueryable" | "DbSet" | "IAsyncEnumerable"
         // TypeScript
         | "Array" | "ReadonlyArray" | "ReadonlySet" | "Observable"
+        // Swift
+        | "ArraySlice" | "ContiguousArray" | "AnyPublisher" | "AsyncStream" | "AsyncThrowingStream"
+        | "PassthroughSubject" | "CurrentValueSubject"
         // Python
         | "list" | "set" | "frozenset" | "deque" | "MutableSequence" | "AbstractSet" | "Generator" | "AsyncIterator"
         | "AsyncIterable" | "FrozenSet"
@@ -76,7 +79,9 @@ fn one_of(union: Node<'_>) -> Vec<Node<'_>> {
     let (mut open, mut all) = (vec![union], Vec::new());
     while let Some(node) = open.pop() {
         match node.kind() {
-            "union_type" | "binary_operator" => open.extend(children(node).into_iter().rev()),
+            "union_type" | "binary_operator" | "disjunctive_normal_form_type" => {
+                open.extend(children(node).into_iter().rev())
+            }
             _ => all.push(node),
         }
     }
@@ -140,15 +145,19 @@ impl Types<'_> {
             | "generic_type"
             | "generic_name"
             | "template_type"
-            | "subscript" => self.name(node, amount, is_direct),
+            | "subscript"
+            | "name"
+            | "relative_name"
+            | "constant"
+            | "scope_resolution" => self.name(node, amount, is_direct),
             "array_type" | "slice_type" => {
                 match node.child_by_field_name("element").or_else(|| node.child_by_field_name("type")) {
                     Some(element) => self.visit(element, amount.and(Amount::Many), is_direct),
                     None => self.each(node, amount.and(Amount::Many), is_direct),
                 }
             }
-            "nullable_type" => self.each(node, amount.and(Amount::Optional), is_direct),
-            "union_type" | "binary_operator" => {
+            "nullable_type" | "optional_type" => self.each(node, amount.and(Amount::Optional), is_direct),
+            "union_type" | "binary_operator" | "disjunctive_normal_form_type" => {
                 let any = one_of(node);
                 let has_nothing = any.iter().any(|one| is_nothing(self.written(*one).trim()));
                 let amount = if has_nothing { amount.and(Amount::Optional) } else { amount };
@@ -161,6 +170,12 @@ impl Types<'_> {
                     self.visit(key, Amount::One, false);
                 }
                 if let Some(value) = node.child_by_field_name("value") {
+                    self.visit(value, amount.and(Amount::Many), is_direct);
+                }
+            }
+            "dictionary_type" => {
+                if let [key, value] = children(node)[..] {
+                    self.visit(key, Amount::One, false);
                     self.visit(value, amount.and(Amount::Many), is_direct);
                 }
             }
@@ -224,6 +239,8 @@ impl Types<'_> {
             | "namespace_identifier"
             | "package_identifier"
             | "property_identifier"
+            | "name"
+            | "constant"
             | "crate"
             | "self"
             | "super" => names.push(self.written(node).to_owned()),
@@ -238,9 +255,18 @@ impl Types<'_> {
             }
             _ => {
                 // `::a::B` begins at the outermost space.
-                let is_rooted =
-                    matches!(node.kind(), "qualified_identifier" | "scoped_type_identifier" | "scoped_identifier")
-                        && self.written(node).starts_with("::");
+                let is_rooted = match node.kind() {
+                    "qualified_identifier" | "scoped_type_identifier" | "scoped_identifier" | "scope_resolution" => {
+                        self.written(node).starts_with("::")
+                    }
+                    "qualified_name" => self.language == Language::Php && self.written(node).starts_with('\\'),
+                    // `namespace\Order` of PHP.
+                    "relative_name" => {
+                        names.push("namespace".to_owned());
+                        false
+                    }
+                    _ => false,
+                };
                 if is_rooted && names.is_empty() {
                     names.push(String::new());
                 }
@@ -257,6 +283,14 @@ impl Types<'_> {
         if self.language == Language::CSharp && self.written(node).starts_with("global::") {
             path[0] = String::new();
         }
+        // `Order.Type` is the class and not one of its values.
+        let is_meta = self.language == Language::Swift
+            && path.len() > 1
+            && path.last().is_some_and(|last| last == "Type" || last == "Protocol");
+        if is_meta {
+            path.pop();
+        }
+        let is_direct = is_direct && !is_meta;
         let container = path.last().and_then(|name| container(name));
         if !path.is_empty() && !is_nothing(&path.join(".")) {
             self.found.push(Mention { path, amount, is_direct });

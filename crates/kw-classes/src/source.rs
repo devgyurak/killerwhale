@@ -1,5 +1,6 @@
 //! What one file declares, before names are followed to other files.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -62,6 +63,8 @@ pub(crate) enum Super {
     Implements,
     /// The source looks the same for both, so what it names decides.
     Either,
+    /// The same, and named in the body of the type, which sees what is in the type.
+    Within,
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +91,7 @@ pub(crate) struct Detached {
     pub space: String,
     pub owner: Mention,
     pub hidden: Vec<String>,
-    pub interface: Option<Mention>,
+    pub supers: Vec<(Super, Mention)>,
     pub members: Vec<ReadMember>,
     pub outline: u64,
     pub place: Place,
@@ -105,6 +108,8 @@ pub(crate) struct Source {
     pub aliases: Vec<Alias>,
     pub types: Vec<ReadType>,
     pub detached: Vec<Detached>,
+    /// Spaces that a type of this number is in without seeing what is in them, as with `class Shop::Order` of Ruby.
+    pub unseen: HashMap<usize, Vec<String>>,
     /// Functions and constants outside of types.
     pub loose: Vec<ReadMember>,
     pub outline: u64,
@@ -190,6 +195,7 @@ impl<'s> Reader<'s> {
             aliases: Vec::new(),
             types: Vec::new(),
             detached: Vec::new(),
+            unseen: HashMap::new(),
             loose: Vec::new(),
             outline: 0,
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
@@ -253,10 +259,13 @@ impl<'s> Reader<'s> {
     /// Where it begins with the comments and attributes that stand directly above it.
     fn first_of<'t>(&self, node: Node<'t>) -> Node<'t> {
         let mut first = node;
-        // Python has a remark above the first statement of a block before the block.
+        // Python and Ruby have a remark above the first statement of a block before the block.
         let above = |node: Node<'t>| {
-            let block =
-                || node.parent().filter(|parent| parent.kind() == "block").and_then(|it| it.prev_named_sibling());
+            let block = || {
+                node.parent()
+                    .filter(|parent| matches!(parent.kind(), "block" | "body_statement"))
+                    .and_then(|it| it.prev_named_sibling())
+            };
             node.prev_named_sibling().or_else(block)
         };
         while let Some(before) = above(first) {
@@ -310,7 +319,9 @@ impl<'s> Reader<'s> {
 
     /// Text outside of these ranges, without white space and what separates things.
     fn rest(&self, whole: Range<usize>, covered: &[Range<usize>]) -> u64 {
-        let mut covered = covered.to_vec();
+        // Some parts of a type are written outside of it.
+        let within = |range: &&Range<usize>| range.start < whole.end && range.end > whole.start;
+        let mut covered: Vec<_> = covered.iter().filter(within).cloned().collect();
         covered.sort_by_key(|range| (range.start, range.end));
         let mut rest = String::new();
         let mut at = whole.start;
@@ -383,24 +394,18 @@ impl<'s> Reader<'s> {
         &mut self,
         at: &At,
         span: Node<'_>,
-        (owner, interface): (Mention, Option<Mention>),
+        (owner, supers): (Mention, Vec<(Super, Mention)>),
         hidden: Vec<String>,
         members: Vec<(Node<'_>, ReadMember)>,
+        types: &[Node<'_>],
     ) {
         self.cover(None, span);
-        let covered: Vec<_> = members.iter().map(|(node, _)| self.range(*node)).collect();
+        let inside = members.iter().map(|(node, _)| node).chain(types);
+        let covered: Vec<_> = inside.map(|node| self.range(*node)).collect();
         let outline = self.rest(self.range(span), &covered);
         let place = self.place(span);
         let members = members.into_iter().map(|(_, member)| member).collect();
-        self.source.detached.push(Detached {
-            space: at.space.clone(),
-            owner,
-            hidden,
-            interface,
-            members,
-            outline,
-            place,
-        });
+        self.source.detached.push(Detached { space: at.space.clone(), owner, hidden, supers, members, outline, place });
     }
 
     pub fn import(&mut self, at: &At, bound: Bound, module: Option<String>, path: Path) {
