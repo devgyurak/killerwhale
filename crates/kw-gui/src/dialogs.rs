@@ -38,8 +38,8 @@ use crate::open_files::Away;
 use crate::palette::search;
 use crate::permissions::Allowed;
 use crate::questions::Question;
-use crate::shell::{NextChoice, NextRow, PreviousChoice, PreviousRow, Shell};
-use crate::shortcuts::KeysForm;
+use crate::settings::{self, SettingsForm};
+use crate::shell::{NextChoice, NextRow, NextValue, PreviousChoice, PreviousRow, PreviousValue, Shell};
 use crate::store::state_of;
 use crate::theme::{self, Palette, doing, dp};
 use crate::tour::Stop;
@@ -76,7 +76,7 @@ pub(crate) enum Modal {
     Check(Box<CheckForm>),
     Turns(Box<TurnsForm>),
     Handover(Box<HandoverForm>),
-    Keys(Box<KeysForm>),
+    Settings(Box<SettingsForm>),
     Removal {
         workspace: WorkspaceId,
         /// Where it was when the plans were made. The daemon refuses when it is somewhere else by then.
@@ -190,6 +190,7 @@ impl Modal {
     pub(crate) fn look_form(&self) -> Option<&LookForm> {
         match self {
             Self::Look { form, .. } => Some(form),
+            Self::Settings(form) => Some(&form.look),
             Self::Welcome(open) => Some(open.look()),
             _ => None,
         }
@@ -198,6 +199,7 @@ impl Modal {
     pub(crate) fn look_form_mut(&mut self) -> Option<&mut LookForm> {
         match self {
             Self::Look { form, .. } => Some(form),
+            Self::Settings(form) => Some(&mut form.look),
             Self::Welcome(open) => Some(open.look_mut()),
             _ => None,
         }
@@ -234,7 +236,7 @@ impl Modal {
             Self::Unsaved { is_busy, .. } | Self::Renew { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
-            Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
+            Self::Hooks { .. } | Self::Settings(_) | Self::Palette { .. } | Self::Archives => true,
             Self::Costs(_) | Self::Look { .. } | Self::Tour(_) => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
@@ -788,7 +790,7 @@ impl Shell {
             Some(Modal::Tour(_)) => self.step_tour(1, window, cx),
             Some(Modal::Computer(_)) => self.accept_permissions(window, cx),
             Some(Modal::Hooks { .. }) => self.accept_hooks(window, cx),
-            Some(Modal::Keys(_)) => self.accept_keys(window, cx),
+            Some(Modal::Settings(_)) => self.accept_setting(window, cx),
             Some(Modal::Archives | Modal::Costs(_)) | None => {}
         }
     }
@@ -797,6 +799,7 @@ impl Shell {
     fn turn_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.modal {
             Some(Modal::Welcome(_)) => self.leave_welcome(cx),
+            _ if self.is_in_setting(window, cx) => self.back_to_search(window, cx),
             _ => {
                 self.keep_text(cx);
                 self.dismiss(window, cx);
@@ -915,6 +918,12 @@ impl Shell {
             }
             "down" => 1,
             "up" => -1,
+            "left" | "right" if self.modal_focus.is_focused(window) => {
+                if self.step_value(if key == "left" { -1 } else { 1 }, window, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
             _ => return,
         };
         if self.step_with_arrow(step, window, cx) {
@@ -933,6 +942,13 @@ impl Shell {
     /// The same while a text has the keyboard, which gets the arrows it needs itself.
     fn step_row(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.needs_arrows(cx) || !self.step_with_arrow(step, window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// The arrows to the sides belong to a text, unless they change what is chosen below it.
+    fn step_side(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.step_value(step, window, cx) {
             cx.propagate();
         }
     }
@@ -973,11 +989,8 @@ impl Shell {
             }
             return true;
         }
-        let keys = self.count_keys(cx);
-        if let Some(Modal::Keys(form)) = &mut self.modal {
-            form.step(step, keys);
-            self.reveal_keys(cx);
-            cx.notify();
+        if matches!(self.modal, Some(Modal::Settings(_))) {
+            self.step_settings(step, cx);
             return true;
         }
         let hooks = self.count_hooks();
@@ -1053,7 +1066,7 @@ impl Shell {
             Modal::Tour(_) => return None,
             Modal::Computer(open) => self.permissions_sheet(open, cx),
             Modal::Hooks { chosen } => self.hooks_sheet(*chosen, high, cx),
-            Modal::Keys(form) => self.keys_sheet(form, high, cx),
+            Modal::Settings(form) => self.settings_sheet(form, (high, theme::pixels(LEAST_LIST, cx)), window, cx),
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
@@ -1116,11 +1129,14 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &PreviousChoice, window, cx| shell.step_with_tab(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &NextRow, window, cx| shell.step_row(1, window, cx)))
             .on_action(cx.listener(|shell, _: &PreviousRow, window, cx| shell.step_row(-1, window, cx)))
+            .on_action(cx.listener(|shell, _: &NextValue, window, cx| shell.step_side(1, window, cx)))
+            .on_action(cx.listener(|shell, _: &PreviousValue, window, cx| shell.step_side(-1, window, cx)))
             .w(dp(match modal {
                 Modal::Welcome(_) => 700.0,
-                Modal::Keys(_) => 640.0,
+                Modal::Settings(_) => settings::WIDE,
                 _ => 520.0,
             }))
+            .max_w(window.viewport_size().width - theme::pixels(24.0, cx))
             .max_h(window.viewport_size().height - above - theme::pixels(24.0, cx))
             .flex()
             .flex_col()

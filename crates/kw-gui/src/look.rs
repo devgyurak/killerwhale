@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
+use gpui_component::input::InputState;
 use kw_core::ui::TerminalLook;
 
 use crate::assets::{CHECK, MINUS, PLUS, icon};
@@ -39,6 +40,29 @@ pub(crate) struct LookForm {
     theme: Field,
     /// None until they are read.
     themes: Option<Vec<String>>,
+}
+
+impl LookForm {
+    pub(crate) fn input(&self, is_theme: bool) -> &Entity<InputState> {
+        if is_theme { &self.theme.input } else { &self.color.input }
+    }
+
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        [true, false].into_iter().any(|is_theme| self.input(is_theme).focus_handle(cx).is_focused(window))
+    }
+
+    /// Those that fit what is typed.
+    fn found(&self, cx: &App) -> impl Iterator<Item = &String> {
+        let wanted = self.theme.input.read(cx).value().trim().to_lowercase();
+        let all = self.themes.as_deref().unwrap_or_default();
+        all.iter().filter(move |name| !wanted.is_empty() && name.to_lowercase().contains(&wanted))
+    }
+}
+
+/// The next of several in this direction. Before the first one is none of them, which is as in Ghostty.
+fn beside(at: Option<usize>, step: isize, count: usize) -> Option<usize> {
+    let place = at.map_or(0, |at| at + 1).saturating_add_signed(step).min(count);
+    place.checked_sub(1)
 }
 
 impl Shell {
@@ -177,7 +201,7 @@ impl Shell {
             .child(self.themes(form, cx))
     }
 
-    fn grounds(&self, form: &LookForm, cx: &Context<Self>) -> Div {
+    pub(crate) fn grounds(&self, form: &LookForm, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let now = self.settings.background.unwrap_or(BACKGROUND);
         let swatches = GROUNDS.into_iter().map(|(name, color)| {
@@ -217,7 +241,7 @@ impl Shell {
             .children(remark)
     }
 
-    fn text_sizes(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn text_sizes(&self, cx: &Context<Self>) -> Div {
         let now = self.store.read(cx).settings.text_size();
         let step = |id, sign, is_larger| {
             self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| {
@@ -229,9 +253,52 @@ impl Shell {
             .child(step("text-larger", PLUS, true))
     }
 
+    /// What was typed for the look counts with Enter. False when it cannot be.
+    pub(crate) fn accept_look(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = self.modal.as_ref().and_then(Modal::look_form) else { return true };
+        if form.input(true).focus_handle(cx).is_focused(window) {
+            let first = form.found(cx).next().cloned();
+            let is_empty = form.theme.input.read(cx).value().trim().is_empty();
+            let is_known = first.is_some() || is_empty;
+            if is_known {
+                self.wear_theme(first, cx);
+            }
+            return is_known;
+        }
+        let typed = form.color.input.read(cx).value();
+        if typed.trim().is_empty() {
+            self.change_look(|look| look.background = None, cx);
+            return true;
+        }
+        // It counts since it was typed.
+        Color::read(&typed).is_some()
+    }
+
+    fn wear_theme(&mut self, theme: Option<String>, cx: &mut Context<Self>) {
+        // A ground that was chosen before would hide the one of the theme.
+        self.change_look(|look| (look.theme, look.background) = (theme, None), cx);
+    }
+
+    pub(crate) fn step_ground(&mut self, step: isize, cx: &mut Context<Self>) {
+        let now = self.look.background.map(|[red, green, blue]| Color(red, green, blue));
+        let at = now.and_then(|now| GROUNDS.iter().position(|(_, color)| *color == now));
+        let next = beside(at, step, GROUNDS.len()).and_then(|nth| GROUNDS.get(nth));
+        let next = next.map(|(_, Color(red, green, blue))| [*red, *green, *blue]);
+        self.change_look(|look| look.background = next, cx);
+    }
+
+    pub(crate) fn step_theme(&mut self, step: isize, cx: &mut Context<Self>) {
+        let form = self.modal.as_ref().and_then(Modal::look_form);
+        // Until they are read nothing can be next.
+        let Some(all) = form.and_then(|form| form.themes.as_ref()) else { return };
+        let at = self.look.theme.as_ref().and_then(|now| all.iter().position(|name| name == now));
+        let next = beside(at, step, all.len()).and_then(|nth| all.get(nth)).cloned();
+        self.wear_theme(next, cx);
+    }
+
     fn step(&self, id: &'static str, sign: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         // The empty text keeps it as high as buttons with one.
-        let button = self.button(id, "", false, cx).flex().items_center();
+        let button = self.button(id, "", false, cx).flex().items_center().bg(Palette::get(cx).panel);
         button.child(icon(sign, dp(14.0), Palette::get(cx).text))
     }
 
@@ -240,7 +307,7 @@ impl Shell {
         div().flex().items_center().gap(dp(6.0)).child(name)
     }
 
-    fn sizes(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn sizes(&self, cx: &Context<Self>) -> Div {
         let size = self.settings.font_size.unwrap_or(FONT_SIZE);
         let step =
             |id, sign, by| self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)));
@@ -249,13 +316,12 @@ impl Shell {
             .child(step("larger", PLUS, 1))
     }
 
-    fn themes(&self, form: &LookForm, cx: &Context<Self>) -> Div {
+    pub(crate) fn themes(&self, form: &LookForm, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let now = self.look.theme.clone();
-        let all = form.themes.as_deref().unwrap_or_default();
-        let wanted = form.theme.input.read(cx).value().trim().to_lowercase();
-        let found = all.iter().filter(|name| !wanted.is_empty() && name.to_lowercase().contains(&wanted));
-        let chips = found.take(MOST_THEMES).map(|name| {
+        let wanted = form.theme.input.read(cx).value();
+        let wanted = wanted.trim();
+        let chips = form.found(cx).take(MOST_THEMES).map(|name| {
             let (name, is_chosen) = (name.clone(), now.as_ref() == Some(name));
             let chip = div()
                 .id(SharedString::from(format!("theme-{name}")))
@@ -268,9 +334,7 @@ impl Shell {
                 .hover(|style| style.bg(palette.hover))
                 .child(name.clone())
                 .on_click(cx.listener(move |shell, _, _, cx| {
-                    let name = name.clone();
-                    // A ground that was chosen before would hide the one of the theme.
-                    shell.change_look(|look| (look.theme, look.background) = (Some(name), None), cx);
+                    shell.wear_theme(Some(name.clone()), cx);
                 }))
         });
         let chips: Vec<_> = chips.collect();
@@ -279,6 +343,7 @@ impl Shell {
             Some(1) if wanted.is_empty() => Some("One theme of Ghostty is there.".to_owned()),
             Some(count) if wanted.is_empty() => Some(format!("{count} themes of Ghostty are there.")),
             Some(_) if chips.is_empty() => Some("No theme is called like this.".to_owned()),
+            None => Some("Looking for the themes of Ghostty\u{2026}".to_owned()),
             _ => None,
         };
         let remark = remark.map(|text| div().text_size(theme::SMALL).text_color(palette.faint).child(text));

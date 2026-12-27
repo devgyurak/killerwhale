@@ -49,23 +49,32 @@ One window for each data folder, because two would undo what the other one has c
 
 ### Settings
 
-What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent, and what is done around agents. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
+What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent, what is done around agents, and which notifications are sent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
 
 - The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->
 - An entry that cannot be read is named with its line, and the others count. Only the first 20 are named. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
 - `[agents]` has `watch_conflicts` (`"off"`, `"show"`, `"tell"`), `go_on_after_limit`, `stay_awake` (`"off"`, `"agents"`, `"always"`), and `add_hooks`. <!-- sync: crates/kw-core/src/settings.rs::AgentCare -->
 - `[window]` has `menu_bar`, for the icon in the menu bar of macOS, and `new_versions`, for the daily question to GitHub. <!-- sync: crates/kw-core/src/settings.rs::Presence -->
+- `[notifications]` has `permission`, `question`, `done`, `failed`, and `decision`, all on at first. <!-- sync: crates/kw-core/src/settings.rs::Notices -->
 - What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window --> What it kept in the database about agents is written into the file, and stays in the database until it was read and written. <!-- sync: crates/kw-app/src/settings.rs::take_over -->
+
+### The screen
+
+- "Settings…" has every setting in seven parts: look, terminals, agents, files and changes, notifications, network, and keyboard shortcuts. It opens with Cmd+, (Ctrl+, on Linux), from the list of commands, and from the menu beside "Agent". <!-- sync: crates/kw-gui/src/settings.rs::Part -->
+- It writes nothing but the entry that was changed, and shows a change made in the file as soon as the daemon has read it. A setting that is missing on the screen fails a test. <!-- sync: crates/kw-gui/src/settings.rs::LINES -->
+- The search finds settings by their words and by their names in the file, commands by name, and shortcuts by keys. Parts without a hit are pale.
+- The arrows go up and down and change a value, Enter switches or chooses, and Tab goes on to the buttons.
+- Entries that cannot be read are listed above it with their lines, with a button that opens the file. A file that is no TOML is told in the same place, and nothing can be changed until it is right again. <!-- sync: crates/kw-gui/src/settings.rs::settings_trouble -->
 
 ### Shortcuts
 
 - Every command has a name, a place where its keys count, and usual keys for macOS and Linux, all in one table. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
-- The palette, the menus, and the dialog "Keyboard shortcuts" are made from it.
+- The palette, the menus, and "Keyboard shortcuts" in the settings are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
-- The dialog refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so.
+- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so.
 - Keys that write or edit text, such as Cmd+Z or on macOS Option with a letter, cannot be chosen, except those that a command has from the beginning. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
-- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and this dialog, so nobody is locked in.
+- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and the settings, so nobody is locked in.
 
 ### Commands
 
@@ -169,7 +178,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
-
+- Each kind can be turned off in the settings: permission, a question of an agent, done, failed, and a decision that a run needs. What is off is not sent, and the sidebar and the status bar still show it. <!-- sync: crates/kw-core/src/settings.rs::NoticeKind -->
 - When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
 - "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->
 

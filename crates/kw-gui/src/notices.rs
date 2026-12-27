@@ -139,20 +139,25 @@ impl Shell {
         is_silent && store.is_ready() && !store.ui.knows_silence
     }
 
+    /// Why the system shows none, when it does not.
+    pub(crate) fn silence_text(&self) -> Option<&'static str> {
+        match self.permission {
+            Permission::Refused => Some(
+                "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else.",
+            ),
+            Permission::NoService => Some(
+                "Nothing on this desktop shows notifications, so nothing tells you that an agent needs you while you do something else.",
+            ),
+            Permission::Unknown | Permission::NotAsked | Permission::Allowed => None,
+        }
+    }
+
     /// Without this the user would wait for a word that never comes.
     pub(crate) fn silence(&self, cx: &Context<Self>) -> Option<Div> {
         if !self.lacks_notices(cx) {
             return None;
         }
-        let text = match self.permission {
-            Permission::Refused => {
-                "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else."
-            }
-            Permission::NoService => {
-                "Nothing on this desktop shows notifications, so nothing tells you that an agent needs you while you do something else."
-            }
-            Permission::Unknown | Permission::NotAsked | Permission::Allowed => return None,
-        };
+        let text = self.silence_text()?;
         let known = Self::answer("silence-known", "Leave it", cx, |shell, _, cx| {
             shell.store.update(cx, |store, cx| {
                 store.ui.knows_silence = true;

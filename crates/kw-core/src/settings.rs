@@ -56,6 +56,46 @@ impl Default for Presence {
     }
 }
 
+/// What notifications of the system are about. The window shows all of it anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    Permission,
+    Question,
+    Done,
+    Failed,
+    Decision,
+}
+
+/// Which kinds of notifications are sent.
+#[expect(clippy::struct_excessive_bools, reason = "each is a choice of its own")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notices {
+    pub permission: bool,
+    pub question: bool,
+    pub done: bool,
+    pub failed: bool,
+    pub decision: bool,
+}
+
+impl Default for Notices {
+    fn default() -> Self {
+        Self { permission: true, question: true, done: true, failed: true, decision: true }
+    }
+}
+
+impl Notices {
+    pub fn has(&self, kind: NoticeKind) -> bool {
+        match kind {
+            NoticeKind::Permission => self.permission,
+            NoticeKind::Question => self.question,
+            NoticeKind::Done => self.done,
+            NoticeKind::Failed => self.failed,
+            NoticeKind::Decision => self.decision,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -75,6 +115,8 @@ pub struct Settings {
     pub agents: AgentCare,
     #[serde(deserialize_with = "or_none")]
     pub window: Presence,
+    #[serde(deserialize_with = "or_none")]
+    pub notifications: Notices,
     /// Shortcuts by command, for those the user has changed. Without one the command has none.
     #[serde(deserialize_with = "or_none")]
     pub keys: BTreeMap<String, Vec<String>>,
@@ -156,7 +198,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 20] = [
+const ENTRIES: [Entry; 25] = [
     Entry {
         table: None,
         name: "text_size",
@@ -259,7 +301,21 @@ const ENTRIES: [Entry; 20] = [
     switch!("agents", "add_hooks", agents.adds_hooks),
     switch!("window", "menu_bar", window.menu_bar),
     switch!("window", "new_versions", window.new_versions),
+    switch!("notifications", "permission", notifications.permission),
+    switch!("notifications", "question", notifications.question),
+    switch!("notifications", "done", notifications.done),
+    switch!("notifications", "failed", notifications.failed),
+    switch!("notifications", "decision", notifications.decision),
 ];
+
+fn full_name(table: Option<&str>, name: &str) -> String {
+    table.map_or(name.to_owned(), |table| format!("{table}.{name}"))
+}
+
+/// Everything the file can have, such as `editor.wrap`. The shortcuts are one of them.
+pub fn names() -> Vec<String> {
+    ENTRIES.iter().map(|entry| full_name(entry.table, entry.name)).chain([KEYS.to_owned()]).collect()
+}
 
 /// One shortcut, or a list of them. An empty list takes them all away.
 fn shortcuts(value: &Value) -> Option<Vec<String>> {
@@ -302,7 +358,7 @@ impl Settings {
                 MOST_PROBLEMS => problems.push(Problem { line: None, why: "there is more that does not count".into() }),
                 _ => {}
             };
-            let full = table.map_or(name.to_owned(), |table| format!("{table}.{name}"));
+            let full = full_name(table, name);
             if table == Some(KEYS) {
                 match item.as_value().and_then(shortcuts) {
                     Some(own) => drop(self.keys.insert(name.to_owned(), own)),
@@ -659,6 +715,23 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
         let expected = "[agents]\nwatch_conflicts = \"show\"\ngo_on_after_limit = false\nstay_awake = \"always\"\nadd_hooks = false\n";
         assert!(text.ends_with(expected), "{text}");
         assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
+    }
+
+    #[test]
+    fn given_kinds_of_notifications_that_are_off_when_writing_and_reading_them_then_just_these_are_off() {
+        // Given
+        let notifications = Notices { done: false, decision: false, ..Notices::default() };
+        let to = Settings { notifications, ..Settings::default() };
+
+        // When
+        let text = edited("", &Settings::default(), &to).unwrap();
+
+        // Then
+        assert!(text.ends_with("[notifications]\ndone = false\ndecision = false\n"), "{text}");
+        assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
+        let kinds =
+            [NoticeKind::Permission, NoticeKind::Question, NoticeKind::Done, NoticeKind::Failed, NoticeKind::Decision];
+        assert_eq!(kinds.map(|kind| notifications.has(kind)), [true, true, false, true, false]);
     }
 
     #[test]

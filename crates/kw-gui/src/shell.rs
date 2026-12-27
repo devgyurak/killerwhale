@@ -47,6 +47,7 @@ use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{Review, ReviewSignal};
+use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
@@ -114,6 +115,7 @@ actions!(
         ShowPermissions,
         ShowHooks,
         ShowKeys,
+        ShowSettings,
         OpenSettings,
         ToggleChanges,
         ReviewChanges,
@@ -135,6 +137,9 @@ actions!(
         NextChoice,
         PreviousChoice,
         NextRow,
+        /// To the right.
+        NextValue,
+        PreviousValue,
         PreviousRow,
         Quit,
     ]
@@ -1746,7 +1751,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
-            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| shell.show_keys(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| {
+                shell.show_settings(Some(Part::Shortcuts), window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowSettings, window, cx| {
+                shell.show_settings(None, window, cx)
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)

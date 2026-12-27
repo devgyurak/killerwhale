@@ -10,6 +10,7 @@ use kw_core::agent::{Activity, Need};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::project::Millis;
+use kw_core::settings::NoticeKind;
 
 use crate::glance::Errand;
 use crate::shell::Shell;
@@ -45,6 +46,7 @@ impl Default for Herald {
 /// Something that waits for the user, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct News {
+    kind: NoticeKind,
     since: Millis,
     title: String,
     body: String,
@@ -79,22 +81,24 @@ fn waiting(state: &State) -> Waiting {
     let agents = state.agents.iter().filter_map(|agent| {
         // Nobody can go to one in another application from here.
         let session = agent.session.clone()?;
-        let says = match (state_of(agent), agent.status.activity) {
-            (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => "asks for permission",
-            (NodeState::NeedsYou, _) => "asks you something",
-            (NodeState::Failed, _) => "has failed",
-            (NodeState::Done, _) if !is_worker(session) => "is done",
+        let (kind, says) = match (state_of(agent), agent.status.activity) {
+            (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => {
+                (NoticeKind::Permission, "asks for permission")
+            }
+            (NodeState::NeedsYou, _) => (NoticeKind::Question, "asks you something"),
+            (NodeState::Failed, _) => (NoticeKind::Failed, "has failed"),
+            (NodeState::Done, _) if !is_worker(session) => (NoticeKind::Done, "is done"),
             _ => return None,
         };
         let title = format!("{} {says}", agent.kind.label());
-        let news = News { since: agent.status.since, title, body: place(state, agent.workspace.as_ref()) };
+        let news = News { kind, since: agent.status.since, title, body: place(state, agent.workspace.as_ref()) };
         Some((agent.id.to_string(), news))
     });
     let questions = state.teams.decisions.iter().map(|decision| {
         let title = "Your agents need a decision".to_owned();
         let worker = state.teams.workers.iter().rfind(|worker| worker.task == decision.task);
         let body = place(state, worker.and_then(|worker| worker.workspace.as_ref()));
-        (decision.id.to_string(), News { since: decision.asked_at, title, body })
+        (decision.id.to_string(), News { kind: NoticeKind::Decision, since: decision.asked_at, title, body })
     });
     agents.chain(questions).collect()
 }
@@ -127,7 +131,7 @@ impl Store {
 
     fn tell(&mut self, tag: String, news: News, cx: &mut Context<Self>) {
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&tag)) == Some(&news);
-        if self.told.is_watched || !still_waits {
+        if self.told.is_watched || !still_waits || !self.settings.notifications.has(news.kind) {
             return;
         }
         self.told.shown.insert(tag.clone(), news.since);
