@@ -44,6 +44,7 @@ mod system {
     };
 
     use crate::news::Notice;
+    use crate::notices::{Permission, look};
 
     /// Only a service that does not answer lets so many wait.
     const WAITING: usize = 256;
@@ -70,7 +71,8 @@ mod system {
     }
 
     impl Permit {
-        fn follow(&mut self, word: Word) -> Vec<Deed> {
+        /// `is_settled` looks whether the user has said so in the settings of the system, after they had put the question away.
+        fn follow(&mut self, word: Word, is_settled: impl Fn() -> bool) -> Vec<Deed> {
             match (word, &mut *self) {
                 (Word::Notice(Notice::Show(notification)), Self::Unasked) => {
                     *self = Self::Asking(vec![notification]);
@@ -79,7 +81,7 @@ mod system {
                 (Word::Notice(Notice::Show(notification)), Self::Asking(held)) => {
                     held.retain(|other| other.tag != notification.tag);
                     held.push(notification);
-                    Vec::new()
+                    if is_settled() { self.settle() } else { Vec::new() }
                 }
                 (Word::Notice(Notice::Show(notification)), Self::Settled) => vec![Deed::Show(notification)],
                 (Word::Notice(Notice::TakeBack(tag)), permit) => {
@@ -88,10 +90,15 @@ mod system {
                     }
                     vec![Deed::Remove(tag)]
                 }
-                (Word::Answered, _) => match std::mem::replace(self, Self::Settled) {
-                    Self::Asking(held) => held.into_iter().map(Deed::Show).collect(),
-                    Self::Unasked | Self::Settled => Vec::new(),
-                },
+                (Word::Answered, permit) => permit.settle(),
+            }
+        }
+
+        /// Shows what has waited.
+        fn settle(&mut self) -> Vec<Deed> {
+            match std::mem::replace(self, Self::Settled) {
+                Self::Asking(held) => held.into_iter().map(Deed::Show).collect(),
+                Self::Unasked | Self::Settled => Vec::new(),
             }
         }
     }
@@ -188,8 +195,9 @@ mod system {
     fn work(pending: &Receiver<Word>, answered: &SyncSender<Word>) {
         let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
         let mut permit = Permit::Unasked;
+        let is_settled = || matches!(look(), Permission::Allowed | Permission::Refused);
         for word in pending {
-            for deed in permit.follow(word) {
+            for deed in permit.follow(word, is_settled) {
                 autoreleasepool(|_| match deed {
                     Deed::Ask => ask(&center, answered.clone()),
                     Deed::Show(notification) => show(&center, &notification),
@@ -253,7 +261,7 @@ mod system {
         }
 
         fn told(permit: &mut Permit, words: impl IntoIterator<Item = Word>) -> Vec<Deed> {
-            words.into_iter().flat_map(|word| permit.follow(word)).collect()
+            words.into_iter().flat_map(|word| permit.follow(word, || false)).collect()
         }
 
         fn tell(tag: &'static str, title: &'static str) -> Word {
@@ -283,6 +291,19 @@ mod system {
 
             // Then
             assert_eq!(deeds, [Deed::Remove("ag_2".into()), Deed::Show(news("ag_1", "is done"))]);
+        }
+
+        #[test]
+        fn given_question_that_was_put_away_when_the_user_allows_it_in_the_settings_then_the_next_news_show_all() {
+            // Given
+            let mut permit = Permit::Unasked;
+            told(&mut permit, [tell("ag_1", "asks")]);
+
+            // When
+            let deeds = permit.follow(tell("ag_2", "asks"), || true);
+
+            // Then
+            assert_eq!(deeds, [Deed::Show(news("ag_1", "asks")), Deed::Show(news("ag_2", "asks"))]);
         }
 
         #[test]

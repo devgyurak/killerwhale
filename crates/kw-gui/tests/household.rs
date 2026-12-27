@@ -231,6 +231,23 @@ fn given_click_on_a_notification_that_starts_the_application_when_the_window_ope
 }
 
 #[test]
+fn given_two_clicks_on_notifications_when_the_first_is_too_long_ago_then_the_window_shows_the_second_agent() {
+    // Given
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_2", cx));
+    cx.advance_clock(Duration::from_secs(20));
+    cx.update(|cx| answer_notification("ag_3", cx));
+    cx.advance_clock(Duration::from_secs(15));
+
+    // When
+    let mut home = home_in(cx, true, busy());
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+}
+
+#[test]
 fn given_click_on_a_notification_long_ago_when_the_daemon_tells_what_runs_then_nobody_goes_to_the_agent() {
     // Given
     let mut cx = application();

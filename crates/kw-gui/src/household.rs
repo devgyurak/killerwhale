@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions,
-    point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Task, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use kw_core::ui::Bounds as WindowPlace;
@@ -164,24 +164,27 @@ fn draw_sign(cx: &mut App) {
 /// After this time the user does something else, and a window that comes to the front would only be in the way.
 const LONGEST_CLICK: Duration = Duration::from_secs(30);
 
-/// The tag of the notification the user has clicked on last, until it is known what it is about.
+struct Click {
+    tag: String,
+    /// Forgets this click, and only this one: a newer one has its own.
+    _end: Task<()>,
+}
+
+/// The last click on a notification, until it is known what that was about.
 #[derive(Default)]
-struct Clicked(Option<String>);
+struct Clicked(Option<Click>);
 
 impl Global for Clicked {}
 
 /// The user has clicked on a notification. That also starts the application, long before the daemon has told anything.
 pub fn answer_notification(tag: &str, cx: &mut App) {
-    cx.default_global::<Clicked>().0 = Some(tag.to_owned());
-    let errand = clicked(cx).unwrap_or_else(|| {
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(LONGEST_CLICK).await;
-            cx.update(|cx| cx.default_global::<Clicked>().0 = None);
-        })
-        .detach();
-        // Until it is known, the window is all there is to show.
-        Errand::Show
+    let end = cx.spawn(async move |cx| {
+        cx.background_executor().timer(LONGEST_CLICK).await;
+        cx.update(|cx| cx.default_global::<Clicked>().0 = None);
     });
+    cx.default_global::<Clicked>().0 = Some(Click { tag: tag.to_owned(), _end: end });
+    // Until it is known, the window is all there is to show.
+    let errand = clicked(cx).unwrap_or(Errand::Show);
     run_errand(errand, cx);
 }
 
@@ -189,8 +192,8 @@ pub fn answer_notification(tag: &str, cx: &mut App) {
 fn clicked(cx: &mut App) -> Option<Errand> {
     let store = cx.try_global::<Household>()?.store.clone();
     let is_early = store.read(cx).connection == Connection::Opening || !store.read(cx).is_ready();
-    let tag = if is_early { None } else { cx.default_global::<Clicked>().0.take() }?;
-    Some(news::errand(&tag, &store.read(cx).state))
+    let click = if is_early { None } else { cx.default_global::<Clicked>().0.take() }?;
+    Some(news::errand(&click.tag, &store.read(cx).state))
 }
 
 /// Does what the user has clicked on outside of the window, which is opened again for it.
