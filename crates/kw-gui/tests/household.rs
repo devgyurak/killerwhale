@@ -43,18 +43,17 @@ struct Home {
 
 /// The application with its window, on a system that has a menu bar or not.
 fn home(has_menu_bar: bool, value: Value) -> Home {
-    home_after(has_menu_bar, value, |_| {})
+    home_in(application(), has_menu_bar, value)
 }
 
-/// `before` runs before there is a window.
-fn home_after(has_menu_bar: bool, value: Value, before: impl FnOnce(&mut gpui::App)) -> Home {
+/// In an application that has run for a while without a window.
+fn home_in(mut cx: HeadlessAppContext, has_menu_bar: bool, value: Value) -> Home {
     let (daemon, states) = FakeDaemon::new();
     let ui = Ui { selected: Some(WorkspaceId::new("ws_2")), ..Ui::default() };
     *daemon.answer.lock().unwrap() = Some(Arc::new(move |request| match request {
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => None,
     }));
-    let mut cx = application();
     let (signs, heard) = (Rc::<RefCell<Vec<_>>>::default(), Rc::<RefCell<Vec<_>>>::default());
     let (sign, ear) = (signs.clone(), heard.clone());
     let quit = |cx: &mut gpui::App| cx.set_global(Ended);
@@ -66,7 +65,6 @@ fn home_after(has_menu_bar: bool, value: Value, before: impl FnOnce(&mut gpui::A
         shortcuts::install(cx);
         cx.set_global(Sign(Rc::new(move |glance, _| sign.borrow_mut().push(glance.cloned()))));
         cx.set_global(Herald(Rc::new(move |notice, _| ear.borrow_mut().push(notice))));
-        before(cx);
         move_in(backend, house, None, cx);
     });
     let mut home = Home { cx, daemon, states, signs, heard };
@@ -220,15 +218,33 @@ fn given_closed_window_when_clicking_on_a_notification_then_the_window_comes_bac
 #[test]
 fn given_click_on_a_notification_that_starts_the_application_when_the_window_opens_then_it_shows_the_agent() {
     // Given
-    let click = |cx: &mut gpui::App| answer_notification("ag_3", cx);
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_3", cx));
 
     // When
-    let mut home = home_after(true, busy(), click);
+    let mut home = home_in(cx, true, busy());
 
     // Then
     let daemon = home.daemon.clone();
     wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
     assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_click_on_a_notification_long_ago_when_the_daemon_tells_what_runs_then_nobody_goes_to_the_agent() {
+    // Given
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_3", cx));
+    cx.advance_clock(Duration::from_secs(31));
+
+    // When
+    let mut home = home_in(cx, true, busy());
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "the terminal from last time", |_| daemon.times_opened("se_1") == 1);
+    home.cx.run_until_parked();
+    assert_eq!(daemon.times_opened("se_4"), 0);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The application around its window. On macOS it stays while the window is closed, because the agents go on.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions,
@@ -160,6 +161,9 @@ fn draw_sign(cx: &mut App) {
     }
 }
 
+/// After this time the user does something else, and a window that comes to the front would only be in the way.
+const LONGEST_CLICK: Duration = Duration::from_secs(30);
+
 /// The tag of the notification the user has clicked on last, until it is known what it is about.
 #[derive(Default)]
 struct Clicked(Option<String>);
@@ -169,8 +173,15 @@ impl Global for Clicked {}
 /// The user has clicked on a notification. That also starts the application, long before the daemon has told anything.
 pub fn answer_notification(tag: &str, cx: &mut App) {
     cx.default_global::<Clicked>().0 = Some(tag.to_owned());
-    // Until it is known, the window is all there is to show.
-    let errand = clicked(cx).unwrap_or(Errand::Show);
+    let errand = clicked(cx).unwrap_or_else(|| {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(LONGEST_CLICK).await;
+            cx.update(|cx| cx.default_global::<Clicked>().0 = None);
+        })
+        .detach();
+        // Until it is known, the window is all there is to show.
+        Errand::Show
+    });
     run_errand(errand, cx);
 }
 

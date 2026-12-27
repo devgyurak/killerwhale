@@ -32,7 +32,7 @@ mod system {
     use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
     use block2::{DynBlock, RcBlock};
-    use gpui::SystemNotification;
+    use gpui::{SharedString, SystemNotification};
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{Bool, ProtocolObject};
     use objc2::{AnyThread, DefinedClass, define_class, msg_send};
@@ -44,7 +44,6 @@ mod system {
     };
 
     use crate::news::Notice;
-    use crate::notices::{Permission, look};
 
     /// Only a service that does not answer lets so many wait.
     const WAITING: usize = 256;
@@ -55,7 +54,15 @@ mod system {
         Answered,
     }
 
-    /// macOS drops what comes while it asks the user, so that waits here.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Deed {
+        Ask,
+        Show(SystemNotification),
+        Remove(SharedString),
+    }
+
+    /// Whether we may show notifications. macOS drops what comes before the user has said so, and that waits here. It
+    /// answers at once when they have said so earlier.
     enum Permit {
         Unasked,
         Asking(Vec<SystemNotification>),
@@ -63,25 +70,28 @@ mod system {
     }
 
     impl Permit {
-        /// What can be shown now.
-        fn pass(&mut self, notification: SystemNotification) -> Option<SystemNotification> {
-            let Self::Asking(held) = self else { return Some(notification) };
-            held.retain(|other| other.tag != notification.tag);
-            held.push(notification);
-            None
-        }
-
-        fn take_back(&mut self, tag: &str) {
-            if let Self::Asking(held) = self {
-                held.retain(|notification| *notification.tag != *tag);
-            }
-        }
-
-        /// What has waited for the answer.
-        fn settle(&mut self) -> Vec<SystemNotification> {
-            match std::mem::replace(self, Self::Settled) {
-                Self::Asking(held) => held,
-                Self::Unasked | Self::Settled => Vec::new(),
+        fn follow(&mut self, word: Word) -> Vec<Deed> {
+            match (word, &mut *self) {
+                (Word::Notice(Notice::Show(notification)), Self::Unasked) => {
+                    *self = Self::Asking(vec![notification]);
+                    vec![Deed::Ask]
+                }
+                (Word::Notice(Notice::Show(notification)), Self::Asking(held)) => {
+                    held.retain(|other| other.tag != notification.tag);
+                    held.push(notification);
+                    Vec::new()
+                }
+                (Word::Notice(Notice::Show(notification)), Self::Settled) => vec![Deed::Show(notification)],
+                (Word::Notice(Notice::TakeBack(tag)), permit) => {
+                    if let Self::Asking(held) = permit {
+                        held.retain(|notification| notification.tag != tag);
+                    }
+                    vec![Deed::Remove(tag)]
+                }
+                (Word::Answered, _) => match std::mem::replace(self, Self::Settled) {
+                    Self::Asking(held) => held.into_iter().map(Deed::Show).collect(),
+                    Self::Unasked | Self::Settled => Vec::new(),
+                },
             }
         }
     }
@@ -179,33 +189,28 @@ mod system {
         let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
         let mut permit = Permit::Unasked;
         for word in pending {
-            autoreleasepool(|_| match word {
-                Word::Notice(Notice::Show(notification)) => {
-                    if matches!(permit, Permit::Unasked) {
-                        let is_open = look() == Permission::NotAsked;
-                        permit = if is_open { Permit::Asking(Vec::new()) } else { Permit::Settled };
-                        ask(&center, answered.clone());
-                    }
-                    if let Some(notification) = permit.pass(notification) {
-                        show(&center, &notification);
-                    }
-                }
-                Word::Answered => permit.settle().iter().for_each(|notification| show(&center, notification)),
-                Word::Notice(Notice::TakeBack(tag)) => {
-                    permit.take_back(&tag);
-                    let tags = NSArray::from_retained_slice(&[NSString::from_str(&tag)]);
-                    center.removePendingNotificationRequestsWithIdentifiers(&tags);
-                    center.removeDeliveredNotificationsWithIdentifiers(&tags);
-                }
-            });
+            for deed in permit.follow(word) {
+                autoreleasepool(|_| match deed {
+                    Deed::Ask => ask(&center, answered.clone()),
+                    Deed::Show(notification) => show(&center, &notification),
+                    Deed::Remove(tag) => remove(&center, &tag),
+                });
+            }
         }
+    }
+
+    fn remove(center: &UNUserNotificationCenter, tag: &str) {
+        let tags = NSArray::from_retained_slice(&[NSString::from_str(tag)]);
+        center.removePendingNotificationRequestsWithIdentifiers(&tags);
+        center.removeDeliveredNotificationsWithIdentifiers(&tags);
     }
 
     /// macOS asks the user only the first time, and answers at once after that.
     fn ask(center: &UNUserNotificationCenter, answered: SyncSender<Word>) {
         let answered = RcBlock::new(move |_: Bool, error: *mut NSError| {
             warn("may not show notifications", error);
-            // Nobody waits for it at the end of the application.
+            // Must not get lost, or nothing is ever shown. The worker always takes what comes, so this hardly waits. At the
+            // end of the application nobody needs it.
             let _ = answered.send(Word::Answered);
         });
         let wish = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
@@ -247,21 +252,50 @@ mod system {
             SystemNotification { tag: tag.into(), title: title.into(), body: "web / main".into(), actions: Vec::new() }
         }
 
+        fn told(permit: &mut Permit, words: impl IntoIterator<Item = Word>) -> Vec<Deed> {
+            words.into_iter().flat_map(|word| permit.follow(word)).collect()
+        }
+
+        fn tell(tag: &'static str, title: &'static str) -> Word {
+            Word::Notice(Notice::Show(news(tag, title)))
+        }
+
         #[test]
-        fn given_question_of_macos_when_it_is_answered_then_only_what_still_waits_is_shown() {
+        fn given_first_news_when_macos_has_not_answered_then_it_is_asked_once_and_nothing_is_shown() {
             // Given
-            let mut permit = Permit::Asking(Vec::new());
+            let mut permit = Permit::Unasked;
 
             // When
-            let early = [news("ag_1", "asks"), news("ag_2", "asks"), news("ag_1", "is done")].map(|n| permit.pass(n));
-            permit.take_back("ag_2");
-            let held = permit.settle();
-            let later = permit.pass(news("ag_3", "asks"));
+            let deeds = told(&mut permit, [tell("ag_1", "asks"), tell("ag_2", "asks")]);
 
             // Then
-            assert_eq!(early, [None, None, None]);
-            assert_eq!(held, [news("ag_1", "is done")]);
-            assert_eq!((later, permit.settle()), (Some(news("ag_3", "asks")), vec![]));
+            assert_eq!(deeds, [Deed::Ask]);
+        }
+
+        #[test]
+        fn given_news_that_wait_for_the_answer_when_it_comes_then_only_what_still_matters_is_shown() {
+            // Given
+            let mut permit = Permit::Unasked;
+            told(&mut permit, [tell("ag_1", "asks"), tell("ag_2", "asks"), tell("ag_1", "is done")]);
+
+            // When
+            let deeds = told(&mut permit, [Word::Notice(Notice::TakeBack("ag_2".into())), Word::Answered]);
+
+            // Then
+            assert_eq!(deeds, [Deed::Remove("ag_2".into()), Deed::Show(news("ag_1", "is done"))]);
+        }
+
+        #[test]
+        fn given_answer_when_more_news_come_then_they_are_shown_at_once() {
+            // Given
+            let mut permit = Permit::Unasked;
+            told(&mut permit, [tell("ag_1", "asks"), Word::Answered]);
+
+            // When
+            let deeds = told(&mut permit, [tell("ag_2", "asks")]);
+
+            // Then
+            assert_eq!(deeds, [Deed::Show(news("ag_2", "asks"))]);
         }
 
         #[test]
