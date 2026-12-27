@@ -16,11 +16,21 @@ use base64::engine::general_purpose::STANDARD;
 use gpui::{App, Global, RenderImage, SvgRenderer, SvgSize};
 use image::RgbaImage;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use kw_core::markdown::STACK;
+use kw_core::markdown::{LONGEST_DIAGRAM, STACK, plain_diagram};
+use kw_core::path::one_line;
+use mermaid_rs_renderer::{LayoutConfig, RenderOptions, Theme, render_strict};
 use usvg::{ImageHrefResolver, Options, Tree, WriteOptions, fontdb};
 
 /// The word that asks the program of the window for a drawing instead of a window.
 pub const ARGUMENT: &str = "--draw";
+/// The words after it when it is a diagram that is written as text.
+const DIAGRAMS: [&str; 2] = ["diagram", "dark-diagram"];
+/// What the other process ends with when it says why there is no picture.
+const REFUSED: u8 = 2;
+/// And when it needed too much.
+const TOO_MUCH: i32 = 3;
+/// Letters of such a reason.
+const LONGEST_REASON: usize = 200;
 /// Of the picture. More cannot be seen in the column of a text.
 const MOST_PIXELS: f32 = 4_000_000.0;
 /// What a picture of this size takes, with rows and columns that are not whole.
@@ -74,9 +84,43 @@ pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<Rg
     if !bytes.windows(3).any(|part| part == b"svg") {
         return None;
     }
+    let (code, answer) = ask(bytes, None, painter, longest)?;
+    (code == 0).then(|| picture(&answer)).flatten()
+}
+
+/// The pixels of a diagram that is written as text, or why there are none.
+pub fn draw_diagram(source: &str, is_dark: bool, painter: &Path) -> Result<RgbaImage, String> {
+    // Counted as Orca does it.
+    if source.encode_utf16().nth(LONGEST_DIAGRAM).is_some() {
+        return Err(format!("it is longer than {LONGEST_DIAGRAM} letters"));
+    }
+    let kind = DIAGRAMS[usize::from(is_dark)];
+    let longest = LONGEST + Duration::from_secs(5);
+    match ask(source.as_bytes(), Some(kind), painter, longest) {
+        Some((0, answer)) => picture(&answer).ok_or_else(|| "it has no picture".to_owned()),
+        Some((code, answer)) if code == i32::from(REFUSED) => {
+            Err(one_line(&String::from_utf8_lossy(&answer)).chars().take(LONGEST_REASON).collect())
+        }
+        Some((TOO_MUCH, _)) => Err("it needs too much time or memory".to_owned()),
+        _ => Err("it could not be understood".to_owned()),
+    }
+}
+
+/// What the other process answers, and what it ended with. None when it did not end by itself.
+fn ask(bytes: &[u8], kind: Option<&str>, painter: &Path, longest: Duration) -> Option<(i32, Vec<u8>)> {
     let mut command = Command::new(painter);
-    command.arg(ARGUMENT).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+        .arg(ARGUMENT)
+        .args(kind)
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     command.env_clear().envs(NEEDED.iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
+    if kind.is_some() {
+        // Its library would keep fonts there, in a folder of its own. There is no such place.
+        command.env("XDG_CACHE_HOME", "/dev/null");
+    }
     let mut process = command.spawn().ok()?;
     let (input, output) = (process.stdin.take(), process.stdout.take());
     let (done, answer) = mpsc::channel();
@@ -98,10 +142,11 @@ pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<Rg
         let _ = process.kill();
     }
     // All of the answer is here, or it writes to nobody, or it is killed: it ends in any case.
-    if !process.wait().is_ok_and(|status| status.success()) {
-        return None;
-    }
-    let answer = answer?;
+    let code = process.wait().ok()?.code()?;
+    Some((code, answer?))
+}
+
+fn picture(answer: &[u8]) -> Option<RgbaImage> {
     let (width, rest) = answer.split_first_chunk()?;
     let (height, pixels) = rest.split_first_chunk()?;
     // None when there are not as many pixels as it says.
@@ -133,12 +178,28 @@ pub fn serve() -> ExitCode {
     let work = std::thread::Builder::new().stack_size(STACK).spawn(|| {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text).ok()?;
-        let answer = pixels(&text)?;
+        let kind = std::env::args().nth(2);
+        let (code, answer) = match kind.and_then(|kind| DIAGRAMS.iter().position(|own| *own == kind)) {
+            None => (0, pixels(&text)?),
+            Some(kind) => match diagram(&text, kind == 1) {
+                Ok(drawing) => (0, pixels(&drawing)?),
+                Err(why) => (REFUSED, why.into_bytes()),
+            },
+        };
         let mut output = std::io::stdout();
-        output.write_all(&answer).and_then(|()| output.flush()).ok()
+        output.write_all(&answer).and_then(|()| output.flush()).ok()?;
+        Some(code)
     });
-    let is_done = work.is_ok_and(|work| work.join().is_ok_and(|done| done.is_some()));
-    if is_done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let code = work.ok().and_then(|work| work.join().ok()).flatten();
+    code.map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+/// A diagram as a drawing, in the colors of the window.
+fn diagram(source: &str, is_dark: bool) -> Result<String, String> {
+    let mut theme = if is_dark { Theme::dark() } else { Theme::modern() };
+    theme.background = "transparent".to_owned();
+    let options = RenderOptions { theme, layout: LayoutConfig::default() };
+    render_strict(&plain_diagram(source), options).map_err(|e| e.to_string())
 }
 
 fn pixels(text: &str) -> Option<Vec<u8>> {
@@ -174,7 +235,7 @@ fn watch() {
         if is_too_much || start.elapsed() > LONGEST {
             // SAFETY: It takes a plain number and does not come back. Unlike `exit`, it waits for no lock that the
             // other thread may hold.
-            unsafe { libc::_exit(1) };
+            unsafe { libc::_exit(TOO_MUCH) };
         }
         std::thread::sleep(LOOK);
     }

@@ -44,6 +44,7 @@ use crate::store::state_of;
 use crate::theme::{self, Palette, doing, dp};
 use crate::tour::Stop;
 use crate::turns::TurnsForm;
+use crate::versions::Ends;
 use crate::welcome::Welcome;
 
 const MOST_FOUND: usize = 12;
@@ -154,6 +155,13 @@ pub(crate) enum Modal {
     },
     /// Closes the window although nobody can keep what is not saved.
     Leave,
+    /// An old daemon ends, and one of this version starts.
+    Renew {
+        /// What the user has read. None when nobody could tell.
+        seen: Option<Ends>,
+        is_busy: bool,
+        error: Option<String>,
+    },
     /// Opens a file by a part of its name.
     Files {
         query: Field,
@@ -206,6 +214,7 @@ impl Modal {
                 | Self::Discard(..)
                 | Self::Delete { .. }
                 | Self::Leave
+                | Self::Renew { .. }
         )
     }
 
@@ -222,7 +231,7 @@ impl Modal {
             Self::Agent { kinds, .. } => !kinds.is_empty(),
             Self::Decision(open) => open.is_ready(),
             Self::Files { names, .. } => names.is_some(),
-            Self::Unsaved { is_busy, .. } => !is_busy,
+            Self::Unsaved { is_busy, .. } | Self::Renew { is_busy, .. } => !is_busy,
             Self::Welcome(open) => open.is_ready(),
             Self::Computer(open) => open.is_ready(),
             Self::Hooks { .. } | Self::Keys(_) | Self::Palette { .. } | Self::Archives => true,
@@ -572,7 +581,7 @@ impl Shell {
             keys: None,
             does: Does::Workspace(workspace.id.clone()),
         });
-        let commands = COMMANDS.iter().map(|command| Entry {
+        let commands = COMMANDS.iter().filter(|command| command.is_here()).map(|command| Entry {
             text: command.name.into(),
             detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
             state: None,
@@ -745,7 +754,7 @@ impl Shell {
             Some(Modal::Stop(session)) => {
                 let session = session.clone();
                 self.dismiss(window, cx);
-                self.ask(Request::CloseSession { session, force: true }, cx);
+                self.end_session(&session, Request::CloseSession { session: session.clone(), force: true }, cx);
             }
             Some(Modal::Paste { session, text }) => {
                 let (session, text) = (session.clone(), text.clone());
@@ -766,6 +775,7 @@ impl Shell {
                 self.take_away(workspace, path, Away::Forever, window, cx);
             }
             Some(Modal::Leave) => cx.quit(),
+            Some(Modal::Renew { .. }) => self.renew_daemon(window, cx),
             Some(Modal::Files { found, goal, at, .. }) => {
                 let Some(path) = found.get(*at).cloned() else { return };
                 let goal = *goal;
@@ -837,6 +847,10 @@ impl Shell {
                             (*is_busy, *error) = (false, Some(failure.message));
                             false
                         }
+                        Some(Modal::Renew { is_busy, error, .. }) => {
+                            (*is_busy, *error) = (false, Some(failure.message));
+                            false
+                        }
                         Some(Modal::Worktree(open)) => {
                             (open.is_busy, open.error) = (false, Some(failure.message));
                             false
@@ -875,6 +889,8 @@ impl Shell {
                     if again {
                         shell.plan(cx);
                     }
+                    // Nobody looked while it was busy.
+                    shell.follow_ends(cx);
                     cx.notify();
                 }
             });
@@ -1049,6 +1065,7 @@ impl Shell {
                 );
                 self.question("Delete", text, "Delete", cx)
             }
+            Modal::Renew { is_busy, error, .. } => self.renew_sheet(*is_busy, error.as_deref(), cx),
             Modal::Leave => {
                 let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
                 self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)

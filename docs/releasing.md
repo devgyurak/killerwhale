@@ -1,10 +1,21 @@
 # Releases
 
-A pull request from `develop` brings a version to `main`, and a tag there publishes it: packages for macOS and Linux, and the site. How the packages are made: [packages](design/packages.md).
+The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. It also tells Homebrew, and the AUR once we have an account there. How the packages are made: [packages](design/packages.md).
 
 ## Steps
 
-1. Get the version ready on `develop`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it.
+1. Get the version ready on `release/v0.2.0`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it. Then bring it to `develop`:
+
+   ```bash
+   gh pr create --base develop --head release/v0.2.0 --title "Version 0.2.0" --body "Everything for 0.2.0"
+   ```
+
+   Wait until all checks on its page are green. GitHub does not wait by itself. Then merge:
+
+   ```bash
+   gh pr merge release/v0.2.0 --merge
+   ```
+
 2. Open the pull request of the release:
 
    ```bash
@@ -27,11 +38,35 @@ The workflow `release` then runs all tests, builds, signs, publishes the release
 
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
-- The workflow can also be started by hand. Then the packages are only attached to its run, and nothing is published. That is the way to try the certificate.
+- The workflow can also be started by hand. Then everything is done up to the checksums, the packages are only attached to its run, and nothing is published. That is the way to try the certificate and the key for Linux. Without that key a key that is thrown away takes its place.
+
+## The branch of the next version
+
+Make it from `develop` once the last version is there:
+
+```bash
+git fetch origin && git push origin origin/develop:refs/heads/release/v0.3.0
+```
+
+This is the only push such a branch ever gets, and it brings no commit that is not on `develop` already. Then name the new branch in [AGENTS.md](../AGENTS.md), under Commits, by the first pull request into it. A branch of this name cannot be deleted while the rule of the repository covers it.
 
 ## When a job fails
 
-"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, run all jobs again if nothing was published yet. The job `site` of an older release does nothing once there is a newer one.
+"Re-run failed jobs" on the page of the run goes on where it stopped, as long as what it has built is kept: 30 days. After that, or when a job says that the number of an artifact is missing, run all jobs again if nothing was published yet.
+
+When `site` says that, the release is out, and running all jobs again would stop at it. Then put the site online from a checkout of the tag, with a login of wrangler:
+
+```bash
+cd site && npm ci --ignore-scripts && npm run build && git rev-parse HEAD > dist/commit.txt &&
+  gh release download --pattern package-lists.tar.gz --output /tmp/package-lists.tar.gz --clobber &&
+  tar -xzf /tmp/package-lists.tar.gz -C dist &&
+  test -s dist/apt/dists/stable/InRelease && test -s dist/rpm/repodata/repomd.xml &&
+  npx --no-install wrangler deploy
+```
+
+Never leave out the lists, also when only a word of the site changes: a site without them breaks `apt update` for everybody who has added the repository.
+
+The jobs `site` and `listings` of an older release do nothing once there is a newer one.
 
 ## Secrets
 
@@ -48,6 +83,67 @@ Every package for macOS is signed and approved by Apple (notarized). Without the
 | `NOTARY_ISSUER` | The issuer ID above the list of keys |
 
 Apple's newer certificates ("G2") last one year, and those of the older authority end on 1 February 2027. Programs that are already signed go on working.
+
+The packages for Linux are signed with a key of our own. Without it there is no release:
+
+| Secret | What it is |
+| --- | --- |
+| `PACKAGES_KEY` | The secret key, as `gpg --armor --export-secret-keys` writes it, without a password |
+
+Make it once, in a folder of its own, then move the file to where only the maintainer gets to, such as a password manager:
+
+```bash
+(
+  umask 077
+  export GNUPGHOME=$(mktemp -d)
+  gpg --batch --passphrase '' --quick-generate-key "killerwhale packages" rsa4096 sign never
+  gpg --armor --export-secret-keys > ~/killerwhale-packages.asc
+  gh secret set PACKAGES_KEY < ~/killerwhale-packages.asc
+  gpgconf --kill gpg-agent
+  rm -r "$GNUPGHOME"
+)
+```
+
+When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `killerwhale.sources` again or trusts the new key, so say so in the release.
+
+`README.md` and the site name our tap for Homebrew, so there is no release without this either, except for versions to try:
+
+| Secret | What it is |
+| --- | --- |
+| `HOMEBREW_KEY` | A private key for ssh without a password, whose public key is a deploy key of the repository `homebrew-tap` with write access |
+
+Make the repository first:
+
+```bash
+gh repo create homebrew-tap --public --add-readme --description "killerwhale for Homebrew"
+(
+  umask 077
+  work=$(mktemp -d)
+  ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/homebrew"
+  gh repo deploy-key add "$work/homebrew.pub" --repo devgyurak/homebrew-tap --title release --allow-write
+  gh secret set HOMEBREW_KEY < "$work/homebrew"
+  rm -r "$work"
+)
+```
+
+Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes on. The AUR has closed its registration more than once in 2026 because of malicious packages, so there is no account yet. When there is one:
+
+1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name wherever `git grep killerwhale-bin` finds it.
+2. Make the key, and set what it prints in the account, under My Account, SSH Public Key:
+
+   ```bash
+   (
+     umask 077
+     work=$(mktemp -d)
+     ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/aur"
+     gh secret set AUR_KEY < "$work/aur"
+     cat "$work/aur.pub"
+     rm -r "$work"
+   )
+   ```
+
+3. The next release makes the package with its first push. To take the name at once, run the job `listings` of the last release again, which GitHub allows for 30 days.
+4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none, and set `IN_THE_AUR` in `crates/kw-gui/src/versions.rs`, with which the window names it, too. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
 

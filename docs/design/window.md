@@ -55,6 +55,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->
 - An entry that cannot be read is named with its line, and the others count. Only the first 20 are named. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
 - `[agents]` has `watch_conflicts` (`"off"`, `"show"`, `"tell"`), `go_on_after_limit`, `stay_awake` (`"off"`, `"agents"`, `"always"`), and `add_hooks`. <!-- sync: crates/kw-core/src/settings.rs::AgentCare -->
+- `[window]` has `menu_bar`, for the icon in the menu bar of macOS, and `new_versions`, for the daily question to GitHub. <!-- sync: crates/kw-core/src/settings.rs::Presence -->
 - What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window --> What it kept in the database about agents is written into the file, and stays in the database until it was read and written. <!-- sync: crates/kw-app/src/settings.rs::take_over -->
 
 ### Shortcuts
@@ -80,7 +81,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### First questions
 
 - Who opens the window for the first time is welcomed with the logo and a sentence about what killerwhale is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
-- Who has no project yet is asked which agent they use most, how terminals look, and for the first project. Below the agents they read that hooks are added to them: [agents.md](agents.md#hooks-in-the-window). <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
+- Who has no project yet is asked which agent they use most, how terminals look, and for the first project. Below the agents they read that hooks are added to them, and can leave them off: [agents.md](agents.md#hooks-in-the-window). <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
+- After the first project they are asked whether its tests run whenever an agent is done: [conflicts.md](conflicts.md#consent). A folder without git is not asked about.
 - Every answer counts at once, and who closes the window in between is asked the rest the next time.
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
 - "Set up killerwhale" in the list of commands asks again.
@@ -108,7 +110,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
 - The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
-- An agent that waits says for what, a permission or an answer, and its row has a faint orange ground. One that is done and was not looked at is bold.
+- An agent that waits says for what, a permission or an answer, and its row has an orange ground. One that is done and was not looked at is bold.
+- The sidebar has the ground of the panel on the right, and its names the color of the text there. On the darker ground of the frame, and with most names dimmed, it looked paler than everything beside it.
 - The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
 
 ### What came of a worktree
@@ -122,10 +125,15 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Groups
 
 - A group is a name such as "Work", made with a right click in the sidebar.
-- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`.
+- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`. "Add project" in the menu of a group adds one there right away, and moves one that is there already. The group opens once that has worked.
 - The daemon keeps the name with the project. <!-- sync: crates/kw-core/src/project.rs::group_name -->
-- Projects without a group come first.
-- Projects and groups stand in the order the user has dragged them into, which belongs to the look of the window, as do groups that are empty; new ones come last.
+- Projects without a group stand anywhere between the groups. <!-- sync: crates/kw-core/src/order.rs::Place --> They are dropped above the name of a group, onto each other, or below everything.
+- The order is the one the user has dragged them into. It belongs to the look of the window, as do groups that are empty. <!-- sync: crates/kw-core/src/order.rs::follow_projects -->
+  - What is new comes last, and the list scrolls to a project that was just added.
+  - A project that leaves its group stands right below it.
+  - In a look that was stored before 0.1.1, projects without a group come first, as they did then.
+  - A daemon before 0.1.1 does not keep places between groups. Until it is restarted, each start of the window begins as with such a look, and a project that is added to a group is seen outside of it for a moment.
+- Folders of other applications are dropped on a group, which takes them, or anywhere else in the sidebar. The dialog takes several as well. They are added one after the other; one that fails does not keep back the others, and the window says which ones failed and why. <!-- sync: crates/kw-gui/src/shell.rs::add_folders -->
 - The keys for the next workspace follow the order on the screen and leave out what is closed.
 
 ### Pictures of owners
@@ -138,6 +146,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 - On the left the plan limits of each harness, with the time until a limit is empty again, such as `2d 1h`, in whole hours, and a button that asks for them again. <!-- sync: crates/kw-core/src/limits.rs::left --> Then how many agents wait, are done, or work; a click on a number goes from one of them to the next.
 - In a narrow window the limits give way first, and the sidebar lies over the content when it is opened.
+- "Version X is out" when there is a newer one. A click opens its page, and the cross next to it is for not hearing of that version again.
 - On the right whether the computer stays awake.
 
 ### Agents tab
@@ -157,8 +166,43 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Notifications
 
-- Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
+- Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
+- The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
+
+- When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
+- "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->
+
+### New versions
+
+- The window asks GitHub for the releases of killerwhale, and not again for a day after an answer, also over several starts. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
+- Versions that are not for everybody are only told to who runs such a one. <!-- sync: crates/kw-core/src/release.rs::newest -->
+- Without an answer nothing is shown. It is tried again after an hour, then after twice as long each time, up to a day, and with the next start. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
+- Where a package manager has put killerwhale here, the notice names it, and its command when the pointer is on it. <!-- sync: crates/kw-gui/src/versions.rs::source --> The AUR is not named as long as our package is not there. <!-- sync: crates/kw-gui/src/versions.rs::IN_THE_AUR -->
+- `new_versions = false`, or the command "Tell about new versions of killerwhale", turns it off.
+- Nobody is asked while the settings cannot be read, while something in them does not count, which could be this switch, or while the daemon is of another version: one before 0.1.1 does not know the switch. <!-- sync: crates/kw-gui/src/versions.rs::may_ask -->
+
+### A daemon of another version
+
+- The daemon goes on after an update, because it has the terminals. When its version is not that of the window, or it cannot tell, a line above the terminals says so. <!-- sync: crates/kw-gui/src/versions.rs::other_daemon -->
+- "Later" hides the line until killerwhale starts again.
+- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open killerwhale again. A `kw` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
+- "Restart it…" opens a dialog that names what runs in the terminals, at most eight of them. <!-- sync: crates/kw-gui/src/versions.rs::MOST_NAMED=8 --> When the daemon does not answer, it says that nobody can tell. Enter alone does not restart it.
+- When a terminal or an agent begins or ends while the dialog is open, the choice is taken back, and the user has to choose again. <!-- sync: crates/kw-gui/src/versions.rs::follow_ends -->
+- Only a daemon in which the dialog has shown something running, or could not tell, is made to end it. Otherwise the daemon looks itself, and refuses when something has begun meanwhile. <!-- sync: crates/kw-gui/src/versions.rs::renew_daemon -->
+- What comes back afterwards is in [After the daemon has ended](#after-the-daemon-has-ended).
+
+### Menu bar of macOS
+
+An icon at the right of the menu bar tells about the agents without the window. <!-- sync: crates/kw-gui/src/glance.rs::Glance -->
+
+- It is the logo in the color of the menu bar, followed by one mark of the window and how many there are: who needs the user, else who works, else who failed, else who is done. With none of them it is only the logo. <!-- sync: crates/kw-gui/src/menu_bar.rs::show -->
+- Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
+- While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
+- `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux, and so does taking the icon away while the window is closed. <!-- sync: crates/kw-gui/src/household.rs::stays -->
+- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then. The command says that the daemon has to be restarted, and for the entry in the file that daemon only says that it does not know it. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
+- Text the daemon has not taken yet stays in the application when the window closes. Only "Quit killerwhale" asks whether it may be lost, and opens the window for that. The end of the session, or "Quit" in the Dock, does not wait for an answer: the daemon gets one more chance to take it. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
+- It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs
 

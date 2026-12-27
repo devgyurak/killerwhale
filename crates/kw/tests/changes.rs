@@ -12,7 +12,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
 use kw_core::source_control::{Comparison, Content, Distance, Exchange, Versions};
 use rstest::rstest;
-use support::{World, isolated};
+use support::{World, isolated, write_program};
 
 fn git(world: &World, dir: &str, args: &[&str]) -> String {
     let mut git = Command::new("git");
@@ -133,9 +133,7 @@ fn given_commit_that_still_runs_when_removing_its_worktree_then_it_is_refused_an
     let home = world.path("");
     let script =
         format!("#!/bin/sh\ntouch '{0}/started'\nuntil [ -e '{0}/go' ]; do sleep 0.05; done\n", home.display());
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, script).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &script);
 
     // When
     let (committed, refusal) = std::thread::scope(|scope| {
@@ -602,4 +600,30 @@ fn given_new_commit_in_the_base_when_merging_it_then_the_worktree_has_it_and_the
     assert!(world.path(&dir).join("main.txt").exists());
     let head = git(&world, &dir, &["rev-parse", "HEAD"]);
     assert!(world.kw("", &["--json", "worktree", "list"]).contains(&head));
+}
+
+/// Two changes that are close together are often told as one, so one project would prove little.
+#[test]
+fn given_group_when_adding_projects_to_it_then_nobody_is_told_of_one_without_the_group() {
+    // Given
+    let world = World::new();
+    world.kw("", &["status"]);
+    let mut states = world.client().subscribe().unwrap();
+    let folders: Vec<_> = (0..12).map(|at| world.path(&format!("plain/{at}"))).collect();
+    folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+
+    // When
+    folders.iter().for_each(|folder| {
+        let request = Request::AddProject { path: folder.clone(), as_folder: true, group: Some("Work".into()) };
+        world.client().request(&request).unwrap();
+    });
+    let mut told = Vec::new();
+    let all = std::iter::from_fn(|| states.recv().ok()).find(|state| {
+        told.extend(state.projects.iter().map(|project| project.group.clone()));
+        state.projects.len() == 12
+    });
+
+    // Then
+    assert!(all.is_some());
+    assert_eq!(told.iter().filter(|group| group.as_deref() != Some("Work")).count(), 0);
 }

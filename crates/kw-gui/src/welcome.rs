@@ -1,4 +1,5 @@
-//! What a new user sees first, and the questions they are asked then: which agent they use most, how the terminals look, and the first project.
+//! What a new user sees first, and the questions they are asked then: which agent they use most, how the terminals look, the
+//! first project, and whether its tests run by themselves.
 //!
 //! What is answered counts at once. Whoever closes the window in between is asked the rest the next time.
 
@@ -11,11 +12,13 @@ use gpui::{
 };
 use kw_app::api::{FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::evidence::{CheckPlan, USUAL_MINUTES};
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::project::ProjectKind;
 use kw_core::ui::{FirstSteps, StartsWith};
 
 use crate::assets::{LOGO, LOGO_REVERSED, icon, icon_of};
-use crate::dialogs::{Briefing, Modal, NOTICED};
+use crate::dialogs::{Briefing, Field, Modal, NOTICED};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::{Shell, no_dialog};
@@ -27,9 +30,12 @@ enum Step {
     Agent,
     Look,
     Project,
+    Tests,
 }
 
-const STEPS: [Step; 3] = [Step::Agent, Step::Look, Step::Project];
+const STEPS: [Step; 4] = [Step::Agent, Step::Look, Step::Project, Step::Tests];
+/// Only asked right after a project was added, so nobody begins or comes back later than here.
+const PROJECT: usize = 2;
 
 impl Step {
     fn title(self) -> &'static str {
@@ -37,6 +43,7 @@ impl Step {
             Self::Agent => "Pick your default agent",
             Self::Look => "Make it feel like home",
             Self::Project => "Add your first project",
+            Self::Tests => "Test what agents say is done?",
         }
     }
 
@@ -48,6 +55,9 @@ impl Step {
             Self::Look => "Terminals look as in your Ghostty, unless you choose something else here.",
             Self::Project => {
                 "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it."
+            }
+            Self::Tests => {
+                "killerwhale can run the tests whenever an agent is done, and shows whether they pass. Nothing runs before you say so."
             }
         }
     }
@@ -63,11 +73,20 @@ enum Offer {
     Installed,
 }
 
+/// The first project, once it is there, and how it is tested.
+struct Tests {
+    project: ProjectId,
+    command: Field,
+}
+
 pub(crate) struct Welcome {
     /// Says where the user is, before the first question.
     greets: bool,
     at: usize,
     offer: Option<Offer>,
+    /// Whether agents get hooks by themselves. None when the user has said that before.
+    adds_hooks: Option<bool>,
+    tests: Option<Tests>,
     /// Installed agents. None while the daemon looks for them.
     installed: Option<Vec<AgentKind>>,
     /// None until the user has chosen or the agents are known.
@@ -92,6 +111,10 @@ impl Welcome {
 
     fn step(&self) -> Step {
         STEPS.get(self.at).copied().unwrap_or(Step::Project)
+    }
+
+    pub(crate) fn tests_command(&self) -> Option<&Field> {
+        self.tests.as_ref().map(|tests| &tests.command)
     }
 
     /// The agent whose hooks are the question now.
@@ -126,8 +149,10 @@ impl Shell {
         let look = self.look_form(window, cx);
         let welcome = Welcome {
             greets: at == 0,
-            at: at.min(STEPS.len() - 1),
+            at: at.min(PROJECT),
             offer: None,
+            adds_hooks: self.owes_word(cx).then_some(true),
+            tests: None,
             installed: None,
             chosen: self.store.read(cx).settings.starts_with,
             look,
@@ -175,14 +200,68 @@ impl Shell {
         self.change_welcome(cx, |open| open.is_leaving = !open.is_leaving);
     }
 
+    pub(crate) fn flip_hooks_choice(&mut self, cx: &mut Context<Self>) {
+        self.change_welcome(cx, |open| open.adds_hooks = open.adds_hooks.map(|is_on| !is_on));
+    }
+
+    /// Whoever leaves the last question without an answer does not want what it is about, and gets to their project.
     fn end_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_steps(FirstSteps { done: STEPS.len(), are_over: true }, cx);
+        let tests = if let Some(Modal::Welcome(open)) = &mut self.modal { open.tests.take() } else { None };
         self.dismiss(window, cx);
+        if let Some(Tests { project, .. }) = tests {
+            self.answer_tests(&project, cx);
+            self.awaited = Some(project);
+            self.enter_awaited(window, cx);
+        }
+    }
+
+    fn ask_tests(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        // They are over when the window closes now. Then the project is asked about where it is shown.
+        self.remember_steps(FirstSteps { done: STEPS.len(), are_over: true }, cx);
+        let command = self.field("npm test", window, cx, |_, _, cx| cx.notify());
+        command.input.update(cx, |input, cx| input.focus(window, cx));
+        let tests = Tests { project: project.clone(), command };
+        self.change_welcome(cx, |open| (open.at, open.is_busy, open.tests) = (PROJECT + 1, false, Some(tests)));
+        // An Enter that was meant for the folder is no consent.
+        self.asked_at = cx.background_executor().now();
+        self.suggest_check(project, self.asked, window, cx);
+    }
+
+    /// Has the tests of the first project run by themselves from now on.
+    fn turn_tests_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_noticed = cx.background_executor().now().saturating_duration_since(self.asked_at) >= NOTICED;
+        let Some(Modal::Welcome(open)) = &mut self.modal else { return };
+        let Some(tests) = &open.tests else { return };
+        let (project, command) = (tests.project.clone(), tests.command.input.read(cx).value().trim().to_owned());
+        if command.is_empty() || !is_noticed {
+            return;
+        }
+        (open.is_busy, open.error) = (true, None);
+        let plan =
+            CheckPlan { project, command, setup: None, is_automatic: true, swaps: false, minutes: USUAL_MINUTES };
+        let asked = self.asked;
+        let reply = self.store.read(cx).request(Request::SetCheck(plan), cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let reply = reply.await;
+            // The window is gone.
+            let _ = shell.update_in(cx, |shell, window, cx| match reply {
+                _ if !shell.is_open(asked) => {}
+                Ok(_) => shell.end_welcome(window, cx),
+                Err(failure) => shell.change_welcome(cx, |open| {
+                    (open.is_busy, open.error) = (false, Some(failure.message));
+                }),
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The button that goes on, and Enter.
     pub(crate) fn accept_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_projects = !self.store.read(cx).state.projects.is_empty();
+        let now = cx.background_executor().now();
+        let is_noticed = now.saturating_duration_since(self.asked_at) >= NOTICED;
         let Some(Modal::Welcome(open)) = &mut self.modal else { return };
         if open.is_busy {
             return;
@@ -193,17 +272,22 @@ impl Shell {
         }
         if open.greets {
             open.greets = false;
+            self.asked_at = now;
             return cx.notify();
         }
-        let (step, at) = (open.step(), open.at);
+        let (step, at, adds_hooks) = (open.step(), open.at, open.adds_hooks);
         match step {
+            // An Enter for the welcome, held a little too long, says nothing about hooks.
+            Step::Agent if adds_hooks.is_some() && !is_noticed => return,
             Step::Agent => {
                 // They are still looked for.
                 let Some(chosen) = open.chosen else { return };
                 self.store.update(cx, |store, cx| {
                     store.change_settings(|settings| settings.starts_with = Some(chosen), cx);
                 });
-                if let StartsWith::Agent(kind) = chosen
+                if let Some(wanted) = adds_hooks {
+                    self.ask(Request::AnswerHooks { wanted }, cx);
+                } else if let StartsWith::Agent(kind) = chosen
                     && self.offer_hooks(kind, window, cx)
                 {
                     return;
@@ -212,6 +296,7 @@ impl Shell {
             Step::Look => {}
             Step::Project if has_projects => return self.end_welcome(window, cx),
             Step::Project => return self.choose_first(window, cx),
+            Step::Tests => return self.turn_tests_on(window, cx),
         }
         self.ask_next(at, window, cx);
     }
@@ -261,7 +346,7 @@ impl Shell {
 
     fn ask_next(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let has_projects = !self.store.read(cx).state.projects.is_empty();
-        let is_last = at + 1 == STEPS.len() - 1 && has_projects;
+        let is_last = at + 1 == PROJECT && has_projects;
         if is_last {
             return self.end_welcome(window, cx);
         }
@@ -291,13 +376,18 @@ impl Shell {
     pub fn add_first(&mut self, path: PathBuf, as_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.change_welcome(cx, |open| (open.is_busy, open.error, open.plain) = (true, None, None));
         let asked = self.asked;
-        let reply = self.store.read(cx).request(Request::AddProject { path: path.clone(), as_folder }, cx);
+        let reply = self.store.read(cx).request(Request::AddProject { path: path.clone(), as_folder, group: None }, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
             // The window is gone.
             let _ = shell.update_in(cx, |shell, window, cx| match reply {
                 Ok(Reply::Project(project)) => {
-                    if shell.asked == asked {
+                    shell.store.update(cx, |store, cx| store.added(&project, None, cx));
+                    let is_open = shell.is_open(asked);
+                    if is_open && project.kind == ProjectKind::Git {
+                        return shell.ask_tests(project.id, window, cx);
+                    }
+                    if is_open {
                         shell.end_welcome(window, cx);
                     }
                     shell.awaited = Some(project.id.clone());
@@ -351,14 +441,19 @@ impl Shell {
         }
         let palette = Palette::get(cx);
         let step = open.step();
-        let marks = STEPS.iter().enumerate().map(|(at, step)| {
+        // Of a project that is there already nobody asks here.
+        let is_asked = open.tests.is_some() || self.store.read(cx).state.projects.is_empty();
+        let count = if is_asked { STEPS.len() } else { PROJECT + 1 };
+        let marks = STEPS.iter().take(count).enumerate().map(|(at, step)| {
             let color = if at <= open.at { palette.text } else { palette.line };
             let mark = div().id(("step", at)).flex_1().flex().flex_col().gap(dp(6.0));
-            let is_past = at < open.at;
+            // What is there cannot be taken back here.
+            let is_past = at < open.at && open.tests.is_none();
             let name = match step {
                 Step::Agent => "Agent",
                 Step::Look => "Look",
                 Step::Project => "Project",
+                Step::Tests => "Tests",
             };
             let dim = if at == open.at { palette.text } else { palette.faint };
             mark.child(div().h(dp(2.0)).w_full().rounded_full().bg(color))
@@ -379,6 +474,7 @@ impl Shell {
             },
             Step::Look => self.look_choices(&open.look, cx),
             Step::Project => self.first_project(open, cx),
+            Step::Tests => self.first_tests(open, cx),
         };
         div()
             .flex()
@@ -402,7 +498,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let logo = if palette.is_dark { LOGO_REVERSED } else { LOGO };
         let title = div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to killerwhale");
-        let about = "Run many coding agents side by side, each in a worktree of its own, and see which one needs you.";
+        let about =
+            "Give several agents their work and step away. Back again, see what changed and what needs you first.";
         let about = div().max_w(dp(420.0)).text_center().text_color(palette.dim).child(about);
         let greeting = div().flex().flex_col().items_center().pt(dp(36.0)).pb(dp(28.0));
         let greeting = greeting.child(icon(logo, dp(132.0), palette.text)).child(title.pt(dp(20.0)).pb(dp(10.0)));
@@ -438,9 +535,10 @@ impl Shell {
             Step::Project if open.is_busy => "Adding\u{2026}",
             Step::Project if has_projects => "Done",
             Step::Project => "Choose a folder\u{2026}",
+            Step::Tests => "Yes, run them",
         };
         let has_offer = open.offered().is_some();
-        let back = (open.at > 0 || has_offer).then(|| {
+        let back = (open.at > 0 && open.tests.is_none() || has_offer).then(|| {
             self.button("back", "Back", false, cx).on_click(cx.listener(|shell, _, _, cx| {
                 shell.change_welcome(cx, |open| match open.offer.take() {
                     Some(_) => {}
@@ -453,9 +551,16 @@ impl Shell {
             self.button("without", "Not now", false, cx)
                 .on_click(cx.listener(move |shell, _, window, cx| shell.ask_next(at, window, cx)))
         });
+        let lacks_command = |open: &Welcome| {
+            let command = open.tests_command().map(|command| command.input.read(cx).value());
+            command.is_some_and(|command| command.trim().is_empty())
+        };
         let is_looking = open.chosen.is_none() || open.offer == Some(Offer::Looking) || is_changing;
-        let is_waiting = !open.greets && (open.is_busy || open.step() == Step::Agent && is_looking);
-        row.child(later("later", "Set up later"))
+        let is_waiting =
+            !open.greets && (open.is_busy || open.step() == Step::Agent && is_looking || lacks_command(open));
+        // Both answers are as easy to reach.
+        let later = if open.tests.is_some() { later("not-now", "Not now") } else { later("later", "Set up later") };
+        row.child(later)
             .child(div().flex_1())
             .children(back)
             .children(without)
@@ -525,7 +630,10 @@ impl Shell {
             .gap(dp(12.0))
             .children(remark.map(|text| div().text_color(palette.dim).child(text)))
             .child(div().flex().flex_wrap().gap(dp(8.0)).children(agents).child(terminal))
-            .children(self.hooks_note(chosen, cx))
+            .children(match open.adds_hooks {
+                Some(is_on) => Some(self.hooks_choice(is_on, installed, chosen, cx)),
+                None => self.hooks_note(chosen, cx),
+            })
     }
 
     fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {
@@ -545,5 +653,17 @@ impl Shell {
             .child(div().text_color(palette.dim).child(usual))
             .children(Self::problem(open.error.as_deref(), palette))
             .children(plain.map(|button| div().flex().child(button)))
+    }
+
+    fn first_tests(&self, open: &Welcome, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let about = "Runs in your account at the top of the worktree, with the code that agents wrote there. It takes time and battery. \u{201c}Set the test command of the project\u{201d} in the palette changes it or turns it off.";
+        div()
+            .flex()
+            .flex_col()
+            .gap(dp(12.0))
+            .children(open.tests_command().map(|command| self.labelled("Command that tests this project", command, cx)))
+            .child(div().text_size(theme::SMALL).text_color(palette.dim).child(about))
+            .children(Self::problem(open.error.as_deref(), palette))
     }
 }

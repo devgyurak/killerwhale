@@ -14,15 +14,17 @@ use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
+use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::{Axis, Content, Node, Tab};
 use kw_core::notes::Note;
+use kw_core::order::Place;
 use kw_core::path::FileName;
 use kw_core::project::{Project, Workspace};
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, Ui};
+use kw_core::ui::{Draft, FilesUi, FirstSteps, Side, TerminalLook, TestsQuestion, Ui};
 use kw_gui::faces::Faces;
 use kw_gui::ghostty::Places;
 use kw_gui::link::Output;
@@ -1095,6 +1097,20 @@ fn given_group_when_clicking_on_its_name_then_what_is_in_it_is_hidden_the_next_t
     desk.asked("the look", |request| looks(request, |ui| ui.collapsed_groups.contains("Work")));
 }
 
+/// The places in the look that the daemon has got last.
+fn kept_places(desk: &Desk) -> Vec<String> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let look = |request: &Request| match request {
+        Request::SaveUi { ui } => Some(ui.order.clone()),
+        _ => None,
+    };
+    let name = |place: Place| match place {
+        Place::Group(name) => name,
+        Place::Project(id) => id.to_string(),
+    };
+    requests.iter().rev().find_map(look).unwrap_or_default().into_iter().map(name).collect()
+}
+
 fn names(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
     let own = |projects: &[&str]| projects.iter().map(|name| (*name).to_owned()).collect();
     groups.iter().map(|(name, projects)| ((*name).to_owned(), own(projects))).collect()
@@ -1110,6 +1126,8 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-project");
@@ -1117,13 +1135,281 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
 
     // Then
     assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"])]));
-    desk.asked("the look", |request| {
-        looks(request, |ui| ui.project_order.first().is_some_and(|id| id.as_str() == "pr_2"))
+    assert_eq!(kept_places(&desk), ["pr_2", "pr_1"]);
+}
+
+/// The name of the group below notes, which is in none.
+const WORK: (f32, f32) = (60.0, 148.0);
+/// With an open project of no group on top, a closed one in "Work", and nothing in "Play".
+const NOTES_ON_TOP: (f32, f32) = (80.0, 57.0);
+const ABOVE_PLAY: (f32, f32) = (60.0, 204.0);
+const PLAY: (f32, f32) = (60.0, 214.0);
+const BELOW_ALL: (f32, f32) = (120.0, 560.0);
+/// The end of a list that is longer than the window.
+const LAST_ROW: f32 = 641.0;
+
+fn with_blog(mut value: Value, group: Option<&str>) -> Value {
+    let blog = json!({"id": "pr_3", "name": "blog", "root": "/code/blog", "kind": "folder", "start_dir": null,
+        "group": group, "added_at": now()});
+    value["projects"].as_array_mut().unwrap().push(blog);
+    value
+}
+
+/// The daemon of the test adds "blog", and says no to everything else.
+fn adds_blog(desk: &Desk, group: Option<&'static str>) {
+    let blog: Project = serde_json::from_value(with_blog(busy(), group)["projects"][2].clone()).unwrap();
+    desk.answers(move |request| match request {
+        Request::AddProject { path, .. } if path.ends_with("blog") => Some(Ok(Reply::Project(Box::new(blog.clone())))),
+        Request::AddProject { .. } => Some(Err(Failure::new(FailureKind::Invalid, "it is in no git repository"))),
+        _ => None,
     });
 }
 
+fn adds(request: &Request, name: &str, under: Option<&str>) -> bool {
+    matches!(request, Request::AddProject { path, group, .. } if path.ends_with(name) && group.as_deref() == under)
+}
+
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
+}
+
+#[test]
+fn given_groups_when_a_project_of_none_comes_then_it_is_the_last_one_and_that_is_kept() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+
+    // When
+    desk.learns(with_blog(grouped(), None));
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["notes"]), ("Work", &["shop"]), ("", &["blog"])]));
+    let last = Place::Project(ProjectId::new("pr_3"));
+    desk.asked("the look", |request| looks(request, |ui| ui.order.last() == Some(&last)));
+}
+
 #[rstest]
-#[case::its_name((60.0, 128.0))]
+#[case::between_two_groups(NOTES_ON_TOP, ABOVE_PLAY, &[("Work", &["shop"][..]), ("", &["notes"]), ("Play", &[])], ["Work", "pr_2", "Play"])]
+#[case::below_everything(NOTES_ON_TOP, BELOW_ALL, &[("Work", &["shop"][..]), ("Play", &[]), ("", &["notes"])], ["Work", "Play", "pr_2"])]
+#[case::group_onto_a_project_of_none(PLAY, NOTES_ON_TOP, &[("Play", &[][..]), ("", &["notes"]), ("Work", &["shop"])], ["Play", "pr_2", "Work"])]
+#[case::group_below_everything(WORK, BELOW_ALL, &[("", &["notes"][..]), ("Play", &[]), ("Work", &["shop"])], ["pr_2", "Play", "Work"])]
+fn given_groups_and_a_project_of_none_when_dragging_one_of_them_then_it_can_stand_anywhere(
+    #[case] from: (f32, f32),
+    #[case] to: (f32, f32),
+    #[case] expected: &[(&str, &[&str])],
+    #[case] kept: [&str; 3],
+) {
+    // Given
+    let ui = Ui { groups: ["Work", "Play"].map(str::to_owned).to_vec(), ..selected("ws_4") };
+    let ui = Ui { collapsed: [ProjectId::new("pr_1")].into(), ..ui };
+    let mut desk = desk(ui, grouped());
+    desk.opened("se_4");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
+
+    // When
+    desk.drag(from, to, "drag-between");
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.shelves(), names(expected));
+    assert_eq!(kept_places(&desk), kept);
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::GroupProject { .. })));
+}
+
+#[test]
+fn given_group_below_a_project_of_none_when_clicking_on_its_name_then_it_closes() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+
+    // When
+    desk.click(MouseButton::Left, WORK.0, WORK.1);
+
+    // Then
+    let closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.clone());
+    assert_eq!(closed, ["Work".to_owned()].into());
+}
+
+/// The daemon tells every change on another connection than the answers.
+#[test]
+fn given_group_that_was_taken_away_when_a_state_from_before_comes_then_its_project_stays_where_the_group_was() {
+    // Given
+    let ui = Ui { groups: ["Work", "Play"].map(str::to_owned).to_vec(), ..selected("ws_4") };
+    let mut desk = desk(ui, grouped());
+    desk.opened("se_4");
+    let mut without = grouped();
+    without["projects"][0]["group"] = Value::Null;
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.group_renamed("Work", None, cx));
+    desk.learns(grouped());
+    desk.learns(without);
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"]), ("Play", &[])]));
+    assert_eq!(kept_places(&desk), ["pr_2", "pr_1", "Play"]);
+}
+
+#[test]
+fn given_project_of_a_group_when_the_daemon_does_not_let_it_out_then_it_has_no_place_of_its_own() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    desk.answers(|request| {
+        let refused = || Err(Failure::new(FailureKind::Unavailable, "the disk is full"));
+        matches!(request, Request::GroupProject { .. }).then(refused)
+    });
+
+    // When
+    desk.drag((90.0, 184.0), BELOW_ALL, "drag-out-refused");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the reason", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(kept_places(&desk), ["pr_2", "Work"]);
+}
+
+/// More projects than there is room for, all closed except for "blog". "Work" is below those of no group.
+fn many(group: Option<&str>) -> (Ui, Value) {
+    let project = |at: usize| {
+        json!({"id": format!("pr_{at}"), "name": format!("p{at}"), "root": format!("/code/p{at}"), "kind": "folder",
+            "start_dir": null, "group": null, "added_at": at})
+    };
+    let mut value = busy();
+    value["projects"].as_array_mut().unwrap().extend((10..50).map(project));
+    let collapsed = value["projects"].as_array().unwrap().iter();
+    let collapsed = collapsed.map(|project| ProjectId::new(project["id"].as_str().unwrap())).collect();
+    let ui = Ui { collapsed, groups: vec!["Work".to_owned()], ..selected("ws_4") };
+    (ui, with_blog(value, group))
+}
+
+#[rstest]
+#[case::to_none(None)]
+#[case::to_a_group(Some("Work"))]
+fn given_more_projects_than_there_is_room_for_when_adding_one_then_the_list_goes_to_it(
+    #[case] group: Option<&'static str>,
+) {
+    // Given
+    let (ui, after) = many(group);
+    let mut before = after.clone();
+    before["projects"].as_array_mut().unwrap().pop();
+    let mut desk = desk(ui, before);
+    adds_blog(&desk, group);
+
+    // When
+    let shell = desk.shell();
+    let into = group.map(str::to_owned);
+    shell.update(&mut desk.cx, |shell, cx| shell.add_folders(vec!["/code/blog".into()], into, cx));
+    desk.asked("the project", |request| adds(request, "blog", group));
+    desk.learns(after);
+    desk.pass(100);
+    shot(&mut desk.cx, desk.window.into(), "added-below-many");
+    desk.click(MouseButton::Left, 80.0, LAST_ROW);
+
+    // Then
+    let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed.contains(&ProjectId::new("pr_3")));
+    assert!(is_closed);
+}
+
+#[test]
+fn given_project_of_a_group_when_dropping_it_below_everything_then_it_leaves_the_group_and_stays_there() {
+    // Given
+    let no_group = Request::GroupProject { project: ProjectId::new("pr_1"), group: None };
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+
+    // When
+    desk.drag((90.0, 184.0), BELOW_ALL, "drag-out");
+    desk.asked("no group", |request| *request == no_group);
+    let mut value = grouped();
+    value["projects"][0]["group"] = Value::Null;
+    desk.learns(value);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["notes"]), ("Work", &[]), ("", &["shop"])]));
+}
+
+#[test]
+fn given_closed_group_when_dropping_a_folder_on_it_then_the_project_is_added_there_and_seen() {
+    // Given
+    let ui = Ui { collapsed_groups: ["Work".to_owned()].into(), ..selected("ws_4") };
+    let mut desk = desk(ui, grouped());
+    desk.opened("se_4");
+    adds_blog(&desk, Some("Work"));
+
+    // When
+    desk.drops(&[Path::new("/code/blog")], WORK, "drop-on-group");
+    desk.asked("the project", |request| adds(request, "blog", Some("Work")));
+    desk.learns(with_blog(grouped(), Some("Work")));
+
+    // Then
+    let is_open = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.is_empty());
+    assert_eq!(desk.shelves(), names(&[("", &["notes"]), ("Work", &["shop", "blog"])]));
+    assert!(is_open(&desk));
+    assert!(!desk.daemon.asked(|request| matches!(request, Request::GroupProject { .. })));
+}
+
+#[test]
+fn given_daemon_that_does_not_know_the_group_of_a_new_project_when_adding_it_there_then_it_is_told_again() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    adds_blog(&desk, None);
+
+    // When
+    let shell = desk.shell();
+    let group = Some("Work".to_owned());
+    shell.update(&mut desk.cx, |shell, cx| shell.add_folders(vec!["/code/blog".into()], group, cx));
+
+    // Then
+    desk.asked("the group", |request| groups(request, "pr_3", "Work"));
+}
+
+#[test]
+fn given_several_things_when_dropping_them_below_all_projects_then_what_fails_is_named_and_the_rest_is_added() {
+    // Given
+    let place = tempfile::tempdir().unwrap();
+    let [file, plain, blog] = ["list.txt", "plain", "blog"].map(|name| place.path().join(name));
+    std::fs::write(&file, "x").unwrap();
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    adds_blog(&desk, None);
+
+    // When
+    desk.drops(&[&file, &plain, &blog], BELOW_ALL, "drop-below");
+    desk.asked("the last one", |request| adds(request, "blog", None));
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the reasons", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+    shot(&mut desk.cx, desk.window.into(), "dropped");
+
+    // Then
+    let expected = "list.txt is not a folder\nplain: it is in no git repository";
+    assert_eq!(trouble(&desk).as_deref(), Some(expected));
+    assert!(!desk.daemon.asked(|request| adds(request, "list.txt", None)));
+}
+
+#[test]
+fn given_closed_group_when_adding_a_folder_fails_then_it_stays_closed_and_the_reason_is_told() {
+    // Given
+    let ui = Ui { collapsed_groups: ["Work".to_owned()].into(), ..selected("ws_4") };
+    let mut desk = desk(ui, grouped());
+    adds_blog(&desk, Some("Work"));
+
+    // When
+    let shell = desk.shell();
+    let group = Some("Work".to_owned());
+    shell.update(&mut desk.cx, |shell, cx| shell.add_folders(vec!["/code/plain".into()], group, cx));
+    wait_for(&mut desk.cx, "the reason", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+
+    // Then
+    let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.contains("Work"));
+    assert_eq!((trouble(&desk).as_deref(), is_closed), (Some("it is in no git repository"), true));
+}
+
+#[rstest]
+#[case::its_name(WORK)]
 #[case::a_project_in_it((90.0, 200.0))]
 fn given_group_when_dropping_a_project_on_it_then_the_daemon_hears_it(#[case] to: (f32, f32)) {
     // Given
@@ -1170,7 +1456,7 @@ fn given_empty_name_of_a_group_when_pressing_enter_then_the_dialog_still_works(
     // Given
     let mut desk = desk(selected("ws_4"), grouped());
     desk.opened("se_4");
-    let open: [fn(&mut Desk); 2] = [|desk| desk.choose(120.0, 560.0, 1), |desk| desk.choose(60.0, 128.0, 1)];
+    let open: [fn(&mut Desk); 2] = [|desk| desk.choose(120.0, 560.0, 1), |desk| desk.choose(60.0, 128.0, 2)];
     open[which](&mut desk);
     desk.press("cmd-a", "ctrl-a");
     desk.press("backspace", "backspace");
@@ -1250,14 +1536,14 @@ fn given_closed_group_when_renaming_and_then_removing_it_then_the_daemon_hears_b
     desk.click(MouseButton::Left, 60.0, 128.0);
 
     // When
-    desk.choose(60.0, 128.0, 1);
+    desk.choose(60.0, 128.0, 2);
     desk.write("Paid");
     desk.press("enter", "enter");
     desk.asked("the new name", |request| renames_group(request, "Work", Some("Paid")));
     desk.settle();
     let renamed = desk.shelves();
     let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.contains("Paid"));
-    desk.choose(60.0, 128.0, 2);
+    desk.choose(60.0, 128.0, 3);
     desk.asked("no group", |request| renames_group(request, "Paid", None));
     desk.settle();
 
@@ -1780,10 +2066,11 @@ fn newcomer(ui: Ui, value: Value) -> Desk {
     let new: Session = serde_json::from_value(session("se_9", "ws_1", "/code/shop", "claude")).unwrap();
     desk_with(ui, value, move |request| match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
-        Request::AddProject { path, as_folder: false } if !path.ends_with("shop") => {
+        Request::AddProject { path, as_folder: false, .. } if !path.ends_with("shop") => {
             Some(Err(Failure::new(FailureKind::Invalid, "not in a git repository")))
         }
         Request::AddProject { .. } => Some(Ok(Reply::Project(Box::new(project.clone())))),
+        Request::SuggestCheck { .. } => Some(Ok(Reply::Suggestion(Some("cargo test".to_owned())))),
         Request::StartAgent(_) | Request::CreateSession(_) => Some(Ok(Reply::Session(new.clone()))),
         _ => None,
     })
@@ -1810,16 +2097,80 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     let done = steps(&desk);
     desk.adds_first("/code/shop");
     desk.asked("the project", |request| matches!(request, Request::AddProject { .. }));
+    desk.states.send(state(with_nothing_open())).unwrap();
+    desk.asked("a command", |request| matches!(request, Request::SuggestCheck { .. }));
+    desk.pass(600);
+    shot(&mut desk.cx, desk.window.into(), "welcome-tests");
+    let before = desk.daemon.asked(|request| matches!(request, Request::StartAgent(_) | Request::SetCheck(_)));
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the tests", |request| *request == Request::SetCheck(tests_of_shop("cargo test")));
+    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
+    assert_eq!((done, steps(&desk).are_over, before), (FirstSteps { done: 2, are_over: false }, true, false));
+    assert_eq!(stop(&desk), Some("Your projects and agents"));
+}
+
+fn with_nothing_open() -> Value {
     let mut known = busy();
     known["agents"] = json!([]);
     known["sessions"] = json!([]);
-    desk.states.send(state(known)).unwrap();
+    known
+}
+
+fn tests_of_shop(command: &str) -> CheckPlan {
+    let (project, command) = (ProjectId::new("pr_1"), command.to_owned());
+    CheckPlan { project, command, setup: None, is_automatic: true, swaps: false, minutes: 30 }
+}
+
+/// Somebody new who has just added their first project.
+fn asked_about_tests() -> Desk {
+    let ui = Ui { first_steps: FirstSteps { done: 2, are_over: false }, ..Ui::default() };
+    let mut desk = newcomer(ui, nothing_yet());
+    desk.is_asked();
+    desk.adds_first("/code/shop");
+    desk.asked("a command", |request| matches!(request, Request::SuggestCheck { .. }));
+    desk.states.send(state(with_nothing_open())).unwrap();
+    desk.settle();
+    desk
+}
+
+fn sets_tests(request: &Request) -> bool {
+    matches!(request, Request::SetCheck(_))
+}
+
+#[test]
+fn given_question_about_tests_when_an_enter_comes_right_after_the_folder_then_it_is_no_consent() {
+    // Given
+    let mut desk = asked_about_tests();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
 
     // Then
-    desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
-    assert_eq!((done, steps(&desk).are_over), (FirstSteps { done: 2, are_over: false }, true));
-    assert_eq!(stop(&desk), Some("Your projects and agents"));
+    assert!(!desk.daemon.asked(sets_tests));
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
+
+#[test]
+fn given_question_about_tests_when_saying_no_then_nothing_runs_and_the_project_opens_and_it_is_not_asked_again() {
+    // Given
+    let mut desk = asked_about_tests();
+
+    // When
+    desk.click(MouseButton::Left, NOT_NOW.0, NOT_NOW.1);
+    desk.asked("a terminal", |request| matches!(request, Request::CreateSession(_)));
+    desk.pass(1000);
+    shot(&mut desk.cx, desk.window.into(), "welcome-tests-no");
+
+    // Then
+    let answered = [(ProjectId::new("pr_1"), TestsQuestion::Answered)].into();
+    desk.asked("the look", |request| looks(request, |ui| ui.tests_questions == answered));
+    assert!(!desk.daemon.asked(sets_tests));
+}
+
+const NOT_NOW: (f32, f32) = (307.0, 478.0);
 
 #[test]
 fn given_new_user_when_going_on_from_the_welcome_then_nothing_has_been_chosen_for_them_yet() {

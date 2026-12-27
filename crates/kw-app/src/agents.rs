@@ -39,6 +39,8 @@ const ANCESTORS: usize = 64;
 
 /// How long an agent may take to end after its daemon has.
 const LOOKS_FOR_ITS_END: u32 = 30;
+/// More lost agents of closed terminals than that are not remembered.
+const MOST_LOST: usize = 64;
 const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -121,6 +123,8 @@ struct Table {
     untold: BTreeMap<AgentKind, String>,
     /// Nobody has looked at the processes yet, or the last look failed.
     unverified: bool,
+    /// Agents an earlier daemon has lost, and whose terminal is closed since. They may still run.
+    lost: Vec<Agent>,
     /// The daemon is ending, and the agents in its terminals with it. The next one can continue them.
     is_leaving: bool,
 }
@@ -1169,12 +1173,18 @@ impl Agents {
     pub fn forget(&self, session: &SessionId) {
         let mut table = self.table();
         table.early.remove(session);
-        let mut changes = Vec::new();
+        let (mut changes, mut lost) = (Vec::new(), Vec::new());
         table.records.retain(|id, agent| {
             let theirs = agent.session.as_ref() == Some(session);
             changes.extend(theirs.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
+            if theirs && agent.cut_off && agent.pid.is_some() && agent.conversation.is_some() {
+                lost.push(agent.clone());
+            }
             !theirs
         });
+        table.lost.extend(lost);
+        let too_many = table.lost.len().saturating_sub(MOST_LOST);
+        table.lost.drain(..too_many);
         table.prune();
         self.save(changes);
     }
@@ -1188,9 +1198,18 @@ impl Agents {
     /// An agent of this terminal that still runs, although the daemon that had the terminal is gone. A program may ignore
     /// that its terminal hangs up, and one that saves its work takes a moment to end, for which this waits.
     pub fn outlived_in(&self, session: &SessionId) -> Option<(AgentKind, u32)> {
+        self.outlived(|agent| agent.session.as_ref() == Some(session))
+    }
+
+    /// The same for the agent that holds a conversation, also when its terminal is closed since.
+    pub fn outlived_with(&self, kind: AgentKind, conversation: &str) -> Option<(AgentKind, u32)> {
+        self.outlived(|agent| agent.kind == kind && agent.conversation.as_deref() == Some(conversation))
+    }
+
+    fn outlived(&self, is_meant: impl Fn(&Agent) -> bool) -> Option<(AgentKind, u32)> {
         let cut_off: Vec<_> = {
             let table = self.table();
-            let own = table.records.values().filter(|agent| agent.cut_off && agent.session.as_ref() == Some(session));
+            let own = table.records.values().chain(&table.lost).filter(|agent| agent.cut_off && is_meant(agent));
             own.filter_map(|agent| Some((agent.kind, agent.pid?, agent.pid_since))).collect()
         };
         let left = || {

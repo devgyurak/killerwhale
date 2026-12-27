@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::MouseButton;
 use kw_app::api::{Reply, Request};
-use kw_core::agent::{AgentHooks, AgentKind, HookState};
+use kw_core::agent::{AgentHooks, AgentKind, HookState, HookWord};
 use kw_core::settings::Settings;
 use kw_core::ui::{StartsWith, Ui};
 use kw_gui::shell::{ShowHooks, StartAgent};
@@ -50,8 +50,12 @@ fn newcomer(kind: AgentKind, refusal: Option<&'static str>) -> Desk {
 }
 
 fn newcomer_with(kind: AgentKind, refusal: Option<&'static str>, adds_hooks: bool) -> Desk {
+    newcomer_told(kind, refusal, adds_hooks, HookWord::Told)
+}
+
+fn newcomer_told(kind: AgentKind, refusal: Option<&'static str>, adds_hooks: bool, word: HookWord) -> Desk {
     let settings = Settings { starts_with: Some(StartsWith::Agent(kind)), ..Settings::default() };
-    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": [], "adds_hooks": adds_hooks});
+    let nothing = json!({"projects": [], "workspaces": [], "archives": [], "sessions": [], "agents": [], "adds_hooks": adds_hooks, "hook_word": word});
     let mut desk = desk_of(Ui::default(), chosen(settings, nothing), refusal);
     desk.is_asked();
     // From the welcome to the first question.
@@ -114,6 +118,82 @@ fn given_agent_that_needs_hooks_when_choosing_it_first_then_they_are_offered_and
     // Codex wants something of the user afterwards, which is read before the next question.
     assert_eq!((before, installed, done(&desk)), ((false, 0), 0, 1));
 }
+
+fn answers(wanted: bool) -> impl Fn(&Request) -> bool {
+    move |request| *request == Request::AnswerHooks { wanted }
+}
+
+#[test]
+fn given_new_user_when_going_on_from_their_agent_then_they_have_read_about_hooks_and_the_daemon_hears_it() {
+    // Given
+    let mut desk = newcomer_told(AgentKind::Codex, None, true, HookWord::Waits);
+    shot(&mut desk.cx, desk.window.into(), "hooks-choice");
+    // The one for the welcome, held too long.
+    desk.press("enter", "enter");
+    desk.settle();
+    let before = desk.daemon.asked(|request| matches!(request, Request::AnswerHooks { .. }));
+
+    // When
+    desk.pass(600);
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the answer", answers(true));
+    assert_eq!((before, done(&desk), desk.daemon.asked(any_set)), (false, 1, false));
+}
+
+#[test]
+fn given_new_user_when_they_leave_hooks_off_then_the_daemon_hears_it_and_nobody_asks_about_them_again() {
+    // Given
+    let mut desk = newcomer_told(AgentKind::Codex, None, true, HookWord::Waits);
+
+    // When
+    desk.click(MouseButton::Left, CHOICE.0, CHOICE.1);
+    shot(&mut desk.cx, desk.window.into(), "hooks-choice-off");
+    desk.pass(600);
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the answer", answers(false));
+    assert_eq!((done(&desk), desk.daemon.asked(any_set)), (1, false));
+}
+
+const CHOICE: (f32, f32) = (400.0, 420.0);
+
+/// The question above the terminals of somebody who knows their way.
+fn owed(word: HookWord) -> Desk {
+    let mut value = busy();
+    (value["adds_hooks"], value["hook_word"]) = (json!(true), json!(word));
+    let mut desk = desk_of(selected("ws_2"), value, None);
+    desk.opened("se_1");
+    desk.asked("the hooks", |request| matches!(request, Request::Hooks));
+    desk.settle();
+    let name = format!("hooks-owed-{word:?}");
+    shot(&mut desk.cx, desk.window.into(), &name);
+    desk
+}
+
+#[rstest]
+#[case::keeps_them(HookWord::Owed, KEEP, true)]
+#[case::takes_them_out(HookWord::Owed, TAKE_OUT, false)]
+#[case::has_left_the_first_questions(HookWord::Waits, KEEP, true)]
+fn given_user_who_was_not_told_when_answering_above_the_terminals_then_the_daemon_hears_it(
+    #[case] word: HookWord,
+    #[case] button: (f32, f32),
+    #[case] wanted: bool,
+) {
+    // Given
+    let mut desk = owed(word);
+
+    // When
+    desk.click(MouseButton::Left, button.0, button.1);
+
+    // Then
+    desk.asked("the answer", answers(wanted));
+}
+
+const TAKE_OUT: (f32, f32) = (1016.0, 61.0);
+const KEEP: (f32, f32) = (1130.0, 61.0);
 
 #[rstest]
 #[case::reports_when_started_here(AgentKind::Claude)]

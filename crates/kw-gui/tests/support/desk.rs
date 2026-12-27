@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use gpui::{
-    Action, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px, size,
+    Action, App, AppContext, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle,
+    point, px, size,
 };
 use gpui_component::Root;
 use kw_app::api::{Failure, Reply, Request, State};
@@ -122,7 +123,7 @@ pub fn desk_with(
 const USUAL: (f32, f32) = (1180.0, 720.0);
 
 /// Nothing is installed.
-struct NoTools;
+pub struct NoTools;
 
 impl Starter for NoTools {
     fn start(&self, _: &'static Tool, _: &Path, _: Hear) -> Result<Client, NotStarted> {
@@ -140,7 +141,19 @@ pub fn desk_with_tools(
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => answer(request),
     };
-    let mut desk = open_with(reply, value, |_| {}, starter, USUAL);
+    let mut desk = open_with(reply, value, |_| {}, starter, USUAL, |_| {});
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
+}
+
+/// With what the application has before there is a window.
+pub fn desk_with_globals(ui: Ui, value: Value, globals: impl FnOnce(&mut App)) -> Desk {
+    let reply = move |request: &Request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => None,
+    };
+    let mut desk = open_with(reply, value, |_| {}, Arc::new(NoTools), USUAL, globals);
     let store = desk.store.clone();
     wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
     desk
@@ -157,7 +170,7 @@ pub fn desk_of(
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => answer(request),
     };
-    let mut desk = open_with(reply, value, |_| {}, Arc::new(NoTools), size);
+    let mut desk = open_with(reply, value, |_| {}, Arc::new(NoTools), size, |_| {});
     let store = desk.store.clone();
     wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
     desk
@@ -169,7 +182,7 @@ pub fn opening(
     value: Value,
     before: impl FnOnce(&FakeDaemon),
 ) -> Desk {
-    open_with(answer, value, before, Arc::new(NoTools), USUAL)
+    open_with(answer, value, before, Arc::new(NoTools), USUAL, |_| {})
 }
 
 fn open_with(
@@ -178,6 +191,7 @@ fn open_with(
     before: impl FnOnce(&FakeDaemon),
     starter: Arc<dyn Starter>,
     (width, height): (f32, f32),
+    globals: impl FnOnce(&mut App),
 ) -> Desk {
     let (daemon, states) = FakeDaemon::new();
     *daemon.answer.lock().unwrap() = Some(Arc::new(answer));
@@ -186,6 +200,7 @@ fn open_with(
         "~/shop-fix-login/packages/web \x1b[32mfix-login\x1b[0m\r\n$ claude\r\n\r\nI will look at the redirect first.";
     daemon.screens.lock().unwrap().insert(SessionId::new("se_1"), screen.to_owned());
     let mut cx = application();
+    cx.update(globals);
     let backend = daemon.clone();
     let mut store = None;
     let settings = TerminalSettings { background: Some(Color(23, 22, 20)), ..TerminalSettings::default() };
@@ -308,6 +323,27 @@ impl Desk {
             .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
             .unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Drops files of another application, as the system tells about it.
+    pub fn drops(&mut self, files: &[&Path], (x, y): (f32, f32), name: &str) {
+        self.hovers(files, (x, y));
+        shot(&mut self.cx, self.window.into(), name);
+        let last = PlatformInput::FileDrop(FileDropEvent::Submit { position: point(px(x), px(y)) });
+        self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(last, cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// They are above this place and not let go yet.
+    pub fn hovers(&mut self, files: &[&Path], (x, y): (f32, f32)) {
+        let (position, paths) =
+            (point(px(x), px(y)), ExternalPaths(files.iter().map(|file| file.to_path_buf()).collect()));
+        let steps = [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }];
+        for step in steps {
+            let step = PlatformInput::FileDrop(step);
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(step, cx)).unwrap();
+            self.cx.run_until_parked();
+        }
     }
 
     /// The projects of each group, as the sidebar shows them.

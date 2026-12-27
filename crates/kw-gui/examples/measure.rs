@@ -80,7 +80,7 @@ impl Bench {
     fn open(folder: &Path) -> Self {
         let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("kw");
         assert!(program.exists(), "build it first: cargo build --release -p kw");
-        let daemon = Arc::new(Daemon { endpoint: Endpoint::new(folder.join("kw")), program });
+        let daemon = Arc::new(Daemon::new(Endpoint::new(folder.join("kw")), program));
         #[cfg(target_os = "macos")]
         let text = gpui_platform_apple::AppleTextSystem::new();
         #[cfg(not(target_os = "macos"))]
@@ -194,7 +194,7 @@ fn main() {
     println!("daemon started and window ready: {:?}", started.elapsed());
     let Reply::Pong { pid: daemon, .. } = bench.ask(Request::Ping) else { panic!("no answer") };
     let own = std::process::id();
-    bench.ask(Request::AddProject { path: folder.join("app"), as_folder: false });
+    bench.ask(Request::AddProject { path: folder.join("app"), as_folder: false, group: None });
     bench.until("the project", |b| b.store.read_with(&b.cx, |s, _| s.selected().is_some()));
     println!("empty: window {:.0} MiB, daemon {:.0} MiB", memory(own), memory(daemon));
     bench.report("opening");

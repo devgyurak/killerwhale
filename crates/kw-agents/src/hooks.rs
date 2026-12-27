@@ -22,8 +22,11 @@ const OPENCODE: &str = include_str!("opencode.js");
 /// How our extensions begin. A file without this belongs to somebody else.
 const SCRIPT_MARK: &[u8] = b"// Written by killerwhale.";
 /// Endings of what is kept about a file: what we wrote last, and that the user has taken it out.
+const BACKUPS: &str = "backups";
 const NOTED: &str = "installed";
 const REFUSED: &str = "removed";
+/// The user has installed them themselves, so only they take them out.
+const CHOSEN: &str = "chosen";
 /// Where the path of `kw` goes in our extensions.
 const CLI: &str = "\"@CLI@\"";
 /// Copilot's own form of a file with hooks, without any.
@@ -342,6 +345,26 @@ fn empty(kind: AgentKind) -> Vec<u8> {
     }
 }
 
+/// Whether hooks were added to the settings of an agent by a daemon with this data folder, as far as is known from what it
+/// keeps about them. What the user has installed themselves does not count.
+pub fn were_added(data: &Path) -> bool {
+    let files = match std::fs::read_dir(data.join(BACKUPS)) {
+        Ok(files) => files,
+        // Whoever cannot tell asks about them.
+        Err(e) => return e.kind() != ErrorKind::NotFound,
+    };
+    let is_added =
+        |path: PathBuf| path.extension().is_some_and(|end| end == NOTED) && !path.with_extension(CHOSEN).exists();
+    files.into_iter().any(|file| file.map_or(true, |file| is_added(file.path())))
+}
+
+fn forget(path: &Path) -> Result<(), HookError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(HookError::Io(path.into(), e)),
+        _ => Ok(()),
+    }
+}
+
 impl Hooks {
     pub const SUPPORTED: [AgentKind; 7] = [
         AgentKind::Claude,
@@ -369,7 +392,7 @@ impl Hooks {
             // Pi resolves this itself, for a variable no shell has looked at. The others do not.
             pi: pi.strip_prefix("~").map(|rest| home.join(rest)).unwrap_or(pi),
             cli: cli.to_path_buf(),
-            backups: data.join("backups"),
+            backups: data.join(BACKUPS),
         }
     }
 
@@ -529,10 +552,12 @@ impl Hooks {
     /// Adds or removes our entries as the user has said, and returns the file. What they take out, [`Self::add`] leaves
     /// out.
     pub fn set(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
-        let refusals = self.names(kind)?.map(|name| name.with_extension(REFUSED));
+        let names = self.names(kind)?;
+        let [refusals, choices] = [REFUSED, CHOSEN].map(|end| names.each_ref().map(|name| name.with_extension(end)));
         let _lock = self.lock()?;
         if !installed {
             refusals.iter().try_for_each(|refusal| write_file(refusal, b"", None))?;
+            choices.iter().try_for_each(|choice| forget(choice))?;
             return self.change(kind, installed);
         }
         let changed = self.change(kind, installed);
@@ -540,13 +565,28 @@ impl Hooks {
             return changed;
         }
         // They are there, also when only what we keep about them could not be written.
-        for refusal in refusals {
-            match std::fs::remove_file(&refusal) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(HookError::Io(refusal, e)),
-                _ => {}
+        refusals.iter().try_for_each(|refusal| forget(refusal))?;
+        choices.iter().try_for_each(|choice| write_file(choice, b"", None))?;
+        changed
+    }
+
+    /// Takes out what [`Self::add`] has added and forgets that it was there, so that it may be added again. What the user
+    /// has installed themselves stays, and what they have taken out before stays out.
+    pub fn withdraw(&self, kind: AgentKind) -> Result<(), HookError> {
+        let names = self.names(kind)?;
+        let _lock = self.lock()?;
+        for name in &names {
+            let choice = name.with_extension(CHOSEN);
+            if choice.try_exists().map_err(|e| HookError::Io(choice, e))? {
+                return Ok(());
             }
         }
-        changed
+        // When somebody has taken them out by hand, what is kept about them is all that says so.
+        if self.own_parts(kind)?.is_none() {
+            return Ok(());
+        }
+        self.change(kind, false)?;
+        names.iter().flat_map(|name| [name.with_extension(NOTED), name.clone()]).try_for_each(|path| forget(&path))
     }
 
     /// Adds our entries, or brings them up to date, without having been asked. Returns whether something was written: not

@@ -6,16 +6,14 @@ use std::time::Duration;
 
 use crate::assets::Assets;
 use crate::faces::from_github;
-use crate::ghostty::{Places, Settings};
+use crate::ghostty::Places;
+use crate::glance::Errand;
+use crate::household::{self, House};
 use crate::languages::Installed;
-use crate::link::{Backend, Daemon};
-use crate::motion;
-use crate::shell::{Quit, Shell};
+use crate::link::Daemon;
+use crate::shell::Quit;
 use crate::shortcuts;
-use crate::store::Store;
-use crate::theme::Palette;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, WindowingRequest, point, px, size};
-use gpui_component::Root;
+use gpui::{App, WindowingRequest};
 use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
@@ -28,20 +26,6 @@ const LONGEST_LOOK: Duration = Duration::from_secs(3);
 fn kw_program() -> PathBuf {
     let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("kw")));
     beside.filter(|path| path.exists()).unwrap_or_else(|| "kw".into())
-}
-
-/// The window comes back where it was, if there is still a screen.
-fn place(ui: &Ui, cx: &App) -> WindowBounds {
-    #[expect(clippy::cast_precision_loss, reason = "places on a screen are small")]
-    let last = ui.bounds.map(|b| Bounds {
-        origin: point(px(b.x as f32), px(b.y as f32)),
-        size: size(px((b.width as f32).max(640.0)), px((b.height as f32).max(400.0))),
-    });
-    let is_visible = |bounds: &Bounds<_>| cx.displays().iter().any(|display| display.bounds().intersects(bounds));
-    match last.filter(is_visible) {
-        Some(bounds) => WindowBounds::Windowed(bounds),
-        None => WindowBounds::centered(None, size(px(1280.0), px(800.0)), cx),
-    }
 }
 
 /// How the window looked last. The daemon keeps that and may have to be started first, so this waits.
@@ -83,9 +67,16 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     shortcuts::install(cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_window_closed(|cx, _| cx.quit()).detach();
+    // Only for when there is no window. The window asks first whether anything would be lost.
+    // Later, because nothing can be done with a window that is just being asked.
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| household::run_errand(Errand::Quit, cx)));
     cx.set_global(from_github(daemon.endpoint.home().join("avatars")));
+    // Tests of all this start without a screen, and ask nobody.
+    if is_shown {
+        cx.set_global(crate::versions::from_github());
+        cx.set_global(crate::versions::installed());
+        cx.set_global(crate::notices::of_system());
+    }
     let last = last_look(&daemon, cx);
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let greets = greets_input_method(std::env::var("XMODIFIERS").ok().as_deref(), is_set("WAYLAND_DISPLAY"));
@@ -95,55 +86,14 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
         if let Some(greeting) = greeting {
             greeting.await;
         }
-        cx.update(|cx| open_window(daemon, places, &ui, is_shown, cx));
+        cx.update(|cx| {
+            let starter = Arc::new(Installed::new(LoginShell::of_user()));
+            let has_menu_bar = cfg!(target_os = "macos") && is_shown;
+            let house = House { places, starter, has_menu_bar, is_shown, quit: |cx| cx.quit() };
+            household::move_in(daemon, house, ui.bounds, cx);
+        });
     })
     .detach();
-}
-
-fn open_window(daemon: Arc<dyn Backend>, places: Places, ui: &Ui, is_shown: bool, cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(place(ui, cx)),
-        window_min_size: Some(size(px(640.0), px(400.0))),
-        app_id: Some("killerwhale".to_owned()),
-        focus: is_shown,
-        show: is_shown,
-        titlebar: Some(TitlebarOptions {
-            title: Some("killerwhale".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(10.0))),
-        }),
-        ..WindowOptions::default()
-    };
-    let starter = Arc::new(Installed::new(LoginShell::of_user()));
-    let opened = cx.open_window(options, |window, cx| {
-        let store = cx.new(|cx| Store::new(daemon, cx));
-        let is_dark = Palette::of(window.appearance()).is_dark;
-        let settings = Settings::load(&places, is_dark);
-        let shell = cx.new(|cx| {
-            let mut shell = Shell::new(store, settings, starter, window, cx);
-            shell.follow_ghostty(places, cx);
-            shell.follow_menus(cx);
-            shell.follow_motion(motion::is_unwanted, cx);
-            shell
-        });
-        let (handle, to) = (window.window_handle(), shell.downgrade());
-        cx.on_system_notification_response(move |response, cx| {
-            // The window may have been closed since.
-            let _ = handle
-                .update(cx, |_, window, cx| to.update(cx, |shell, cx| shell.answer_news(&response.tag, window, cx)));
-        });
-        cx.new(|cx| Root::new(shell, window, cx))
-    });
-    cx.spawn(async move |cx| {
-        if let Err(error) = opened.await {
-            eprintln!("killerwhale: cannot open a window: {error}");
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
-    if is_shown {
-        cx.activate(true);
-    }
 }
 
 /// Runs until the user quits. With `is_shown` false nothing appears on the screen, for tests of all this. `then` runs once
@@ -159,10 +109,12 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
         Ok(None) => return Err("its window is open already".to_owned()),
         Err(error) => return Err(format!("cannot use {}: {error}", endpoint.home().display())),
     };
-    let daemon = Arc::new(Daemon { endpoint, program: kw_program() });
+    let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };
+    // A click on the icon in the Dock. It says nothing about whether there is a window.
+    application.on_reopen(|cx| household::run_errand(Errand::Show, cx));
     application.run(move |cx| {
         open(daemon, places, is_shown, cx);
         then(cx);

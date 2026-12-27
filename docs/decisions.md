@@ -18,7 +18,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
 | Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise |
-| Older formats | Archives and stored state of unreleased versions are not read. The protocol stays at 1 until the first release, and what an older daemon does not know yet asks for its restart |
+| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol stays at 1 as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one |
 
 ## Workspaces
 
@@ -36,13 +36,14 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
 | Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
 | Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
+| Order of new projects | User decision: at the bottom, also below the groups. What is new is told from what was there by a list of all places in the look of the window, which a window before 0.1.1 ignores and a daemon before 0.1.1 does not keep: until that is restarted, the panel is as before after each start of the window |
 | Groups of projects | Names the user gives, on one level. Orca also has groups in groups and makes them from the folders it scans |
 
 ## Agents
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
+| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `kw` command they read, and can say no there. An agent that runs `kw` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Limits of agents that do not run | Asked only when the user asks. Grok, Cursor and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
@@ -78,7 +79,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Asking GitHub about pull requests | By itself, in the background, with the user's `gh`, because Orca does and the list would be old otherwise. Only while the window is in front, at most one question every ten seconds after the first round, except right after the user has done something with the branch. Who does not want it signs `gh` out or does not install it; a switch can follow |
 | Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `kw conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
 | Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
-| Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The swap check is off at first, because most projects need a command to prepare a fresh copy |
+| Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The window asks about it once for each project that is added there: right after the first one, and later in a line above the terminals, which is in nobody's way (#44). The command the files of the project tell is only a suggestion, and none is made when they tell more than one. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
 | Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
 
@@ -94,6 +95,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
+| Mermaid diagrams | `mermaid-rs-renderer` (MIT), which adds about 4 MB to the program. `merman` keeps closer to Mermaid, but adds 20 to 26 MB. Mermaid itself needs a browser |
 | Pictures from the web in Markdown | Loaded after a click for one text, or always with a setting that is off at first. Orca loads them without asking. Text in a worktree is often written by an agent, and an address can carry away what it has read |
 | HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
@@ -110,7 +112,14 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
-| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. Bringing a closed one back, as Orca does with a shortcut, is not implemented |
+| Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
+| New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
+| Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
+| Closed window | On macOS the application stays with its icon in the menu bar, and tells what happens. User decision, because the agents go on. On Linux closing the window ends it as before: GNOME shows such icons only with an extension, and an application nobody can see or end would be worse. An icon where the desktop has a place for one can follow |
+| Icon in the menu bar | The logo, a mark, and one number, on from the beginning. A second number would make it wider than most icons, and the menu has them all |
+| Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. One that is brought back starts anew, with the conversation of its agent, because a program that goes on unseen would surprise people |
+| Tabs that were closed | One list for the whole window, in memory only. The shortcut on Linux is Ctrl+Alt+Shift+T, because Ctrl+Shift+T opens a terminal there |
+| Files dropped into the explorer | Copied without a question, under another name where theirs is taken. Asking whether to replace would be one more way to lose work of an agent |
 | Closing the dialog of a new worktree while it is made | Goes on: the worktree is made and its agent starts there with the prompt, and the dialog says so. Stopping halfway would leave a worktree nobody knows of |
 | Look of terminals | One for the window, over the settings of Ghostty. Nothing is written into the files of Ghostty, because its own terminals would change, too |
 | Cursor of terminals | Blinks when the program or the settings of the user want that, only in the terminal with the keyboard, and stays while somebody types |
@@ -137,10 +146,16 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Identity of the app | `dev.killerwhale`. Notifications and permissions of the system are tied to it, so it should not change after the first release |
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
-| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. Packages for distributions, and an app that updates itself, can follow |
+| Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. An app that updates itself can follow |
+| Packages for apt, dnf, and zypper | From a repository of our own, so that they are there on the day of a release. Those of the systems themselves take packages only slowly, and build them without a network |
+| Where that repository is | Its lists on our site, the packages with the release on GitHub. The lists go online in one step after the release, so nobody sees a half new one, and there is nothing else to run or pay for |
+| Key of the repository | One key for packages and lists of both kinds, without an end, kept by the maintainer. A key that ends would stop updates for everybody who did not fetch the new one |
+| AUR and Homebrew | A package that takes the finished archive, and a cask in a tap of our own. Building from source would need Zig and the source of Ghostty on every computer, and the list of Homebrew itself takes only projects that are known well enough. `--zap` leaves the worktrees, because work in them may be nowhere else |
+| No AUR in 0.1.1 | Its registration was closed because of malicious packages, and we have no account, so a release leaves the AUR out until there is a key. Its code and tests stay. `README.md` does not name a package that somebody else could put there first, and neither does the window, which only links to the release |
 | License | MIT, in the name of "The killerwhale authors" |
 | Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
+| Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 
 ## Ideas from other tools

@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, StreamEvent};
-use kw_core::id::SessionId;
+use kw_app::api::{Caller, NewSession, Request, StreamEvent};
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
-use support::{World, isolated};
+use support::{World, isolated, write_program};
 
 fn send(socket: &mut UnixStream, json: &[u8]) {
     let length = u32::try_from(json.len()).unwrap().to_le_bytes();
@@ -677,8 +677,7 @@ fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then
     let world = World::with_agent();
     let (path, broken) = (std::env::var("PATH").unwrap(), world.path("git-is-broken"));
     let git = format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nPATH='{path}' exec git \"$@\"\n", broken.display());
-    std::fs::write(world.path("tools/git"), git).unwrap();
-    std::fs::set_permissions(world.path("tools/git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&world.path("tools/git"), &git);
     let mut add = world.command(&world.path("app"), &["project", "add"]);
     let added = add.env("PATH", format!("{}:{path}", world.path("tools").display())).status().unwrap();
     let mut git = Command::new("git");
@@ -956,6 +955,57 @@ fn given_agent_that_goes_on_after_a_crash_when_restarting_its_terminal_then_no_s
     world.until_listed("codex");
 }
 
+#[test]
+fn given_agent_that_goes_on_after_a_crash_when_continuing_its_conversation_elsewhere_then_no_second_one_starts() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\ntrap '' HUP\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
+         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+         echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\n\
+         for i in $(seq 60); do sleep 1; done\n",
+    );
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until("the conversation is known", || world.kw("", &["--json", "agent", "list"]).contains("talk-7"));
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let pid = find(&state["agents"], |agent| agent["session"] == terminal.as_str())["pid"].to_string();
+    let kill = Command::new("kill").args(["-9", &world.daemon_pid().to_string()]).status().unwrap();
+    world.kw("", &["terminal", "close", &terminal]);
+
+    // When
+    let refusal = world.refusal("app", &["agent", "start", "claude", "--resume", "talk-7"]);
+    let end = Command::new("kill").args(["-9", &pid]).status().unwrap();
+
+    // Then
+    assert!(kill.success() && end.success(), "it had ended by itself");
+    assert!(refusal.contains(&format!("still runs without it (pid {pid})")), "{refusal}");
+}
+
+#[test]
+fn given_folder_outside_a_worktree_when_starting_a_terminal_there_for_the_worktree_then_nothing_starts() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("elsewhere")).unwrap();
+    world.kw("app", &["project", "add"]);
+    let state: serde_json::Value = serde_json::from_str(&world.kw("app", &["--json", "status"])).unwrap();
+    let app = WorkspaceId::new(state["workspaces"][0]["id"].as_str().unwrap());
+    let start = |dir: PathBuf| {
+        let (dir, workspace) = (Some(dir), Some(app.clone()));
+        let new = NewSession { dir, workspace, command: vec!["cat".into()], name: None, size: None };
+        world.client().request(&Request::CreateSession(new)).map(drop).map_err(|e| e.to_string())
+    };
+
+    // When
+    let outside = start(world.path("elsewhere"));
+    let inside = start(world.path("app/packages/web"));
+
+    // Then
+    assert!(outside.as_ref().is_err_and(|why| why.contains("elsewhere is not in the workspace")), "{outside:?}");
+    assert_eq!(inside, Ok(()));
+    assert_eq!(world.kw("", &["terminal", "list"]).lines().count(), 1);
+}
+
 /// A computer that shuts down sends the signal.
 #[rstest]
 #[case::told_to("$KW daemon stop --force")]
@@ -1058,8 +1108,7 @@ fn given_daemon_started_by_an_agent_when_git_runs_a_hook_then_the_hook_does_not_
     let world = World::new();
     let hook = world.path("app/.git/hooks/post-checkout");
     let seen = world.path("seen");
-    std::fs::write(&hook, format!("#!/bin/sh\nenv > {}\n", seen.display())).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &format!("#!/bin/sh\nenv > {}\n", seen.display()));
     let mut add = world.command(&world.path("app"), &["project", "add"]);
     let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9".to_vec());
     let added = add.env("CODEX_HOME", "/orca/codex").env("ORCA_PANE", "1").env("ODD", odd).status().unwrap();
@@ -1882,9 +1931,7 @@ fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both
     let hook = world.path("app/.git/hooks/post-checkout");
     let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
     let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, format!("#!/bin/sh\ncd packages/web && {start}\n")).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &format!("#!/bin/sh\ncd packages/web && {start}\n"));
 
     // When
     world.kw("", &["worktree", "create", "fix", "--project", &project]);

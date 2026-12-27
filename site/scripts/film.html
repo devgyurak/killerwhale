@@ -1,0 +1,256 @@
+<!doctype html>
+<!-- The film of the README and the site, one picture at a time: `picture(seconds)` draws it. scripts/film.mjs takes them.
+     What the window shows was drawn by the window itself (crates/kw-gui/examples/film.rs). The water, the pointer, the words, the
+     buttons of the window, and the headings of the terminals under water are made here. How to make it anew: docs/architecture.md, "Site". -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../node_modules/@fontsource-variable/hanken-grotesk/index.css" />
+    <style>body { margin: 0; background: #000; } canvas { display: block; }</style>
+  </head>
+  <body>
+    <canvas width="1920" height="1080"></canvas>
+    <script type="module">
+      const [W, H] = [1920, 1080];
+      const context = document.querySelector("canvas").getContext("2d");
+      const [GROUND, WATER, LINE, TEXT, DIM, SIGNAL] = ["#171614", "#0b0a09", "#36322c", "#eae5db", "#bdb6a9", "#ff7a1a"];
+      const FONT = '"Hanken Grotesk Variable"';
+      const names = new URLSearchParams(location.search).get("names").split(",");
+      const folder = new URLSearchParams(location.search).get("folder");
+      const load = async (address) => { const image = new Image(); image.src = address; await image.decode(); return image; };
+      const shots = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await load(`${folder}/${name}.png`)])));
+      const logo = await load("../../assets/logo/svg/horizontal-reversed.svg");
+      await document.fonts.load(`650 60px ${FONT}`);
+
+      const clamp = (value) => Math.min(1, Math.max(0, value));
+      const ease = (value) => { const x = clamp(value); return x * x * (3 - 2 * x); };
+      const between = (time, from, to) => ease((time - from) / (to - from));
+      const mix = (one, other, part) => one + (other - one) * part;
+      /** The last entry that has begun. */
+      const at = (list, time) => list.findLast(([from]) => time >= from) ?? list[0];
+      const steps = (name, count, from, gap) => Array.from({ length: count }, (_, step) => [from + step * gap, `${name}-${step}`]);
+
+      // Seconds, and what the window shows from then on.
+      const SHOWN = [
+        [0, "start"], [0.6, "ask1"], ...steps("ask1", 8, 0.75, 0.1), [1.75, "given-1"], [2.15, "ask2"], ...steps("ask2", 6, 2.25, 0.08),
+        [2.9, "given-2"], [3.25, "ask3"], ...steps("ask3", 5, 3.35, 0.08), [3.9, "given-3"], [4.3, "given"],
+        [15, "back"], [18.4, "asks"], [19.5, "answered-0"], [19.8, "answered-1"], [20.1, "answered-2"],
+        [20.7, "classes"], [22.8, "lines"], [23.3, "note"], ...steps("note", 9, 23.45, 0.12), [24.8, "noted"], [25.5, "order"],
+      ];
+      // Where to look: a place in the window, which is 1180 × 720, and how close.
+      const LOOKS = [
+        [0, 590, 360, 1], [0.5, 480, 270, 1.25], [4.2, 590, 360, 1],
+        [17.1, 330, 190, 1.7], [18.9, 520, 200, 1.6], [20.6, 590, 300, 1.25], [22.7, 640, 260, 1.4], [25.4, 590, 220, 1.25], [26.9, 590, 360, 1],
+      ];
+      // The words below, from and until when.
+      const WORDS = [
+        [0.5, 4.9, "Give three agents their work."], [5.3, 8.6, "Step away.", true], [9, 11.6, "They keep working."],
+        [11.8, 13.6, "Two of them change the same lines."], [13.8, 15.7, "“All tests pass.” One fails."],
+        [16.1, 18.3, "Catch up fast.", true], [18.5, 20.5, "Answer who needs you."], [20.8, 22.6, "See the shape."],
+        [22.8, 25.3, "Then the lines."], [25.6, 27, "And what to merge first."],
+      ];
+      const POINTER = [[4.6, 700, 420], [5.35, 21, 17], [16.9, 520, 420], [18.1, 120, 0], [19.1, 400, 0]];
+
+      function rounded(x, y, width, height, radius) {
+        context.beginPath();
+        context.roundRect(x, y, width, height, radius);
+      }
+
+      /** The place of the camera glides for half a second whenever it changes. */
+      function look(time) {
+        const now = LOOKS.findLastIndex(([from]) => time >= from);
+        const [from, ...goal] = LOOKS[now];
+        const before = LOOKS[Math.max(0, now - 1)].slice(1);
+        const part = between(time, from, from + 0.7);
+        return goal.map((value, index) => mix(before[index], value, part));
+      }
+
+      function drawWindow(time) {
+        const sunk = between(time, 5.6, 7) * (1 - between(time, 15.1, 16.4));
+        if (sunk >= 1) return;
+        const [x, y, close] = look(time);
+        const size = 1.27;
+        const [width, height] = [1180 * size, 720 * size];
+        const [left, top] = [(W - width) / 2, 30];
+        context.save();
+        context.globalAlpha = (1 - sunk) * between(time, 0, 0.5) * (1 - between(time, 27, 27.5));
+        context.translate(0, sunk * 420);
+        rounded(left, top, width, height, 14);
+        context.fillStyle = GROUND;
+        context.fill();
+        context.save();
+        context.clip();
+        // Never beyond the edges of the window.
+        const scale = size * close;
+        const place = (middle, all, room) => Math.min(0, Math.max(room - all * scale, room / 2 - middle * scale));
+        context.translate(left + place(x, 1180, width), top + place(y, 720, height));
+        context.scale(scale, scale);
+        context.imageSmoothingQuality = "high";
+        const [since, name] = at(SHOWN, time);
+        const before = at(SHOWN, since - 0.001)[1];
+        const isCut = time < 15 || since === 15;
+        const fade = isCut ? 1 : between(time, since, since + 0.12);
+        if (fade < 1) context.drawImage(shots[before], 0, 0, 1180, 720);
+        const alpha = context.globalAlpha;
+        context.globalAlpha = alpha * fade;
+        context.drawImage(shots[name], 0, 0, 1180, 720);
+        context.globalAlpha = alpha;
+        // macOS draws these three; the picture has none.
+        for (const dot of [0, 1, 2]) {
+          context.beginPath();
+          context.arc(21 + dot * 20, 17, 6, 0, 7);
+          context.fillStyle = dot === 0 && time > 5.2 && time < 7 ? "#ff5f57" : "#4a453d";
+          context.fill();
+        }
+        drawPointer(time);
+        context.restore();
+        rounded(left, top, width, height, 14);
+        context.strokeStyle = LINE;
+        context.lineWidth = 1.5;
+        context.stroke();
+        context.restore();
+      }
+
+      // Rows of the sidebar in the pictures of those who are back: the agent that waits.
+      const WAITS = 211;
+      const QUESTION = 209;
+      function drawPointer(time) {
+        const isLeaving = time > 4.6 && time < 6.4;
+        const isAnswering = time > 16.9 && time < 20;
+        if (!isLeaving && !isAnswering) return;
+        const [from, x, y] = isLeaving ? POINTER[0] : POINTER[time < 18.6 ? 2 : 3];
+        const [to, goalX, goalY] = isLeaving ? POINTER[1] : POINTER[time < 18.6 ? 3 : 4];
+        const startY = time < 18.6 || isLeaving ? y : WAITS;
+        const endY = isLeaving ? goalY : time < 18.6 ? WAITS : QUESTION;
+        const part = between(time, isAnswering && time >= 18.6 ? 18.7 : from, to);
+        context.save();
+        context.translate(mix(x, goalX, part), mix(startY, endY, part));
+        const press = [5.45, 18.3, 19.4].some((click) => time > click && time < click + 0.15) ? 0.85 : 1;
+        context.scale(press, press);
+        context.beginPath();
+        [[0, 0], [0, 17], [4, 13.2], [6.8, 19.4], [9.4, 18.2], [6.7, 12.2], [12, 12]].forEach(([px, py]) => context.lineTo(px, py));
+        context.closePath();
+        context.fillStyle = "#fff";
+        context.strokeStyle = "#000";
+        context.lineWidth = 1;
+        context.fill();
+        context.stroke();
+        context.restore();
+      }
+
+      const surface = (x, level, time) => level + Math.sin(x * 0.009 + time * 1.3) * 5 + Math.sin(x * 0.004 - time * 0.8) * 7;
+      function drawWater(time) {
+        const up = between(time, 5.6, 7.2) * (1 - between(time, 15, 16.5));
+        const last = between(time, 27, 28);
+        const level = mix(mix(H + 30, 96, up), 700, last);
+        context.beginPath();
+        context.moveTo(0, H);
+        for (let x = 0; x <= W; x += 12) context.lineTo(x, surface(x, level, time));
+        context.lineTo(W, H);
+        context.fillStyle = WATER;
+        context.fill();
+        context.beginPath();
+        for (let x = 0; x <= W; x += 12) context.lineTo(x, surface(x, level, time));
+        context.strokeStyle = "#5a5348";
+        context.lineWidth = 2;
+        context.stroke();
+      }
+
+      // What goes on without a window: the terminals, cut out of the pictures of the window.
+      const TERMINALS = [
+        { name: "claude", title: "Fix the login redirect", from: 7.4, gap: 0.91 },
+        { name: "codex", title: "Port the checkout", from: 7.7, gap: 0.87 },
+        { name: "notes", title: "Sort the notes", from: 7.5, gap: 0.95 },
+      ];
+      // Rows of the sidebar, cut out in the same way: x, y, width, height.
+      const SIDEBAR = [4, 98, 272, 128];
+      function drawDeep(time) {
+        const seen = between(time, 7, 7.7) * (1 - between(time, 14.9, 15.4));
+        if (seen <= 0) return;
+        context.save();
+        context.globalAlpha = seen;
+        context.translate(0, (1 - between(time, 7, 7.9)) * 60);
+        TERMINALS.forEach(({ name, title, from, gap }, index) => {
+          const step = Math.min(7, Math.max(0, Math.floor((time - from) / gap)));
+          const [x, y, width] = [90 + index * 595, 190, 550];
+          context.fillStyle = "#3f3a33";
+          context.fillRect(x, y, width, 1.5);
+          const waits = name === "codex" && step === 7;
+          context.fillStyle = waits ? SIGNAL : TEXT;
+          if (waits) context.fillRect(x, y + 27, 13, 13);
+          else {
+            // The marks of the window: a dot for what is done, with a ring around a smaller one for what is at work.
+            const isDone = step === 7;
+            context.beginPath(); context.arc(x + 7, y + 34, isDone ? 5.5 : 3, 0, 7); context.fill();
+            if (!isDone) { context.strokeStyle = TEXT; context.lineWidth = 2; context.beginPath(); context.arc(x + 7, y + 34, 6.5, 0, 7); context.stroke(); }
+          }
+          context.fillStyle = TEXT;
+          context.font = `600 24px ${FONT}`;
+          context.fillText(title, x + 26, y + 42);
+          // The ground of the terminal goes along, so that nothing is cut off hard.
+          rounded(x, y + 66, width, 296, 10);
+          context.save();
+          context.clip();
+          context.drawImage(shots[`${name}-${step}`], 284 * 2, 67 * 2, 390 * 2, 210 * 2, x, y + 66, width, 296);
+          context.restore();
+        });
+        const news = between(time, 11.6, 12.1);
+        if (news > 0) {
+          const [sx, sy, sw, sh] = SIDEBAR;
+          const scale = 1.95;
+          const [width, height] = [sw * scale, sh * scale];
+          const [x, y] = [(W - width) / 2, 612 + (1 - news) * 40];
+          context.globalAlpha = seen * news;
+          rounded(x - 14, y - 12, width + 28, height + 24, 14);
+          context.fillStyle = "#0f0e0d";
+          context.fill();
+          context.strokeStyle = LINE;
+          context.lineWidth = 1.5;
+          context.stroke();
+          const failed = between(time, 13.6, 13.9);
+          context.drawImage(shots["clash"], sx * 2, sy * 2, sw * 2, sh * 2, x, y, width, height);
+          context.globalAlpha = seen * news * failed;
+          context.drawImage(shots["back"], sx * 2, sy * 2, sw * 2, sh * 2, x, y, width, height);
+        }
+        context.restore();
+      }
+
+      function drawWords(time) {
+        context.textAlign = "center";
+        for (const [from, until, words, isLarge] of WORDS) {
+          const seen = between(time, from, from + 0.35) * (1 - between(time, until - 0.3, until));
+          if (seen <= 0) continue;
+          context.globalAlpha = seen;
+          context.fillStyle = TEXT;
+          context.font = isLarge ? `680 80px ${FONT}` : `560 46px ${FONT}`;
+          context.letterSpacing = isLarge ? "-3px" : "-0.8px";
+          context.fillText(words, W / 2, isLarge ? 1048 : 1038);
+        }
+        const end = between(time, 27.6, 28.3);
+        context.globalAlpha = end;
+        const width = 620;
+        if (end > 0) context.drawImage(logo, (W - width) / 2, 330, width, (width * logo.naturalHeight) / logo.naturalWidth);
+        context.fillStyle = TEXT;
+        context.font = `680 64px ${FONT}`;
+        context.letterSpacing = "-2px";
+        context.fillText("Step away. Catch up fast.", W / 2, 590);
+        context.globalAlpha = 1;
+        context.textAlign = "left";
+        context.letterSpacing = "0px";
+      }
+
+      globalThis.picture = (time) => {
+        context.globalAlpha = 1;
+        context.fillStyle = "#1d1b18";
+        context.fillRect(0, 0, W, H);
+        // While the window goes under or comes up, the water lies over it.
+        drawWindow(time);
+        drawWater(time);
+        drawDeep(time);
+        drawWords(time);
+        return context.canvas.toDataURL("image/jpeg", 0.95).slice("data:image/jpeg;base64,".length);
+      };
+      globalThis.isReady = true;
+    </script>
+  </body>
+</html>

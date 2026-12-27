@@ -16,6 +16,7 @@ use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use github::GitHub;
@@ -41,6 +42,8 @@ pub struct SystemGit {
     direct: OnceLock<Option<PathBuf>>,
     env: Vec<(String, OsString)>,
     write_limit: Duration,
+    /// Git before 2.36 separates worktrees only by lines.
+    lists_by_line: AtomicBool,
     /// Where merges are tried out. None is the temporary folder of the system.
     bench: Option<PathBuf>,
 }
@@ -52,6 +55,7 @@ impl Default for SystemGit {
             direct: OnceLock::new(),
             env: Vec::new(),
             write_limit: run::WRITE_TIMEOUT,
+            lists_by_line: AtomicBool::new(false),
             bench: None,
         }
     }
@@ -155,6 +159,23 @@ impl SystemGit {
         let command = call.name();
         let output = self.call(call)?;
         if output.success { Ok(output.stdout) } else { Err(GitError::Failed { command, message: output.stderr }) }
+    }
+
+    /// The worktrees as git writes them, the main one first.
+    fn listed(&self, dir: &Path) -> Result<Vec<ListedWorktree>, GitError> {
+        let list = ["worktree", "list", "--porcelain"];
+        if !self.lists_by_line.load(Ordering::Relaxed) {
+            let output = self.call(Invocation::read(dir, &list).args(&["-z"]))?;
+            if output.success {
+                return Ok(parse_worktree_list(&output.stdout, 0));
+            }
+            if !output.stderr.contains("unknown switch `z'") {
+                return Err(GitError::Failed { command: "worktree".into(), message: output.stderr });
+            }
+            self.lists_by_line.store(true, Ordering::Relaxed);
+        }
+        // A folder with a line break in its name is not read whole, as in Orca.
+        Ok(parse_worktree_list(&self.ok(Invocation::read(dir, &list))?, b'\n'))
     }
 
     fn commit_of(&self, dir: &Path, name: &str) -> Result<Option<String>, GitError> {
@@ -369,7 +390,7 @@ impl SystemGit {
     /// its own.
     fn listed_as(&self, repo: &Path, worktree: &Path) -> Result<PathBuf, GitError> {
         let place = real(worktree)?;
-        let list = parse_worktree_list(&self.ok(Invocation::read(repo, &["worktree", "list", "--porcelain", "-z"]))?);
+        let list = self.listed(repo)?;
         let own = list.into_iter().map(|w| w.path).find(|path| real(path).is_ok_and(|path| path == place));
         Ok(own.unwrap_or_else(|| worktree.to_path_buf()))
     }
@@ -677,8 +698,7 @@ impl Git for SystemGit {
         let main_root = if is_main {
             toplevel.clone()
         } else {
-            let list =
-                parse_worktree_list(&self.ok(Invocation::read(dir, &["worktree", "list", "--porcelain", "-z"]))?);
+            let list = self.listed(dir)?;
             let first = list.first().ok_or_else(|| GitError::NotARepository(dir.to_path_buf()))?;
             self.main_root(&real(&first.path)?, first.bare)?
         };
@@ -686,8 +706,7 @@ impl Git for SystemGit {
     }
 
     fn worktrees(&self, repo: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {
-        let output = self.ok(Invocation::read(repo.as_path(), &["worktree", "list", "--porcelain", "-z"]))?;
-        let mut list = parse_worktree_list(&output);
+        let mut list = self.listed(repo.as_path())?;
         if list.is_empty() {
             // There is always the main one.
             return Err(GitError::Failed { command: "worktree".into(), message: "no worktrees were listed".into() });

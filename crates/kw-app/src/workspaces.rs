@@ -211,9 +211,34 @@ impl Workspaces {
         self.projects.iter().find(|p| p.id == *id).ok_or_else(|| WorkspaceError::NotFound(id.to_string()))
     }
 
-    /// Adds a folder as a project. Picking a subfolder or a linked worktree registers the whole repository and
-    /// remembers the picked folder as the start location. Returns the existing project if there is one.
+    /// Adds a folder as a project of no group. One that is there already stays in its group.
     pub fn add_project(&mut self, path: &Path, as_folder: bool) -> Result<ProjectId, WorkspaceError> {
+        self.add_project_to(path, as_folder, None)
+    }
+
+    /// Adds a folder as a project, in a group when there is one. Picking a subfolder or a linked worktree registers the
+    /// whole repository and remembers the picked folder as the start location. Returns the existing project if there is one.
+    pub fn add_project_to(
+        &mut self,
+        path: &Path,
+        as_folder: bool,
+        group: Option<&str>,
+    ) -> Result<ProjectId, WorkspaceError> {
+        let group = group.and_then(project::group_name);
+        let id = self.put_project(path, as_folder, group.clone())?;
+        if group.is_some() && self.project(&id)?.group != group {
+            self.group_project(&id, group.as_deref())?;
+        }
+        Ok(id)
+    }
+
+    /// Returns the project of the folder, which is in the group only when it is new.
+    fn put_project(
+        &mut self,
+        path: &Path,
+        as_folder: bool,
+        group: Option<String>,
+    ) -> Result<ProjectId, WorkspaceError> {
         let dir = self.canonical(path)?;
         let (kind, root, start_dir) = if as_folder {
             (ProjectKind::Folder, dir.clone(), None)
@@ -264,7 +289,7 @@ impl Workspaces {
             start_dir,
             base_ref: None,
             branch_prefix: None,
-            group: None,
+            group,
             forge: None,
             added_at: self.ports.clock.now(),
         };

@@ -3,6 +3,7 @@ import "../styles/fonts.css";
 import "../styles/tokens.css";
 import "../styles/landing.css";
 import Feature from "./Feature.astro";
+import Film from "./Film.astro";
 import Icon from "./Icon.astro";
 import Order from "./Order.astro";
 import Proof from "./Proof.astro";
@@ -13,6 +14,9 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
+const [REWIND, WAITING] = [[1038, 782], [560, 600]];
+// A little larger than in the window, whose pictures have two pixels for each of its own.
+const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
@@ -20,7 +24,7 @@ const keeps = [["login", "claude", "Fix the login redirect", "working"], ["check
 const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
   { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
-  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo apt-get install libxkbcommon-x11-0 \\\n  libfontconfig1 mesa-vulkan-drivers\nmkdir -p ~/.local &&\n  tar -xzf killerwhale-*-linux-*.tar.gz -C ~/.local", last: t.linuxLast },
+  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
 ];
 ---
 <!doctype html>
@@ -71,7 +75,7 @@ const systems = [
         <h1>{t.h1a}<br />{t.h1b}</h1>
         <div class="intro">
           <p>{t.lead}</p>
-          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="/docs/get-started/">{t.docsLong}</a></p>
+          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="#film">{t.filmLink}</a></p>
         </div>
       </section>
 
@@ -80,14 +84,14 @@ const systems = [
         <div class="hint wrap">
           <span class="demo">{t.demo}</span>
           <span data-said role="status"></span>
-          <button class="button small" data-shut>{t.shut}</button>
+          <button class="button small quiet" data-shut>{t.shut}</button>
         </div>
         <div class="holder wrap"><Window t={t} /></div>
         <div class="below deep">
           <div class="wrap">
             <div class="depth">
               <p><strong>{t.daemon}</strong> <span data-here>{t.here}</span><span data-away></span></p>
-              <button class="button small" data-open>{t.open}</button>
+              <button class="button small quiet" data-open>{t.open}</button>
             </div>
             <div class="keeps">
               {keeps.map(([id, icon, title, state]) => (
@@ -102,6 +106,7 @@ const systems = [
       </section>
 
       <section class="deep known">
+        <div class="wrap"><h2>{t.keepTitle}</h2><p class="text">{t.keepText}</p></div>
         <ul class="names wrap" aria-label={t.agents}>
           {agents.map(([icon, name]) => <li><Icon name={`agents/${icon}`} size={18} />{name}</li>)}
         </ul>
@@ -111,27 +116,35 @@ const systems = [
 
       <section class="deep deepest"><div class="wrap"><Proof t={t} /></div></section>
 
-      <section class="deep scene rising"><div class="wrap"><Order t={t} /></div></section>
+      <section class="deep scene rising">
+        <div class="beside five-seven wrap">
+          <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
+          <div class="pushes" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
+        </div>
+      </section>
 
       <div class="edge" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
 
+      <section class="waits wrap">
+        <div class="beside five-seven">
+          <div><Feature name={t.waitName} /><h2>{t.waitTitle}</h2><p class="text">{t.waitText}</p></div>
+          <div>
+            <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
+            <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
+          </div>
+        </div>
+      </section>
+
       <section class="real wrap">
         <figure>
-          <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
-          <div class="picture">
-            <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-            <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-          </div>
-        </figure>
-        <figure>
-          <figcaption><Feature name={t.linesName} commands={["kw changes", "kw classes"]} /><h2>{t.linesTitle}</h2><p class="text">{t.linesText}</p></figcaption>
+          <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h2>{t.linesTitle}</h2></div><p class="text">{t.linesText}</p></figcaption>
           <div class="pick" role="group" aria-label={t.views}>
-            <button data-show="review" aria-pressed="true">{t.viewLines}</button>
-            <button data-show="classes" aria-pressed="false">{t.viewClasses}</button>
+            <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
+            <button data-show="review" aria-pressed="false">{t.viewLines}</button>
           </div>
           <div class="picture either">
-            {[["review", t.linesAlt, 2360, 1440], ["classes", t.classesAlt, 2360, 978]].map(([name, alt, w, h], at) => (
-              <div data-shown={name} class:list={{ "is-away": at !== 0 }}>
+            {[["classes", t.classesAlt, 2360, 978], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
+              <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}>
                 <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
                 <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
               </div>
@@ -140,16 +153,34 @@ const systems = [
         </figure>
       </section>
 
+      <section class="sorts wrap"><Order t={t} /></section>
+
+      <section class="real wrap">
+        <figure class="turned seven-five">
+          <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
+          <div class="picture is-part">
+            <div data-pushed={t.mergesAlt}>
+              <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+              <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
+            </div>
+          </div>
+        </figure>
+      </section>
+
       <section class="any wrap">
-        <Feature name={t.findName} />
-        <h2>{t.findTitle}</h2>
-        <p class="text">{t.findText}</p>
+        <div class="head five-seven"><div><Feature name={t.findName} /><h2>{t.findTitle}</h2></div><p class="text">{t.findText}</p></div>
         <Subfolder />
       </section>
 
       <section class="also five-seven wrap">
         <h2>{t.alsoTitle}</h2>
         <dl>{also.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+      </section>
+
+      <section class="film wrap" id="film">
+        <h2>{t.filmTitle}</h2>
+        <p class="text">{t.filmText}</p>
+        <Film t={t} />
       </section>
 
       <section class="start five-seven wrap" id="start">
@@ -192,12 +223,31 @@ const systems = [
       import "../scripts/radar";
       import "../scripts/proof";
       import "../scripts/order";
+      import "../scripts/film";
       const views = [...document.querySelectorAll<HTMLElement>("[data-show]")];
       for (const button of views) {
         button.addEventListener("click", () => {
           for (const other of views) other.setAttribute("aria-pressed", String(other === button));
           for (const view of document.querySelectorAll<HTMLElement>("[data-shown]")) view.classList.toggle("is-away", view.dataset.shown !== button.dataset.show);
         });
+      }
+      // On small screens a picture has more on its right. Only then can keys reach it, and its edge fades.
+      for (const picture of document.querySelectorAll<HTMLElement>("[data-pushed]")) {
+        const tell = () => {
+          const rest = getComputedStyle(picture).overflowX === "auto" ? picture.scrollWidth - picture.clientWidth : 0;
+          picture.classList.toggle("has-more", rest - picture.scrollLeft > 1);
+          if (rest > 1) {
+            picture.tabIndex = 0;
+            picture.setAttribute("role", "group");
+            picture.setAttribute("aria-label", picture.dataset.pushed!);
+          } else {
+            picture.removeAttribute("tabindex");
+            picture.removeAttribute("role");
+            picture.removeAttribute("aria-label");
+          }
+        };
+        picture.addEventListener("scroll", tell, { passive: true });
+        new ResizeObserver(tell).observe(picture);
       }
       const root = document.documentElement;
       const theme = document.querySelector("[data-theme-switch]")!;

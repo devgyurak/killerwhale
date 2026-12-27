@@ -28,6 +28,15 @@ const ISOLATED: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
 ];
 
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+pub fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf %s \"$1\" > \"$0\" && exec /bin/chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
+
 pub fn isolated() -> Vec<(String, OsString)> {
     ISOLATED.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect()
 }
@@ -152,11 +161,25 @@ impl World {
              rm '{}' 2>/dev/null && {{ {then}; }} >/dev/null 2>&1 ;;\nesac\nexit $code\n",
             once.display()
         );
-        write(&bin.join("git"), &script);
-        std::fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        self.service_with(self.git_from(&bin, &script))
+    }
+
+    /// Knows no `git worktree list -z`, as before 2.36, for example on Ubuntu 22.04.
+    pub fn old_git(&self) -> SystemGit {
+        let path = std::env::var("PATH").unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'\ncase \"$*\" in *'worktree list'*-z*)\n\
+             echo \"error: unknown switch \\`z'\" >&2; exit 129 ;;\nesac\nexec git \"$@\"\n"
+        );
+        self.git_from(&self.path("old"), &script)
+    }
+
+    /// The script takes the place of git.
+    fn git_from(&self, bin: &Path, script: &str) -> SystemGit {
+        write_program(&bin.join("git"), script);
         let mut env = isolated();
-        env.push(("PATH".to_owned(), format!("{}:{path}", bin.display()).into()));
-        self.service_with(SystemGit::with_env(env))
+        env.push(("PATH".to_owned(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into()));
+        SystemGit::with_env(env)
     }
 
     fn service_with(&self, git: SystemGit) -> Workspaces {

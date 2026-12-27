@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread::ScopedJoinHandle;
 
 use serde_json::Value;
-use support::{World, isolated};
+use support::{World, isolated, write_program};
 
 /// Does what its brief says, and what its mail says.
 const AGENT: &str = r#"#!/bin/sh
@@ -103,11 +103,9 @@ impl Team {
     fn start_slowly(&self) -> (Child, PathBuf) {
         let task = self.task("wait");
         let (hook, go) = (self.world.path("app/.git/hooks/post-checkout"), self.world.path("go"));
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         // It ends with the test, too.
         let wait = format!("#!/bin/sh\nwhile [ -e \"$0\" ] && ! [ -e '{}' ]; do sleep 0.05; done\n", go.display());
-        std::fs::write(&hook, wait).unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&hook, &wait);
         let start = ["worker", "start", &task, "--agent", "claude", "--new-worktree", "slow"];
         let starting = self.command(&start).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         self.world.until("the worker is starting", || self.states().1 == ["starting"]);

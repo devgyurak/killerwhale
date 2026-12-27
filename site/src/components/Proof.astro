@@ -21,16 +21,16 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
     </div>
   </div>
 
-  <div class="next seven-five">
-    <p data-why>{t.why1}</p>
-    <button class="button" data-go>{t.go1}</button>
+  <div class="next five-seven">
+    <div class="why"><p data-why>{t.why1}</p><p class="room" aria-hidden="true">{t.why1}</p></div>
+    <button class="button quiet" data-go>{t.go1}</button>
   </div>
 </div>
 <style>
   p { margin: 0; }
   .says { margin-top: 36px; display: flex; align-items: center; gap: 10px; color: var(--dim); font: 500 17px/1 var(--font); margin-bottom: 20px; }
-  .claim, .verdict { font-size: clamp(2.7rem, 7.6vw, 6.6rem); font-weight: 680; letter-spacing: -0.045em; line-height: 1.06; text-wrap: balance; }
-  :global(:lang(ko)) .claim, :global(:lang(ko)) .verdict { font-size: clamp(2.1rem, 6vw, 5.2rem); line-height: 1.2; }
+  .claim, .verdict { font-size: clamp(2.6rem, 5.8vw, 4.7rem); font-weight: 650; letter-spacing: -0.035em; line-height: 1.06; text-wrap: balance; }
+  :global(:lang(ko)) .claim, :global(:lang(ko)) .verdict { font-size: clamp(2.1rem, 5.2vw, 4.3rem); line-height: 1.2; }
   .claim span { background: linear-gradient(currentColor, currentColor) no-repeat 0 56% / 0 0.055em; transition: background-size 600ms var(--out), color 400ms; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
   [data-tone="bad"] .claim span, [data-tone="stale"] .claim span { background-size: 100% 0.055em; color: var(--faint); }
   /* A question until something has been run. */
@@ -54,7 +54,9 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
   .run[data-is="wrong"] { color: var(--danger) !important; }
   .card { margin-top: 16px; font: 13px/1.6 var(--mono); color: var(--dim); white-space: pre-line; min-height: 4.8em; }
 
-  .next { row-gap: 24px; align-items: center; justify-items: start; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 24px; min-height: 106px; }
+  .next { row-gap: 24px; align-items: start; justify-items: start; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 24px; }
+  /* The first text is the longest, and keeps its room, so that what follows stays where it is. */
+  .why { display: grid; } .why p { grid-area: 1 / 1; } .room { visibility: hidden; }
   .next p { color: var(--dim); max-width: 62ch; text-wrap: pretty; }
   @media (max-width: 560px) {
     /* Every claim and verdict has one line, and the text below room for its longest, so that the button stays where it is. */
@@ -63,6 +65,6 @@ const runs = [["old", t.runOld], ["swap", t.runSwap], ["new", t.runNew]];
     .says { margin-top: 24px; margin-bottom: 14px; } .bench { margin-top: 28px; } .test code { font-size: 12px; }
     .runs { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .run { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0; } .end { flex: none; margin: 0; } .run small { margin-left: auto; min-height: 0; }
-    .card { margin-top: 12px; min-height: 6.4em; } .next { margin-top: 8px; row-gap: 20px; } .next p { min-height: 5lh; } :global(:lang(ko)) .next p { min-height: 4lh; }
+    .card { margin-top: 12px; min-height: 6.4em; } .next { margin-top: 8px; row-gap: 20px; }
   }
 </style>
