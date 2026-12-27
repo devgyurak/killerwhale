@@ -12,6 +12,7 @@ mod hook;
 mod ledger;
 mod rewind;
 mod select;
+mod settings;
 mod team;
 
 use std::error::Error;
@@ -182,6 +183,9 @@ enum Command {
     },
     /// Keep the computer from falling asleep. Without an argument, tells what is set.
     Awake { when: Option<When> },
+    /// Encrypted backups of your settings in a git repository of yours.
+    #[command(subcommand)]
+    Settings(settings::SettingsCommand),
     /// The background process that owns the terminals.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -882,6 +886,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Computer(args) => return app.computer(args),
         Command::Limits { refresh, resume } => app.limits(refresh, resume)?,
         Command::Awake { when } => app.awake(when)?,
+        Command::Settings(command) => app.settings(command)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
         Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,

@@ -1,5 +1,6 @@
 //! Works on repositories through the user's git binary.
 
+mod backup;
 mod checkpoint;
 mod converted;
 mod github;
@@ -19,6 +20,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub use backup::BackupRepository;
 pub use github::GitHub;
 use ignored::{Ignored, Kept, Seen};
 use kw_app::ports::{Git, GitError, NewWorktree, RepoLocation, Retired, WorktreeInspection};

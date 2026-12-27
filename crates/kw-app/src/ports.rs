@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use kw_core::agent::{AgentHooks, AgentKind, Signal};
 use kw_core::archive::Snapshot;
+use kw_core::backup::{Key, Readers, Recipe, Secret};
 use kw_core::checkpoint::Saved;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::computer;
@@ -27,6 +28,7 @@ use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
 };
 use kw_core::transcript::Record;
+use zeroize::Zeroizing;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Millis;
@@ -706,4 +708,70 @@ pub trait SettingsFile: Send + Sync {
     fn read(&self) -> Result<Option<String>, String>;
     /// Replaces it in one step, unless it is no longer what it was before.
     fn write(&self, before: Option<&str>, new: &str) -> Result<(), String>;
+}
+
+/// Why a sealed file is not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unsealed {
+    /// With another password, or changed since. Nobody can tell which.
+    Closed,
+    Newer,
+    Foreign,
+}
+
+/// Encrypts settings with a password.
+pub trait Vault: Send + Sync {
+    /// Why a new password is not taken.
+    fn weakness(&self, password: &Secret) -> Option<String>;
+    /// For a new password.
+    fn new_recipe(&self) -> Result<Recipe, String>;
+    /// Takes long, on purpose.
+    fn key(&self, password: &Secret, recipe: &Recipe) -> Result<Key, String>;
+    fn recipe(&self, sealed: &str) -> Result<Recipe, Unsealed>;
+    fn seal(&self, key: &Key, text: &str) -> Result<String, String>;
+    fn open(&self, key: &Key, sealed: &str) -> Result<Zeroizing<String>, Unsealed>;
+}
+
+/// Where the system keeps secrets of the user. It has at most one key of ours.
+pub trait Keychain: Send + Sync {
+    fn keep(&self, key: &Key) -> Result<(), String>;
+    /// Never asks the user.
+    fn key(&self) -> Result<Option<Key>, String>;
+    fn forget(&self) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedVersion {
+    pub id: String,
+    pub sealed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    #[error("the repository does not answer; is there a network?")]
+    Offline,
+    #[error("git may not do that in this repository: {0}")]
+    Denied(String),
+    #[error("there is no such repository, or you may not see it")]
+    Missing,
+    /// Somebody else has added a version meanwhile.
+    #[error("another computer adds backups to this repository all the time; try again")]
+    Faster,
+    #[error("the branch {} of this repository has something else in it", kw_core::backup::BRANCH)]
+    Foreign,
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// The branch with the backups in a repository of the user.
+pub trait BackupPlace: Send + Sync {
+    /// The newest one first. Empty when there is no such branch.
+    fn fetch(&self, address: &str) -> Result<Vec<SealedVersion>, PlaceError>;
+    /// Adds a version after the one with this id. Nothing there is ever replaced.
+    fn add(&self, address: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError>;
+}
+
+/// Tells who can read a repository, as far as somebody knows.
+pub trait Audience: Send + Sync {
+    fn readers(&self, address: &str) -> Readers;
 }

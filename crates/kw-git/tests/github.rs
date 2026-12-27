@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kw_app::ports::{NewPull, PullError, PullRequests};
+use kw_app::ports::{Audience, NewPull, PullError, PullRequests};
+use kw_core::backup::Readers;
 use kw_core::forge::Forge;
 use kw_core::path::CanonicalPath;
 use kw_git::GitHub;
@@ -225,4 +226,27 @@ fn given_text_that_looks_like_options_and_commands_when_creating_then_it_arrives
     let options =
         ["--body-file=-", "--repo=github.com/acme/shop", "--head=me:fix", "--base=main", "--title=--web", "--draft"];
     assert_eq!(place.args(), [&["pr", "create"][..], &options].concat());
+}
+
+#[rstest]
+#[case::public("echo public", "git@github.com:acme/settings.git", Readers::Everybody)]
+#[case::of_a_company("echo internal", "https://github.acme.com/web/settings", Readers::Company)]
+#[case::private("echo private", "https://github.com/acme/settings.git", Readers::Invited)]
+#[case::signed_out("echo 'gh auth login' >&2; exit 4", "https://github.com/acme/settings.git", Readers::Unknown)]
+#[case::another_answer("echo null", "https://github.com/acme/settings.git", Readers::Unknown)]
+#[case::elsewhere("echo public", "https://gitlab.com/acme/settings.git", Readers::Unknown)]
+#[case::folder("echo public", "/srv/settings.git", Readers::Unknown)]
+fn given_repository_when_asking_who_can_read_it_then_nothing_is_guessed(
+    #[case] script: &str,
+    #[case] address: &str,
+    #[case] expected: Readers,
+) {
+    // Given
+    let place = place(script);
+
+    // When
+    let readers = place.github().readers(address);
+
+    // Then
+    assert_eq!(readers, expected);
 }

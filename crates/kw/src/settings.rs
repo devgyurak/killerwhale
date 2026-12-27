@@ -1,0 +1,308 @@
+//! `kw settings`
+
+use std::io::{IsTerminal, Read, Write};
+use std::os::fd::AsFd;
+
+use clap::Subcommand;
+use kw_app::api::{FailureKind, Reply, Request};
+use kw_app::backup::BackUp;
+use kw_core::backup::{BRANCH, BackupView, Kept, Readers, Secret, Shelf, date};
+use kw_core::path::one_line;
+use kw_core::settings::Difference;
+use kw_ipc::ClientError;
+use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
+use serde_json::json;
+
+use crate::agents::ago;
+use crate::{App, Result};
+
+const NO_TERMINAL: &str = "the password is only read from a terminal";
+/// No password is longer, and somebody may have pasted a file.
+const LONGEST: usize = 1024;
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// Show where the settings are backed up, and when that was the last time.
+    Status,
+    /// Put the settings, encrypted with a password, on a branch of a git repository. Asks for the password in the terminal.
+    Backup {
+        /// Address or folder of the repository, best a private one of your own. Needed the first time.
+        #[arg(long, value_name = "ADDRESS")]
+        to: Option<String>,
+        /// Also back up later changes by themselves. The key goes into the keychain of the system, the password nowhere.
+        #[arg(long)]
+        auto: bool,
+        /// Do not back up by itself any more. The backups stay where they are.
+        #[arg(long, conflicts_with_all = ["to", "auto", "new_password"])]
+        stop: bool,
+        /// Choose another password from now on. Older backups still open with the old one.
+        #[arg(long)]
+        new_password: bool,
+    },
+    /// Take the settings of a backup, after showing what would change. Asks for the password in the terminal.
+    Restore {
+        /// The beginning of its id, as `--list` shows it. Defaults to the newest one.
+        backup: Option<String>,
+        /// Address or folder of the repository. Defaults to the one that is set up.
+        #[arg(long, value_name = "ADDRESS")]
+        from: Option<String>,
+        /// Show what there is, and change nothing.
+        #[arg(long)]
+        list: bool,
+        /// Do not ask before the settings are changed.
+        #[arg(long)]
+        yes: bool,
+        /// Take back the last time that settings were restored.
+        #[arg(long, conflicts_with_all = ["backup", "from", "list"])]
+        undo: bool,
+    },
+}
+
+/// The terminal as it was, whatever happens meanwhile.
+struct Before(Termios);
+
+impl Drop for Before {
+    fn drop(&mut self) {
+        // The terminal may be gone.
+        let _ = tcsetattr(std::io::stdin().as_fd(), OptionalActions::Flush, &self.0);
+    }
+}
+
+/// What was typed until Enter. None when the user gives up.
+fn typed(mut input: impl Read) -> std::io::Result<Option<Secret>> {
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(LONGEST));
+    let mut one = [0];
+    loop {
+        if input.read(&mut one)? == 0 {
+            return Ok(None);
+        }
+        match one[0] {
+            b'\r' | b'\n' => return Ok(std::str::from_utf8(&bytes).ok().map(|text| Secret::new(text.to_owned()))),
+            // Ctrl+C and Ctrl+D. As signals they would leave the terminal without an echo.
+            3 | 4 => return Ok(None),
+            // Ctrl+U
+            21 => bytes.clear(),
+            8 | 127 => while bytes.pop().is_some_and(|byte| byte & 0xc0 == 0x80) {},
+            byte if bytes.len() < LONGEST => bytes.push(byte),
+            _ => {}
+        }
+    }
+}
+
+/// Shows nothing of what is typed. Never from an argument or a pipe: both can be seen by others.
+fn password(question: &str) -> Result<Secret> {
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(NO_TERMINAL.into());
+    }
+    let before = Before(tcgetattr(&stdin)?);
+    let mut quiet = before.0.clone();
+    quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
+    tcsetattr(&stdin, OptionalActions::Flush, &quiet)?;
+    eprint!("{question}: ");
+    let found = typed(stdin.lock());
+    eprintln!();
+    drop(before);
+    found?.ok_or_else(|| "nothing was changed".into())
+}
+
+fn is_agreed(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        return Err("nobody can be asked here; `--yes` changes the settings without a question".into());
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn is_kind(error: &(dyn std::error::Error + 'static), kind: FailureKind) -> bool {
+    matches!(error.downcast_ref(), Some(ClientError::Refused(failure)) if failure.kind == kind)
+}
+
+fn told(view: &BackupView) -> String {
+    let Some(repository) = &view.repository else {
+        return "the settings are not backed up; `kw settings backup --to <address>` begins with it".to_owned();
+    };
+    let mut lines = vec![format!("{repository}, branch {BRANCH}")];
+    lines.push(match view.last {
+        Some(last) if view.is_behind => format!("last backup {} ago; the settings have changed since", ago(last)),
+        Some(last) => format!("last backup {} ago", ago(last)),
+        None => "not backed up from here yet".to_owned(),
+    });
+    lines.push(
+        if view.is_automatic { "changes are backed up by themselves" } else { "only when you say so" }.to_owned(),
+    );
+    lines.extend(view.trouble.as_ref().map(|why| format!("the last one failed: {}", one_line(why))));
+    lines.join("\n")
+}
+
+fn change(it: &Difference) -> String {
+    let value = |value: &Option<String>| value.clone().unwrap_or_else(|| "(usual)".to_owned());
+    format!("    {}: {} \u{2192} {}", it.name, value(&it.from), value(&it.to))
+}
+
+fn changes(kept: &Kept) -> Vec<String> {
+    let remark = kept.remark(std::env::consts::OS).map(|remark| format!("    {remark}"));
+    kept.changes.iter().map(change).chain(remark).collect()
+}
+
+fn short(id: &str) -> &str {
+    id.get(..10).unwrap_or(id)
+}
+
+fn line(kept: &Kept) -> String {
+    format!("{}  {}  {}  {}", short(&kept.id), date(kept.made_at), one_line(&kept.computer), kept.summary())
+}
+
+fn listed(shelf: &Shelf) -> String {
+    let closed = (shelf.closed > 0).then(|| format!("{} more do not open with this password", shelf.closed));
+    shelf.kept.iter().map(line).chain(closed).collect::<Vec<_>>().join("\n")
+}
+
+/// Folders are meant from here, not from where the daemon runs.
+fn from_here(address: String) -> Result<String> {
+    if address.starts_with('.') && !address.contains(':') {
+        return Ok(std::path::absolute(address)?.to_string_lossy().into_owned());
+    }
+    Ok(address)
+}
+
+impl App {
+    fn backup_view(&mut self, request: &Request) -> Result<BackupView> {
+        match self.ask(request)? {
+            Reply::Backup(view) => Ok(*view),
+            _ => Err("unexpected answer".into()),
+        }
+    }
+
+    pub fn settings(&mut self, command: SettingsCommand) -> Result<()> {
+        match command {
+            SettingsCommand::Status => {
+                let view = self.state()?.backup;
+                self.show(&view, || told(&view))
+            }
+            SettingsCommand::Backup { stop: true, .. } => {
+                let view = self.backup_view(&Request::StopBackups { forgets: false })?;
+                self.show(&view, || told(&view))
+            }
+            SettingsCommand::Backup { to, auto, new_password, .. } => {
+                self.back_up(to.map(from_here).transpose()?, auto, new_password)
+            }
+            SettingsCommand::Restore { undo: true, yes, .. } => {
+                if !yes && !is_agreed("Take the settings from before the last time that others were restored?")? {
+                    return Err("nothing was changed".into());
+                }
+                let view = self.backup_view(&Request::UndoRestore)?;
+                self.show(&view, || "the settings from before are back; the same again takes that back".to_owned())
+            }
+            SettingsCommand::Restore { backup, from, list, yes, .. } => {
+                self.restore(backup.as_deref(), from, list, yes)
+            }
+        }
+    }
+
+    fn back_up(&mut self, to: Option<String>, auto: bool, replaces_password: bool) -> Result<()> {
+        let now = self.state()?.backup;
+        let repository = to.or(now.repository.clone()).ok_or("name a repository with `--to`, best a private one")?;
+        let is_new = now.repository.as_ref() != Some(&repository);
+        if is_new && let Reply::Readers(readers) = self.ask(&Request::AskReaders { repository: repository.clone() })? {
+            eprintln!("{}", readers.text());
+            if readers != Readers::Invited {
+                eprintln!("Everybody who sees it also sees the branch {BRANCH}, and it may start their CI.");
+            }
+        }
+        // The key is in the keychain already.
+        let needs_none = now.is_automatic && !is_new && !replaces_password;
+        let password = if needs_none { None } else { Some(self.password_for(&repository, replaces_password)?) };
+        let ask =
+            BackUp { repository: Some(repository), password, is_automatic: auto.then_some(true), replaces_password };
+        let view = self.backup_view(&Request::BackUpSettings(ask))?;
+        self.show(&view, || told(&view))
+    }
+
+    /// A new one is typed twice, because nobody can bring it back.
+    fn password_for(&mut self, repository: &str, is_new: bool) -> Result<Secret> {
+        let first = password(if is_new { "New password for the backups" } else { "Password for the backups" })?;
+        let ask = Request::ListBackups { repository: Some(repository.to_owned()), password: first.clone() };
+        let is_first = !is_new
+            && match self.ask(&ask) {
+                Ok(_) => false,
+                Err(error) if is_kind(error.as_ref(), FailureKind::NotFound) => true,
+                // Said once more, with the reason, when it is backed up.
+                Err(_) => false,
+            };
+        if is_new || is_first {
+            eprintln!("Nobody can tell you this password again, and without it the backups cannot be opened.");
+            if password("The same once more")? != first {
+                return Err("these are two different passwords; nothing was changed".into());
+            }
+        }
+        Ok(first)
+    }
+
+    fn restore(&mut self, wanted: Option<&str>, from: Option<String>, is_list: bool, is_sure: bool) -> Result<()> {
+        if from.is_none() && self.state()?.backup.repository.is_none() {
+            return Err("name a repository with `--from`".into());
+        }
+        let password = password("Password for the backups")?;
+        let ask = Request::ListBackups { repository: from.clone(), password: password.clone() };
+        let Reply::Shelf(shelf) = self.ask(&ask)? else { return Err("unexpected answer".into()) };
+        if is_list {
+            return self.show(&shelf, || listed(&shelf));
+        }
+        let kept: Vec<_> =
+            shelf.kept.iter().filter(|kept| wanted.is_none_or(|wanted| kept.id.starts_with(wanted))).collect();
+        let kept = match (&kept[..], wanted) {
+            ([], _) => return Err("there is no such backup; `--list` shows all".into()),
+            ([_, _, ..], Some(_)) => return Err("several backups begin so".into()),
+            ([kept, ..], _) => *kept,
+        };
+        if !kept.is_readable {
+            return Err("a newer killerwhale has made this backup; update first".into());
+        }
+        if !kept.is_different() {
+            return self.show(&json!({"restored": null}), || "the settings are like that already".to_owned());
+        }
+        if !is_sure {
+            eprintln!("{}", line(kept).replace(char::is_control, "\u{fffd}"));
+            for change in changes(kept) {
+                eprintln!("{}", change.replace(char::is_control, "\u{fffd}"));
+            }
+            if !is_agreed("Change the settings like that?")? {
+                return Err("nothing was changed".into());
+            }
+        }
+        let request = Request::RestoreSettings { repository: from, password, backup: kept.id.clone() };
+        self.backup_view(&request)?;
+        self.show(&json!({"restored": kept}), || "restored; `kw settings restore --undo` takes it back".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::plain(b"blue otter\r", Some("blue otter"))]
+    #[case::corrected("a\u{e9}\u{7f}b\n".as_bytes(), Some("ab"))]
+    #[case::begun_again(b"wrong\x15right\n", Some("right"))]
+    #[case::given_up(b"blue\x03", None)]
+    #[case::end(b"blue", None)]
+    fn given_keys_when_reading_a_password_then_it_is_what_was_meant(
+        #[case] keys: &[u8],
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let input = keys;
+
+        // When
+        let found = typed(input).unwrap();
+
+        // Then
+        assert_eq!(found, expected.map(|text| Secret::new(text.to_owned())));
+    }
+}

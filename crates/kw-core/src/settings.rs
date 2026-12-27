@@ -430,6 +430,30 @@ fn changed_keys<'a>(from: &'a Settings, to: &'a Settings) -> impl Iterator<Item 
     names.map(|name| (name.as_str(), to.keys.get(name))).filter(|(name, own)| from.keys.get(*name) != *own)
 }
 
+/// An entry that two settings have different values for, as the file has them. None where the usual one counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub name: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+pub fn differences(from: &Settings, to: &Settings) -> Vec<Difference> {
+    let written = |value: Option<Value>| value.map(|value| value.to_string().trim().to_owned());
+    let entries = ENTRIES.iter().map(|entry| Difference {
+        name: full_name(entry.table, entry.name),
+        from: written((entry.get)(from)),
+        to: written((entry.get)(to)),
+    });
+    let keys = |keys: Option<&Vec<String>>| keys.map(|keys| keys.join(", "));
+    let shortcuts = changed_keys(from, to).map(|(name, to)| Difference {
+        name: full_name(Some(KEYS), name),
+        from: keys(from.keys.get(name)),
+        to: keys(to),
+    });
+    entries.chain(shortcuts).filter(|it| it.from != it.to).collect()
+}
+
 /// The text of the file with what differs between two settings. Everything else in it stays, also how its lines end.
 pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
     let (mark, text) = text.strip_prefix(BYTE_ORDER).map_or(("", text), |rest| (BYTE_ORDER, rest));
@@ -820,5 +844,27 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
 
         // Then
         assert_eq!(settings.map(|settings| settings.text), expected.map(Some));
+    }
+
+    #[test]
+    fn given_settings_when_comparing_them_then_each_difference_has_its_name_in_the_file() {
+        // Given
+        let read = |text: &str| Settings::read(text).unwrap().0;
+        let here = read("text_size = 115\n[agents]\nstay_awake = \"always\"\n[keys]\nzoom = [\"cmd-j\"]");
+        let there = read("text_size = 130\n[agents]\nstay_awake = \"always\"\n[keys]\nsearch = []");
+
+        // When
+        let found = differences(&here, &there);
+
+        // Then
+        let found: Vec<_> = found.iter().map(|it| (it.name.as_str(), it.from.as_deref(), it.to.as_deref())).collect();
+        assert_eq!(
+            found,
+            [
+                ("text_size", Some("115"), Some("130")),
+                ("keys.zoom", Some("cmd-j"), None),
+                ("keys.search", None, Some(""))
+            ]
+        );
     }
 }

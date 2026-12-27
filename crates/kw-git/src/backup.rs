@@ -1,0 +1,228 @@
+//! The branch with the encrypted settings in a repository of the user. It is written without a checkout, from a
+//! repository of our own, so nothing in the projects of the user changes.
+
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use kw_app::ports::{BackupPlace, GitError, PlaceError, SealedVersion};
+use kw_core::backup::BRANCH;
+
+use crate::run::Invocation;
+use crate::{SystemGit, text};
+
+const FILE: &str = "settings.sealed";
+/// Not about settings: a message can be read by everybody who sees the repository. CI of the usual kinds leaves it alone.
+const MESSAGE: &str = "Back up the settings of killerwhale [skip ci]\n";
+const README: &str = "# Settings of killerwhale\n\nThis branch belongs to [killerwhale](https://killerwhale.devgyurak.com). `settings.sealed` has the settings of its user, \
+encrypted with a password that is not in here.\n\nTo bring them back: \"Restore\" on the screen with the settings, or `kw settings restore`.\n";
+/// Neither a name nor an address of the user.
+const AUTHOR: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "killerwhale"),
+    ("GIT_AUTHOR_EMAIL", "backup@killerwhale.invalid"),
+    ("GIT_COMMITTER_NAME", "killerwhale"),
+    ("GIT_COMMITTER_EMAIL", "backup@killerwhale.invalid"),
+];
+/// What the user has set for their own repositories must not run or sign anything here.
+const PLAIN: [&str; 10] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "push.gpgSign=false",
+    "-c",
+    "push.followTags=false",
+    "-c",
+    "push.recurseSubmodules=no",
+    "-c",
+    "fetch.recurseSubmodules=no",
+];
+const LIMIT: Duration = Duration::from_secs(60);
+/// Versions that are looked at, the newest ones.
+const MOST: &str = "--max-count=100";
+/// Settings are never this large, also when they are encrypted.
+const LARGEST: usize = 4 << 20;
+
+pub struct BackupRepository {
+    git: SystemGit,
+    folder: PathBuf,
+    one_at_a_time: Mutex<()>,
+}
+
+/// git has no codes for these.
+fn reason(message: &str) -> PlaceError {
+    let lower = message.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    let line = || {
+        let line = message.lines().find(|line| line.contains("fatal:") || line.contains("rejected"));
+        let line = line.or_else(|| message.lines().next_back()).unwrap_or("git failed").trim();
+        // An address can have a password that some configuration of the user has put there.
+        let words =
+            line.split(' ').map(|word| if word.contains("://") && word.contains('@') { "\u{2026}" } else { word });
+        words.collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>()
+    };
+    match () {
+        () if has(&[
+            "fetch first",
+            "non-fast-forward",
+            "cannot lock ref",
+            "stale info",
+            "reference already exists",
+        ]) =>
+        {
+            PlaceError::Faster
+        }
+        () if has(&[
+            "could not resolve host",
+            "connection refused",
+            "connection timed out",
+            "operation timed out",
+            "connection reset",
+            "network is unreachable",
+            "no route to host",
+            "failed to connect",
+            "couldn't connect",
+        ]) =>
+        {
+            PlaceError::Offline
+        }
+        () if has(&["repository not found", "does not appear to be a git repository", "does not exist", " 404"]) => {
+            PlaceError::Missing
+        }
+        () if has(&[
+            "permission",
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "access denied",
+            "not allowed",
+            " 403",
+            " 401",
+            "protected branch",
+            "hook declined",
+            "read-only",
+        ]) =>
+        {
+            PlaceError::Denied(line())
+        }
+        () => PlaceError::Failed(line()),
+    }
+}
+
+fn failed(e: GitError) -> PlaceError {
+    match e {
+        GitError::Failed { message, .. } => reason(&message),
+        GitError::TimedOut(_) => PlaceError::Offline,
+        e => PlaceError::Failed(e.to_string()),
+    }
+}
+
+/// The contents of blobs from `git cat-file --batch`, None for one that is missing.
+fn blobs(mut output: &[u8]) -> Vec<Option<&[u8]>> {
+    let mut all = Vec::new();
+    while let Some(end) = output.iter().position(|byte| *byte == b'\n') {
+        let (line, rest) = output.split_at(end);
+        output = &rest[1..];
+        let line = String::from_utf8_lossy(line);
+        let size = line.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok());
+        all.push(size.filter(|_| line.contains(" blob ")).and_then(|size| {
+            let blob = output.get(..size)?;
+            output = output.get(size + 1..).unwrap_or_default();
+            Some(blob)
+        }));
+    }
+    all
+}
+
+impl BackupRepository {
+    pub fn new(git: SystemGit, folder: PathBuf) -> Self {
+        Self { git: git.with_write_limit(LIMIT), folder, one_at_a_time: Mutex::default() }
+    }
+
+    fn write(&self, args: &[&str]) -> Invocation<'_> {
+        let call =
+            AUTHOR.iter().fold(Invocation::write(&self.folder, &PLAIN), |call, (key, value)| call.env(key, value));
+        // It would open a window, and nobody may be there.
+        call.env("GCM_INTERACTIVE", "never").args(args)
+    }
+
+    fn prepare(&self) -> Result<(), PlaceError> {
+        if self.folder.join("HEAD").is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.folder).map_err(|e| PlaceError::Failed(e.to_string()))?;
+        let call = self.write(&["init", "--quiet", "--bare", "--template=", "."]);
+        self.git.ok(call).map(drop).map_err(failed)
+    }
+
+    /// Where the branch of this repository is kept here.
+    fn place(address: &str) -> String {
+        let mut hasher = std::hash::DefaultHasher::new();
+        address.hash(&mut hasher);
+        format!("refs/backups/{:016x}", hasher.finish())
+    }
+
+    fn versions(&self, place: &str) -> Result<Vec<SealedVersion>, PlaceError> {
+        let call = Invocation::read(&self.folder, &["log", "--first-parent", "--format=%H", MOST, "--end-of-options"]);
+        let ids = text(&self.git.ok(call.arg(place)).map_err(failed)?);
+        let names: String = ids.lines().map(|id| format!("{id}:{FILE}\n")).collect();
+        let mut sizes = Invocation::read(&self.folder, &["cat-file", "--batch-check"]);
+        sizes.input = Some(names.into_bytes());
+        let sizes = text(&self.git.ok(sizes).map_err(failed)?);
+        let is_fit = |line: &str| {
+            let size = line.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok());
+            line.contains(" blob ") && size.is_some_and(|size| size <= LARGEST)
+        };
+        let fit: Vec<_> = ids.lines().zip(sizes.lines()).map(|(id, line)| (id, line, is_fit(line))).collect();
+        // Whatever is there was not written by us.
+        if !fit.first().is_some_and(|(_, _, is_fit)| *is_fit) {
+            return Err(PlaceError::Foreign);
+        }
+        let fit: Vec<_> = fit.into_iter().filter(|(_, _, is_fit)| *is_fit).collect();
+        let mut contents = Invocation::read(&self.folder, &["cat-file", "--batch"]);
+        let wanted = fit.iter().filter_map(|(_, line, _)| line.split(' ').next());
+        contents.input = Some(wanted.map(|id| format!("{id}\n")).collect::<String>().into_bytes());
+        let contents = self.git.ok(contents).map_err(failed)?;
+        let all = fit.iter().zip(blobs(&contents)).filter_map(|((id, ..), blob)| {
+            let sealed = String::from_utf8_lossy(blob?).into_owned();
+            Some(SealedVersion { id: (*id).to_owned(), sealed })
+        });
+        Ok(all.collect())
+    }
+
+    fn put(&self, call: Invocation<'_>, input: String) -> Result<String, PlaceError> {
+        let call = Invocation { input: Some(input.into_bytes()), ..call };
+        self.git.ok(call).map(|output| text(&output)).map_err(failed)
+    }
+}
+
+impl BackupPlace for BackupRepository {
+    fn fetch(&self, address: &str) -> Result<Vec<SealedVersion>, PlaceError> {
+        let _one = self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
+        self.prepare()?;
+        let place = Self::place(address);
+        // What is here only follows what is there.
+        let wanted = format!("+refs/heads/{BRANCH}:{place}");
+        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--end-of-options", address, &wanted];
+        match self.git.ok(self.write(&args)) {
+            Ok(_) => self.versions(&place),
+            Err(GitError::Failed { message, .. }) if message.contains("couldn't find remote ref") => Ok(Vec::new()),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
+    fn add(&self, address: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError> {
+        let _one = self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
+        self.prepare()?;
+        let blob = |text: &str| self.put(self.write(&["hash-object", "-w", "--stdin"]), text.to_owned());
+        let (readme, sealed) = (blob(README)?, blob(sealed)?);
+        let tree = format!("100644 blob {readme}\tREADME.md\n100644 blob {sealed}\t{FILE}\n");
+        let tree = self.put(self.write(&["mktree"]), tree)?;
+        let parent = after.map(|after| ["-p", after]);
+        let commit = self.write(&["commit-tree", &tree]).args(parent.as_ref().map_or(&[], |parent| parent.as_slice()));
+        let commit = self.put(commit, MESSAGE.to_owned())?;
+        // Without a plus sign: when somebody was faster, git refuses.
+        let wanted = format!("{commit}:refs/heads/{BRANCH}");
+        self.git.ok(self.write(&["push", "--quiet", "--end-of-options", address, &wanted])).map(drop).map_err(failed)
+    }
+}

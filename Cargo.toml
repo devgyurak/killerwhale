@@ -23,7 +23,16 @@ kw-ipc = { path = "crates/kw-ipc" }
 kw-lsp = { path = "crates/kw-lsp" }
 kw-store = { path = "crates/kw-store" }
 kw-term = { path = "crates/kw-term" }
+kw-vault = { path = "crates/kw-vault" }
 
+# Encrypted backups of the settings: the cipher, how a password becomes a key, how easily one is guessed, and the keychain.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+argon2 = { version = "0.6", features = ["zeroize"] }
+zxcvbn = { version = "3.1", default-features = false }
+zeroize = "1"
+security-framework = "3.7"
+# With the version of zbus that gpui brings along.
+secret-service = { version = "6", features = ["crypto-rust"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
 # The parts of ripgrep.

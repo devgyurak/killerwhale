@@ -1,0 +1,56 @@
+# Backup of the settings
+
+In short:
+
+- The settings go encrypted to a branch in a git repository that the user chooses, and come back from there on any computer.
+- Only the password opens them. killerwhale cannot recover it.
+- Nothing is sent before the user has set it up, and what is there is never overwritten.
+
+## What the user does
+
+- "Back up or restore the settings…" in the list of commands, the part "Backup" of the settings, and `kw settings status`, `backup`, and `restore` do the same. `kw` reads the password from the terminal and takes none as an argument. <!-- sync: crates/kw-gui/src/backups.rs::BackupsForm -->
+- The dialog offers the `origin` of each project, recommends a private repository, and says who else can read the one that was typed. Only for GitHub, and with the user's `gh`, can it know that. <!-- sync: crates/kw-core/src/backup.rs::Readers -->
+- It also says that a branch in a shared repository is seen by everybody there, and may start their CI.
+- Restoring begins with a list: date, computer, and what would change here. Nothing changes before one of them is chosen.
+- What was in `settings.toml` before is kept, the last ten times, so restoring can be undone. <!-- sync: crates/kw-app/src/backup.rs::MOST_COPIES=10 -->
+- Agents can ask for none of it through `kw`: whoever restores settings can turn anything on. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
+
+## Backups by themselves
+
+- They are off until the user turns them on.
+- A change is backed up ten seconds after the last one. <!-- sync: crates/kw-app/src/backup.rs::SETTLES=10_000 -->
+- When it fails, it is tried again after a minute, then after twice as long each time, up to an hour. <!-- sync: crates/kw-app/src/backup.rs::RETRY=60_000 -->
+- The settings say why it failed. A line above the terminals says it, too, unless only the network is missing.
+- The key is in the keychain of the system, never the password, and neither is ever in a file of ours. Without a keychain only "Back up now" works. <!-- sync: crates/kw-vault/src/keychain.rs::SystemKeychain -->
+- The system is never made to ask for its own password while nobody has asked for a backup. A locked keychain is an error that is shown.
+
+## In the repository
+
+- The branch is `killerwhale/settings`. It shares no history with the code. <!-- sync: crates/kw-core/src/backup.rs::BRANCH=killerwhale/settings -->
+- It has two files: `settings.sealed`, and a `README.md` that says what this is. Each backup is a commit.
+- The commit names neither the user nor the computer, and its message is always the same. It ends with `[skip ci]`. <!-- sync: crates/kw-git/src/backup.rs::MESSAGE -->
+- Commits are made in a repository in the data folder, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
+- Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
+- The newest 100 backups are listed. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
+- When the branch has something that is not from killerwhale, nothing is added.
+- A password or a name in an `https://` address is left out, because other programs could see it. git gets it from where the user keeps it. <!-- sync: crates/kw-core/src/backup.rs::address -->
+
+## Encryption
+
+- AES-256-GCM with a new random nonce for each backup. The first line of the file says how it was made, and is authenticated with the rest. <!-- sync: crates/kw-vault/src/lib.rs::Header -->
+- The key comes from the password with Argon2id, 64 MiB and three passes, a random salt, and a fixed text of killerwhale. <!-- sync: crates/kw-vault/src/lib.rs::PASSES=3 -->
+- Whoever can write to the repository can also write these numbers, so there are limits to what is tried. <!-- sync: crates/kw-vault/src/lib.rs::MOST_PASSES=16 -->
+- A password that is easy to guess is refused, because everybody who can read the repository can try as often as they like. <!-- sync: crates/kw-vault/src/lib.rs::STRONG=3 -->
+- Date, computer, and system are encrypted, too, and the length is rounded up. <!-- sync: crates/kw-core/src/backup.rs::BLOCK=4096 -->
+- A wrong password and a changed file look the same. The window says that it can be either.
+- Restoring an old version of the branch cannot be noticed by the encryption. The list shows the date of each backup.
+
+## Another password
+
+- It counts from the next backup on. Older ones in the branch can still be opened with the old one, and the dialog says so.
+- The list says how many backups the given password does not open.
+
+## Between systems
+
+- The file is taken to the letter, so remarks and entries that a version does not know are kept.
+- Shortcuts can be taken by the other system. When some would change, the list says so.
