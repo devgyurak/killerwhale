@@ -99,6 +99,12 @@ You have to agree to a check for each project, because it runs the code of the r
 
   Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
 
+  On Arch Linux, install what it needs first, with the Vulkan driver of your graphics card. For the menu, also add `~/.local/bin` to your `PATH`:
+
+  ```bash
+  sudo pacman -S --needed git fontconfig libxkbcommon-x11 vulkan-icd-loader
+  ```
+
   We have no package in the AUR yet. One that is there is not from us.
 
   Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
