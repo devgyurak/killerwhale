@@ -15,10 +15,14 @@ unset KEY
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -F none -i '$work/key' -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$here/../assets/listings/known_hosts' -o GlobalKnownHostsFile=/dev/null"
 
-# A new repository of the AUR is empty and has no branch.
-git clone -q -- "$address" "$work/listing"
+# The branch may be another than the one the repository shows first. A new repository of the AUR is empty and has none.
+git clone -q --no-checkout -- "$address" "$work/listing"
 cd "$work/listing"
-git symbolic-ref HEAD "refs/heads/$branch"
+if git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null; then
+	git checkout -q --detach "refs/remotes/origin/$branch"
+else
+	git symbolic-ref HEAD "refs/heads/$branch"
+fi
 umask 022
 cp -R "$made/." .
 git add --all

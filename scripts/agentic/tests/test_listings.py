@@ -88,7 +88,8 @@ class ListingsTest(unittest.TestCase):
     def test_given_a_listing_that_was_published_when_publishing_again_then_only_what_is_new_is_added(self) -> None:
         # Given
         listing = self.folder / "listing.git"
-        subprocess.run(["git", "init", "-q", "--bare", listing], env=self.without_settings(), check=True)
+        command = ["git", "init", "-q", "--bare", "--initial-branch=another", listing]
+        subprocess.run(command, env=self.without_settings(), check=True)
         self.make("homebrew")
         first = self.publish("killerwhale 0.2.0")
 

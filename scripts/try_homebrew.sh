@@ -33,7 +33,8 @@ brew tap-new --no-git "$tap" > /dev/null
 # Older ones know no such command, and ask for no trust.
 brew trust "$tap" || true
 list 0.0.1
-brew style "$tap"
+# With the whole tap it would build shellcheck first, which takes longer than all the rest on a Mac with Intel.
+brew style --cask "$cask"
 
 say "Install"
 brew install --cask "$cask"
