@@ -111,6 +111,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
+| Closed window | On macOS the application stays with its icon in the menu bar, and tells what happens. User decision, because the agents go on. On Linux closing the window ends it as before: GNOME shows such icons only with an extension, and an application nobody can see or end would be worse. An icon where the desktop has a place for one can follow |
+| Icon in the menu bar | The logo, a mark, and one number, on from the beginning. A second number would make it wider than most icons, and the menu has them all |
 | Closing a terminal | Asks first while its program runs, and an ended one stays until it is closed, so that its output can be read. One that is brought back starts anew, with the conversation of its agent, because a program that goes on unseen would surprise people |
 | Tabs that were closed | One list for the whole window, in memory only. The shortcut on Linux is Ctrl+Alt+Shift+T, because Ctrl+Shift+T opens a terminal there |
 | Files dropped into the explorer | Copied without a question, under another name where theirs is taken. Asking whether to replace would be one more way to lose work of an agent |

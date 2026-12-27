@@ -572,7 +572,7 @@ impl Shell {
             keys: None,
             does: Does::Workspace(workspace.id.clone()),
         });
-        let commands = COMMANDS.iter().map(|command| Entry {
+        let commands = COMMANDS.iter().filter(|command| command.is_here()).map(|command| Entry {
             text: command.name.into(),
             detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
             state: None,
