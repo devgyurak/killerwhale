@@ -1097,6 +1097,20 @@ fn given_group_when_clicking_on_its_name_then_what_is_in_it_is_hidden_the_next_t
     desk.asked("the look", |request| looks(request, |ui| ui.collapsed_groups.contains("Work")));
 }
 
+/// The places in the look that the daemon has got last.
+fn kept_places(desk: &Desk) -> Vec<String> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let look = |request: &Request| match request {
+        Request::SaveUi { ui } => Some(ui.order.clone()),
+        _ => None,
+    };
+    let name = |place: Place| match place {
+        Place::Group(name) => name,
+        Place::Project(id) => id.to_string(),
+    };
+    requests.iter().rev().find_map(look).unwrap_or_default().into_iter().map(name).collect()
+}
+
 fn names(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
     let own = |projects: &[&str]| projects.iter().map(|name| (*name).to_owned()).collect();
     groups.iter().map(|(name, projects)| ((*name).to_owned(), own(projects))).collect()
@@ -1112,6 +1126,8 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-project");
@@ -1119,9 +1135,7 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
 
     // Then
     assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"])]));
-    desk.asked("the look", |request| {
-        looks(request, |ui| ui.project_order.first().is_some_and(|id| id.as_str() == "pr_2"))
-    });
+    assert_eq!(kept_places(&desk), ["pr_2", "pr_1"]);
 }
 
 /// The name of the group below notes, which is in none.
@@ -1131,6 +1145,8 @@ const NOTES_ON_TOP: (f32, f32) = (80.0, 57.0);
 const ABOVE_PLAY: (f32, f32) = (60.0, 204.0);
 const PLAY: (f32, f32) = (60.0, 214.0);
 const BELOW_ALL: (f32, f32) = (120.0, 560.0);
+/// The end of a list that is longer than the window.
+const LAST_ROW: f32 = 641.0;
 
 fn with_blog(mut value: Value, group: Option<&str>) -> Value {
     let blog = json!({"id": "pr_3", "name": "blog", "root": "/code/blog", "kind": "folder", "start_dir": null,
@@ -1173,20 +1189,23 @@ fn given_groups_when_a_project_of_none_comes_then_it_is_the_last_one_and_that_is
 }
 
 #[rstest]
-#[case::between_two_groups(NOTES_ON_TOP, ABOVE_PLAY, &[("Work", &["shop"][..]), ("", &["notes"]), ("Play", &[])])]
-#[case::below_everything(NOTES_ON_TOP, BELOW_ALL, &[("Work", &["shop"][..]), ("Play", &[]), ("", &["notes"])])]
-#[case::group_onto_a_project_of_none(PLAY, NOTES_ON_TOP, &[("Play", &[][..]), ("", &["notes"]), ("Work", &["shop"])])]
-#[case::group_below_everything(WORK, BELOW_ALL, &[("", &["notes"][..]), ("Play", &[]), ("Work", &["shop"])])]
+#[case::between_two_groups(NOTES_ON_TOP, ABOVE_PLAY, &[("Work", &["shop"][..]), ("", &["notes"]), ("Play", &[])], ["Work", "pr_2", "Play"])]
+#[case::below_everything(NOTES_ON_TOP, BELOW_ALL, &[("Work", &["shop"][..]), ("Play", &[]), ("", &["notes"])], ["Work", "Play", "pr_2"])]
+#[case::group_onto_a_project_of_none(PLAY, NOTES_ON_TOP, &[("Play", &[][..]), ("", &["notes"]), ("Work", &["shop"])], ["Play", "pr_2", "Work"])]
+#[case::group_below_everything(WORK, BELOW_ALL, &[("", &["notes"][..]), ("Play", &[]), ("Work", &["shop"])], ["pr_2", "Play", "Work"])]
 fn given_groups_and_a_project_of_none_when_dragging_one_of_them_then_it_can_stand_anywhere(
     #[case] from: (f32, f32),
     #[case] to: (f32, f32),
     #[case] expected: &[(&str, &[&str])],
+    #[case] kept: [&str; 3],
 ) {
     // Given
     let ui = Ui { groups: ["Work", "Play"].map(str::to_owned).to_vec(), ..selected("ws_4") };
     let ui = Ui { collapsed: [ProjectId::new("pr_1")].into(), ..ui };
     let mut desk = desk(ui, grouped());
     desk.opened("se_4");
+    // What the start has changed is kept by now, so that only the drag can be what comes next.
+    desk.pass(1000);
 
     // When
     desk.drag(from, to, "drag-between");
@@ -1194,8 +1213,105 @@ fn given_groups_and_a_project_of_none_when_dragging_one_of_them_then_it_can_stan
 
     // Then
     assert_eq!(desk.shelves(), names(expected));
-    desk.asked("the look", |request| looks(request, |ui| ui.order.len() == 3));
+    assert_eq!(kept_places(&desk), kept);
     assert!(!desk.daemon.asked(|request| matches!(request, Request::GroupProject { .. })));
+}
+
+#[test]
+fn given_group_below_a_project_of_none_when_clicking_on_its_name_then_it_closes() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+
+    // When
+    desk.click(MouseButton::Left, WORK.0, WORK.1);
+
+    // Then
+    let closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.clone());
+    assert_eq!(closed, ["Work".to_owned()].into());
+}
+
+/// The daemon tells every change on another connection than the answers.
+#[test]
+fn given_group_that_was_taken_away_when_a_state_from_before_comes_then_its_project_stays_where_the_group_was() {
+    // Given
+    let ui = Ui { groups: ["Work", "Play"].map(str::to_owned).to_vec(), ..selected("ws_4") };
+    let mut desk = desk(ui, grouped());
+    desk.opened("se_4");
+    let mut without = grouped();
+    without["projects"][0]["group"] = Value::Null;
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.group_renamed("Work", None, cx));
+    desk.learns(grouped());
+    desk.learns(without);
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(desk.shelves(), names(&[("", &["notes", "shop"]), ("Play", &[])]));
+    assert_eq!(kept_places(&desk), ["pr_2", "pr_1", "Play"]);
+}
+
+#[test]
+fn given_project_of_a_group_when_the_daemon_does_not_let_it_out_then_it_has_no_place_of_its_own() {
+    // Given
+    let mut desk = desk(selected("ws_4"), grouped());
+    desk.opened("se_4");
+    desk.answers(|request| {
+        let refused = || Err(Failure::new(FailureKind::Unavailable, "the disk is full"));
+        matches!(request, Request::GroupProject { .. }).then(refused)
+    });
+
+    // When
+    desk.drag((90.0, 184.0), BELOW_ALL, "drag-out-refused");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the reason", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
+    desk.pass(1000);
+
+    // Then
+    assert_eq!(kept_places(&desk), ["pr_2", "Work"]);
+}
+
+/// More projects than there is room for, all closed except for "blog". "Work" is below those of no group.
+fn many(group: Option<&str>) -> (Ui, Value) {
+    let project = |at: usize| {
+        json!({"id": format!("pr_{at}"), "name": format!("p{at}"), "root": format!("/code/p{at}"), "kind": "folder",
+            "start_dir": null, "group": null, "added_at": at})
+    };
+    let mut value = busy();
+    value["projects"].as_array_mut().unwrap().extend((10..50).map(project));
+    let collapsed = value["projects"].as_array().unwrap().iter();
+    let collapsed = collapsed.map(|project| ProjectId::new(project["id"].as_str().unwrap())).collect();
+    let ui = Ui { collapsed, groups: vec!["Work".to_owned()], ..selected("ws_4") };
+    (ui, with_blog(value, group))
+}
+
+#[rstest]
+#[case::to_none(None)]
+#[case::to_a_group(Some("Work"))]
+fn given_more_projects_than_there_is_room_for_when_adding_one_then_the_list_goes_to_it(
+    #[case] group: Option<&'static str>,
+) {
+    // Given
+    let (ui, after) = many(group);
+    let mut before = after.clone();
+    before["projects"].as_array_mut().unwrap().pop();
+    let mut desk = desk(ui, before);
+    adds_blog(&desk, group);
+
+    // When
+    let shell = desk.shell();
+    let into = group.map(str::to_owned);
+    shell.update(&mut desk.cx, |shell, cx| shell.add_folders(vec!["/code/blog".into()], into, cx));
+    desk.asked("the project", |request| adds(request, "blog", group));
+    desk.learns(after);
+    desk.pass(100);
+    shot(&mut desk.cx, desk.window.into(), "added-below-many");
+    desk.click(MouseButton::Left, 80.0, LAST_ROW);
+
+    // Then
+    let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed.contains(&ProjectId::new("pr_3")));
+    assert!(is_closed);
 }
 
 #[test]

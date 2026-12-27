@@ -131,6 +131,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
   - What is new comes last, and the list scrolls to a project that was just added.
   - A project that leaves its group stands right below it.
   - In a look that was stored before 0.1.1, projects without a group come first, as they did then.
+  - A daemon before 0.1.1 does not keep places between groups. Until it is restarted, each start of the window begins as with such a look, and a project that is added to a group is seen outside of it for a moment.
 - Folders of other applications are dropped on a group, which takes them, or anywhere else in the sidebar. The dialog takes several as well. They are added one after the other; one that fails does not keep back the others, and the window says which ones failed and why. <!-- sync: crates/kw-gui/src/shell.rs::add_folders -->
 - The keys for the next workspace follow the order on the screen and leave out what is closed.
 
