@@ -604,19 +604,28 @@ fn given_new_commit_in_the_base_when_merging_it_then_the_worktree_has_it_and_the
     assert!(world.kw("", &["--json", "worktree", "list"]).contains(&head));
 }
 
+/// Two changes that are close together are often told as one, so one project would prove little.
 #[test]
-fn given_group_when_adding_a_project_to_it_then_nobody_is_told_of_the_project_without_the_group() {
+fn given_group_when_adding_projects_to_it_then_nobody_is_told_of_one_without_the_group() {
     // Given
     let world = World::new();
     world.kw("", &["status"]);
     let mut states = world.client().subscribe().unwrap();
-    let before = states.recv().unwrap().projects.len();
+    let folders: Vec<_> = (0..12).map(|at| world.path(&format!("plain/{at}"))).collect();
+    folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
 
     // When
-    let request = Request::AddProject { path: world.path("app"), as_folder: false, group: Some("Work".into()) };
-    world.client().request(&request).unwrap();
-    let told = std::iter::from_fn(|| states.recv().ok()).find_map(|state| state.projects.into_iter().next());
+    folders.iter().for_each(|folder| {
+        let request = Request::AddProject { path: folder.clone(), as_folder: true, group: Some("Work".into()) };
+        world.client().request(&request).unwrap();
+    });
+    let mut told = Vec::new();
+    let all = std::iter::from_fn(|| states.recv().ok()).find(|state| {
+        told.extend(state.projects.iter().map(|project| project.group.clone()));
+        state.projects.len() == 12
+    });
 
     // Then
-    assert_eq!((before, told.unwrap().group.as_deref()), (0, Some("Work")));
+    assert!(all.is_some());
+    assert_eq!(told.iter().filter(|group| group.as_deref() != Some("Work")).count(), 0);
 }

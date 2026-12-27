@@ -131,7 +131,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
   - What is new comes last, and the list scrolls to a project that was just added.
   - A project that leaves its group stands right below it.
   - In a look that was stored before 0.1.1, projects without a group come first, as they did then.
-  - A daemon before 0.1.1 does not keep places between groups. Until it is restarted, each start of the window begins as with such a look.
+  - A daemon before 0.1.1 does not keep places between groups. Until it is restarted, each start of the window begins as with such a look, and a project that is added to a group is seen outside of it for a moment.
 - Folders of other applications are dropped on a group, which takes them, or anywhere else in the sidebar. The dialog takes several as well. They are added one after the other; one that fails does not keep back the others, and the window says which ones failed and why. <!-- sync: crates/kw-gui/src/shell.rs::add_folders -->
 - The keys for the next workspace follow the order on the screen and leave out what is closed.
 
@@ -196,8 +196,8 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
 - While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
 - `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux, and so does taking the icon away while the window is closed. <!-- sync: crates/kw-gui/src/household.rs::stays -->
-- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then, and the window says that the daemon has to be restarted. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
-- Text the daemon has not taken yet stays in the application when the window closes. Only quitting asks whether it may be lost, and opens the window for that. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
+- There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then. The command says that the daemon has to be restarted, and for the entry in the file that daemon only says that it does not know it. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
+- Text the daemon has not taken yet stays in the application when the window closes. Only "Quit killerwhale" asks whether it may be lost, and opens the window for that. The end of the session, or "Quit" in the Dock, does not wait for an answer: the daemon gets one more chance to take it. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
 - It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs
