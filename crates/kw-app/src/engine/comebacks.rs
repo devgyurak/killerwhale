@@ -44,7 +44,7 @@ impl Engine {
         if last.iter().any(|line| shows_choice(line)) {
             return Err(Failure::new(FailureKind::Conflict, "it asks something in its terminal"));
         }
-        match self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, || self.comebacks.is_on()) {
+        match self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, || self.comebacks.permit()) {
             Err(unsent) if !unsent.typed => Err(unsent.failure),
             // The text is on its line, where the user sees it.
             _ => Ok(()),

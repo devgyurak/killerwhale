@@ -4,8 +4,8 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
@@ -237,7 +237,7 @@ fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submi
     // Given
     let s = setup("claude", Some("SessionStart"));
     let asked = AtomicUsize::new(0);
-    let is_wanted = || asked.fetch_add(1, Ordering::SeqCst) < wanted;
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
 
     // When
     let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
@@ -245,6 +245,31 @@ fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submi
     // Then
     assert!(sent.is_err());
     assert_eq!(s.typed(), expected);
+}
+
+/// Looks at what was typed when it is let go.
+struct Permit<'a>(&'a Setup, &'a Mutex<Vec<String>>);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().push(self.0.typed());
+    }
+}
+
+#[test]
+fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_until_enter_was_pressed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let seen = Mutex::new(Vec::new());
+
+    // When
+    let sent =
+        Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, || Some(Permit(&s, &seen)));
+
+    // Then
+    assert!(sent.is_ok());
+    let submitted = format!("{TYPED}\r");
+    assert_eq!(seen.lock().unwrap()[..2], [String::new(), submitted]);
 }
 
 /// The new program may be anything, also a shell.

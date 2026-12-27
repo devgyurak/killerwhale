@@ -152,22 +152,23 @@ impl Prompts {
 
     /// Types a prompt and submits it.
     pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
-        self.send_while(sessions, id, text, manner, || true)
+        self.send_while(sessions, id, text, manner, || Some(()))
     }
 
-    /// The same for one that the user may not want any more while it waits for its turn or is typed.
-    pub fn send_while(
+    /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
+    /// is held until Enter was pressed, so that nobody can say no between the last look and the key.
+    pub fn send_while<W>(
         &self,
         sessions: &Arc<Sessions>,
         id: &AgentId,
         text: &str,
         manner: Manner,
-        is_wanted: impl Fn() -> bool,
+        wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, typed: false };
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
-        if !is_wanted() {
+        if wanted().is_none() {
             return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED)));
         }
         let untouched = input.typing_count() + 1;
@@ -183,9 +184,6 @@ impl Prompts {
         if !now.is_same_run(&input) {
             return Err(conflict("the terminal was restarted"));
         }
-        if !is_wanted() {
-            return Err(conflict(UNWANTED));
-        }
         // Enter would begin a turn that nobody has asked for.
         if manner == Manner::Working && agent.status.activity != Activity::Working {
             return Err(conflict("the agent has finished meanwhile"));
@@ -193,9 +191,11 @@ impl Prompts {
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.
         let is_ours = |line: &Draft| !manner.needs_free_line() || line.len() == own.len();
+        let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
         if !input.submit_untouched(untouched, is_ours).map_err(typed)? {
             return Err(conflict("somebody is typing there, too"));
         }
+        drop(permit);
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
         let may_be_lost = agent.status.activity != Activity::Working && !pasted(text).trim_start().starts_with('/');
@@ -206,7 +206,10 @@ impl Prompts {
             std::thread::sleep(LOOK_AGAIN);
         }
         // On an empty input line another Enter does nothing.
-        if is_silent() && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input)) {
+        if is_silent()
+            && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
+            && let Some(_permit) = wanted()
+        {
             input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(typed)?;
         }
         Ok(())

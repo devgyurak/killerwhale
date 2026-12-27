@@ -445,6 +445,31 @@ fn given_no_agent_here_when_pressing_enter_on_what_starts_first_then_nothing_is_
     assert_eq!(written(&desk), "");
 }
 
+#[rstest]
+#[case::taking_it_away("backspace")]
+#[case::pressing_others("cmd-alt-y")]
+#[cfg(target_os = "macos")]
+fn given_shortcut_that_waits_for_keys_when_the_file_has_others_meanwhile_then_none_of_them_is_changed(
+    #[case] pressed: &'static str,
+) {
+    // Given
+    let with = |keys: [&str; 2]| {
+        let mut settings = Settings::default();
+        settings.keys.insert("split_right".to_owned(), keys.map(str::to_owned).to_vec());
+        chosen(settings, busy())
+    };
+    let mut desk = with_screen(with(["cmd+d", "cmd+alt+x"]));
+    desk.write("split_right");
+    keys(&mut desk, &["down", "right", "enter"]);
+
+    // When
+    desk.learns(with(["cmd+alt+x", "cmd+d"]));
+    keys(&mut desk, &[pressed]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+alt+x\", \"cmd+d\"]");
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {

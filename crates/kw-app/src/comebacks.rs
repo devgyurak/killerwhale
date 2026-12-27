@@ -26,6 +26,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Comebacks {
     inner: Mutex<Inner>,
+    /// Held while an agent is told to go on, and while the user changes their mind.
+    telling: Mutex<()>,
 }
 
 impl Comebacks {
@@ -37,7 +39,14 @@ impl Comebacks {
         self.inner().choice == Some(true)
     }
 
+    /// Nobody can turn it off as long as this is held. None when it is off.
+    pub fn permit(&self) -> Option<MutexGuard<'_, ()>> {
+        let telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
+        self.is_on().then_some(telling)
+    }
+
     pub fn set(&self, choice: Option<bool>) {
+        let _telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
         self.inner().choice = choice;
     }
 
@@ -143,5 +152,28 @@ mod tests {
         let due = comebacks.follow(&agents, &limits(2, 18_000_000), 70_200);
         assert_eq!((due.len(), comebacks.all().len()), (expected, expected));
         assert!(comebacks.unasked().is_empty());
+    }
+
+    #[test]
+    fn given_agent_that_is_being_told_when_the_user_says_no_then_the_no_counts_only_after_that() {
+        // Given
+        let comebacks = Comebacks::default();
+        comebacks.set(Some(true));
+        let permit = comebacks.permit();
+        let (tell, heard) = std::sync::mpsc::channel();
+
+        // When
+        let (early, late) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                comebacks.set(Some(false));
+                tell.send(()).unwrap();
+            });
+            let early = heard.recv_timeout(std::time::Duration::from_millis(100)).is_ok();
+            drop(permit);
+            (early, heard.recv_timeout(std::time::Duration::from_secs(10)).is_ok())
+        });
+
+        // Then
+        assert_eq!((early, late, comebacks.permit().is_none()), (false, true, true));
     }
 }

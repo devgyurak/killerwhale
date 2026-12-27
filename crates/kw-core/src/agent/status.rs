@@ -102,6 +102,22 @@ impl Call {
     }
 }
 
+/// Something the user has not answered yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Asked {
+    #[serde(flatten)]
+    call: Call,
+    #[serde(default = "Asked::usual")]
+    need: Need,
+}
+
+impl Asked {
+    /// An older version did not keep it.
+    fn usual() -> Need {
+        Need::Permission
+    }
+}
+
 /// More open questions than anybody has. A report that never ends must not fill the memory.
 const MAX_ASKED: usize = 32;
 
@@ -149,7 +165,7 @@ pub struct Status {
     pub hooked: bool,
     /// Open questions the hooks have told about. Others may work on, or ask as well, while one is open.
     #[serde(default)]
-    asked: Vec<Call>,
+    asked: Vec<Asked>,
     /// Tools that may need a permission and are not done.
     #[serde(default)]
     requested: Vec<Call>,
@@ -217,13 +233,25 @@ impl Status {
         let done = self.requested.iter().position(|requested| requested.is_same(call));
         done.map(|at| self.requested.remove(at));
         let requested = &self.requested;
-        self.asked.retain(|asked| !asked.is_same(call) || requested.iter().any(|other| other.is_same(asked)));
+        self.asked
+            .retain(|asked| !asked.call.is_same(call) || requested.iter().any(|other| other.is_same(&asked.call)));
         self.asked.is_empty()
     }
 
-    fn note(&mut self, call: &Call) {
-        if !self.asked.iter().any(|asked| asked.is_same(call)) && self.asked.len() < MAX_ASKED {
-            self.asked.push(call.clone());
+    fn note(&mut self, call: &Call, need: Need) {
+        if let Some(known) = self.asked.iter_mut().find(|asked| asked.call.is_same(call)) {
+            known.need = need;
+        } else if self.asked.len() < MAX_ASKED {
+            self.asked.push(Asked { call: call.clone(), need });
+        }
+    }
+
+    /// Of several that are open, a permission is shown: work waits for it. A question that comes later must not hide it.
+    fn show_need(&mut self, now: Millis) {
+        let has = |need| self.asked.iter().any(|asked| asked.need == need);
+        let need = [Need::Permission, Need::Question].into_iter().find(|need| has(*need));
+        if let (Activity::NeedsYou(_), Some(need)) = (self.activity, need) {
+            self.enter(Activity::NeedsYou(need), now);
         }
     }
 
@@ -306,9 +334,11 @@ impl Status {
                 }
             }
             Signal::NeedsYou(need) => {
-                self.enter(Activity::NeedsYou(need), now);
                 if source == Source::Hook {
-                    self.note(call);
+                    self.note(call, need);
+                }
+                if !matches!(self.activity, Activity::NeedsYou(_)) || self.asked.is_empty() {
+                    self.enter(Activity::NeedsYou(need), now);
                 }
             }
             Signal::Requested | Signal::Pending => {
@@ -326,17 +356,17 @@ impl Status {
                 }
             }
             Signal::Notified => {
-                self.enter(Activity::NeedsYou(Need::Permission), now);
                 // It can be any of them, so it is open until all of them are done.
                 let requested = self.requested.clone();
-                requested.iter().for_each(|requested| self.note(requested));
+                requested.iter().for_each(|requested| self.note(requested, Need::Permission));
                 if requested.is_empty() {
-                    self.note(call);
+                    self.note(call, Need::Permission);
                 }
+                self.enter(Activity::NeedsYou(Need::Permission), now);
             }
             Signal::Finished { outcome, background } => {
                 self.requested.retain(|requested| requested.agent.is_some());
-                self.asked.retain(|asked| background && asked.agent.is_some());
+                self.asked.retain(|asked| background && asked.call.agent.is_some());
                 if self.asked.is_empty() {
                     self.finish(outcome, background, now);
                 } else {
@@ -353,9 +383,10 @@ impl Status {
             Signal::ChildFinished { background } => {
                 let asked = self.asked.len();
                 self.requested.retain(|requested| call.agent.is_none() || requested.agent != call.agent);
-                self.asked.retain(|asked| call.agent.is_none() || asked.agent != call.agent);
+                self.asked.retain(|asked| call.agent.is_none() || asked.call.agent != call.agent);
                 if !self.asked.is_empty() {
                     // Another one still asks. The turn ends once it has its answer and is done, too.
+                    self.show_need(now);
                     return before != (self.activity, self.background, self.seen);
                 }
                 if asked > 0 {
@@ -369,6 +400,7 @@ impl Status {
             Signal::Resting => self.rest(now),
             Signal::Withdrawn | Signal::Ended => {}
         }
+        self.show_need(now);
         before != (self.activity, self.background, self.seen)
     }
 
@@ -395,7 +427,9 @@ impl Status {
             // One key closes one dialog, and they are shown in the order in which they were opened.
             self.escaped = None;
             self.asked.remove(0);
-            return false;
+            let before = self.activity;
+            self.show_need(now);
+            return self.activity != before;
         }
         let is_over = match self.activity {
             Activity::Working => !self.background && (rested || (escaped && !shows_work)),
@@ -761,6 +795,7 @@ mod tests {
     }
 
     const PERMISSION: Signal = Signal::NeedsYou(Need::Permission);
+    const QUESTION: Signal = Signal::NeedsYou(Need::Question);
 
     fn call(agent: &str, id: &str, input: &str) -> Call {
         let known = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
@@ -799,6 +834,43 @@ mod tests {
 
         // Then
         assert_eq!(status.activity == Activity::NeedsYou(Need::Permission), is_open, "{status:?}");
+    }
+
+    #[rstest]
+    #[case::question_comes_later(PERMISSION, QUESTION, &[(Need::Permission, 3), (Need::Question, 5)])]
+    #[case::permission_comes_later(QUESTION, PERMISSION, &[(Need::Permission, 4), (Need::Permission, 4)])]
+    fn given_permission_and_question_when_both_are_open_then_the_permission_is_shown_until_it_is_answered(
+        #[case] first: Signal,
+        #[case] second: Signal,
+        #[case] expected: &[(Need, Millis)],
+    ) {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(first, &call("", "1", "x"), Source::Hook, 3);
+        status.apply_call(second, &call("", "2", "y"), Source::Hook, 4);
+        let both = (status.activity, status.since);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "1", "x"), Source::Hook, 5);
+        let one = (status.activity, status.since);
+
+        // Then
+        let expected: Vec<_> = expected.iter().map(|(need, since)| (Activity::NeedsYou(*need), *since)).collect();
+        assert_eq!([both, one].as_slice(), expected);
+    }
+
+    #[test]
+    fn given_question_kept_by_an_older_version_when_reading_it_then_it_is_still_open() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &call("", "1", "x"), Source::Hook, 3);
+        let mut kept = serde_json::to_value(&status).unwrap();
+
+        // When
+        kept["asked"][0].as_object_mut().unwrap().remove("need");
+
+        // Then
+        assert_eq!(serde_json::from_value::<Status>(kept).unwrap(), status);
     }
 
     #[test]

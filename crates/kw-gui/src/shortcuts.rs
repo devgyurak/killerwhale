@@ -20,6 +20,8 @@ use crate::{commands, editor, review, terminal};
 /// Worktrees and tabs have the numbers from 1 to this one.
 const NUMBERS: usize = 9;
 
+const MOVED: &str = "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.";
+
 /// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
 const LATE: &[&str] = &["settings"];
 
@@ -203,6 +205,8 @@ pub(crate) enum Piece {
 pub(crate) struct Recording {
     pub(crate) id: &'static str,
     slot: Slot,
+    /// What the command had when it began: the slot is a place among these.
+    before: Vec<Shortcut>,
     _keys: Subscription,
 }
 
@@ -270,10 +274,11 @@ impl Shell {
                 cx.stop_propagation();
             }
         });
+        let before = self.keys.of_command(id).to_vec();
         let Some(form) = self.settings_form_mut() else { return };
         form.at = at.unwrap_or(form.at);
         form.error = None;
-        form.recording = Some(Recording { id, slot, _keys: keys });
+        form.recording = Some(Recording { id, slot, before, _keys: keys });
         // An input method would keep letters for itself.
         self.modal_focus.focus(window, cx);
         cx.notify();
@@ -282,8 +287,13 @@ impl Shell {
     /// Returns whether the keys were for the recording.
     fn hear(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(form) = self.settings_form() else { return false };
-        let Some(Recording { id, slot, .. }) = &form.recording else { return false };
+        let Some(Recording { id, slot, before, .. }) = &form.recording else { return false };
         let (id, slot) = (*id, *slot);
+        // Another shortcut may stand in the place that was chosen.
+        if *before != self.keys.of_command(id) {
+            self.end_recording(Some(MOVED.to_owned()), window, cx);
+            return true;
+        }
         let Some(shortcut) = pressed(keystroke) else { return true };
         if shortcut.key == "escape" && keystroke.modifiers == Modifiers::default() {
             self.end_recording(None, window, cx);
