@@ -6,8 +6,11 @@
 </h1>
 
 <p align="center">
-  Run coding agents side by side, each in its own git worktree.<br />
-  Close the window and they keep working.
+  <strong>Step away. Catch up fast.</strong>
+</p>
+
+<p align="center">
+  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, see what changed and what needs you first.
 </p>
 
 <p align="center">
@@ -21,33 +24,31 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/review-dark.png" />
-    <img src="assets/readme/review.png" alt="The window: projects, worktrees, and agents on the left, changed lines with a note for the agent in the middle, and the changed files with a commit message on the right" width="960" />
-  </picture>
+  <a href="assets/readme/film.mp4">
+    <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, the agent in orange gets its answer, a class diagram and a note at a line follow, and then the order to merge." width="960" />
+  </a>
 </p>
 
-killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer.
+killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer. It is built with coding agents itself: [these checks](docs/agentic-workflow.md) run on every change.
 
 > [!NOTE]
 > killerwhale is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/killerwhale/issues).
 
-## What sets killerwhale apart
+## While you're away
 
-- **Sees conflicts before the merge.** Worktrees are merged with each other out of sight, with what is not committed, too. You see which files would conflict, both sides next to each other, and agents at work there can be told (Claude Code, Codex, Gemini, OpenCode, and Pi). An agent can solve it.
-- **Proposes the order to merge.** Worktrees that are ready go first, and of these the one that is in the way of the fewest others, so that there is least to solve.
-- **Runs the tests itself.** An agent that says "the tests pass" is not proof. `kw check` runs them again without the agent, shows what came out, and calls it out of date as soon as a file changes. With `--swap` it also tries new tests with the old code, where they have to fail.
-- **Shows a change as a class diagram.** Which classes, members, and relations are new, and which are gone.
+- **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
+- **You can go back.** The files are kept before and after each turn of an agent, and going back can be undone.
+- **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
+- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent. It can do so each time an agent finishes, and it can check that new tests fail on the old code.
 
 You have to agree to a check for each project, because it runs the code of the repository.
 
-## Why killerwhale
+## When you're back
 
-- **Agents outlive the window.** A background process owns the terminals. Close the window, or let it crash, and the work goes on.
-- **You see who needs you.** Orange means that an agent waits for you, and nothing else in the window has that color.
-- **Agents are found wherever they start.** Deep in a monorepo, or in a terminal of another program, they belong to the right worktree.
-- **Work is hard to lose.** Removing a worktree archives it with everything that is not committed. When something cannot be checked, nothing is removed.
-- **Your settings stay yours.** Your Ghostty settings are only read. The settings of your agents only get our hooks. Take them out, and they stay out.
+- **See who needs you.** Orange means that an agent waits for you, and nothing else has that color. An agent you start deep in a monorepo is found, too, and shown under the right worktree.
+- **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
+- **Answer in the diff.** Leave notes at lines, and they go straight to the agent.
+- **Know what to merge first.** killerwhale proposes the order that leaves the least to solve.
 
 ## Get started
 
@@ -104,17 +105,17 @@ The window asks which agent you use most, how terminals should look, and for you
 <tr>
 <td width="45%" valign="middle">
 
-### Conflicts and the order to merge
+### Conflicts before the merge
 
-The view "Merges" tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
+killerwhale tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
 
-Each worktree also shows whether its tests have passed with exactly these files.
+Agents at work there can be told, too: Claude Code, Codex, Gemini, OpenCode, and Pi.
 
 </td>
 <td width="55%">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/merges-dark.png" />
-  <img src="assets/readme/merges.png" alt="The order to merge two worktrees, the tests that passed in the first one, and the files in which the second one conflicts" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/conflict-dark.png" />
+  <img src="assets/readme/conflict.png" alt="A file that two worktrees have changed, with both changes next to each other" width="100%" />
 </picture>
 </td>
 </tr>
@@ -140,7 +141,7 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 ### Changes, class by class
 
-Review changes line by line and leave notes that go back to the agent. Or switch to a class diagram that shows which classes, members, and relations are new or gone.
+Start with a class diagram that shows which classes, members, and relations are new or gone. Then read the lines, and leave notes that go back to the agent.
 
 The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
 
@@ -149,6 +150,23 @@ The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/classes-dark.png" />
   <img src="assets/readme/classes.png" alt="A class diagram of a change, with new members in green and removed ones in red" width="100%" />
+</picture>
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### The order to merge
+
+The view "Merges" puts first what is ready and in the way of the fewest others. It is a proposal: nothing is merged for you.
+
+Each worktree also shows whether its tests have passed with exactly these files.
+
+</td>
+<td width="55%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/merges-dark.png" />
+  <img src="assets/readme/merges.png" alt="The order to merge two worktrees, the tests that passed in the first one, and the files in which the second one conflicts" width="100%" />
 </picture>
 </td>
 </tr>
@@ -188,9 +206,10 @@ Open, search, and edit files beside your terminals. Files are checked, completed
 
 And also:
 
-- **Worktrees** with ten ports of their own each, so dev servers do not collide.
+- **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with everything that is not committed.
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
+- **Agents in other terminals, too:** `kw agent list` knows them and their worktrees.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
 - **Going back** to the files as they were before a turn of an agent.
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.

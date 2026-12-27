@@ -13,6 +13,7 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
+const [REWIND, WAITING] = [[1044, 828], [560, 600]];
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
@@ -71,7 +72,7 @@ const systems = [
         <h1>{t.h1a}<br />{t.h1b}</h1>
         <div class="intro">
           <p>{t.lead}</p>
-          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="/docs/get-started/">{t.docsLong}</a></p>
+          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="#film">{t.filmLink}</a></p>
         </div>
       </section>
 
@@ -102,6 +103,7 @@ const systems = [
       </section>
 
       <section class="deep known">
+        <div class="wrap"><h2>{t.keepTitle}</h2><p class="text">{t.keepText}</p></div>
         <ul class="names wrap" aria-label={t.agents}>
           {agents.map(([icon, name]) => <li><Icon name={`agents/${icon}`} size={18} />{name}</li>)}
         </ul>
@@ -111,9 +113,44 @@ const systems = [
 
       <section class="deep deepest"><div class="wrap"><Proof t={t} /></div></section>
 
-      <section class="deep scene rising"><div class="wrap"><Order t={t} /></div></section>
+      <section class="deep scene rising">
+        <div class="beside five-seven wrap">
+          <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText}</p></div>
+          <img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} loading="lazy" />
+        </div>
+      </section>
 
       <div class="edge" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
+
+      <section class="waits wrap">
+        <div class="beside five-seven">
+          <div><Feature name={t.waitName} /><h2>{t.waitTitle}</h2><p class="text">{t.waitText}</p></div>
+          <div>
+            <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} loading="lazy" />
+            <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} loading="lazy" />
+          </div>
+        </div>
+      </section>
+
+      <section class="real wrap">
+        <figure>
+          <figcaption><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h2>{t.linesTitle}</h2><p class="text">{t.linesText}</p></figcaption>
+          <div class="pick" role="group" aria-label={t.views}>
+            <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
+            <button data-show="review" aria-pressed="false">{t.viewLines}</button>
+          </div>
+          <div class="picture either">
+            {[["classes", t.classesAlt, 2360, 978], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
+              <div data-shown={name} class:list={{ "is-away": at !== 0 }}>
+                <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
+                <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
+              </div>
+            ))}
+          </div>
+        </figure>
+      </section>
+
+      <section class="sorts wrap"><Order t={t} /></section>
 
       <section class="real wrap">
         <figure>
@@ -121,21 +158,6 @@ const systems = [
           <div class="picture">
             <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
             <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-          </div>
-        </figure>
-        <figure>
-          <figcaption><Feature name={t.linesName} commands={["kw changes", "kw classes"]} /><h2>{t.linesTitle}</h2><p class="text">{t.linesText}</p></figcaption>
-          <div class="pick" role="group" aria-label={t.views}>
-            <button data-show="review" aria-pressed="true">{t.viewLines}</button>
-            <button data-show="classes" aria-pressed="false">{t.viewClasses}</button>
-          </div>
-          <div class="picture either">
-            {[["review", t.linesAlt, 2360, 1440], ["classes", t.classesAlt, 2360, 978]].map(([name, alt, w, h], at) => (
-              <div data-shown={name} class:list={{ "is-away": at !== 0 }}>
-                <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
-                <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
-              </div>
-            ))}
           </div>
         </figure>
       </section>
@@ -150,6 +172,12 @@ const systems = [
       <section class="also five-seven wrap">
         <h2>{t.alsoTitle}</h2>
         <dl>{also.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+      </section>
+
+      <section class="film wrap" id="film">
+        <h2>{t.filmTitle}</h2>
+        <p class="text">{t.filmText}</p>
+        <video controls muted playsinline preload="none" poster="/repo/shots/film.jpg" width="1920" height="1080" aria-label={t.filmAlt}><source src="/repo/shots/film.mp4" type="video/mp4" /></video>
       </section>
 
       <section class="start five-seven wrap" id="start">

@@ -97,12 +97,12 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .tail .line:not(.say) { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .tail .line { margin-top: 0 !important; }
 
-.known { background: var(--water); padding-top: 56px; }
+.known { background: var(--water); padding-top: 56px; } .known .names { margin-top: 40px; }
 .scene { background: var(--water); padding-top: var(--space); }
 /* The space between the two belongs to the first, for the rings to fade in. */
 .clash-scene { overflow: clip; padding-bottom: calc(var(--space) - 16px); background: linear-gradient(var(--water), #0f0e0d); }
 .deepest { background: #0f0e0d; padding-top: 16px; }
-.rising { background: linear-gradient(#0f0e0d, var(--water)); padding-bottom: calc(var(--space) - 60px); }
+.rising { background: linear-gradient(#0f0e0d, var(--water)); padding-bottom: calc(var(--space) - 40px); }
 /* The dark lies above here: the page comes up again. */
 .edge { --level-open: 60; position: relative; height: 120px; background: var(--water); overflow: clip; margin-bottom: -1px; }
 .edge .water [data-water] { fill: var(--ground); }
@@ -115,6 +115,16 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 /* Below that the pictures show only empty space. */
 .picture img { width: 100%; height: auto; }
 .either > div { position: absolute; inset: 0; transition: opacity 200ms, visibility 200ms; } .either > .is-away { opacity: 0; visibility: hidden; }
+
+/* Words, and beside them a part of the window at its own size. */
+.beside { align-items: center; row-gap: 32px; }
+.beside img { width: auto; max-width: 100%; height: auto; max-height: 420px; margin-inline: auto; border: 1px solid var(--line); border-radius: 10px; }
+/* This one has an edge of its own. */
+.rising .beside img { border: 0; }
+.waits { padding-block: calc(var(--space) - 60px) 0; } .waits + .real { padding-block: var(--space); }
+.sorts + .real { padding-top: var(--space); }
+.film { padding-bottom: var(--space); scroll-margin-top: 40px; }
+.film video { display: block; width: 100%; height: auto; margin-top: 32px; border: 1px solid var(--line); border-radius: 10px; background: #1d1b18; }
 
 .any { padding-bottom: var(--space); } .any .find { margin-top: 32px; }
 .names { list-style: none; margin-block: 0; padding: 0; display: flex; justify-content: space-between; gap: 16px 28px; color: var(--dim); font-size: 15px; }
