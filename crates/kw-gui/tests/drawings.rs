@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kw_gui::drawings::{dense, draw, draw_within};
+use kw_gui::drawings::{dense, draw, draw_diagram, draw_within};
 use rstest::rstest;
 
 fn svg(about: &str, content: &str) -> String {
@@ -90,6 +90,73 @@ fn given_pixels_of_a_drawing_when_making_a_picture_then_each_of_them_stays() {
     // Then
     assert_eq!((image.size(0).width.0, image.size(0).height.0), (31, 7));
     assert_eq!(image.as_bytes(0), Some(pixels.as_raw().as_slice()));
+}
+
+fn diagram(source: &str, is_dark: bool) -> Result<image::RgbaImage, String> {
+    draw_diagram(source, is_dark, Path::new(env!("CARGO_BIN_EXE_killerwhale")))
+}
+
+#[rstest]
+#[case::flowchart("flowchart LR\n  A[Open <b>it</b>] -->|yes| B{Is it?}\n  B --> C((End))")]
+#[case::sequence("sequenceDiagram\n  Shop->>Bank: pay\n  Bank-->>Shop: done")]
+#[case::classes("classDiagram\n  Animal <|-- Dog\n  Animal : +List~String~ names")]
+#[case::states("stateDiagram-v2\n  [*] --> Open\n  Open --> [*]")]
+#[case::other_letters("graph TD\n  A[\u{c2dc}\u{c791}] --> B[\u{b05d}]")]
+fn given_diagram_when_drawing_it_then_there_is_a_picture_without_a_ground_of_its_own(#[case] source: &str) {
+    // Given
+    let source = source.to_owned();
+
+    // When
+    let image = diagram(&source, false).unwrap();
+
+    // Then
+    let is_seen = |pixel: &&image::Rgba<u8>| pixel.0[3] == 255;
+    assert!(image.pixels().filter(is_seen).count() > 500);
+    assert_eq!(image.get_pixel(0, 0).0[3], 0);
+}
+
+#[test]
+fn given_diagram_when_the_window_is_dark_then_it_has_other_colors() {
+    // Given
+    let source = "flowchart LR\n  A --> B";
+
+    // When
+    let pictures = [false, true].map(|is_dark| diagram(source, is_dark).unwrap());
+
+    // Then
+    assert!(pictures[0] != pictures[1]);
+}
+
+#[rstest]
+#[case::not_a_diagram("this is no diagram".to_owned(), "unexpected token 'this is no diagram' at 1:1; expected unknown or missing Mermaid diagram header")]
+#[case::nothing(String::new(), "unexpected token '<empty>' at 1:1; expected unknown or missing Mermaid diagram header")]
+#[case::endless(format!("flowchart LR\n{}", "  A --> B\n".repeat(20_000)), "it is longer than 100000 letters")]
+#[case::too_much(format!("flowchart LR\n{}", (0..6_000).map(|at| format!("a{at}-->a{}\n", at + 1)).collect::<String>()), "it needs too much time or memory")]
+fn given_text_that_is_no_diagram_when_drawing_it_then_there_is_a_reason(
+    #[case] source: String,
+    #[case] expected: &str,
+) {
+    // Given
+    let text = source;
+
+    // When
+    let why = diagram(&text, false).unwrap_err();
+
+    // Then
+    assert_eq!(why, expected);
+}
+
+/// Each takes three bytes, and Orca counts letters.
+#[test]
+fn given_long_diagram_in_korean_when_drawing_it_then_its_letters_count_and_not_its_bytes() {
+    // Given
+    let source = format!("flowchart LR\n  A --> B\n%% {}", "\u{ac00}".repeat(50_000));
+
+    // When
+    let image = diagram(&source, false);
+
+    // Then
+    assert!(image.is_ok(), "{:?}", image.err());
 }
 
 /// Copies of copies in markers, one after the other. A few hundred bytes for gigabytes.

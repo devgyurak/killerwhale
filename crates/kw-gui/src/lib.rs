@@ -52,6 +52,7 @@ mod permissions;
 pub mod pictures;
 pub mod preview;
 mod questions;
+mod reading;
 pub mod review;
 pub mod sheet;
 pub mod shell;

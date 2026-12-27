@@ -85,6 +85,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 notify-rust = "4"
 # Reads the headings of a Markdown file as gpui-component does, which draws them with the same library.
 markdown = "1.0"
+# Draws Mermaid without a browser. The one that Zed uses follows Mermaid closer, but adds 26 MB instead of 4.
+mermaid-rs-renderer = { version = "0.3", default-features = false }
 # What gpui-component reads HTML in Markdown with, to know how deep it is before that. Already built in.
 html5ever = "0.27"
 # The names of emoji on GitHub, such as `:rocket:`. A table of about 1,900 without code of its own.

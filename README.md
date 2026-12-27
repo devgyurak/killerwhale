@@ -176,7 +176,7 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 ### An editor with language servers
 
-Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview, with its source one key away.
+Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview with its contents, search, and Mermaid diagrams, and its source is one key away.
 
 </td>
 <td width="55%">
