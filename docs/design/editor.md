@@ -124,6 +124,6 @@ In short:
 ### Colors of code
 
 - Colors of code come from tree-sitter for a chosen set of languages, in the editor, in the review of changes, and in code in Markdown, where the name of the language may be written as `Rust` or `RUST`, too. <!-- sync: crates/kw-gui/src/syntax.rs::NAMES -->
-- Script and style parts inside of HTML, Svelte, and Astro have the colors of their own language.
+- Script and style parts inside of HTML, Svelte, and Astro have the colors of their own language. Of more than about 16,000 expressions in one file the last ones stay plain, and in one block of code in Markdown those after the first 640.
 - The rules of the library for GraphQL, Lua, Protocol Buffers, CMake, Svelte, Astro, and diffs miss colors or give wrong ones. They are corrected when the window starts. <!-- sync: crates/kw-gui/src/syntax.rs::prepare -->
 - Other files are shown without colors. <!-- sync: crates/kw-gui/src/syntax.rs::language -->

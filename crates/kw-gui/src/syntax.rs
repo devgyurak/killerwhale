@@ -56,11 +56,13 @@ const NAMES: &[(&str, &str)] = &[
     ("jsonc", "json"),
     ("kotlin", "kotlin"),
     ("kt", "kotlin"),
+    ("kts", "kotlin"),
     ("lua", "lua"),
     ("make", "make"),
     ("makefile", "make"),
     ("markdown", "markdown"),
     ("md", "markdown"),
+    ("mdx", "markdown"),
     ("php", "php"),
     ("proto", "proto"),
     ("protobuf", "proto"),
@@ -89,8 +91,10 @@ const NAMES_WITH_CAPITALS: &[(&str, &str)] = &[
     ("ProtoBuf", "proto"),
     ("TypeScript", "typescript"),
 ];
-/// More often than that a text is not asked for its colors again.
-const MOST_ROUNDS: usize = 64;
+/// Bytes of a text that are asked for their colors at once, so that few parts in other languages are in them.
+const PIECE: usize = 1024;
+/// How often a piece has to stay the same until all of it was read: a part may have no colors at all.
+const SETTLED: usize = 3;
 
 /// Words of Protocol Buffers without a color.
 const MORE_OF_PROTO: &str = r#"
@@ -233,16 +237,20 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let mut highlighter = SyntaxHighlighter::new(language);
     highlighter.update(None, &Rope::from(text), None);
     let theme = if is_dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
-    // Of many parts in other languages, such as expressions in Astro, it reads only some each time that it is asked.
-    let ask = || highlighter.styles(&(0..text.len()), &*theme);
-    let mut styles = ask();
-    for _ in 0..MOST_ROUNDS {
-        let more = ask();
-        if more == styles {
-            break;
+    // Of many parts in other languages, such as expressions in Astro, it reads only some each time that it is asked. All of
+    // the text would be colored again each time, and a piece that was read is remembered.
+    let mut start = 0;
+    while start < text.len() {
+        let end = text.ceil_char_boundary(start + PIECE);
+        let (mut last, mut same) = (Vec::new(), 0);
+        while same < SETTLED {
+            let styles = highlighter.styles(&(start..end), &*theme);
+            same = if styles == last { same + 1 } else { 0 };
+            last = styles;
         }
-        styles = more;
+        start = end;
     }
+    let styles = highlighter.styles(&(0..text.len()), &*theme);
     let mut inks: Vec<Ink> = Vec::new();
     for (range, style) in styles {
         let (Some(color), Ok(start), Ok(end)) = (style.color, range.start.try_into(), range.end.try_into()) else {
@@ -479,11 +487,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::astro("a.astro", "<p>{f(\"x\")}</p>\n")]
-    #[case::svelte("a.svelte", "<p>{f(\"x\")}</p>\n")]
-    fn given_many_expressions_when_coloring_then_the_last_ones_have_colors_too(#[case] path: &str, #[case] line: &str) {
+    #[case::astro("a.astro", "", 10_000)]
+    #[case::svelte("a.svelte", "", 10_000)]
+    #[case::after_many_without_a_color("a.astro", "<p>{ }</p>\n", 50)]
+    fn given_many_expressions_when_coloring_then_the_last_ones_have_colors_too(
+        #[case] path: &str,
+        #[case] before: &str,
+        #[case] count: usize,
+    ) {
         // Given
-        let text = line.repeat(1500);
+        let text = before.repeat(900) + &"<p>{f(\"x\")}</p>\n".repeat(count);
 
         // When
         let inks = inks(&text, Path::new(path), true);
