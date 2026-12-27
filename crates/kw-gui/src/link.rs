@@ -315,6 +315,11 @@ mod tests {
         );
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux starts no file that somebody writes. A test that starts a program right now has this one open until then.
+        let is_busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+        while Command::new(&program).arg("--version").output().is_err_and(is_busy) {
+            std::thread::yield_now();
+        }
         Daemon::new(Endpoint::new(dir), program)
     }
 
