@@ -23,7 +23,6 @@ struct Place {
 fn place(script: &str) -> Place {
     let place = Place { dir: tempfile::tempdir().unwrap() };
     let program = place.path("tools/gh");
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     let home = place.path("");
     let start = format!(
         "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" >> args\necho \"${{GH_PROMPT_DISABLED-}} ${{GIT_DIR-}}\" > env\n",
@@ -36,6 +35,7 @@ fn place(script: &str) -> Place {
 /// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
 /// open until it runs. So another process writes it.
 fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let write = "printf %s \"$1\" > \"$0\" && exec chmod 755 \"$0\"";
     let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
     assert!(written.unwrap().success());

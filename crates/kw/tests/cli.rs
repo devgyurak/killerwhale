@@ -16,7 +16,7 @@ use kw_app::api::{Caller, NewSession, Request, StreamEvent};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
-use support::{World, isolated};
+use support::{World, isolated, write_program};
 
 fn send(socket: &mut UnixStream, json: &[u8]) {
     let length = u32::try_from(json.len()).unwrap().to_le_bytes();
@@ -677,8 +677,7 @@ fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then
     let world = World::with_agent();
     let (path, broken) = (std::env::var("PATH").unwrap(), world.path("git-is-broken"));
     let git = format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nPATH='{path}' exec git \"$@\"\n", broken.display());
-    std::fs::write(world.path("tools/git"), git).unwrap();
-    std::fs::set_permissions(world.path("tools/git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&world.path("tools/git"), &git);
     let mut add = world.command(&world.path("app"), &["project", "add"]);
     let added = add.env("PATH", format!("{}:{path}", world.path("tools").display())).status().unwrap();
     let mut git = Command::new("git");
@@ -1109,8 +1108,7 @@ fn given_daemon_started_by_an_agent_when_git_runs_a_hook_then_the_hook_does_not_
     let world = World::new();
     let hook = world.path("app/.git/hooks/post-checkout");
     let seen = world.path("seen");
-    std::fs::write(&hook, format!("#!/bin/sh\nenv > {}\n", seen.display())).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &format!("#!/bin/sh\nenv > {}\n", seen.display()));
     let mut add = world.command(&world.path("app"), &["project", "add"]);
     let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9".to_vec());
     let added = add.env("CODEX_HOME", "/orca/codex").env("ORCA_PANE", "1").env("ODD", odd).status().unwrap();
@@ -1933,9 +1931,7 @@ fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both
     let hook = world.path("app/.git/hooks/post-checkout");
     let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
     let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, format!("#!/bin/sh\ncd packages/web && {start}\n")).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&hook, &format!("#!/bin/sh\ncd packages/web && {start}\n"));
 
     // When
     world.kw("", &["worktree", "create", "fix", "--project", &project]);

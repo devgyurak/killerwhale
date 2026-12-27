@@ -30,7 +30,8 @@ const ISOLATED: &[(&str, &str)] = &[
 
 /// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
 /// open until it runs. So another process writes it.
-fn write_program(path: &Path, script: &str) {
+pub fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let write = "printf %s \"$1\" > \"$0\" && exec chmod 755 \"$0\"";
     let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
     assert!(written.unwrap().success());
@@ -175,7 +176,6 @@ impl World {
 
     /// The script takes the place of git.
     fn git_from(&self, bin: &Path, script: &str) -> SystemGit {
-        std::fs::create_dir_all(bin).unwrap();
         write_program(&bin.join("git"), script);
         let mut env = isolated();
         env.push(("PATH".to_owned(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into()));

@@ -13,7 +13,7 @@ use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::removal::{Blocker, Known, RemovalMode};
 use rstest::rstest;
-use support::{World, git, git_adapter, read, write};
+use support::{World, git, git_adapter, read, write, write_program};
 
 struct Setup {
     world: World,
@@ -888,8 +888,7 @@ fn given_failing_checkout_hook_when_creating_and_restoring_then_both_work() {
     // Given
     let mut s = setup();
     let hook = s.repo.join(".git/hooks/post-checkout");
-    write(&hook, "#!/bin/sh\nexit 1\n");
-    set_mode(&hook, 0o755);
+    write_program(&hook, "#!/bin/sh\nexit 1\n");
 
     // When
     let (id, path) = s.create("fix");
@@ -1025,8 +1024,7 @@ fn given_hook_that_leaves_a_process_running_when_creating_then_it_does_not_wait_
     let mut s = setup();
     let hook = s.repo.join(".git/hooks/post-checkout");
     let pid = s.world.path("pid");
-    write(&hook, &format!("#!/bin/sh\nsleep 120 &\necho $! > {}\n", pid.display()));
-    set_mode(&hook, 0o755);
+    write_program(&hook, &format!("#!/bin/sh\nsleep 120 &\necho $! > {}\n", pid.display()));
 
     // When
     s.create("fix");
@@ -1213,8 +1211,7 @@ fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_
     set_mode(&path, 0o750);
     let archive = s.service.remove(&id, RemovalMode::Archive, &[]).unwrap().archive.unwrap();
     let hook = s.repo.join(".git/hooks/post-index-change");
-    write(&hook, &format!("#!/bin/sh\nls -ld . | cut -c1-10 >> '{}'\n", s.world.path("modes").display()));
-    set_mode(&hook, 0o755);
+    write_program(&hook, &format!("#!/bin/sh\nls -ld . | cut -c1-10 >> '{}'\n", s.world.path("modes").display()));
 
     // When
     s.service.restore(&archive).unwrap();
@@ -1228,8 +1225,7 @@ fn given_archive_when_git_writes_its_files_then_nobody_else_can_open_the_folder_
 /// Runs on every checkout in the repository.
 fn checkout_hook(repo: &Path, script: &str) {
     let hook = repo.join(".git/hooks/post-checkout");
-    write(&hook, &format!("#!/bin/sh\n{script}\n"));
-    set_mode(&hook, 0o755);
+    write_program(&hook, &format!("#!/bin/sh\n{script}\n"));
 }
 
 #[test]
@@ -1576,8 +1572,10 @@ fn given_merged_branch_that_is_checked_out_while_it_is_deleted_when_deleting_its
     let head = s.repo.join(".git/worktrees/other/HEAD");
     let hook = s.repo.join(".git/hooks/reference-transaction");
     let check_out = format!("echo 'ref: refs/heads/fix' > {}", head.display());
-    write(&hook, &format!("#!/bin/sh\n[ $1 = committed ] && grep -q ' refs/heads/fix$' && {check_out}\nexit 0\n"));
-    set_mode(&hook, 0o755);
+    write_program(
+        &hook,
+        &format!("#!/bin/sh\n[ $1 = committed ] && grep -q ' refs/heads/fix$' && {check_out}\nexit 0\n"),
+    );
 
     // When
     let removed = s.service.remove(&id, RemovalMode::Delete, &[]).unwrap();

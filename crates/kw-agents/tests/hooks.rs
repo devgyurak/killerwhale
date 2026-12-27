@@ -30,6 +30,15 @@ const SETTINGS: &str = r#"{
 }
 "#;
 
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+fn write_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf %s \"$1\" > \"$0\" && exec chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
+
 struct Setup {
     dir: tempfile::TempDir,
     hooks: Hooks,
@@ -45,6 +54,11 @@ fn setup() -> Setup {
 impl Setup {
     fn path(&self, relative: &str) -> PathBuf {
         self.dir.path().join(relative)
+    }
+
+    /// Something in the place of `kw`, where the hooks look for it.
+    fn program(&self, script: &str) {
+        write_program(&self.path("it's here/kw"), script);
     }
 
     fn write(&self, relative: &str, content: &str) -> PathBuf {
@@ -270,8 +284,7 @@ fn given_installed_hook_when_the_agent_runs_it_then_it_works_with_and_without_ki
 
     // When
     let without = run(command);
-    let cli = s.write("it's here/kw", "#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program("#!/bin/sh\necho called \"$@\"\n/bin/cat >/dev/null\n");
     let with = run(command);
 
     // Then
@@ -400,8 +413,7 @@ fn given_killerwhale_that_cannot_run_when_copilot_runs_a_hook_then_it_gets_the_s
     let path = s.hooks.set(AgentKind::Copilot, true).unwrap();
     let settings: Value = serde_json::from_str(&read(&path)).unwrap();
     let command = settings["hooks"]["PreToolUse"][0]["bash"].as_str().unwrap();
-    let cli = s.write("it's here/kw", program);
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program(program);
 
     // When
     let answer = run(command);
@@ -421,8 +433,7 @@ fn given_copilot_when_it_runs_a_hook_then_it_gets_an_answer_and_the_event_is_nam
     // When
     let without = run(command);
     let program = "#!/bin/sh\necho \"$@\" >\"$0.log\"\n/bin/cat >/dev/null\n";
-    let cli = s.write("it's here/kw", program);
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.program(program);
     let with = run(command);
 
     // Then
