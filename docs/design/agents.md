@@ -57,7 +57,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 - A question that hooks reported stays open until the tool call or dialog that asked goes on, the turn ends, or the title shows work again after it rested.
 - Copilot tells that it needs a permission, but not for which tool, so that question is open until every tool that had begun by then is done, or the turn is over.
 - It can look open for longer than it is when Copilot refuses a tool and does not say so, but never shorter, because a prompt that is written into an open dialog would answer it. Its dialogs of servers have no end that it tells, so they last until the turn ends.
-- Other tools and subagents work on meanwhile, and several may ask at once.
+- Other tools and subagents work on meanwhile, and several may ask at once. A question that names no tool counts as one more beside an open permission, and the other way around. <!-- sync: crates/kw-core/src/agent/status.rs::note -->
 - A prompt the user writes ends all of them, because no dialog can be open then.
 - Prompts agents write themselves do not: they are told apart by how they begin, with the list of Orca. One that begins with an element that is not on it is taken for the user's, but ends no question. <!-- sync: crates/kw-core/src/agent/hook.rs::OWN_ELEMENTS -->
 
@@ -222,7 +222,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 ### Consent
 
 - It uses the plan of the user, so nobody goes on before they have said so. The first time a limit stops an agent the window asks, and `kw limits` names the command. <!-- sync: crates/kw-app/src/comebacks.rs::unasked -->
-- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer, or when the answer was no before. After a no nobody else is told, also not when the text is typed already: then it stays on the line. <!-- sync: crates/kw-app/src/prompts.rs::send_while -->
+- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer, or when the answer was no before. After a no nobody else is told, also not when the text is typed already: then it stays on the line, and the agent waits for another yes and an empty line. A no counts before it is written to the file. <!-- sync: crates/kw-app/src/prompts.rs::send_while -->
 - An agent in one of our terminals cannot give it. <!-- sync: crates/kw-app/src/engine/settings.rs::change_settings -->
 
 ### Who

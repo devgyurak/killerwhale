@@ -64,7 +64,7 @@ pub(crate) struct Told {
     shown: HashMap<Key, Millis>,
     /// What the user is told unless it is over in a moment.
     pending: Waiting,
-    /// Those whose moment is over while their kind is being turned off. That may still fail.
+    /// Those whose moment is over while their kind is being turned on or off. That may still fail.
     held: Waiting,
 }
 
@@ -147,11 +147,16 @@ impl Store {
         if self.told.pending.get(&key) != Some(&news) {
             return;
         }
-        if !self.settings.notifications.has(key.1) {
+        let chosen = [&self.settings, &self.settled].map(|all| all.notifications.has(key.1));
+        // Until the daemon has answered, nobody knows whether a kind is on that is being turned on or off.
+        if chosen[0] != chosen[1] {
             self.told.held.insert(key, news);
             return;
         }
         self.told.pending.remove(&key);
+        if !chosen[0] {
+            return;
+        }
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&key)) == Some(&news);
         if self.told.is_watched || !still_waits {
             return;

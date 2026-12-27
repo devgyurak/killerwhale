@@ -774,6 +774,30 @@ fn given_kind_that_cannot_be_turned_off_when_the_daemon_says_so_then_what_has_ha
 }
 
 #[test]
+fn given_kind_that_cannot_be_turned_on_when_something_happens_meanwhile_then_it_is_never_told() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let was = only("done", false);
+    let mut desk = desk(selected("ws_2"), chosen(was.clone(), before));
+    let heard = listen(&mut desk);
+    let go = refuses_when_let_go(&desk);
+    let on = Settings::default().notifications;
+    desk.store.update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.notifications = on, cx));
+    desk.learns(chosen(was, later));
+    desk.pass(2_000);
+    let early = heard.borrow().len();
+
+    // When
+    go.send(()).unwrap();
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((early, heard.borrow().len()), (0, 0));
+}
+
+#[test]
 fn given_background_over_a_theme_when_choosing_the_same_theme_again_then_the_background_goes() {
     // Given
     let themes = tempfile::tempdir().unwrap();

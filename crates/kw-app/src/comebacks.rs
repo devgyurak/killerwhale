@@ -1,5 +1,6 @@
 //! Lets agents go on that a usage limit has stopped, once it is over.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -8,6 +9,8 @@ use kw_core::comeback::{Comeback, stopped_since, time_of};
 use kw_core::id::AgentId;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
+
+use crate::prompts::Unsent;
 
 struct Wait {
     since: Millis,
@@ -48,6 +51,15 @@ impl Comebacks {
     pub fn set(&self, choice: Option<bool>) {
         let _telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
         self.inner().choice = choice;
+    }
+
+    /// Writes the choice down with `save`. A no counts before it is written, so that nobody is told to go on in between.
+    /// Whether it was written has to be told with [`Self::set`].
+    pub fn change<T>(&self, choice: Option<bool>, save: impl FnOnce() -> T) -> T {
+        if choice != Some(true) {
+            self.set(choice);
+        }
+        save()
     }
 
     /// Those that go on by themselves, the next one first.
@@ -95,13 +107,39 @@ impl Comebacks {
         due.map(|wait| wait.comeback.agent.clone()).collect()
     }
 
-    pub fn told(&self, agent: &AgentId) {
+    /// Tells these to go on with `send`, which asks for the permit whenever it types something.
+    pub fn tell<'a>(
+        &'a self,
+        due: &[AgentId],
+        send: impl Fn(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
+    ) {
+        for id in due {
+            // The user may have said no while another one was told.
+            if !self.is_on() {
+                break;
+            }
+            let is_refused = Cell::new(false);
+            let permit = || {
+                let permit = self.permit();
+                is_refused.set(permit.is_none());
+                permit
+            };
+            match send(id, &permit) {
+                // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
+                Err(unsent) if !unsent.typed || is_refused.get() => self.not_told(id, unsent.failure.message),
+                // Otherwise the text is on its line, where the user sees it.
+                _ => self.told(id),
+            }
+        }
+    }
+
+    fn told(&self, agent: &AgentId) {
         if let Some(wait) = self.inner().waits.get_mut(agent) {
             wait.is_done = true;
         }
     }
 
-    pub fn not_told(&self, agent: &AgentId, why: String) {
+    fn not_told(&self, agent: &AgentId, why: String) {
         if let Some(wait) = self.inner().waits.get_mut(agent) {
             wait.comeback.trouble = Some(why);
         }
@@ -114,6 +152,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::api::{Failure, FailureKind};
 
     fn agent() -> Agent {
         let status = json!({ "activity": { "done": "failed" }, "source": "hook", "since": 100, "updated": 100, "seen": true, "pending": null });
@@ -175,5 +214,77 @@ mod tests {
 
         // Then
         assert_eq!((early, late, comebacks.permit().is_none()), (false, true, true));
+    }
+
+    /// The limits of all of them are over, and the user wants that they go on.
+    fn due(names: &[&str]) -> (Comebacks, Vec<Agent>, Vec<AgentId>) {
+        let named = |name: &&str| Agent { id: AgentId::new(*name), ..agent() };
+        let (comebacks, agents) = (Comebacks::default(), names.iter().map(named).collect::<Vec<_>>());
+        comebacks.set(Some(true));
+        comebacks.follow(&agents, &limits(100, 900), 200);
+        let mut due = comebacks.follow(&agents, &limits(2, 18_000_000), 70_000);
+        due.sort();
+        (comebacks, agents, due)
+    }
+
+    fn unsent(typed: bool) -> Unsent {
+        Unsent { failure: Failure::new(FailureKind::Conflict, "not now"), typed }
+    }
+
+    #[test]
+    fn given_two_that_can_go_on_when_the_user_says_no_after_the_first_then_the_second_is_not_told() {
+        // Given
+        let (comebacks, _, due) = due(&["ag_1", "ag_2"]);
+        let told = Mutex::new(Vec::new());
+
+        // When
+        comebacks.tell(&due, |id, _| {
+            told.lock().unwrap().push(id.to_string());
+            comebacks.set(Some(false));
+            Ok(())
+        });
+
+        // Then
+        assert_eq!((due.len(), told.into_inner().unwrap()), (2, vec!["ag_1".to_owned()]));
+    }
+
+    #[rstest]
+    #[case::no_before_enter(false, 1)]
+    #[case::somebody_types_there(true, 0)]
+    fn given_text_that_was_typed_but_not_submitted_when_the_user_wants_it_again_then_only_after_a_no_it_is_tried_again(
+        #[case] still_wanted: bool,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let (comebacks, agents, due) = due(&["ag_1"]);
+
+        // When
+        comebacks.tell(&due, |_, permit| {
+            comebacks.set(Some(still_wanted));
+            drop(permit());
+            Err(unsent(true))
+        });
+        comebacks.set(Some(true));
+
+        // Then
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), expected);
+    }
+
+    #[rstest]
+    #[case::no(Some(false), false)]
+    #[case::yes(Some(true), true)]
+    fn given_agents_that_go_on_when_the_choice_is_being_written_then_a_no_counts_already(
+        #[case] choice: Option<bool>,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let comebacks = Comebacks::default();
+        comebacks.set(Some(true));
+
+        // When
+        let is_permitted = comebacks.change(choice, || comebacks.permit().is_some());
+
+        // Then
+        assert_eq!(is_permitted, expected);
     }
 }
