@@ -69,7 +69,8 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
     wanted = Number(seek.value);
     isAsked = false;
     video.pause();
-    // It said that it can play this one, and could not. The next press takes the other one.
+    // It said that it can play this one, and could not. The next press takes the other one. A file that it cannot even open
+    // needs nothing here: with several sources the browser goes on to the next one itself, and tells the source, not the film.
     if (video.error?.code === MediaError.MEDIA_ERR_DECODE) sources().find(({ src }) => src === video.currentSrc)?.remove();
     if (sources().length === 0) return giveUp();
     player.classList.add("is-failed");
