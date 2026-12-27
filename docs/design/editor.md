@@ -50,7 +50,7 @@ In short:
 - Files and folders of other applications are dropped into the explorer, up to 256 at once. <!-- sync: crates/kw-gui/src/bring.rs::MOST=256 --> They are copied, never moved.
   - The folder that gets them is marked, and a closed one opens after half a second. Below all rows it is the workspace itself.
   - Where a name is taken, the copy gets another one, such as `notes copy.md`. Nothing is replaced.
-  - A copy gets its name only once it is whole. Until then it is called `.killerwhale-copy-…`, which the window does not show, but git and agents can see. When it fails or the user stops it, nothing of it stays, and the window says which one and why. The others are still copied. <!-- sync: crates/kw-host/src/bring.rs::copy_whole -->
+  - A copy gets its name only once it is whole. Until then it is called `.killerwhale-copy-…`, which the window does not show, but git and agents can see. When it fails, nothing of it stays, the window says which one and why, and the others are still copied. When the user stops it, nothing of it stays either, the rest is left out, and nothing is said. It goes on when the window is closed. <!-- sync: crates/kw-host/src/bring.rs::copy_whole -->
   - Links are left out, and the window says how many: they would lead out of the workspace.
   - When the daemon is killed halfway, a folder or file `.killerwhale-copy-…` stays, which can be deleted.
 - Deleting puts something in the trash without a question; when there is none, it is deleted for good only after one.
