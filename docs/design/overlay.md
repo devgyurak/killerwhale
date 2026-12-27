@@ -15,21 +15,23 @@ In short:
 
 - The changes of each worktree since it left the default branch, with what is not committed. What the default branch has got since then is nobody's change here. <!-- sync: crates/kw/src/overlay.rs::default_branch -->
 - The default branch is the one that conflicts are looked for with: [Conflicts](conflicts.md).
+- That is the one of the server when there is one. Commits of the local default branch that are not pushed count as changes of each worktree that was made from it.
 - The main worktree counts like the others, because an agent can work there, too.
 - A worktree without changes is not shown. One that cannot be read is named with the reason, and the lists say so when they are older than the last try.
 
 ## Files
 
 - Those that conflict come first, then those that several have changed, then the others. <!-- sync: crates/kw-core/src/overlay.rs::lay_files -->
-- A file that one worktree has renamed is the same file as under its old name in the others.
+- A file that one worktree has renamed is the same file as under its old name in the others, and also the same as one that got this name in another worktree.
 - A file of several worktrees says whether they conflict, from [merges that were tried out](conflicts.md). It says "not known" when nobody has tried, or when not all of the conflicts are named.
-- When the user has turned the watch for conflicts off, the tab looks once for each state of the changes, and only when several have changed the same file.
+- The tab looks for conflicts itself, once for each state of the changes, and only when several have changed the same file. What was found about a worktree does not count any more when its changes are other ones. <!-- sync: crates/kw-core/src/radar.rs::forget -->
+- It does not take over what the watch of the daemon has found, because that may be from before the last change.
 - 300 files are shown at first, and more when asked. <!-- sync: crates/kw-gui/src/overlay.rs::MOST_SHOWN=300 -->
 
 ## Classes
 
-- A class of several worktrees is one box. It is the same one when name and file are the same, so two new classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
-- The names of the worktrees stand below the class and beside each member that they have changed. Two that changed a member in different ways have a line each.
+- A class of several worktrees is one box. It is the same one when name and file are the same, also when one of them has moved it, so two new classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
+- The names of the worktrees stand below the class and beside each member that they have changed. Two that changed a member in different ways have a line each, also when only what it does is different.
 - Classes next to a change are drawn as in the [diagram of one worktree](classes.md), without a name.
 - When there are too many classes, those that only one worktree has changed are left out before those of several. The number is told.
 

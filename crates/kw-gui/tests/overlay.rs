@@ -4,8 +4,8 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
@@ -17,6 +17,7 @@ use kw_core::radar::Findings;
 use kw_core::source_control::{ChangeSet, Comparison, Content, Scope, Versions};
 use kw_gui::diagram::{By, Card};
 use kw_gui::shell::ShowAllWorktrees;
+use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected};
 use support::shot;
@@ -100,6 +101,9 @@ fn findings() -> Findings {
     .unwrap()
 }
 
+/// Where the member of `ws_3` is after a change above it, below the end of the file as it was.
+const LATER: u32 = 60;
+
 /// `stamp` is that of the files in `ws_3`.
 fn answer(request: &Request, stamp: u32) -> Option<Result<Reply, Failure>> {
     let failed = || Some(Err(Failure::new(FailureKind::Unavailable, "the disk cannot be read")));
@@ -112,11 +116,18 @@ fn answer(request: &Request, stamp: u32) -> Option<Result<Reply, Failure>> {
             Some(Ok(Reply::ChangeSet(Box::new(files(workspace.as_str(), stamp)))))
         }
         Request::Look { workspace, look: Look::Classes { .. } } => {
-            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report(workspace.as_str()))))))
+            let mut report = report(workspace.as_str());
+            if workspace.as_str() == "ws_3" && stamp > 1 {
+                let place = &mut report.changes.classes[0].members[0].member.places[0];
+                (place.first, place.last) = (LATER, LATER);
+            }
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report)))))
         }
         Request::Look { look: Look::Versions { .. }, .. } => {
-            let text = |first: &str| Content::Text((0..40).map(|at| format!("{first} {at}\n")).collect());
-            Some(Ok(Reply::Versions(Box::new(Versions { before: text("old"), after: text("new") }))))
+            let text =
+                |lines: u32, first: &str| Content::Text((0..lines).map(|at| format!("{first} {at}\n")).collect());
+            let after = text(if stamp > 1 { LATER + 20 } else { 40 }, "new");
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text(40, "old"), after }))))
         }
         _ => None,
     }
@@ -300,6 +311,122 @@ fn given_a_member_of_a_class_when_clicking_it_then_a_note_there_goes_to_the_work
     desk.press("enter", "enter");
     let note = Note { path: "src/order.py".into(), first: 9, last: 9, text: "Say why".into() };
     assert_eq!(notes(&desk, "ws_3"), [note]);
+}
+
+#[test]
+fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_since_then_a_note_is_at_its_new_place() {
+    // Given
+    let (mut desk, stamp) = with_tab(crowd());
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, MEMBER.0, MEMBER.1);
+    settle(&mut desk);
+    desk.does(ShowAllWorktrees);
+    stamp.store(2, Ordering::SeqCst);
+    desk.pass(130_000);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, MEMBER.0, MEMBER.1);
+    settle(&mut desk);
+
+    // Then
+    shot(&mut desk.cx, desk.window.into(), "overlay-member-again");
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Say why");
+    desk.press("enter", "enter");
+    let note = Note { path: "src/order.py".into(), first: LATER, last: LATER, text: "Say why".into() };
+    assert_eq!(notes(&desk, "ws_3"), [note]);
+}
+
+/// With findings of the watch that say nothing of a conflict.
+fn watched(mode: &str) -> Value {
+    let mut value = crowd();
+    let mut calm = serde_json::to_value(findings()).unwrap();
+    calm["clashes"] = json!([]);
+    (value["radar"], value["conflicts"]) = (json!(mode), json!([calm]));
+    value
+}
+
+/// Nobody can look for conflicts once `ws_3` has changed again.
+fn without_later_findings(request: &Request, stamp: u32) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::FindConflicts { .. } if stamp > 1 => Some(Err(Failure::new(FailureKind::Unavailable, "no git"))),
+        _ => answer(request, stamp),
+    }
+}
+
+/// The first project says nothing before the gate is open, and has nothing to tell then.
+fn late_about_the_first(request: &Request, gate: &Mutex<()>) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::DefaultBranch { project } if project.as_str() == "pr_1" => {
+            drop(gate.lock());
+            answer(request, 1)
+        }
+        Request::FindConflicts { project } if project.as_str() == "pr_1" => {
+            let none = Findings { looked_at: Vec::new(), clashes: Vec::new(), ..findings() };
+            Some(Ok(Reply::Conflicts(none)))
+        }
+        _ => answer(request, 1),
+    }
+}
+
+#[rstest]
+#[case::while_nobody_watches("off")]
+#[case::while_the_daemon_watches("show")]
+fn given_worktree_that_changes_again_when_nobody_can_say_whether_it_conflicts_then_only_its_files_are_unknown(
+    #[case] mode: &str,
+) {
+    // Given
+    let stamp = Arc::new(AtomicU32::new(1));
+    let own = stamp.clone();
+    let own = move |request: &Request| without_later_findings(request, own.load(Ordering::SeqCst));
+    let mut desk = desk_with(selected("ws_2"), watched(mode), own);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let before = listed(&desk);
+
+    // When
+    stamp.store(2, Ordering::SeqCst);
+    desk.pass(130_000);
+    settle(&mut desk);
+
+    // Then
+    assert_eq!(before[..2], ["src/order.py: ws_2, ws_3, ws_5 (conflict)", "src/cart.py: ws_3, ws_6 (fits)"]);
+    let shared: Vec<_> = listed(&desk).into_iter().filter(|line| line.ends_with(')')).collect();
+    assert_eq!(shared, ["src/cart.py: ws_3, ws_6 (unknown)", "src/order.py: ws_2, ws_3, ws_5 (unknown)"]);
+}
+
+#[test]
+fn given_question_about_one_project_when_going_to_another_then_its_answer_says_nothing_about_that_one() {
+    // Given
+    let mut value = crowd();
+    (value["workspaces"][2]["project"], value["workspaces"][4]["project"]) = (json!("pr_2"), json!("pr_2"));
+    let gate = Arc::new(Mutex::new(()));
+    let own = gate.clone();
+    let mut desk = desk_with(selected("ws_2"), value, move |request| late_about_the_first(request, &own));
+    let select = |desk: &mut Desk, id| {
+        desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new(id), cx));
+        desk.cx.run_until_parked();
+    };
+    // Each worktree has the tab in front.
+    select(&mut desk, "ws_3");
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let closed = gate.lock().unwrap();
+    select(&mut desk, "ws_2");
+    desk.does(ShowAllWorktrees);
+    desk.cx.run_until_parked();
+
+    // When
+    select(&mut desk, "ws_3");
+    drop(closed);
+    settle(&mut desk);
+    desk.pass(130_000);
+    settle(&mut desk);
+
+    // Then
+    assert_eq!(listed(&desk)[..2], ["src/cart.py: ws_3, ws_4 (unknown)", "src/order.py: ws_3, ws_5 (fits)"]);
 }
 
 #[test]

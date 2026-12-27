@@ -99,6 +99,12 @@ pub struct Findings {
 }
 
 impl Findings {
+    /// Whatever was found about this worktree does not count any more.
+    pub fn forget(&mut self, workspace: &WorkspaceId) {
+        self.looked_at.retain(|own| own != workspace);
+        self.clashes.retain(|clash| clash.one != *workspace && clash.other.as_ref() != Some(workspace));
+    }
+
     /// Takes over since when the clashes are known that were there before.
     pub fn after(mut self, before: Option<&Self>) -> Self {
         for clash in &mut self.clashes {

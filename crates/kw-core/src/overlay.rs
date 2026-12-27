@@ -83,6 +83,43 @@ fn fit(name: &Path, by: &[FileShare], findings: Option<&Findings>) -> Fit {
     }
 }
 
+/// Puts files together that got the same name in different worktrees, such as a new one and one that was moved there.
+fn with_one_place<'a>(
+    found: Vec<(&'a Path, Vec<FileShare>)>,
+    order: &[&WorkspaceId],
+) -> Vec<(&'a Path, Vec<FileShare>)> {
+    let mut there: HashMap<PathBuf, Vec<(usize, WorkspaceId)>> = HashMap::new();
+    let mut all: Vec<(&Path, Vec<FileShare>)> = Vec::new();
+    for (name, by) in found {
+        let is_met = |share: &FileShare| {
+            let known = there.get(&share.path)?.iter();
+            known.filter(|(_, other)| *other != share.workspace).map(|(at, _)| *at).next()
+        };
+        let mut met: Vec<_> = by.iter().filter_map(is_met).collect();
+        met.sort_unstable();
+        met.dedup();
+        let at = met.first().copied().unwrap_or(all.len());
+        if at == all.len() {
+            all.push((name, Vec::new()));
+        }
+        // It can be what holds two others together.
+        let mut joined: Vec<_> = met.iter().skip(1).flat_map(|other| std::mem::take(&mut all[*other].1)).collect();
+        joined.extend(by);
+        for share in &joined {
+            there.entry(share.path.clone()).or_default().push((at, share.workspace.clone()));
+        }
+        all[at].1.extend(joined);
+        if met.len() > 1 {
+            there.values_mut().flatten().filter(|(own, _)| met.contains(own)).for_each(|(own, _)| *own = at);
+        }
+    }
+    all.retain(|(_, by)| !by.is_empty());
+    for (_, by) in &mut all {
+        by.sort_by_key(|share| order.iter().position(|own| **own == share.workspace));
+    }
+    all
+}
+
 /// Files that conflict first, then those that several have changed, then the others.
 pub fn lay_files<'a>(
     layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
@@ -90,7 +127,9 @@ pub fn lay_files<'a>(
 ) -> Vec<SharedFile> {
     let mut places: HashMap<&Path, usize> = HashMap::new();
     let mut found: Vec<(&Path, Vec<FileShare>)> = Vec::new();
+    let mut order = Vec::new();
     for (workspace, files) in layers {
+        order.push(workspace);
         for file in files {
             // One that was renamed here may have its old name elsewhere.
             let name = file.original.as_deref().unwrap_or(&file.path);
@@ -102,6 +141,7 @@ pub fn lay_files<'a>(
             found[at].1.push(FileShare { workspace, path, kind: file.kind, lines: file.lines });
         }
     }
+    let found = with_one_place(found, &order);
     let shared = |(name, by): (&Path, Vec<FileShare>)| {
         let is_agreed = by.iter().all(|share| share.path == by[0].path);
         let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
@@ -182,7 +222,10 @@ fn is_same(one: &[&ClassChange], other: &ClassChange) -> bool {
     one.iter().any(|one| {
         let is_in_one_file = one.class.places.iter().any(|a| other.class.places.iter().any(|b| a.path == b.path));
         let is_new = one.change == Change::Added && other.change == Change::Added;
-        is_in_one_file || one.class.id == other.class.id && !is_new
+        // One of them, or both, may have moved it.
+        let from = |class: &ClassChange| class.moved_from.clone().unwrap_or_else(|| class.class.space.clone());
+        let is_moved = one.moved_from.is_some() || other.moved_from.is_some();
+        is_in_one_file || one.class.id == other.class.id && !is_new || is_moved && from(one) == from(other)
     })
 }
 
@@ -194,6 +237,8 @@ fn add_member(members: &mut Vec<SharedMember>, workspace: &WorkspaceId, own: &Me
             && known.member.kind == own.member.kind
             && known.member.from == own.member.from
             && known.member.signature() == signature
+            // Another number means other text.
+            && known.member.text == own.member.text
             // Two of the same name in one worktree are two.
             && known.by.iter().all(|by| by.workspace != *workspace)
     };
@@ -217,17 +262,24 @@ pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a Cl
         let mut own: HashMap<&str, usize> = HashMap::new();
         for class in &changes.classes {
             let of = &class.class;
-            let alike = named.entry((&of.name, &of.space, of.kind == ClassKind::File)).or_default();
+            let spaces = [Some(of.space.as_str()), class.moved_from.as_deref()].into_iter().flatten();
+            let keys: Vec<_> = spaces.map(|space| (of.name.as_str(), space, of.kind == ClassKind::File)).collect();
+            let alike: Vec<_> = keys.iter().filter_map(|key| named.get(key)).flatten().copied().collect();
             let is_it = |at: &usize| {
                 let known: Vec<_> = found[*at].iter().map(|(_, class)| *class).collect();
                 // Two of one worktree are never the same.
                 found[*at].iter().all(|(by, _)| *by != workspace) && is_same(&known, class)
             };
-            let at = alike.iter().copied().find(is_it).unwrap_or_else(|| {
-                alike.push(found.len());
+            let at = alike.into_iter().find(is_it).unwrap_or_else(|| {
                 found.push(Vec::new());
                 found.len() - 1
             });
+            for key in keys {
+                let known = named.entry(key).or_default();
+                if !known.contains(&at) {
+                    known.push(at);
+                }
+            }
             found[at].push((workspace, class));
             own.insert(&of.id, at);
         }
@@ -411,6 +463,37 @@ mod tests {
         assert_eq!(both[0].fit, Fit::Conflicts(vec![(id("login"), id("cart"))]));
     }
 
+    #[rstest]
+    #[case::moved_onto_a_new_one(vec![vec![("c.rs", Some("a.rs"))], vec![("c.rs", None)]], &[("c.rs", 2)])]
+    #[case::moved_from_two_places(vec![vec![("c.rs", Some("a.rs"))], vec![("c.rs", Some("b.rs"))]], &[("c.rs", 2)])]
+    #[case::one_that_holds_others_together(
+        vec![vec![("c.rs", None), ("d.rs", None)], vec![("c.rs", Some("z.rs"))], vec![("d.rs", Some("z.rs"))]],
+        &[("c.rs", 4)]
+    )]
+    #[case::two_of_one_worktree(
+        vec![vec![("b.rs", Some("a.rs")), ("c.rs", Some("b.rs"))]],
+        &[("b.rs", 1), ("c.rs", 1)]
+    )]
+    fn given_files_that_get_one_name_in_several_worktrees_when_laying_them_together_then_they_are_one(
+        #[case] layers: Vec<Vec<(&str, Option<&str>)>>,
+        #[case] expected: &[(&str, usize)],
+    ) {
+        // Given
+        let names = ["login", "cart", "docs"].map(id);
+        let own =
+            |files: &Vec<(&str, Option<&str>)>| files.iter().map(|(path, old)| file(path, *old)).collect::<Vec<_>>();
+        let layers: Vec<_> = layers.iter().map(own).collect();
+
+        // When
+        let found = findings(&["c.rs"], 1, &[]);
+        let files = lay_files(names.iter().zip(layers.iter().map(|files| &files[..])), Some(&found));
+
+        // Then
+        assert_eq!(told(&files), expected);
+        assert_eq!(matches!(files[0].fit, Fit::Conflicts(_)), layers.len() > 1);
+        assert!(files[0].by.is_sorted_by_key(|share| names.iter().position(|name| *name == share.workspace)));
+    }
+
     fn member(name: &str, of: &str, text: u64) -> Member {
         Member {
             name: name.into(),
@@ -485,6 +568,47 @@ mod tests {
             ("cancel(): int".to_owned(), Change::Removed, vec!["cart"]),
         ];
         assert_eq!(rows(&all.classes[0]), expected);
+    }
+
+    #[rstest]
+    #[case::another_body(3, vec![vec!["login"], vec!["cart"]])]
+    #[case::the_same_body(2, vec![vec!["login", "cart"]])]
+    fn given_member_that_two_worktrees_changed_when_only_its_body_differs_then_it_is_not_told_as_the_same(
+        #[case] text: u64,
+        #[case] expected: Vec<Vec<&str>>,
+    ) {
+        // Given
+        let order = |text| map(vec![class("Order", "a.rs", vec![member("pay", "int", text)])], vec![]);
+        let (login, cart) = (compare(&order(1), &order(2)), compare(&order(1), &order(text)));
+
+        // When
+        let all = lay_classes([(&id("login"), &login), (&id("cart"), &cart)]);
+
+        // Then
+        let by: Vec<_> = rows(&all.classes[0]).into_iter().map(|(_, _, by)| by).collect();
+        assert_eq!(by, expected);
+    }
+
+    #[rstest]
+    #[case::moved_first(&[2, 1])]
+    #[case::moved_last(&[1, 2])]
+    #[case::both_moved(&[2, 2])]
+    fn given_class_that_one_worktree_moved_when_another_changed_it_then_it_is_one_box(#[case] which: &[usize]) {
+        // Given
+        let order = |id: &str, space: &str, path: &str, text| {
+            let of = Class { space: space.into(), ..class("Order", path, vec![member("pay", "int", text)]) };
+            map(vec![Class { id: id.into(), ..of }], vec![])
+        };
+        let old = order("s/Order", "s", "s.py", 1);
+        let new = [old.clone(), order("s/Order", "s", "s.py", 2), order("moved/Order", "moved", "moved.py", 1)];
+        let changes: Vec<_> = which.iter().map(|at| compare(&old, &new[*at])).collect();
+
+        // When
+        let all = lay_classes([id("login"), id("cart")].iter().zip(&changes));
+
+        // Then
+        let boxes: Vec<_> = all.classes.iter().map(|class| (class.by.len(), class.moved_from.as_deref())).collect();
+        assert_eq!(boxes, [(2, Some("s"))]);
     }
 
     #[test]

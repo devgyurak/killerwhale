@@ -360,12 +360,14 @@ impl Review {
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
         self.style(|style| style.shows_classes = false, cx);
-        if !self.show_place(&path, line, is_gone, cx) {
+        let is_shown = self.show_place(&path, line, is_gone, cx);
+        // Nobody asks for the list of what is not committed, because it comes by itself.
+        if !is_shown || self.scope != Scope::Uncommitted {
             self.awaited = Some((path, line, is_gone));
-            // This list may be older than what was seen.
-            if self.is_listed {
-                self.ask_files(cx);
-            }
+        }
+        // This list may be older than what was seen, and so may be the lines of the file.
+        if self.is_listed {
+            self.ask_files(cx);
         }
     }
 
@@ -425,8 +427,12 @@ impl Review {
 
     fn show_wanted(&mut self) {
         let Some((key, line, is_gone)) = &self.wanted else { return };
-        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at].load);
-        match section {
+        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at]);
+        // What is there may be older than the line that is wanted.
+        if section.is_some_and(|section| section.is_stale) || self.loading.contains(key) {
+            return;
+        }
+        match section.map(|section| &section.load) {
             Some(Load::Ready(_)) => {}
             Some(Load::Waiting | Load::Loading) => return,
             _ => {
