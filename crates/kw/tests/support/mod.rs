@@ -22,6 +22,14 @@ pub struct World {
 
 const GUARD: &str = r#"read -r line || exec "$0" daemon stop --force"#;
 
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+fn write_program(path: &Path, script: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && exec chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
+
 pub fn isolated(command: &mut Command, home: &Path) {
     command
         .env_clear()
@@ -142,10 +150,8 @@ impl World {
     /// A program on the PATH of every login shell.
     pub fn tool(&self, name: &str, script: &str) {
         std::fs::create_dir_all(self.path("tools")).unwrap();
-        std::fs::write(self.path("tools").join(name), script).unwrap();
+        write_program(&self.path("tools").join(name), script);
         std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
-        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(self.path("tools").join(name), executable).unwrap();
     }
 
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {

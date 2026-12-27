@@ -139,7 +139,7 @@ python3 scripts/package.py    # prints where the package is
 
 ### First start
 
-The window asks which agent you use most and whether it may add its hooks to the settings of your agents, how terminals should look, and for your first project. Once there is one, it asks whether tests should run by themselves. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
+The window asks which agent you use most and whether it may add its hooks to the settings of your agents, how terminals should look, and for your first project. If that is a Git repository, it then asks whether tests should run by themselves. After that, a short tour points at the buttons and says what they do; "Show me around" in the list of commands brings it back. **Agent** at the top starts an agent in the selected worktree.
 
 ## Features
 

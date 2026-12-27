@@ -2,7 +2,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -16,6 +15,14 @@ use serde_json::json;
 const UNKNOWN: &str = "/opt/nu";
 
 struct Home(tempfile::TempDir);
+
+/// Linux starts no file that somebody has open to write, and a program that another test starts right now would have this one
+/// open until it runs. So another process writes it.
+fn write_program(path: &Path, script: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && exec chmod 755 \"$0\"";
+    let written = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+    assert!(written.unwrap().success());
+}
 
 impl Home {
     /// Profiles of every shell put `tools` on the PATH, like a version manager does.
@@ -43,8 +50,8 @@ impl Home {
 
     fn program(&self, name: &str, script: &str) {
         let relative = format!("tools/{name}");
-        self.write(&relative, &format!("#!/bin/sh\n{script}"));
-        std::fs::set_permissions(self.path(&relative), std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.write(&relative, "");
+        write_program(&self.path(&relative), &format!("#!/bin/sh\n{script}"));
     }
 
     fn programs(&self, shell: &str) -> Programs {

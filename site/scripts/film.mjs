@@ -50,8 +50,8 @@ try {
     execFileSync("img2webp", ["-loop", "0", ...look, ...small, "-o", path.join(frames, "film.webp")], { stdio: ["ignore", "ignore", "inherit"] });
     // Here the whole window can be seen, before the view comes closer.
     ffmpeg("-i", file(Math.round(POSTER * RATE)), "-q:v", "3", path.join(frames, "film.jpg"));
-    // Only when all three are there, so that they never show different films. The disk can be full while they are copied.
-    const made = ["film.mp4", "film.webp", "film.jpg"].map((name) => [path.join(SHOTS, `.new-${name}`), path.join(SHOTS, name)]);
+    // Only when all three are there and have been copied, for which the disk can be full, so that they do not show different films.
+    const made = ["film.mp4", "film.webp", "film.jpg"].map((name) => [path.join(SHOTS, `.new-${process.pid}-${name}`), path.join(SHOTS, name)]);
     try {
       for (const [next, name] of made) await copyFile(path.join(frames, path.basename(name)), next);
       for (const [next, name] of made) await rename(next, name);

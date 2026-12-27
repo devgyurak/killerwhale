@@ -80,9 +80,12 @@ pub fn source(program: &Path, root: &Path) -> Option<Source> {
     })
 }
 
+/// Whether our package is in the AUR. Until then somebody else could have put one there under its name.
+const IN_THE_AUR: bool = false;
+
 /// The notice, and what is told when the pointer is on it.
 fn told(version: &str, source: Option<Source>) -> (String, String) {
-    match source {
+    match source.filter(|source| IN_THE_AUR || *source != Source::Aur) {
         Some(source) => (
             format!("Version {version} is out. Update {}", source.phrase()),
             format!("{}. A click opens the page of the release", source.command()),
@@ -311,12 +314,12 @@ mod tests {
         "Version 0.2.0 is out. Update with brew",
         "brew upgrade --cask killerwhale. A click opens the page of the release"
     )]
-    #[case::arch(
+    #[case::arch_without_our_package_in_the_aur(
         Some(Source::Aur),
-        "Version 0.2.0 is out. Update from the AUR",
-        "yay -S killerwhale-bin. A click opens the page of the release"
+        "Version 0.2.0 is out",
+        "Open the page of the release"
     )]
-    fn given_new_version_when_telling_about_it_then_its_package_manager_and_command_are_named(
+    fn given_new_version_when_telling_about_it_then_only_a_place_where_we_publish_is_named(
         #[case] source: Option<Source>,
         #[case] text: &str,
         #[case] hint: &str,
