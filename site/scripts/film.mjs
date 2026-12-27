@@ -1,7 +1,7 @@
 // Makes the film: `node scripts/film.mjs <folder with the pictures of the window> [seconds]`. With a number, only that picture.
 // Needs ffmpeg, img2webp (of the package webp), and playwright-core with its browser: `npm install --no-save playwright-core`, then `npx playwright-core install chromium`. See docs/architecture.md, "Site".
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -51,12 +51,15 @@ try {
     // Here the whole window can be seen, before the view comes closer.
     ffmpeg("-i", file(Math.round(POSTER * RATE)), "-q:v", "3", path.join(frames, "film.jpg"));
     // Only when all three are there and have been copied, for which the disk can be full, so that they do not show different films.
-    const made = ["film.mp4", "film.webp", "film.jpg"].map((name) => [path.join(SHOTS, `.new-${process.pid}-${name}`), path.join(SHOTS, name)]);
+    const made = ["film.mp4", "film.webp", "film.jpg"];
+    const copies = path.join(SHOTS, ".new");
+    // Stops when it is there: another run is at it, or was interrupted here. Then git has the old films, and the folder can go.
+    await mkdir(copies);
     try {
-      for (const [next, name] of made) await copyFile(path.join(frames, path.basename(name)), next);
-      for (const [next, name] of made) await rename(next, name);
+      for (const name of made) await copyFile(path.join(frames, name), path.join(copies, name));
+      for (const name of made) await rename(path.join(copies, name), path.join(SHOTS, name));
     } finally {
-      for (const [next] of made) await rm(next, { force: true });
+      await rm(copies, { recursive: true, force: true });
     }
   }
 } finally {
