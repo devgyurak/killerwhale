@@ -197,6 +197,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
+| Window in the language of the system or of the settings | Orca has it, with eleven languages; here are English and Korean. The first language of the system counts, a missing text is English, and `kw` stays English, as there. [Languages](design/languages.md) | done |
 | Encrypted backup of the settings in a git repository | User decision. "Back up or restore the settings…", and `kw settings`. [Backup of the settings](design/backup.md) | done; the keychain of Linux not tried live |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
 

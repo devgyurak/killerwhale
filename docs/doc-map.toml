@@ -273,6 +273,16 @@ code = [
 docs = ["docs/design/window.md"]
 
 [[rule]]
+why = "Languages of the window"
+code = [
+    "crates/kw-core/src/words.rs",
+    "crates/kw-core/locales/**",
+    "crates/kw-gui/src/words.rs",
+    "crates/kw-gui/tests/words.rs",
+]
+docs = ["docs/design/languages.md"]
+
+[[rule]]
 why = "Terminals in the window"
 code = [
     "crates/kw-gui/src/terminal.rs",

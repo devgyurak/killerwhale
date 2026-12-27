@@ -2,6 +2,9 @@
 //!
 //! The daemon owns everything that lasts. The window shows its state, sends requests, and can end at any time.
 
+#[macro_use(t, tn, later)]
+extern crate kw_core;
+
 mod absence;
 pub mod app;
 pub mod assets;

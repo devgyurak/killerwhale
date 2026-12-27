@@ -40,12 +40,12 @@ fn listed(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [first @ .., last] => t!("{names} and {last}", names = first.join(", "), last = last),
     }
 }
 
 fn trust(kind: AgentKind) -> Option<&'static str> {
-    (kind == AgentKind::Codex).then_some("Codex runs them once you trust them: type /hooks in Codex.")
+    (kind == AgentKind::Codex).then_some(t!("Codex runs them once you trust them: type /hooks in Codex."))
 }
 
 impl Reports {
@@ -77,7 +77,7 @@ impl Reports {
     pub(crate) fn rest(&self, kind: AgentKind) -> Option<&'static str> {
         let is_new = matches!(self.last, Change::Installed(installed) if installed == kind);
         (is_new && kind == AgentKind::Codex)
-            .then_some("Installed. Codex runs them once you trust them: type /hooks in Codex.")
+            .then_some(t!("Installed. Codex runs them once you trust them: type /hooks in Codex."))
     }
 
     /// For somebody who may not know that they are there, because the daemon has added them.
@@ -136,7 +136,7 @@ impl Shell {
                         }
                         if is_there { Change::Installed(kind) } else { Change::Nothing }
                     }
-                    Ok(_) => Change::Failed(kind, "the daemon gave no answer".into()),
+                    Ok(_) => Change::Failed(kind, t!("the daemon gave no answer").into()),
                     Err(failure) => Change::Failed(kind, failure.message),
                 };
                 shell.hooks_were_set(kind, window, cx);
@@ -164,11 +164,12 @@ impl Shell {
     pub(crate) fn hooks_offer(&self, kind: AgentKind, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let name = kind.label();
-        let why = format!(
-            "Without hooks, {name} does not tell killerwhale when it works, needs you, or is done, so what you see here is only a guess."
+        let why = t!(
+            "Without hooks, {name} does not tell killerwhale when it works, needs you, or is done, so what you see here is only a guess.",
+            name = name
         );
         let what = self.reports.of(kind).map(|hooks| {
-            format!("This adds entries to {}. Everything else in it stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out again.", hooks.file)
+            t!("This adds entries to {file}. Everything else in it stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out again.", file = hooks.file)
         });
         let column = div().flex().flex_col().gap(dp(10.0));
         match self.reports.rest(kind) {
@@ -202,24 +203,31 @@ impl Shell {
         let known = self.reports.known.as_ref()?;
         let names: Vec<_> = known.iter().filter(ours).map(|hooks| hooks.kind.label()).collect();
         let is_waiting = self.store.read(cx).state.hook_word == HookWord::Waits;
-        let (what, no, yes) = match (is_waiting, names.as_slice()) {
-            (true, _) => ("adds hooks to the settings of your agents".to_owned(), "Leave them off", "Add them"),
+        let (text, no, yes) = match (is_waiting, names.as_slice()) {
+            (true, _) => (
+                t!("killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. Everything else in these files stays.").to_owned(),
+                t!("Leave them off"),
+                t!("Add them"),
+            ),
             // There is nothing to tell yet.
             (false, []) => return None,
-            (false, names) => {
-                (format!("has added hooks to the settings of {}", listed(names)), "Take them out", "Keep them")
-            }
+            (false, names) => (
+                t!(
+                    "killerwhale has added hooks to the settings of {agents}, so that they can tell when they need you or are done. Everything else in these files stays.",
+                    agents = listed(names)
+                ),
+                t!("Take them out"),
+                t!("Keep them"),
+            ),
         };
-        let text = format!(
-            "killerwhale {what}, so that they can tell when they need you or are done. Everything else in these files stays."
-        );
         let choose = |wanted: bool| {
             move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 shell.ask(Request::AnswerHooks { wanted }, cx);
             }
         };
-        let files =
-            Self::answer("hooks-files", "Which files\u{2026}", cx, |shell, window, cx| shell.show_hooks(window, cx));
+        let files = Self::answer("hooks-files", t!("Which files\u{2026}"), cx, |shell, window, cx| {
+            shell.show_hooks(window, cx)
+        });
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx).child(files);
         Some(strip.child(Self::answer("hooks-off", no, cx, choose(false))).child(Self::answer(
             "hooks-on",
@@ -238,18 +246,22 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Div {
         let palette = Palette::get(cx);
-        let switch = Self::switch("hooks-choice", "Let agents tell when they need you or are done", is_on, palette);
+        let switch = Self::switch("hooks-choice", t!("Let agents tell when they need you or are done"), is_on, palette);
         let switch = switch.on_click(cx.listener(|shell, _, _, cx| shell.flip_hooks_choice(cx)));
         let about = if is_on {
-            "This adds hooks to their settings, in these files. Everything else in them stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out."
+            t!(
+                "This adds hooks to their settings, in these files. Everything else in them stays, and \u{201c}Hooks of agents\u{201d} in the palette takes them out."
+            )
         } else {
-            "Their settings stay as they are. What you see here is only a guess then. \u{201c}Hooks of agents\u{201d} in the palette adds them later."
+            t!(
+                "Their settings stay as they are. What you see here is only a guess then. \u{201c}Hooks of agents\u{201d} in the palette adds them later."
+            )
         };
         let files = self.reports.known.iter().flatten().filter(|hooks| is_on && installed.contains(&hooks.kind));
         let files = files.map(|hooks| {
             let file = match &hooks.state {
                 Ok(_) => hooks.file.clone(),
-                Err(_) => format!("{} (cannot be read, so it stays as it is)", hooks.file),
+                Err(_) => t!("{file} (cannot be read, so it stays as it is)", file = hooks.file),
             };
             div().flex().gap(dp(8.0)).child(div().flex_none().w(dp(104.0)).child(hooks.kind.label())).child(file)
         });
@@ -261,7 +273,9 @@ impl Shell {
     /// What somebody new should know about the settings of their agents. None when nothing is added to them.
     pub(crate) fn hooks_note(&self, kind: Option<AgentKind>, cx: &Context<Self>) -> Option<Div> {
         let is_automatic = self.store.read(cx).state.adds_hooks;
-        let about = "killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out.";
+        let about = t!(
+            "killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out."
+        );
         let note = div().flex().flex_col().gap(dp(4.0)).text_size(theme::SMALL).text_color(Palette::get(cx).dim);
         is_automatic.then(|| note.child(about).children(kind.and_then(trust)))
     }
@@ -274,12 +288,12 @@ impl Shell {
             return Some(row.child(rest));
         }
         let missing = self.reports.missing(kind)?;
-        let text = format!(
-            "{} does not report what it does yet. Hooks in {} change that; everything else there stays.",
-            kind.label(),
-            missing.file
+        let text = t!(
+            "{agent} does not report what it does yet. Hooks in {file} change that; everything else there stays.",
+            agent = kind.label(),
+            file = missing.file
         );
-        let label = if self.reports.is_changing() { "Installing\u{2026}" } else { "Install hooks" };
+        let label = if self.reports.is_changing() { t!("Installing\u{2026}") } else { t!("Install hooks") };
         let button = self.button("install-hooks", label, false, cx);
         let button = button.on_click(cx.listener(move |shell, _, window, cx| shell.set_hooks(kind, true, window, cx)));
         let row = row.child(div().flex_1().min_w_0().text_size(theme::SMALL).child(text)).child(button);
@@ -299,16 +313,16 @@ impl Shell {
             let kind = hooks.kind;
             let is_there = hooks.state == Ok(HookState::Installed);
             let state = match &hooks.state {
-                Ok(HookState::Installed) => "Reports what it does",
-                Ok(HookState::Outdated) => "From another version of killerwhale",
-                Ok(HookState::Missing) if kind.reports_by_itself() => "Reports when it was started here",
-                Ok(HookState::Missing) => "Does not report yet",
-                Err(_) => "Cannot be read",
+                Ok(HookState::Installed) => t!("Reports what it does"),
+                Ok(HookState::Outdated) => t!("From another version of killerwhale"),
+                Ok(HookState::Missing) if kind.reports_by_itself() => t!("Reports when it was started here"),
+                Ok(HookState::Missing) => t!("Does not report yet"),
+                Err(_) => t!("Cannot be read"),
             };
             let label = match hooks.state {
-                Ok(HookState::Installed) => "Remove",
-                Ok(HookState::Outdated) => "Update",
-                _ => "Install",
+                Ok(HookState::Installed) => t!("Remove"),
+                Ok(HookState::Outdated) => t!("Update"),
+                _ => t!("Install"),
             };
             let is_busy = self.reports.is_changing();
             let button = self.button("change", label, Some(at) == chosen && !is_there, cx);
@@ -342,21 +356,21 @@ impl Shell {
                 .child(button)
         });
         let remark = match &self.reports.known {
-            None => Some("Looking at the settings of your agents\u{2026}"),
-            Some(known) if known.is_empty() => Some("The daemon could not tell. Is it from another version?"),
+            None => Some(t!("Looking at the settings of your agents\u{2026}")),
+            Some(known) if known.is_empty() => Some(t!("The daemon could not tell. Is it from another version?")),
             Some(_) => None,
         };
-        let close = self.button("close", "Close", false, cx);
+        let close = self.button("close", t!("Close"), false, cx);
         let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
         let store = self.store.read(cx);
         let is_automatic = store.settings.agents.adds_hooks;
         let (label, about) = match (is_automatic, store.state.adds_hooks) {
             (true, true) => {
-                ("Turn off", "killerwhale adds them to installed agents by itself. What you remove stays out.")
+                (t!("Turn off"), t!("killerwhale adds them to installed agents by itself. What you remove stays out."))
             }
             // The settings cannot be read, for example, or this is not the usual data folder.
-            (true, false) => ("Turn off", "killerwhale adds them by itself, but cannot at the moment."),
-            (false, _) => ("Turn on", "killerwhale adds none by itself. Those that are there stay."),
+            (true, false) => (t!("Turn off"), t!("killerwhale adds them by itself, but cannot at the moment.")),
+            (false, _) => (t!("Turn on"), t!("killerwhale adds none by itself. Those that are there stay.")),
         };
         let automatic =
             self.button("automatic-hooks", label, false, cx).on_click(cx.listener(move |shell, _, _, cx| {
@@ -372,9 +386,9 @@ impl Shell {
             .px(dp(8.0))
             .child(div().flex_1().min_w_0().text_color(palette.dim).child(about))
             .child(automatic);
-        Self::sheet("Hooks of agents")
+        Self::sheet(t!("Hooks of agents"))
             .child(div().text_color(palette.dim).child(
-                "Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays.",
+                t!("Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays."),
             ))
             .children(remark.map(|text| div().text_color(palette.faint).child(text)))
             .child(div().id("hooks-list").flex().flex_col().max_h(high).overflow_y_scroll().children(rows))

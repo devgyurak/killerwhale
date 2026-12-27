@@ -48,6 +48,7 @@ use crate::tour::Stop;
 use crate::turns::TurnsForm;
 use crate::versions::Ends;
 use crate::welcome::Welcome;
+use crate::words::Hinted;
 
 const MOST_FOUND: usize = 12;
 /// Height of a line of the palette.
@@ -269,6 +270,8 @@ pub(crate) struct Plans {
 pub(crate) struct Entry {
     text: SharedString,
     detail: SharedString,
+    /// What else it is found with: the English name of a command.
+    also: &'static str,
     /// Of an agent.
     state: Option<(NodeState, AgentKind)>,
     keys: Option<Kbd>,
@@ -278,9 +281,9 @@ pub(crate) struct Entry {
 impl Entry {
     fn section(&self) -> &'static str {
         match self.does {
-            Does::Agent(_) => "Agents",
-            Does::Workspace(_) => "Worktrees",
-            Does::Command(_) => "Commands",
+            Does::Agent(_) => t!("Agents"),
+            Does::Workspace(_) => t!("Worktrees"),
+            Does::Command(_) => t!("Commands"),
         }
     }
 }
@@ -292,44 +295,68 @@ enum Does {
     Command(&'static Command),
 }
 
-/// `one` is what it is called when there is one of it.
-fn count(known: Known<u32>, one: &str, several: &str) -> String {
+/// The text for a number, or the one for when nobody knows it.
+fn count(known: Known<u32>, text: impl FnOnce(u32) -> String, unknown: &'static str) -> String {
     match known {
-        Known::Yes(1) => format!("1 {one}"),
-        Known::Yes(count) => format!("{count} {several}"),
-        Known::Unknown => format!("an unknown number of {several}"),
+        Known::Yes(count) => text(count),
+        Known::Unknown => unknown.to_owned(),
     }
 }
 
 /// What would be lost, or why it cannot be removed, in the words of the user.
 pub fn describe(blocker: Blocker, facts: &RemovalFacts) -> String {
     match blocker {
-        Blocker::MainWorktree => "This is the main folder of the repository.".into(),
-        Blocker::FolderProject => "This is a plain folder and not a worktree.".into(),
-        Blocker::Locked => "Git has locked this worktree.".into(),
-        Blocker::ContainsOtherWorktree => "Another worktree is inside this folder.".into(),
-        Blocker::OutsidePrograms => {
-            let count = count(facts.outside_programs, "program", "programs");
-            format!("Other applications have {count} running in it. End them first.")
-        }
-        Blocker::Unverified => "Something could not be checked, so nobody can say what would be lost.".into(),
-        Blocker::LiveSessions => format!("End {}", count(facts.live_sessions, "running terminal", "running terminals")),
-        Blocker::Uncommitted => {
-            format!("Lose {}", count(facts.uncommitted, "uncommitted change", "uncommitted changes"))
-        }
-        Blocker::OrphanCommits => {
-            format!("Move {} without a branch to a new one", count(facts.orphan_commits, "commit", "commits"))
-        }
-        Blocker::OperationInProgress => "Lose the merge or rebase that is under way".into(),
-        Blocker::Submodules => "Lose the repositories of its submodules".into(),
-        Blocker::HiddenChanges => "Lose changes that git status does not show".into(),
-        Blocker::IgnoredFiles => {
-            format!("Lose {}", count(facts.ignored_files, "ignored file or folder", "ignored files and folders"))
-        }
+        Blocker::MainWorktree => t!("This is the main folder of the repository.").into(),
+        Blocker::FolderProject => t!("This is a plain folder and not a worktree.").into(),
+        Blocker::Locked => t!("Git has locked this worktree.").into(),
+        Blocker::ContainsOtherWorktree => t!("Another worktree is inside this folder.").into(),
+        Blocker::OutsidePrograms => count(
+            facts.outside_programs,
+            |count| {
+                tn!(
+                    count,
+                    "Other applications have {count} program running in it. End them first.",
+                    "Other applications have {count} programs running in it. End them first."
+                )
+            },
+            t!("Other applications have an unknown number of programs running in it. End them first."),
+        ),
+        Blocker::Unverified => t!("Something could not be checked, so nobody can say what would be lost.").into(),
+        Blocker::LiveSessions => count(
+            facts.live_sessions,
+            |count| tn!(count, "End {count} running terminal", "End {count} running terminals"),
+            t!("End an unknown number of running terminals"),
+        ),
+        Blocker::Uncommitted => count(
+            facts.uncommitted,
+            |count| tn!(count, "Lose {count} uncommitted change", "Lose {count} uncommitted changes"),
+            t!("Lose an unknown number of uncommitted changes"),
+        ),
+        Blocker::OrphanCommits => count(
+            facts.orphan_commits,
+            |count| {
+                tn!(
+                    count,
+                    "Move {count} commit without a branch to a new one",
+                    "Move {count} commits without a branch to a new one"
+                )
+            },
+            t!("Move an unknown number of commits without a branch to a new one"),
+        ),
+        Blocker::OperationInProgress => t!("Lose the merge or rebase that is under way").into(),
+        Blocker::Submodules => t!("Lose the repositories of its submodules").into(),
+        Blocker::HiddenChanges => t!("Lose changes that git status does not show").into(),
+        Blocker::IgnoredFiles => count(
+            facts.ignored_files,
+            |count| tn!(count, "Lose {count} ignored file or folder", "Lose {count} ignored files and folders"),
+            t!("Lose an unknown number of ignored files and folders"),
+        ),
         Blocker::UnsavedFiles => {
-            format!("Lose unsaved text in {}", count(Known::Yes(facts.unsaved_files), "file", "files"))
+            tn!(facts.unsaved_files, "Lose unsaved text in {count} file", "Lose unsaved text in {count} files")
         }
-        Blocker::MissingFolder => "Forget a folder that is not there. If it comes back, staged changes are lost".into(),
+        Blocker::MissingFolder => {
+            t!("Forget a folder that is not there. If it comes back, staged changes are lost").into()
+        }
     }
 }
 
@@ -347,7 +374,7 @@ fn urgency(agent: &Agent) -> (u8, Millis) {
 /// What fits, best first. Without letters everything is there as it stands. A `>` in front leaves only commands.
 fn matching(query: &str, entries: &[Entry]) -> Vec<usize> {
     let only_commands = query.trim_start().strip_prefix('>');
-    let texts: Vec<_> = entries.iter().map(|entry| format!("{} {}", entry.text, entry.detail)).collect();
+    let texts: Vec<_> = entries.iter().map(|entry| format!("{} {} {}", entry.text, entry.detail, entry.also)).collect();
     let mut found = search(only_commands.unwrap_or(query), texts.iter().map(String::as_str));
     found.retain(|at| only_commands.is_none() || matches!(entries[*at].does, Does::Command(_)));
     found
@@ -356,12 +383,12 @@ fn matching(query: &str, entries: &[Entry]) -> Vec<usize> {
 impl Shell {
     pub(crate) fn field(
         &self,
-        placeholder: &'static str,
+        hint: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         changed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Field {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| InputState::new(window, cx).hinted(hint, window, cx));
         let events = cx.subscribe_in(&input, window, move |shell, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => shell.accept(window, cx),
             InputEvent::Change => changed(shell, window, cx),
@@ -402,16 +429,16 @@ impl Shell {
     /// Asks for the name of a terminal, or of the group of a project.
     pub(crate) fn ask_name(&mut self, what: Naming, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let (old, placeholder) = match &what {
-            Naming::Terminal(session) => (store.given_name(Some(session)), "What it works on"),
+        let (old, hint) = match &what {
+            Naming::Terminal(session) => (store.given_name(Some(session)), later!("What it works on")),
             Naming::Group(id) => (
                 store.state.projects.iter().find(|p| p.id == *id).and_then(|p| p.group.clone()),
-                "Work, private, \u{2026}",
+                later!("Work, private, \u{2026}"),
             ),
-            Naming::NewGroup(_) => (None, "Work, private, \u{2026}"),
-            Naming::RenamedGroup(name) => (Some(name.clone()), "Work, private, \u{2026}"),
+            Naming::NewGroup(_) => (None, later!("Work, private, \u{2026}")),
+            Naming::RenamedGroup(name) => (Some(name.clone()), later!("Work, private, \u{2026}")),
         };
-        let field = self.field(placeholder, window, cx, |_, _, cx| cx.notify());
+        let field = self.field(hint, window, cx, |_, _, cx| cx.notify());
         if let Some(old) = old {
             field.input.update(cx, |input, cx| input.set_value(old, window, cx));
         }
@@ -473,7 +500,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = self.text("What should it do? (optional)", (3, 12), OnEnter::Accept, window, cx);
+        let prompt = self.text(later!("What should it do? (optional)"), (3, 12), OnEnter::Accept, window, cx);
         let (before, text) = before.unwrap_or_default();
         prompt.input.update(cx, |input, cx| {
             input.set_value(text, window, cx);
@@ -505,8 +532,13 @@ impl Shell {
         if unsaved > 0 {
             let known = self.store.read(cx).state.workspaces.iter().find(|known| known.id == workspace);
             let name = known.map(|known| known.name.clone()).unwrap_or_default();
-            let files = if unsaved == 1 { "file" } else { "files" };
-            self.trouble = Some(format!("Save or close {unsaved} unsaved {files} in {name} first").into());
+            let first = tn!(
+                unsaved,
+                "Save or close {count} unsaved file in {name} first",
+                "Save or close {count} unsaved files in {name} first",
+                name = name
+            );
+            self.trouble = Some(first.into());
             return cx.notify();
         }
         let mode = RemovalMode::Archive;
@@ -536,7 +568,7 @@ impl Shell {
         let plans = off_thread(move || {
             let plan = |mode| match backend.request(Request::PlanRemoval { workspace: id.clone(), mode })? {
                 Reply::Plan { facts, blockers } => Ok((facts, blockers)),
-                _ => Err(Failure::new(FailureKind::Unavailable, "unexpected answer")),
+                _ => Err(Failure::new(FailureKind::Unavailable, t!("unexpected answer"))),
             };
             let (facts, archive) = plan(RemovalMode::Archive)?;
             let (_, delete) = plan(RemovalMode::Delete)?;
@@ -570,11 +602,12 @@ impl Shell {
         agents.sort_by_key(|agent| urgency(agent));
         let agents = agents.into_iter().map(|agent| {
             let own = store.state.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
-            let own = own.map_or_else(|| "No project".to_owned(), place);
+            let own = own.map_or_else(|| t!("No project").to_owned(), place);
             let task = store.given_name(agent.session.as_ref()).or_else(|| agent.task.clone());
             Entry {
                 text: task.unwrap_or_else(|| agent.kind.label().to_owned()).into(),
                 detail: format!("{own} \u{b7} {}", doing(agent)).into(),
+                also: "",
                 state: Some((state_of(agent), agent.kind)),
                 keys: None,
                 does: Does::Agent(agent.id.clone()),
@@ -584,19 +617,24 @@ impl Shell {
         let workspaces = projects.flat_map(|project| store.workspaces_of(&project.id)).map(|workspace| Entry {
             text: place(workspace).into(),
             detail: workspace.branch.clone().filter(|branch| *branch != workspace.name).unwrap_or_default().into(),
+            also: "",
             state: None,
             keys: None,
             does: Does::Workspace(workspace.id.clone()),
         });
         let commands = COMMANDS.iter().filter(|command| command.is_here()).map(|command| Entry {
-            text: command.name.into(),
-            detail: command.is_on.map_or("", |is_on| if is_on(&Switches::of(store)) { "on" } else { "off" }).into(),
+            text: command.shown().into(),
+            also: if command.shown() == command.name { "" } else { command.name },
+            detail: command
+                .is_on
+                .map_or("", |is_on| if is_on(&Switches::of(store)) { t!("on") } else { t!("off") })
+                .into(),
             state: None,
             keys: Kbd::binding_for_action(command.action().as_ref(), None, window),
             does: Does::Command(command),
         });
         let entries: Vec<_> = agents.chain(workspaces).chain(commands).collect();
-        let hint = "Go to an agent or a worktree, or run a command. Only commands: >";
+        let hint = later!("Go to an agent or a worktree, or run a command. Only commands: >");
         let query = self.field(hint, window, cx, |shell, _, cx| {
             if let Some(Modal::Palette { query, entries, found, at, scroll }) = &mut shell.modal {
                 *found = matching(&query.input.read(cx).value(), entries);
@@ -613,7 +651,7 @@ impl Shell {
     /// Lists all files, to open one by a part of its name.
     pub(crate) fn ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
-        let query = self.field("Name of a file, also with a line: main.rs:12", window, cx, |shell, _, cx| {
+        let query = self.field(later!("Name of a file, also with a line: main.rs:12"), window, cx, |shell, _, cx| {
             shell.find_files(cx);
         });
         query.input.update(cx, |input, cx| input.focus(window, cx));
@@ -628,7 +666,7 @@ impl Shell {
                 Reply::Files(FileAnswer::Names { names, .. }) => {
                     Ok(Arc::new(Names::new(names.into_iter().map(|name| name.0).collect())))
                 }
-                _ => Err(Failure::new(FailureKind::Unavailable, "unexpected answer")),
+                _ => Err(Failure::new(FailureKind::Unavailable, t!("unexpected answer"))),
             }
         });
         cx.spawn(async move |shell, cx| {
@@ -689,7 +727,8 @@ impl Shell {
                 self.run_modal(request, window, cx, |shell, reply, _, _, _| {
                     if let Reply::Removed { leftover: Some(place), .. } = reply {
                         let place = place.display();
-                        shell.trouble = Some(format!("removed, but some files could not be deleted: {place}").into());
+                        shell.trouble =
+                            Some(t!("removed, but some files could not be deleted: {place}", place = place).into());
                     }
                 });
             }
@@ -1104,23 +1143,28 @@ impl Shell {
             }
             Modal::Unsaved { path, is_busy, error, .. } => self.unsaved_question(path, *is_busy, error.as_deref(), cx),
             Modal::Delete { path, why, .. } => {
-                let text = format!(
-                    "Couldn't move \"{}\" to the Trash ({why}). Delete it permanently? This cannot be undone.",
-                    title(path)
+                let text = t!(
+                    "Couldn't move \"{title}\" to the Trash ({why}). Delete it permanently? This cannot be undone.",
+                    title = title(path),
+                    why = why
                 );
-                self.question("Delete", text, "Delete", cx)
+                self.question(t!("Delete"), text, t!("Delete"), cx)
             }
             Modal::Renew { is_busy, error, .. } => self.renew_sheet(*is_busy, error.as_deref(), cx),
             Modal::Leave => {
-                let text = "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost.";
-                self.question("Close anyway?", text.to_owned(), "Close and lose it", cx)
+                let text = t!(
+                    "The daemon keeps unsaved text, commit messages, and remarks while the window is closed, but it has not taken the latest ones. They would be lost."
+                );
+                self.question(t!("Close anyway?"), text.to_owned(), t!("Close and lose it"), cx)
             }
             Modal::Decision(open) => self.decision_question(open, cx),
             Modal::Forget(project) => {
                 let known = self.store.read(cx).state.projects.iter().find(|known| known.id == *project);
                 let name = known.map(|known| known.name.as_str()).unwrap_or_default();
-                let text = "Only the entry here goes away. Its files, worktrees, and branches stay as they are, and its terminals go on. You can add it again.";
-                self.question(format!("Remove {name} from the list?"), text.to_owned(), "Remove", cx)
+                let text = t!(
+                    "Only the entry here goes away. Its files, worktrees, and branches stay as they are, and its terminals go on. You can add it again."
+                );
+                self.question(t!("Remove {name} from the list?", name = name), text.to_owned(), t!("Remove"), cx)
             }
             Modal::Stop(session) => {
                 let agent = self
@@ -1131,19 +1175,19 @@ impl Shell {
                     .iter()
                     .find(|agent| agent.is_alive() && agent.session.as_ref() == Some(session));
                 let text = match agent {
-                    Some(agent) => format!("{} runs in this terminal and ends with it.", agent.kind.label()),
-                    None => "Whatever runs in this terminal ends with it.".to_owned(),
+                    Some(agent) => t!("{agent} runs in this terminal and ends with it.", agent = agent.kind.label()),
+                    None => t!("Whatever runs in this terminal ends with it.").to_owned(),
                 };
-                self.question("Close this terminal?", text, "End it", cx)
+                self.question(t!("Close this terminal?"), text, t!("End it"), cx)
             }
             Modal::Discard(_, files) => {
                 let (title, text) = describe_discard(files);
-                self.question(title, text, "Discard", cx)
+                self.question(title, text, t!("Discard"), cx)
             }
             Modal::Paste { text, .. } => {
                 let lines = text.lines().count();
-                let text = format!("It has {lines} lines and could run commands as soon as it is pasted.");
-                self.question("Paste this text?", text, "Paste", cx)
+                let text = t!("It has {lines} lines and could run commands as soon as it is pasted.", lines = lines);
+                self.question(t!("Paste this text?"), text, t!("Paste"), cx)
             }
         };
         let is_welcome = matches!(modal, Modal::Welcome(_));
@@ -1223,10 +1267,11 @@ impl Shell {
     }
 
     pub(crate) fn buttons(&self, main: &'static str, is_ready: bool, cx: &Context<Self>) -> Div {
-        let cancel = self.button("cancel", "Cancel", false, cx);
+        let cancel = self.button("cancel", t!("Cancel"), false, cx);
         let accept = self.button("accept", main, true, cx).when(!is_ready, |button| button.opacity(0.4));
         div()
             .flex()
+            .flex_wrap()
             .justify_end()
             .gap(dp(8.0))
             .pt(dp(6.0))
@@ -1243,11 +1288,14 @@ impl Shell {
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let text = div().text_color(palette.dim).child(text);
-        let hint = div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child("Tab, then Enter");
-        let cancel = self.button("cancel", "Cancel", false, cx);
+        let hint = div().flex_1().min_w_0().text_size(theme::SMALL).text_color(palette.faint);
+        let hint = hint.child(t!("Tab, then Enter"));
+        let cancel = self.button("cancel", t!("Cancel"), false, cx);
         let accept = self.button("accept", accept, self.is_chosen, cx);
         let buttons = div()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(dp(8.0))
             .pt(dp(6.0))
@@ -1285,11 +1333,11 @@ impl Shell {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let name = store.state.workspaces.iter().find(|w| w.id == *workspace).map(|w| w.name.clone());
-        let sheet = Self::sheet(format!("Remove {}", name.unwrap_or_default()));
+        let sheet = Self::sheet(t!("Remove {name}", name = name.unwrap_or_default()));
         let sheet = sheet.child(div().truncate().text_color(palette.faint).child(path.display().to_string()));
         let Some(plans) = plans else {
-            let text = div().text_color(palette.dim).child("Looking what would be lost\u{2026}");
-            let cancel = self.button("cancel", "Cancel", false, cx);
+            let text = div().text_color(palette.dim).child(t!("Looking what would be lost\u{2026}"));
+            let cancel = self.button("cancel", t!("Cancel"), false, cx);
             let cancel = cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
             let text = if error.is_none() { Some(text) } else { None };
             let sheet = sheet.children(text).children(Self::problem(error, palette));
@@ -1316,12 +1364,12 @@ impl Shell {
                     }
                 }))
         };
-        let keep = "Keeps a copy of everything that is not committed, and can be restored.";
+        let keep = t!("Keeps a copy of everything that is not committed, and can be restored.");
         let choices = div()
             .flex()
             .gap(dp(8.0))
-            .child(choice("archive", RemovalMode::Archive, "Archive", keep))
-            .child(choice("delete", RemovalMode::Delete, "Delete", "Nothing brings it back."));
+            .child(choice("archive", RemovalMode::Archive, t!("Archive"), keep))
+            .child(choice("delete", RemovalMode::Delete, t!("Delete"), t!("Nothing brings it back.")));
         let blockers = if mode == RemovalMode::Archive { &plans.archive } else { &plans.delete };
         let is_blocked = blockers.iter().any(|blocker| blocker.is_absolute());
         let rows: Vec<_> = blockers
@@ -1352,9 +1400,9 @@ impl Shell {
             .collect();
         let is_ready = !is_busy && !is_blocked && blockers.iter().all(|blocker| confirmed.contains(blocker));
         let action = match (is_busy, mode) {
-            (true, _) => "Removing\u{2026}",
-            (false, RemovalMode::Archive) => "Archive",
-            (false, RemovalMode::Delete) => "Delete",
+            (true, _) => t!("Removing\u{2026}"),
+            (false, RemovalMode::Archive) => t!("Archive"),
+            (false, RemovalMode::Delete) => t!("Delete"),
         };
         sheet
             .child(choices)
@@ -1376,14 +1424,14 @@ impl Shell {
         let store = self.store.read(cx);
         let small = |text: &'static str| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
         let sheet = match what {
-            Naming::Terminal(_) => Self::sheet("Rename this session")
-                .child(self.labelled("Name", field, cx))
-                .child(small("Leave it empty to show what the agent or the program tells.")),
-            Naming::NewGroup(_) => Self::sheet("New group")
-                .child(self.labelled("Name", field, cx))
-                .child(small("Drag projects onto its name, or use their menu.")),
+            Naming::Terminal(_) => Self::sheet(t!("Rename this session"))
+                .child(self.labelled(t!("Name"), field, cx))
+                .child(small(t!("Leave it empty to show what the agent or the program tells."))),
+            Naming::NewGroup(_) => Self::sheet(t!("New group"))
+                .child(self.labelled(t!("Name"), field, cx))
+                .child(small(t!("Drag projects onto its name, or use their menu."))),
             Naming::RenamedGroup(name) => {
-                Self::sheet(format!("Rename the group {name}")).child(self.labelled("Name", field, cx))
+                Self::sheet(t!("Rename the group {name}", name = name)).child(self.labelled(t!("Name"), field, cx))
             }
             Naming::Group(id) => {
                 let name =
@@ -1405,13 +1453,13 @@ impl Shell {
                         }),
                     )
                 });
-                Self::sheet(format!("Group of {name}"))
+                Self::sheet(t!("Group of {name}", name = name))
                     .child(div().flex().flex_wrap().gap(dp(6.0)).children(known))
-                    .child(self.labelled("Group", field, cx))
-                    .child(small("Projects with the same group stand together. Leave it empty for none."))
+                    .child(self.labelled(t!("Group"), field, cx))
+                    .child(small(t!("Projects with the same group stand together. Leave it empty for none.")))
             }
         };
-        let buttons = self.buttons(if is_busy { "Saving\u{2026}" } else { "Save" }, !is_busy, cx);
+        let buttons = self.buttons(if is_busy { t!("Saving\u{2026}") } else { t!("Save") }, !is_busy, cx);
         sheet.children(Self::problem(error, palette)).child(buttons).into_any_element()
     }
 
@@ -1438,17 +1486,20 @@ impl Shell {
         let rows = div().flex().flex_wrap().gap(dp(6.0)).children(rows);
         let workspaces = &self.store.read(cx).state.workspaces;
         let place = workspaces.iter().find(|w| w.id == *workspace).map(|w| w.name.clone()).unwrap_or_default();
-        Self::sheet(format!("Start an agent in {place}"))
+        Self::sheet(t!("Start an agent in {place}", place = place))
             .child(rows)
-            .child(self.text_field("Prompt", prompt, cx))
-            .child(Self::hint("Enter starts it. Shift+Enter begins a new line. Tab goes to the next agent.", cx))
+            .child(self.text_field(t!("Prompt"), prompt, cx))
+            .child(Self::hint(t!("Enter starts it. Shift+Enter begins a new line. Tab goes to the next agent."), cx))
             .children((notes > 0).then(|| {
-                let notes = if notes == 1 { "your note".to_owned() } else { format!("your {notes} notes") };
-                div().text_color(palette.dim).child(format!("It also gets {notes} about the changes."))
+                div().text_color(palette.dim).child(tn!(
+                    notes,
+                    "It also gets your note about the changes.",
+                    "It also gets your {count} notes about the changes."
+                ))
             }))
             .children(kinds.get(chosen).and_then(|kind| self.hooks_remark(*kind, cx)))
             .children(hindrance.map(|why| div().text_color(palette.danger).child(why)))
-            .child(self.buttons("Start", !kinds.is_empty() && hindrance.is_none(), cx))
+            .child(self.buttons(t!("Start"), !kinds.is_empty() && hindrance.is_none(), cx))
             .into_any_element()
     }
 
@@ -1507,7 +1558,8 @@ impl Shell {
         let rows: Vec<_> = rows.collect();
         let field = div().flex_none().px(dp(6.0)).py(dp(4.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&query.input).appearance(false).bordered(false));
-        let nothing = found.is_empty().then(|| div().p(dp(14.0)).text_color(palette.dim).child("Nothing like this"));
+        let nothing =
+            found.is_empty().then(|| div().p(dp(14.0)).text_color(palette.dim).child(t!("Nothing like this")));
         let list = div().id("entries").min_h_0().flex().flex_col().max_h(dp(ENTRY * 14.0)).overflow_y_scroll();
         let list = list.track_scroll(scroll).children(rows).children(nothing);
         div().min_h_0().flex().flex_col().child(field).child(list.py(dp(6.0))).into_any_element()
@@ -1515,10 +1567,10 @@ impl Shell {
 
     fn unsaved_question(&self, path: &Path, is_busy: bool, error: Option<&str>, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let text = format!("\"{}\" has unsaved changes. Do you want to save before closing?", title(path));
-        let cancel = self.button("cancel", "Cancel", false, cx);
-        let lose = self.button("lose", "Don't Save", false, cx);
-        let save = self.button("accept", if is_busy { "Saving\u{2026}" } else { "Save" }, true, cx);
+        let text = t!("\"{title}\" has unsaved changes. Do you want to save before closing?", title = title(path));
+        let cancel = self.button("cancel", t!("Cancel"), false, cx);
+        let lose = self.button("lose", t!("Don't Save"), false, cx);
+        let save = self.button("accept", if is_busy { t!("Saving\u{2026}") } else { t!("Save") }, true, cx);
         let buttons = div()
             .flex()
             .justify_end()
@@ -1527,7 +1579,7 @@ impl Shell {
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
             .child(lose.on_click(cx.listener(|shell, _, window, cx| shell.finish_closing(false, window, cx))))
             .child(save.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
-        Self::sheet("Unsaved Changes")
+        Self::sheet(t!("Unsaved Changes"))
             .child(div().text_color(palette.dim).child(text))
             .children(Self::problem(error, palette))
             .child(buttons)
@@ -1577,8 +1629,8 @@ impl Shell {
         let remark = match error {
             Some(why) => Some(why.to_owned()),
             None if !found.is_empty() => None,
-            None if !is_listed => Some("Looking for files\u{2026}".to_owned()),
-            None => Some(if has_query { "No matching files" } else { "Type a part of the name" }.to_owned()),
+            None if !is_listed => Some(t!("Looking for files\u{2026}").to_owned()),
+            None => Some(if has_query { t!("No matching files") } else { t!("Type a part of the name") }.to_owned()),
         };
         let remark = remark.map(|text| div().p(dp(14.0)).text_color(palette.dim).child(text));
         let rows: Vec<_> = rows.collect();
@@ -1612,18 +1664,18 @@ impl Shell {
                 .child(div().flex_none().child(archive.workspace.name.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_color(palette.dim).child(detail))
                 .child(
-                    small(format!("restore-{at}").into(), "Restore")
+                    small(format!("restore-{at}").into(), t!("Restore"))
                         .on_click(cx.listener(move |shell, _, window, cx| shell.restore(restore.clone(), window, cx))),
                 )
                 .child(
-                    small(format!("discard-{at}").into(), if is_sure { "Really delete" } else { "Delete" })
+                    small(format!("discard-{at}").into(), if is_sure { t!("Really delete") } else { t!("Delete") })
                         .on_click(cx.listener(move |shell, _, _, cx| shell.discard(&discard, cx))),
                 )
         });
-        let nothing = div().text_color(palette.dim).child("No worktree is archived.");
+        let nothing = div().text_color(palette.dim).child(t!("No worktree is archived."));
         let is_empty = store.state.archives.is_empty();
         let list = div().id("archive-list").flex().flex_col().max_h(dp(420.0)).overflow_y_scroll().children(rows);
-        Self::sheet("Archived worktrees").child(list).children(is_empty.then_some(nothing)).into_any_element()
+        Self::sheet(t!("Archived worktrees")).child(list).children(is_empty.then_some(nothing)).into_any_element()
     }
 
     fn restore(&mut self, archive: ArchiveId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1636,7 +1688,7 @@ impl Shell {
                     }
                     store.select(&workspace.id, cx);
                     if let Some(place) = missing {
-                        let text = format!("restored without its ignored files; {} is gone", place.display());
+                        let text = t!("restored without its ignored files; {place} is gone", place = place.display());
                         cx.emit(crate::store::Trouble(Failure::new(FailureKind::NotFound, text)));
                     }
                 }

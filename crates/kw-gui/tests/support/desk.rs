@@ -237,7 +237,12 @@ impl Desk {
     }
 
     pub fn does(&mut self, action: impl Action) {
-        let action = Box::new(action);
+        self.does_one(&action);
+    }
+
+    /// For a test that has a case for each of several actions.
+    pub fn does_one(&mut self, action: &dyn Action) {
+        let action = action.boxed_clone();
         self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_action(action, cx)).unwrap();
         self.cx.run_until_parked();
     }

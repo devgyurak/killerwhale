@@ -57,10 +57,10 @@ pub enum Load {
 pub fn load(versions: Versions, path: &Path, whitespace: Whitespace, is_dark: bool) -> Load {
     let sides = [versions.before, versions.after];
     if sides.contains(&Content::TooLarge) {
-        return Load::Nothing("One version of this file is over 10 MB");
+        return Load::Nothing(t!("One version of this file is over 10 MB"));
     }
     if sides.contains(&Content::Binary) {
-        return Load::Nothing("Binary file changed");
+        return Load::Nothing(t!("Binary file changed"));
     }
     let is_same = sides[0] == sides[1];
     let texts = sides.map(|side| match side {
@@ -68,14 +68,14 @@ pub fn load(versions: Versions, path: &Path, whitespace: Whitespace, is_dark: bo
         _ => Some(Text::default()),
     });
     let [Some(before), Some(after)] = texts else {
-        return Load::Nothing("This file is too large to compare here");
+        return Load::Nothing(t!("This file is too large to compare here"));
     };
     let hunks = compare(&before, &after, whitespace);
     if hunks.is_empty() {
         return Load::Nothing(match is_same {
-            _ if before.is_empty() && after.is_empty() => "Empty file",
-            true => "Only its name or its mode changed",
-            false => "Only whitespace changed",
+            _ if before.is_empty() && after.is_empty() => t!("Empty file"),
+            true => t!("Only its name or its mode changed"),
+            false => t!("Only whitespace changed"),
         });
     }
     let widest = |text: &Text| (0..text.len()).map(|line| text.line(line).width()).max().unwrap_or(0);
@@ -151,7 +151,7 @@ impl Section {
     fn new(file: ChangedFile, comparison: Comparison) -> Self {
         let load = match file.lines {
             Some(lines) if lines.added.saturating_add(lines.removed) > MOST_AUTOMATIC => {
-                Load::OnDemand(format!("{} lines changed", lines.added.saturating_add(lines.removed)))
+                Load::OnDemand(t!("{count} lines changed", count = lines.added.saturating_add(lines.removed)))
             }
             _ => Load::Waiting,
         };

@@ -4,10 +4,10 @@
 //! in English. Only the window chooses another language: `kw`, the daemon, the logs, and what agents read stay English,
 //! because agents and scripts read them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{LazyLock, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -64,12 +64,12 @@ fn main_part(tag: &str) -> Option<String> {
 }
 
 /// A text in the file of a language.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Text {
     Same(String),
     /// By form, such as `one` and `other`.
-    Counted(HashMap<String, String>),
+    Counted(BTreeMap<String, String>),
 }
 
 /// The texts of one language, by the English one that is in the program. What stands behind a `|` there tells apart what is
@@ -172,9 +172,23 @@ pub fn speak(language: Language) {
     NOW.store(language as u8, Ordering::Relaxed);
 }
 
+/// Texts that go before those of every language.
+static TRIED: OnceLock<Words> = OnceLock::new();
+
+/// Only for the tests of the window, which look at it with longer texts than any language has.
+#[doc(hidden)]
+pub fn try_out(words: Words) {
+    TRIED.get_or_init(|| words);
+}
+
+/// The first of the files that has a text.
+fn find(has_it: impl Fn(&'static Words) -> Option<&'static str>) -> Option<&'static str> {
+    let of_languages = || [language(), Language::English].into_iter().map(words);
+    TRIED.get().into_iter().chain(of_languages()).find_map(has_it)
+}
+
 pub fn text(key: &'static str) -> &'static str {
-    let find = |language| words(language).text(key);
-    find(language()).or_else(|| find(Language::English)).unwrap_or_else(|| plain(key))
+    find(|words| words.text(key)).unwrap_or_else(|| plain(key))
 }
 
 pub fn filled(key: &'static str, values: &[(&str, &dyn Display)]) -> String {
@@ -183,9 +197,8 @@ pub fn filled(key: &'static str, values: &[(&str, &dyn Display)]) -> String {
 
 /// `forms` are the English ones for one and for more. The second is the key.
 pub fn counted(count: u64, forms: [&'static str; 2], values: &[(&str, &dyn Display)]) -> String {
-    let find = |language| words(language).counted(forms[1], count);
     let english = || plain(forms[usize::from(count != 1)]);
-    fill(find(language()).or_else(|| find(Language::English)).unwrap_or_else(english), values)
+    fill(find(|words| words.counted(forms[1], count)).unwrap_or_else(english), values)
 }
 
 /// Puts values where a text has their names in braces. What has no value stays as it is.

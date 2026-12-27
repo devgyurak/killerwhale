@@ -102,15 +102,15 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 /// Runs until the user quits. With `is_shown` false nothing appears on the screen, for tests of all this. `then` runs once
 /// the window is being opened. The error says why it cannot start.
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
-    let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or("there is no home folder")?;
+    let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
     // The same as `kw`, or the two would use different daemons.
     let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
     let own = own.and_then(|own| std::path::absolute(own).ok());
     let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
     let _only_window = match endpoint.lock_window() {
         Ok(Some(lock)) => lock,
-        Ok(None) => return Err("its window is open already".to_owned()),
-        Err(error) => return Err(format!("cannot use {}: {error}", endpoint.home().display())),
+        Ok(None) => return Err(t!("its window is open already").to_owned()),
+        Err(error) => return Err(t!("cannot use {home}: {error}", home = endpoint.home().display(), error = error)),
     };
     let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));

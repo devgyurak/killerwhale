@@ -25,6 +25,7 @@ use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
+use kw_core::words::text;
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::clash::Clash;
@@ -36,7 +37,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
-use crate::glance::{STANDINGS, counted};
+use crate::glance::{STANDINGS, decisions};
 use crate::ground::Ground;
 use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
@@ -341,7 +342,10 @@ impl Focusable for Shell {
 
 /// Some desktops on Linux have no dialog to choose a folder.
 pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
-    format!("The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.")
+    t!(
+        "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
+        error = error
+    )
 }
 
 impl Shell {
@@ -654,7 +658,7 @@ impl Shell {
         if before.backup != now.backup
             && let Some(why) = now.backup
         {
-            self.trouble = Some(format!("The settings are not backed up any more: {why}").into());
+            self.trouble = Some(t!("The settings are not backed up any more: {why}", why = why).into());
         }
     }
 
@@ -1033,7 +1037,7 @@ impl Shell {
         let store = self.store.read(cx);
         let owner = store.state.sessions.iter().find(|s| s.id == *session).and_then(|s| s.workspace.clone());
         let Some(workspace) = owner else {
-            self.trouble = Some("this terminal belongs to no workspace; add its folder as a project".into());
+            self.trouble = Some(t!("this terminal belongs to no workspace; add its folder as a project").into());
             cx.notify();
             return;
         };
@@ -1104,8 +1108,12 @@ impl Shell {
 
     /// Asks for folders, which go into a group when there is one.
     pub(crate) fn add_project(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add project".into()) };
+        let options = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some(t!("Add project").into()),
+        };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
             let Ok(chosen) = chosen.await else { return };
@@ -1130,7 +1138,7 @@ impl Shell {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
                 let own = path.clone();
                 if cx.background_spawn(async move { own.is_file() }).await {
-                    failed.push(format!("{name} is not a folder"));
+                    failed.push(t!("{name} is not a folder", name = name));
                     continue;
                 }
                 // The daemon takes the repository the folder is in, and says so when there is none.
@@ -1322,7 +1330,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let tab = |own: Side, id: &'static str, label: &'static str| {
             let is_shown = own == side;
-            let tab = div().id(id).h_full().flex().items_center().cursor_pointer().text_color(palette.dim);
+            let tab =
+                div().id(id).h(dp(30.0)).flex_none().flex().items_center().cursor_pointer().text_color(palette.dim);
             let tab = tab.when(is_shown, |tab| tab.text_color(palette.text).font_weight(gpui::FontWeight::SEMIBOLD));
             tab.hover(|style| style.text_color(palette.text))
                 .on_click(cx.listener(move |shell, _, _, cx| shell.show_side(own, cx)))
@@ -1333,13 +1342,14 @@ impl Shell {
             Side::Search => Empty.into_any_element(),
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
-        // With wide letters the names are cut and not the tools, which are nowhere else.
-        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(dp(14.0));
+        // With wide letters or long names the tools get a line of their own: neither is anywhere else.
+        let names = div().flex().flex_wrap().flex_grow(1.0).max_w_full().gap_x(dp(14.0));
         let names = names
-            .child(tab(Side::Files, "side-files", "Files"))
-            .child(tab(Side::Search, "side-search", "Search"))
-            .child(tab(Side::Changes, "side-changes", "Changes"));
-        let bar = div().flex().flex_none().items_center().gap(dp(8.0)).h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
+            .child(tab(Side::Files, "side-files", t!("Files")))
+            .child(tab(Side::Search, "side-search", t!("Search")))
+            .child(tab(Side::Changes, "side-changes", t!("Changes")));
+        let bar = div().flex().flex_none().flex_wrap().justify_end().items_center().gap_x(dp(8.0));
+        let bar = bar.min_h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
         bar.text_size(theme::BODY).child(names).child(div().flex_none().child(tools))
     }
 
@@ -1469,26 +1479,25 @@ impl Shell {
             .text_color(palette.dim)
             .children(connection.map(|text| div().flex_none().text_color(palette.danger).child(text)))
             .children(kinds.into_iter().map(|(standing, count)| {
-                let (one, several, state) = (standing.one, standing.several, standing.state);
-                let about = format!("Go to the next one that {}", standing.about);
+                let (about, state) = (text(standing.about), standing.state);
                 div()
-                    .id(standing.one)
+                    .id(standing.about)
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(dp(6.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text))
-                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.next_like(standing.is_like, window, cx)))
                     .child(palette.mark(state))
                     .child(match (has_words, count) {
                         (false, count) => count.to_string(),
-                        (true, count) => counted(count, one, several),
+                        (true, count) => (standing.counted)(count),
                     })
             }))
             .children((questions > 0).then(|| {
-                let text = counted(questions, "decision", "decisions");
+                let text = decisions(questions);
                 let item = div().id("questions").flex().flex_none().items_center().gap(dp(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
@@ -1518,19 +1527,24 @@ impl Shell {
         let palette = Palette::get(cx);
         let awake = self.store.read(cx).state.awake;
         let (text, about, next) = match awake.mode {
-            AwakeMode::Off => ("Sleep allowed", "The computer may fall asleep while agents work.", AwakeMode::Agents),
-            AwakeMode::Agents => {
-                ("Awake with agents", "The computer does not fall asleep while an agent works.", AwakeMode::Always)
+            AwakeMode::Off => {
+                (t!("Sleep allowed"), t!("The computer may fall asleep while agents work."), AwakeMode::Agents)
             }
+            AwakeMode::Agents => (
+                t!("Awake with agents"),
+                t!("The computer does not fall asleep while an agent works."),
+                AwakeMode::Always,
+            ),
             AwakeMode::Always => {
-                ("Always awake", "The computer does not fall asleep while killerwhale runs.", AwakeMode::Off)
+                (t!("Always awake"), t!("The computer does not fall asleep while killerwhale runs."), AwakeMode::Off)
             }
         };
-        let lid = if cfg!(target_os = "macos") { " Closing the lid still lets it sleep." } else { "" };
+        let lid = if cfg!(target_os = "macos") { t!("Closing the lid still lets it sleep.") } else { "" };
         // The other mode holds nothing while no agent works.
         let is_refused = awake.mode == AwakeMode::Always && !awake.is_held;
-        let refusal = if is_refused { " The system does not allow it at the moment." } else { "" };
-        let about = format!("{about}{refusal}{lid} Click to change.");
+        let refusal = if is_refused { t!("The system does not allow it at the moment.") } else { "" };
+        let about = [about, refusal, lid, t!("Click to change.")];
+        let about = about.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         div()
             .id("awake")
             .flex_none()
@@ -1547,14 +1561,14 @@ impl Shell {
         let store = self.store.read(cx);
         let (text, action) = match (&store.connection, &self.trouble) {
             (Connection::Lost(why), _) => {
-                let start = Self::answer("banner-action", "Start", cx, |shell, _, cx| {
+                let start = Self::answer("banner-action", t!("Start"), cx, |shell, _, cx| {
                     shell.store.read(cx).start_daemon();
                     shell.trouble = None;
                 });
-                (format!("Not connected: {why}").into(), start)
+                (t!("Not connected: {why}", why = why).into(), start)
             }
             (_, Some(trouble)) => {
-                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
+                (trouble.clone(), Self::answer("banner-action", t!("Dismiss"), cx, |shell, _, _| shell.trouble = None))
             }
             _ => {
                 let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
@@ -1602,12 +1616,13 @@ impl Shell {
         let first = state.unasked_comebacks.first()?;
         let agent = state.agents.iter().find(|agent| agent.id == first.agent)?;
         let when = match first.at.saturating_sub(crate::store::now()) {
-            0 => "It is over now".to_owned(),
-            _ => format!("It ends in {}", crate::sidebar::left(first.at, crate::store::now())),
+            0 => t!("It is over now").to_owned(),
+            _ => t!("It ends in {left}", left = crate::sidebar::left(first.at, crate::store::now())),
         };
-        let text = format!(
-            "A usage limit has stopped {}. {when}. Should agents go on by themselves after a limit? That uses your plan.",
-            agent.kind.label()
+        let text = t!(
+            "A usage limit has stopped {agent}. {when}. Should agents go on by themselves after a limit? That uses your plan.",
+            agent = agent.kind.label(),
+            when = when
         );
         let choose = |is_on: bool| {
             move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -1615,8 +1630,8 @@ impl Shell {
             }
         };
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
-        let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));
-        Some(strip.child(no).child(Self::answer("comebacks-on", "Go on by themselves", cx, choose(true))))
+        let no = Self::answer("comebacks-off", t!("Never by themselves"), cx, choose(false));
+        Some(strip.child(no).child(Self::answer("comebacks-on", t!("Go on by themselves"), cx, choose(true))))
     }
 }
 

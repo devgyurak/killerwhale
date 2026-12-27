@@ -143,12 +143,12 @@ impl Shell {
     /// Why the system shows none, when it does not.
     pub(crate) fn silence_text(&self) -> Option<&'static str> {
         match self.permission {
-            Permission::Refused => Some(
-                "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else.",
-            ),
-            Permission::NoService => Some(
-                "Nothing on this desktop shows notifications, so nothing tells you that an agent needs you while you do something else.",
-            ),
+            Permission::Refused => Some(t!(
+                "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else."
+            )),
+            Permission::NoService => Some(t!(
+                "Nothing on this desktop shows notifications, so nothing tells you that an agent needs you while you do something else."
+            )),
             Permission::Unknown | Permission::NotAsked | Permission::Allowed => None,
         }
     }
@@ -159,14 +159,15 @@ impl Shell {
             return None;
         }
         let text = self.silence_text()?;
-        let known = Self::answer("silence-known", "Leave it", cx, |shell, _, cx| {
+        let known = Self::answer("silence-known", t!("Leave it"), cx, |shell, _, cx| {
             shell.store.update(cx, |store, cx| {
                 store.ui.knows_silence = true;
                 store.save(cx);
             });
         });
-        let settings = (self.permission == Permission::Refused)
-            .then(|| Self::answer("silence-settings", "Open System Settings", cx, |_, _, cx| cx.open_url(SETTINGS)));
+        let settings = (self.permission == Permission::Refused).then(|| {
+            Self::answer("silence-settings", t!("Open System Settings"), cx, |_, _, cx| cx.open_url(SETTINGS))
+        });
         Some(Self::strip(NodeState::Unknown, text.into(), cx).child(known).children(settings))
     }
 }

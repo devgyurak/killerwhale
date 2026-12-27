@@ -189,7 +189,7 @@ impl Shell {
     pub(crate) fn news_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (text, state) = self.news_told(cx)?;
         let palette = Palette::get(cx);
-        let hide = Self::answer("hide-news", "Not now", cx, |shell, _, cx| {
+        let hide = Self::answer("hide-news", t!("Not now"), cx, |shell, _, cx| {
             shell.store.update(cx, |store, _| store.attendance.put_off());
             // Otherwise the line would open the list.
             cx.stop_propagation();
@@ -256,8 +256,10 @@ impl Shell {
             Row::Event(event) => {
                 let text = event.what.text();
                 let text = match &event.subject {
-                    Subject::Conflict(None) => format!("{text} with the branch it goes into"),
-                    Subject::Conflict(Some(other)) => format!("{text} with {}", self.worktree_name(other, cx)),
+                    Subject::Conflict(None) => t!("{text} with the branch it goes into", text = text),
+                    Subject::Conflict(Some(other)) => {
+                        t!("{text} with {name}", text = text, name = self.worktree_name(other, cx))
+                    }
                     Subject::Pull(number) => format!("{text}: #{number}"),
                     _ => text,
                 };
@@ -265,7 +267,7 @@ impl Shell {
             }
             Row::Unknown(workspace) => {
                 let why = self.outcomes.read(cx).trouble_with(workspace).map(one_line).unwrap_or_default();
-                (NodeState::Unknown, format!("Pull request not known: {why}"), None)
+                (NodeState::Unknown, t!("Pull request not known: {why}", why = why), None)
             }
         }
     }
@@ -276,8 +278,8 @@ impl Shell {
         let news = self.news_rows(cx);
         let is_empty = news.is_empty();
         let title = store.attendance.time_away().map_or_else(
-            || "What you have not looked at".to_owned(),
-            |time| format!("While you were away for {}", time_away(time)),
+            || t!("What you have not looked at").to_owned(),
+            |time| t!("While you were away for {time}", time = time_away(time)),
         );
         let rows = news.iter().enumerate().map(|(at, row)| {
             let id = row.id();
@@ -301,8 +303,9 @@ impl Shell {
                 .child(div().max_w(dp(220.0)).min_w_0().truncate().text_color(palette.dim).child(place))
                 .child(
                     div()
-                        .w(dp(32.0))
+                        .min_w(dp(32.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_right()
                         .text_color(palette.dim)
                         .children(since.map(|since| crate::sidebar::ago(since, now()))),
@@ -317,14 +320,14 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&list.scroll)
             .children(rows);
-        let seen = self.button("seen", "Mark all as seen", false, cx);
+        let seen = self.button("seen", t!("Mark all as seen"), false, cx);
         let seen = seen.on_click(cx.listener(|shell, _, window, cx| {
             shell.store.update(cx, Store::see_all_news);
             shell.dismiss(window, cx);
         }));
-        let close = self.button("close", "Close", is_empty, cx);
+        let close = self.button("close", t!("Close"), is_empty, cx);
         let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
-        let open = self.button("open", "Open", true, cx);
+        let open = self.button("open", t!("Open"), true, cx);
         let open = open.on_click(cx.listener(|shell, _, window, cx| shell.accept_news(window, cx)));
         let buttons = div().flex().justify_end().gap(dp(8.0)).pt(dp(6.0));
         let buttons = match is_empty {
@@ -333,7 +336,7 @@ impl Shell {
         };
         Self::sheet(title)
             .map(|sheet| match is_empty {
-                true => sheet.child(div().text_color(palette.dim).child("Nothing that you have not looked at.")),
+                true => sheet.child(div().text_color(palette.dim).child(t!("Nothing that you have not looked at."))),
                 false => sheet.child(rows),
             })
             .child(buttons)

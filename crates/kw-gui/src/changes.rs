@@ -26,6 +26,7 @@ use crate::store::Store;
 use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 use crate::trees::Trees;
+use crate::words::Hinted;
 
 const ROW: f32 = 24.0;
 
@@ -79,27 +80,29 @@ pub fn describe_discard(files: &[Discard]) -> (String, String) {
     let deleted = files.iter().filter(is_deleted).count();
     let name = |file: &Discard| file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     match files {
-        [file] if deleted == 1 => {
-            (format!("Delete {}?", name(file)), "No commit has this file. Deleting it cannot be undone.".to_owned())
-        }
+        [file] if deleted == 1 => (
+            t!("Delete {name}?", name = name(file)),
+            t!("No commit has this file. Deleting it cannot be undone.").to_owned(),
+        ),
         [file] if file.kind == ChangeKind::Deleted => {
-            (format!("Restore {}?", name(file)), "The last staged version comes back.".to_owned())
+            (t!("Restore {name}?", name = name(file)), t!("The last staged version comes back.").to_owned())
         }
         [file] => (
-            format!("Discard changes to {}?", name(file)),
-            "It goes back to the last staged version. This cannot be undone.".to_owned(),
+            t!("Discard changes to {name}?", name = name(file)),
+            t!("It goes back to the last staged version. This cannot be undone.").to_owned(),
         ),
         _ if deleted == 0 => (
-            format!("Discard changes to {} files?", files.len()),
-            "They go back to their last staged version. This cannot be undone.".to_owned(),
+            t!("Discard changes to {count} files?", count = files.len()),
+            t!("They go back to their last staged version. This cannot be undone.").to_owned(),
         ),
-        _ => {
-            let part = if deleted == 1 { "One of them is" } else { &format!("{deleted} of them are") };
-            (
-                format!("Discard changes to {} files?", files.len()),
-                format!("{part} in no commit and will be deleted. This cannot be undone."),
-            )
-        }
+        _ => (
+            t!("Discard changes to {count} files?", count = files.len()),
+            tn!(
+                deleted,
+                "One of them is in no commit and will be deleted. This cannot be undone.",
+                "{count} of them are in no commit and will be deleted. This cannot be undone."
+            ),
+        ),
     }
 }
 
@@ -134,7 +137,8 @@ impl ChangesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Commit message"));
+        let message =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).hinted(later!("Commit message"), window, cx));
         let subscriptions = vec![
             cx.observe_in(&store, window, |panel, _, window, cx| panel.follow(window, cx)),
             cx.observe(&trees, |_, _, cx| cx.notify()),
@@ -231,7 +235,7 @@ impl ChangesPanel {
         if self.shown.as_ref() != Some(workspace) {
             return;
         }
-        self.edit("Discarding\u{2026}", Edit::Discard { files }, cx, |_, _| {});
+        self.edit(t!("Discarding\u{2026}"), Edit::Discard { files }, cx, |_, _| {});
     }
 
     fn exchange(&mut self, name: &'static str, exchange: Exchange, cx: &mut Context<Self>) {
@@ -240,7 +244,7 @@ impl ChangesPanel {
 
     fn primary(&self, cx: &App) -> Primary {
         let has_message = !self.message.read(cx).value().trim().is_empty();
-        self.tree(cx).map_or(Primary::Blocked("Looking for changes\u{2026}"), |tree| primary(&tree, has_message))
+        self.tree(cx).map_or(Primary::Blocked(t!("Looking for changes\u{2026}")), |tree| primary(&tree, has_message))
     }
 
     /// Does what the big button says.
@@ -251,7 +255,7 @@ impl ChangesPanel {
                 let message = self.message.read(cx).value().trim().to_owned();
                 let (workspace, sent) = (self.shown.clone(), self.message.read(cx).value());
                 let window = window.window_handle();
-                self.edit("Committing\u{2026}", Edit::Commit { message }, cx, move |panel, cx| {
+                self.edit(t!("Committing\u{2026}"), Edit::Commit { message }, cx, move |panel, cx| {
                     let Some(workspace) = workspace else { return };
                     // What was typed meanwhile is for the next commit.
                     panel.store.update(cx, |store, cx| {
@@ -274,13 +278,13 @@ impl ChangesPanel {
             }
             Primary::StageAll => {
                 let files = paths(tree.files.iter().filter(|file| file.can_stage()));
-                self.edit("Staging\u{2026}", Edit::Stage { files }, cx, |_, _| {});
+                self.edit(t!("Staging\u{2026}"), Edit::Stage { files }, cx, |_, _| {});
             }
-            Primary::Publish | Primary::Push => self.exchange("Pushing\u{2026}", Exchange::Push, cx),
-            Primary::Pull => self.exchange("Pulling\u{2026}", Exchange::Pull, cx),
+            Primary::Publish | Primary::Push => self.exchange(t!("Pushing\u{2026}"), Exchange::Push, cx),
+            Primary::Pull => self.exchange(t!("Pulling\u{2026}"), Exchange::Pull, cx),
             Primary::Sync => {
-                self.edit("Pulling\u{2026}", Edit::Exchange { exchange: Exchange::Pull }, cx, |panel, cx| {
-                    panel.exchange("Pushing\u{2026}", Exchange::Push, cx);
+                self.edit(t!("Pulling\u{2026}"), Edit::Exchange { exchange: Exchange::Pull }, cx, |panel, cx| {
+                    panel.exchange(t!("Pushing\u{2026}"), Exchange::Push, cx);
                 })
             }
             Primary::Blocked(_) => {}
@@ -304,9 +308,9 @@ impl ChangesPanel {
     fn heading(&self, area: Area, tree: &WorkingTree, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let name = match area {
-            Area::Conflicts => "Conflicts",
-            Area::Changes => "Changes",
-            Area::Staged => "Staged",
+            Area::Conflicts => t!("Conflicts"),
+            Area::Changes => t!("Changes"),
+            Area::Staged => t!("Staged"),
         };
         let row =
             div().id(name).w_full().flex().items_center().gap(dp(6.0)).h(dp(ROW)).px(dp(12.0)).text_size(theme::SMALL);
@@ -316,22 +320,22 @@ impl ChangesPanel {
             Area::Conflicts => row,
             Area::Changes => {
                 let (thrown, staged) = (discards(tree.of(area)), paths(tree.of(area).filter(|file| file.can_stage())));
-                let discard = tool("discard-all", UNDO, "Discard all changes", palette);
-                let stage = tool("stage-all", PLUS, "Stage all changes", palette);
+                let discard = tool("discard-all", UNDO, t!("Discard all changes"), palette);
+                let stage = tool("stage-all", PLUS, t!("Stage all changes"), palette);
                 row.child(discard.on_click(cx.listener(move |panel, _, _, cx| {
                     if let Some(workspace) = panel.shown.clone().filter(|_| !thrown.is_empty()) {
                         cx.emit(ChangesSignal::Discard(workspace, thrown.clone()));
                     }
                 })))
                 .child(stage.on_click(cx.listener(move |panel, _, _, cx| {
-                    panel.edit("Staging\u{2026}", Edit::Stage { files: staged.clone() }, cx, |_, _| {});
+                    panel.edit(t!("Staging\u{2026}"), Edit::Stage { files: staged.clone() }, cx, |_, _| {});
                 })))
             }
             Area::Staged => {
                 let files = paths(tree.of(area));
-                let unstage = tool("unstage-all", MINUS, "Unstage everything", palette);
+                let unstage = tool("unstage-all", MINUS, t!("Unstage everything"), palette);
                 row.child(unstage.on_click(cx.listener(move |panel, _, _, cx| {
-                    panel.edit("Unstaging\u{2026}", Edit::Unstage { files: files.clone() }, cx, |_, _| {});
+                    panel.edit(t!("Unstaging\u{2026}"), Edit::Unstage { files: files.clone() }, cx, |_, _| {});
                 })))
             }
         };
@@ -347,7 +351,7 @@ impl ChangesPanel {
         let mut actions = div().flex_none().flex().invisible().group_hover(group.clone(), |style| style.visible());
         if file.can_discard() {
             let files = discards(std::iter::once(file));
-            let button = tool(format!("discard-{at}"), UNDO, "Discard changes", palette);
+            let button = tool(format!("discard-{at}"), UNDO, t!("Discard changes"), palette);
             actions = actions.child(button.on_click(cx.listener(move |panel, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(workspace) = panel.shown.clone() {
@@ -357,16 +361,18 @@ impl ChangesPanel {
         }
         if file.kind != ChangeKind::Deleted && file.submodule.is_none() {
             let path = file.path.clone();
-            let button = tool(format!("open-{at}"), OUTSIDE, "Open the file", palette);
+            let button = tool(format!("open-{at}"), OUTSIDE, t!("Open the file"), palette);
             actions = actions.child(button.on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 cx.emit(ChangesSignal::Open(path.clone()));
             })));
         }
         let action = match file.area {
-            Area::Conflicts => Some((CHECK, "Take the file as it is now for the solution", "Resolving\u{2026}")),
-            Area::Changes => file.can_stage().then_some((PLUS, "Stage", "Staging\u{2026}")),
-            Area::Staged => Some((MINUS, "Unstage", "Unstaging\u{2026}")),
+            Area::Conflicts => {
+                Some((CHECK, t!("Take the file as it is now for the solution"), t!("Resolving\u{2026}")))
+            }
+            Area::Changes => file.can_stage().then_some((PLUS, t!("Stage"), t!("Staging\u{2026}"))),
+            Area::Staged => Some((MINUS, t!("Unstage"), t!("Unstaging\u{2026}"))),
         };
         if let Some((sign, hint, name)) = action {
             let area = file.area;
@@ -416,7 +422,7 @@ impl ChangesPanel {
     /// What can be done with all changes, for the bar above the panel.
     pub fn tools(panel: &Entity<Self>, cx: &App) -> Stateful<Div> {
         let (panel, palette) = (panel.clone(), Palette::get(cx));
-        Self::small("review-all", "Review all", "Every change in one view", palette)
+        Self::small("review-all", t!("Review all"), t!("Every change in one view"), palette)
             .on_click(move |_, _, cx| panel.update(cx, |_, cx| cx.emit(ChangesSignal::Review(None))))
     }
 
@@ -450,19 +456,24 @@ impl ChangesPanel {
         });
         let has_new = distance.filter(|distance| distance.behind > 0 && !workspace.is_main && tree.operation.is_none());
         let review = distance.filter(|_| has_own).map(|distance| {
-            let commits = if distance.ahead == 1 { "commit" } else { "commits" };
-            let hint = format!("Everything since {base}: {} {commits}, and what is not committed", distance.ahead);
-            does(step("review-branch", "Review branch".to_owned(), hint))
+            let hint = tn!(
+                distance.ahead,
+                "Everything since {base}: {count} commit, and what is not committed",
+                "Everything since {base}: {count} commits, and what is not committed",
+                base = base
+            );
+            does(step("review-branch", t!("Review branch").to_owned(), hint))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesSignal::ReviewBranch)))
         });
         let merge = has_new.map(|distance| {
-            let hint = format!("Merges what is new in {base} into this branch");
-            let merge = step("merge-base", format!("Merge {base} ({} new)", distance.behind), hint);
+            let hint = t!("Merges what is new in {base} into this branch", base = base);
+            let merge =
+                step("merge-base", t!("Merge {base} ({count} new)", base = base, count = distance.behind), hint);
             if is_busy {
                 return merge.opacity(0.4);
             }
             does(merge).on_click(cx.listener(|panel, _, _, cx| {
-                panel.edit("Merging\u{2026}", Edit::MergeBase, cx, |_, _| {});
+                panel.edit(t!("Merging\u{2026}"), Edit::MergeBase, cx, |_, _| {});
             }))
         });
         let project = store.state.projects.iter().find(|project| project.id == workspace.project);
@@ -479,8 +490,8 @@ impl ChangesPanel {
             // A branch without a commit of its own has nothing to ask for, nor has the base. When nobody knows the base,
             // the dialog asks for it.
             Some(PullAnswer::None | PullAnswer::Unpublished) if may_have_own && !is_busy && !is_base => {
-                let hint = "Asks for the title and the text first".to_owned();
-                let new = does(step("create-pull", "Create pull request\u{2026}".to_owned(), hint));
+                let hint = t!("Asks for the title and the text first").to_owned();
+                let new = does(step("create-pull", t!("Create pull request\u{2026}").to_owned(), hint));
                 let id = workspace.id.clone();
                 Some(new.on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesSignal::CreatePull(id.clone())))))
             }
@@ -488,7 +499,7 @@ impl ChangesPanel {
         };
         let trouble = outcomes.trouble().filter(|_| is_github && answer.is_none()).map(|why| {
             let text = div().w_full().text_size(theme::SMALL).text_color(palette.dim);
-            text.child(format!("Nothing is known about a pull request: {why}"))
+            text.child(t!("Nothing is known about a pull request: {why}", why = why))
         });
         let is_empty = review.is_none() && merge.is_none() && pull.is_none() && trouble.is_none();
         let steps = div().flex().flex_wrap().gap(dp(6.0)).children(review).children(merge).children(pull);
@@ -502,13 +513,13 @@ impl ChangesPanel {
         let error = workspace.and_then(|id| self.errors.get(id)).cloned();
         let primary = self.primary(cx);
         let (label, why) = match primary {
-            Primary::Commit => ("Commit", None),
-            Primary::StageAll => ("Stage all", None),
-            Primary::Publish => ("Publish branch", None),
-            Primary::Push => ("Push", None),
-            Primary::Pull => ("Pull", None),
-            Primary::Sync => ("Pull and push", None),
-            Primary::Blocked(why) => ("Commit", Some(why)),
+            Primary::Commit => (t!("Commit"), None),
+            Primary::StageAll => (t!("Stage all"), None),
+            Primary::Publish => (t!("Publish branch"), None),
+            Primary::Push => (t!("Push"), None),
+            Primary::Pull => (t!("Pull"), None),
+            Primary::Sync => (t!("Pull and push"), None),
+            Primary::Blocked(why) => (t!("Commit"), Some(why)),
         };
         let is_ready = busy.is_none() && why.is_none();
         let button = div()
@@ -525,11 +536,11 @@ impl ChangesPanel {
             })
             .child(label);
         let branch = tree.map(|tree| {
-            let name = tree.branch.clone().unwrap_or_else(|| "no branch".to_owned());
+            let name = tree.branch.clone().unwrap_or_else(|| t!("no branch").to_owned());
             let far = |count: u32, sign: &str| (count > 0).then(|| div().child(format!("{sign}{count}")));
-            let fetch = Self::small("fetch", "Fetch", "Look what is new on the remote", palette);
+            let fetch = Self::small("fetch", t!("Fetch"), t!("Look what is new on the remote"), palette);
             let fetch = fetch.on_click(cx.listener(|panel, _, _, cx| {
-                panel.exchange("Fetching\u{2026}", Exchange::Fetch, cx);
+                panel.exchange(t!("Fetching\u{2026}"), Exchange::Fetch, cx);
             }));
             div()
                 .flex()
@@ -540,7 +551,10 @@ impl ChangesPanel {
                 .child(div().min_w_0().truncate().child(name))
                 .children(far(tree.ahead, "\u{2191}"))
                 .children(far(tree.behind, "\u{2193}"))
-                .children(tree.operation.map(|operation| div().child(format!("{} in progress", operation.label()))))
+                .children(
+                    tree.operation
+                        .map(|operation| div().child(t!("{operation} in progress", operation = operation.label()))),
+                )
                 .child(div().flex_1())
                 .child(fetch)
         });
@@ -576,12 +590,12 @@ impl Render for ChangesPanel {
         let quiet = |text: String| div().flex_1().p(dp(12.0)).text_color(palette.dim).child(text).into_any_element();
         let problem = error.as_ref().filter(|_| tree.is_some()).map(|why| {
             let row = div().flex_none().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.danger);
-            row.child(format!("This may be out of date: {why}"))
+            row.child(t!("This may be out of date: {why}", why = why))
         });
         let content = match (&tree, error) {
-            (None, Some(why)) => quiet(format!("The changes could not be read: {why}")),
-            (None, None) => quiet("Looking for changes\u{2026}".to_owned()),
-            (Some(tree), _) if tree.files.is_empty() => quiet("Nothing to commit".to_owned()),
+            (None, Some(why)) => quiet(t!("The changes could not be read: {why}", why = why)),
+            (None, None) => quiet(t!("Looking for changes\u{2026}").to_owned()),
+            (Some(tree), _) if tree.files.is_empty() => quiet(t!("Nothing to commit").to_owned()),
             (Some(tree), _) => {
                 let (entries, tree) = (entries(tree), tree.clone());
                 let panel = cx.entity();
@@ -599,7 +613,7 @@ impl Render for ChangesPanel {
         };
         let left_out = tree.as_ref().filter(|tree| tree.left_out > 0).map(|tree| {
             let row = div().flex_none().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.dim);
-            row.child(format!("{} more files are not listed", tree.left_out))
+            row.child(t!("{count} more files are not listed", count = tree.left_out))
         });
         div()
             .track_focus(&self.focus)

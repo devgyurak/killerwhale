@@ -178,6 +178,16 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |
 | Dates of backups | In UTC, because `kw` and the daemon do not know the time zone without another library |
 
+## Languages
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Which languages | English and Korean. Orca has eleven. The others wait for somebody who reads them over; adding one is a file and an entry |
+| Who reads the Korean texts over | Nobody has yet: an agent has written them |
+| What is the key of a text | The English text itself. One sees in the program what is shown, and a text that is missing somewhere is still right |
+| Reasons from the daemon, git, and GitHub | Stay English, because `kw` and agents get the same ones. A translation would need a number for each |
+| Particles after names in Korean | Both forms in brackets, because the names are mostly English and nobody can tell how they are read. Texts about agents say "agent" behind the name and need none |
+
 ## Ideas from other tools
 
 These are no decisions, but where some of the above comes from. The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.

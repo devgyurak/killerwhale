@@ -127,8 +127,6 @@ async fn asked(all: &WeakEntity<Overlay>, request: Request, cx: &mut AsyncApp) -
 /// Rounds between two looks for conflicts when one worktree cannot be read again and again.
 const MOST_RESTS: u32 = 64;
 
-const ODD: &str = "the daemon gave an unexpected answer";
-
 impl Overlay {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&store, |all, _, cx| all.follow(cx));
@@ -262,7 +260,7 @@ impl Overlay {
         };
         let base = match asked(all, Request::DefaultBranch { project: project.clone() }, cx).await? {
             Ok(Reply::DefaultBranch(base)) => Ok(base),
-            Ok(_) => Err(ODD.to_owned()),
+            Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
             Err(failure) => Err(failure.message),
         };
         let is_known = base.is_ok();
@@ -359,7 +357,7 @@ impl Overlay {
         let Some(layer) = self.layer(id) else { return };
         let (set, error) = match reply {
             Ok(Reply::ChangeSet(set)) => (Some(set), None),
-            Ok(_) => (None, Some(ODD.to_owned())),
+            Ok(_) => (None, Some(t!("the daemon gave an unexpected answer").to_owned())),
             Err(failure) => (None, Some(failure.message)),
         };
         let is_new = set.as_deref().is_some_and(|set| layer.set.as_deref() != Some(set));
@@ -390,7 +388,7 @@ impl Overlay {
             Ok(Reply::Classes(ClassAnswer::Report(report))) => {
                 (layer.classes, layer.classes_error, layer.read_for) = (Some(*report), None, Some(set));
             }
-            Ok(_) => layer.classes_error = Some(ODD.to_owned()),
+            Ok(_) => layer.classes_error = Some(t!("the daemon gave an unexpected answer").to_owned()),
             // It is asked again in the next round.
             Err(failure) => layer.classes_error = Some(failure.message),
         }
@@ -480,21 +478,21 @@ impl Overlay {
 
     /// Everything that is not in the lists below, so that nobody takes them for all of it.
     pub fn gaps(&self, cx: &App) -> Vec<String> {
-        let mut notes: Vec<_> = self.error.iter().map(|why| format!("This may be out of date: {why}")).collect();
+        let mut notes: Vec<_> = self.error.iter().map(|why| t!("This may be out of date: {why}", why = why)).collect();
         for (id, layer) in &self.layers {
             let name = self.name(id, cx);
             match (&layer.error, &layer.set) {
-                (Some(why), None) => notes.push(format!("{name} could not be looked at: {why}")),
-                (Some(why), Some(_)) => notes.push(format!("{name} may be out of date: {why}")),
+                (Some(why), None) => notes.push(t!("{name} could not be looked at: {why}", name = name, why = why)),
+                (Some(why), Some(_)) => notes.push(t!("{name} may be out of date: {why}", name = name, why = why)),
                 (None, _) => {}
             }
             let blind = self.findings.as_ref().and_then(|findings| findings.blind_to(id));
             let has_shared = |file: &SharedFile| file.is_shared() && file.by.iter().any(|share| share.workspace == *id);
             if let Some(why) = blind.filter(|_| layer.error.is_none() && self.files.iter().any(has_shared)) {
-                notes.push(format!("Nobody knows whether {name} conflicts: {why}"));
+                notes.push(t!("Nobody knows whether {name} conflicts: {why}", name = name, why = why));
             }
             if let Some(why) = layer.classes_error.as_ref().filter(|_| self.shows_classes) {
-                notes.push(format!("The classes of {name} could not be read: {why}"));
+                notes.push(t!("The classes of {name} could not be read: {why}", name = name, why = why));
             }
         }
         let seen = || self.layers.iter().filter(|(id, _)| !self.hidden.contains(id)).map(|(_, layer)| layer);
@@ -504,7 +502,7 @@ impl Overlay {
             notes.extend(gaps_of(&reports, hidden));
         } else {
             let left_out: u32 = seen().filter_map(|layer| layer.set.as_ref()).map(|set| set.left_out).sum();
-            notes.extend((left_out > 0).then(|| format!("{left_out} more files are not in this list.")));
+            notes.extend((left_out > 0).then(|| t!("{count} more files are not in this list.", count = left_out)));
         }
         notes
     }
@@ -516,8 +514,9 @@ impl Overlay {
             let count = layer.set.as_ref().map_or(0, |set| set.files.len() + set.left_out as usize);
             let is_hidden = self.hidden.contains(id);
             let (own, name) = (id.clone(), self.name(id, cx));
-            let about = if is_hidden { "Not shown. Click to show its changes." } else { "Click to hide its changes." };
-            let about = format!("{name}: {}. {about}", counted(count, "file"));
+            let about =
+                if is_hidden { t!("Not shown. Click to show its changes.") } else { t!("Click to hide its changes.") };
+            let about = format!("{name}: {}. {about}", tn!(count, "{count} file", "{count} files"));
             div()
                 .id(SharedString::from(format!("layer-{id}")))
                 .flex()
@@ -553,18 +552,19 @@ impl Overlay {
             .when(is_now, |choice| choice.bg(palette.selected))
             .hover(|style| style.text_color(palette.text))
             .on_click(cx.listener(move |all, _, _, cx| all.show_classes(is_classes, cx)))
-            .child(if is_classes { "Classes" } else { "Files" })
+            .child(if is_classes { t!("Classes") } else { t!("Files") })
     }
 
     fn fit(&self, fit: &Fit, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
         let (text, color) = match fit {
             Fit::Alone => return None,
-            Fit::Fits => ("No conflict".to_owned(), palette.faint),
-            Fit::Unknown => ("Not known whether they conflict".to_owned(), palette.dim),
+            Fit::Fits => (t!("No conflict").to_owned(), palette.faint),
+            Fit::Unknown => (t!("Not known whether they conflict").to_owned(), palette.dim),
             Fit::Conflicts(pairs) => {
-                let pair =
-                    |(one, other): &(_, _)| format!("{} conflicts with {}", self.name(one, cx), self.name(other, cx));
+                let pair = |(one, other): &(_, _)| {
+                    t!("{name} conflicts with {other}", name = self.name(one, cx), other = self.name(other, cx))
+                };
                 (pairs.iter().map(pair).collect::<Vec<_>>().join(", "), palette.danger)
             }
         };
@@ -583,7 +583,7 @@ impl Overlay {
             let added = div().text_color(palette.added).child(format!("+{}", lines.added));
             line.child(added).child(div().text_color(palette.removed).child(format!("\u{2212}{}", lines.removed)))
         });
-        let other = (share.path != file.path).then(|| format!("as {}", FileName(share.path.clone()).shown()));
+        let other = (share.path != file.path).then(|| t!("as {name}", name = FileName(share.path.clone()).shown()));
         let own = share.clone();
         div()
             .id(SharedString::from(id))
@@ -633,15 +633,11 @@ impl Overlay {
                     all.most += MOST_SHOWN;
                     cx.notify();
                 }))
-                .child(format!("{rest} more files. Show the next ones."))
+                .child(t!("{count} more files. Show the next ones.", count = rest))
         });
         let sheet = div().flex().flex_col().px(dp(20.0)).pb(dp(20.0)).children(rows).children(more);
         div().id("overlay-files").size_full().overflow_y_scroll().child(sheet).into_any_element()
     }
-}
-
-fn counted(count: usize, what: &str) -> String {
-    if count == 1 { format!("1 {what}") } else { format!("{count} {what}s") }
 }
 
 impl Clicked for Overlay {
@@ -666,14 +662,17 @@ impl Render for Overlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         let base = self.base.as_deref().map(short_ref);
-        let title =
-            base.map_or_else(|| "All worktrees".to_owned(), |base| format!("All worktrees since they left {base}"));
+        let title = base.map_or_else(
+            || t!("All worktrees").to_owned(),
+            |base| t!("All worktrees since they left {base}", base = base),
+        );
         let is_reading = |layer: &Layer| {
             let is_open = layer.set.is_none() && layer.error.is_none();
             is_open || self.shows_classes && layer.wants_classes() && layer.classes_error.is_none()
         };
         let left = self.layers.iter().filter(|(_, layer)| is_reading(layer)).count();
-        let left = (left > 0).then(|| format!("Reading {}\u{2026}", counted(left, "worktree")));
+        let left =
+            (left > 0).then(|| tn!(left, "Reading {count} worktree\u{2026}", "Reading {count} worktrees\u{2026}"));
         let head = div()
             .flex()
             .flex_wrap()
@@ -704,18 +703,18 @@ impl Render for Overlay {
             () => {
                 let text = match base {
                     _ if self.error.is_some() && self.base.is_none() => {
-                        "The worktrees could not be compared.".to_owned()
+                        t!("The worktrees could not be compared.").to_owned()
                     }
-                    _ if !is_done => "Looking at the worktrees\u{2026}".to_owned(),
+                    _ if !is_done => t!("Looking at the worktrees\u{2026}").to_owned(),
                     _ if self.layers.iter().any(|(_, layer)| layer.has_changes())
                         && !seen().any(Layer::has_changes) =>
                     {
-                        "All worktrees with changes are hidden.".to_owned()
+                        t!("All worktrees with changes are hidden.").to_owned()
                     }
                     Some(base) if self.shows_classes => {
-                        format!("No class has changed since the worktrees left {base}.")
+                        t!("No class has changed since the worktrees left {base}.", base = base)
                     }
-                    Some(base) => format!("No worktree has changed anything since it left {base}."),
+                    Some(base) => t!("No worktree has changed anything since it left {base}.", base = base),
                     None => String::new(),
                 };
                 let sheet = div().size_full().flex().items_center().justify_center().text_color(palette.dim);

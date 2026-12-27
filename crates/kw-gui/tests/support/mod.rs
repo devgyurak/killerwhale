@@ -15,6 +15,7 @@ use gpui::{AnyWindowHandle, HeadlessAppContext};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::id::SessionId;
 use kw_core::session::GridSize;
+use kw_core::words::{Language, Text, Words, try_out};
 use kw_gui::assets::Assets;
 use kw_gui::emulator::Emulator;
 use kw_gui::ghostty::Settings;
@@ -31,7 +32,35 @@ pub fn application() -> HeadlessAppContext {
     let text = gpui_platform_apple::AppleTextSystem::new();
     #[cfg(not(target_os = "macos"))]
     let text = gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans");
-    HeadlessAppContext::with_platform(Arc::new(text), Arc::new(Assets), gpui_platform::current_headless_renderer)
+    let mut cx =
+        HeadlessAppContext::with_platform(Arc::new(text), Arc::new(Assets), gpui_platform::current_headless_renderer);
+    // Only to look at the pictures: tests that read texts know the English ones.
+    if let Ok(tag) = std::env::var("KW_GUI_LANGUAGE") {
+        cx.update(|cx| kw_gui::words::of_system(&[tag], cx));
+    }
+    if std::env::var_os("KW_GUI_LONG").is_some() {
+        lengthen();
+    }
+    cx
+}
+
+/// Gives every text of the window at least half as much again, and short ones twice as much: no language needs more.
+pub fn lengthen() {
+    let english = include_str!("../../../kw-core/locales/en.json");
+    let texts = Words::read(Language::English, english).unwrap();
+    let longer: HashMap<_, _> = texts.texts().iter().map(|(key, text)| (key, longer(text))).collect();
+    try_out(Words::read(Language::English, &serde_json::to_string(&longer).unwrap()).unwrap());
+}
+
+fn longer(text: &Text) -> Text {
+    let grown = |text: &String| {
+        let more = if text.len() < 20 { text.len() } else { text.len() / 2 };
+        format!("{text} {}", "l\u{f6}nger ".repeat(more.div_ceil(7)).trim_end())
+    };
+    match text {
+        Text::Same(text) => Text::Same(grown(text)),
+        Text::Counted(forms) => Text::Counted(forms.iter().map(|(form, text)| (form.clone(), grown(text))).collect()),
+    }
 }
 
 /// A terminal that has shown this.

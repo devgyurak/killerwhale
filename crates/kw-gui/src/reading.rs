@@ -18,6 +18,7 @@ use crate::preview::Preview;
 use crate::terminal::{FINDING, Find, FindNewer, FindOlder};
 use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
+use crate::words::Hinted;
 
 const ROW: f32 = 24.0;
 const WIDTH: f32 = 220.0;
@@ -39,7 +40,7 @@ impl FileView {
         let input = match &self.finding {
             Some(finding) => finding.input.clone(),
             None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+                let input = cx.new(|cx| InputState::new(window, cx).hinted(later!("Find"), window, cx));
                 let events = cx.subscribe_in(&input, window, |view, input, event, _, cx| match event {
                     InputEvent::Change => {
                         let words = input.read(cx).value();
@@ -108,9 +109,9 @@ impl FileView {
         let is_cut = self.preview().is_some_and(Preview::is_cut);
         let count = match count {
             _ if finding.input.read(cx).value().is_empty() => String::new(),
-            0 => "None".to_owned(),
-            _ if is_cut => "Too many".to_owned(),
-            count => format!("{} of {count}", chosen + 1),
+            0 => t!("None").to_owned(),
+            _ if is_cut => t!("Too many").to_owned(),
+            count => t!("{chosen} of {count}", chosen = chosen + 1, count = count),
         };
         let step = |is_next| {
             cx.listener(move |view: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -144,10 +145,10 @@ impl FileView {
             .on_action(cx.listener(|view, _: &Find, window, cx| view.find_in_preview(window, cx)))
             .child(div().w(px(190.0)).child(Input::new(&finding.input).small()))
             .child(div().w(px(76.0)).text_center().text_color(palette.dim).child(count))
-            .child(tool("previous", UP, "Previous match", palette).on_click(step(false)))
-            .child(tool("next", DOWN, "Next match", palette).on_click(step(true)))
+            .child(tool("previous", UP, t!("Previous match"), palette).on_click(step(false)))
+            .child(tool("next", DOWN, t!("Next match"), palette).on_click(step(true)))
             .child(
-                tool("stop-finding", CLOSE, "Close", palette)
+                tool("stop-finding", CLOSE, t!("Close"), palette)
                     .on_click(cx.listener(|view, _, window, cx| view.stop_finding(window, cx))),
             );
         Some(bar.into_any_element())

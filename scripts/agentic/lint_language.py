@@ -5,6 +5,8 @@ Fails on Hangul in tracked or untracked (not ignored) files:
 - .md, .toml, .yml, .yaml, .sh, .py, .ts, .mjs, .json: anywhere in the file
 - .rs: comments only (string literals are allowed because tests use Korean input)
 
+The texts of the window in other languages are not checked: `crates/kw-core/locales/`, except `en.json`.
+
 A line containing `lang-ok` is allowed (unicode test data, trigger phrases), as are `description:` lines in
 Markdown frontmatter.
 
@@ -25,6 +27,7 @@ from rust_text import comments  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIXES = {".md", ".toml", ".yml", ".yaml", ".sh", ".py", ".ts", ".mjs", ".json", ".rs"}
 SKIPPED_PREFIXES = (".upstream/", ".claude/worktrees/")
+TRANSLATION_RE = re.compile(r"crates/kw-core/locales/(?!en\.json$)[^/]+\.json")
 HANGUL_RE = re.compile(r"[\u1100-\u11ff\u3130-\u318f\u3200-\u321e\u3260-\u327e\ua960-\ua97f\uac00-\ud7ff\uffa0-\uffdc]")
 MARKER = "lang-ok"
 
@@ -65,6 +68,7 @@ def collect(root: Path = ROOT) -> list[Path]:
         for name in sorted(set(out.stdout.split("\0")))
         if Path(name).suffix in SUFFIXES
         and not name.startswith(SKIPPED_PREFIXES)
+        and not TRANSLATION_RE.fullmatch(name)
         and "target" not in Path(name).parts
         and (root / name).is_file()
         and (root / name).resolve() == root.resolve() / name  # a link may lead to private files elsewhere

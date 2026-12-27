@@ -96,11 +96,11 @@ impl Tree<'_> {
         let entries = match self.listings.get(folder) {
             Some(Listing::Entries(entries)) => entries,
             Some(Listing::Failed(why)) => return rows.push(remark(why.clone(), true)),
-            None => return rows.push(remark("Loading\u{2026}".to_owned(), false)),
+            None => return rows.push(remark(t!("Loading\u{2026}").to_owned(), false)),
         };
         if entries.is_empty() {
-            let place = if depth == 0 { "workspace" } else { "folder" };
-            rows.push(remark(format!("No files in this {place}"), false));
+            let text = if depth == 0 { t!("No files in this workspace") } else { t!("No files in this folder") };
+            rows.push(remark(text.to_owned(), false));
         }
         for entry in entries {
             let is_ignored = is_ignored || entry.is_ignored;

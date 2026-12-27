@@ -35,7 +35,7 @@ fn row(name: String, detail: String, value: String, palette: Palette) -> Div {
 
 fn more(all: usize, palette: Palette) -> Option<Div> {
     let left = all.checked_sub(SHOWN).filter(|left| *left > 0)?;
-    Some(div().text_size(theme::SMALL).text_color(palette.dim).child(format!("and {left} more in \"kw cost\"")))
+    Some(div().text_size(theme::SMALL).text_color(palette.dim).child(t!("and {left} more in \"kw cost\"", left = left)))
 }
 
 impl Shell {
@@ -49,7 +49,7 @@ impl Shell {
         cx.spawn(async move |shell, cx| {
             let report = match report.await {
                 Ok(Reply::Ledger(report)) => Ok(report),
-                Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
+                Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                 Err(failure) => Err(failure.message),
             };
             // The window may be gone.
@@ -67,9 +67,9 @@ impl Shell {
     pub(crate) fn costs_sheet(&self, open: &Costs, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let plain = |text: String| div().text_color(palette.dim).child(text);
-        let sheet = Self::sheet(format!("Costs and scores of {}", open.project));
+        let sheet = Self::sheet(t!("Costs and scores of {project}", project = open.project));
         let report = match &open.report {
-            None => return sheet.child(plain("Adding up\u{2026}".into())).into_any_element(),
+            None => return sheet.child(plain(t!("Adding up\u{2026}").into())).into_any_element(),
             Some(Err(why)) => return sheet.children(Self::problem(Some(why), palette)).into_any_element(),
             Some(Ok(report)) => report,
         };
@@ -83,12 +83,12 @@ impl Shell {
             } else {
                 agents.collect::<Vec<_>>().join(", ")
             };
-            let detail = if is_there { agents } else { format!("removed \u{b7} {agents}") };
+            let detail = if is_there { agents } else { t!("removed \u{b7} {agents}", agents = agents) };
             row(cost.name.clone(), detail, cost.bill.label(), palette)
         };
-        let worktrees = div().flex().flex_col().gap(dp(4.0)).child(heading("Worktrees"));
+        let worktrees = div().flex().flex_col().gap(dp(4.0)).child(heading(t!("Worktrees")));
         let worktrees = if report.worktrees.is_empty() {
-            worktrees.child(plain("Nothing is known about what agents have used here.".into()))
+            worktrees.child(plain(t!("Nothing is known about what agents have used here.").into()))
         } else {
             worktrees
                 .children(report.worktrees.iter().take(SHOWN).map(worktree))
@@ -103,27 +103,28 @@ impl Shell {
             })
             .collect();
         let score = |score: &Score| {
-            let works = if score.works == 1 { "1 work".to_owned() } else { format!("{} works", score.works) };
+            let works = tn!(score.works, "{count} work", "{count} works");
             let first = row(score.kind.label().to_owned(), works, score.check_label(), palette);
             div().flex().flex_col().child(first).child(plain(score.review_label()).text_size(theme::SMALL))
         };
-        let scores = div().flex().flex_col().gap(dp(4.0)).child(heading("First checks and reviews"));
+        let scores = div().flex().flex_col().gap(dp(4.0)).child(heading(t!("First checks and reviews")));
         let scores = if report.scores.is_empty() {
-            scores.child(plain("No agent has finished a turn with changes here yet.".into()))
+            scores.child(plain(t!("No agent has finished a turn with changes here yet.").into()))
         } else {
             scores.children(report.scores.iter().map(score))
         };
         let is_thin = report.scores.iter().any(Score::is_thin);
         let mut about =
-            format!("At the prices of the API on {AS_OF}. A turn that still runs is read every 10 minutes.");
+            t!("At the prices of the API on {date}. A turn that still runs is read every 10 minutes.", date = AS_OF);
         if is_thin {
-            about.push_str(&format!(" With fewer than {FEW} checks a share says little."));
+            let thin = t!("With fewer than {few} checks a share says little.", few = FEW);
+            about = format!("{about} {thin}");
         }
         sheet
             .child(worktrees)
             .when(!tasks.is_empty(), |sheet| {
                 let count = tasks.len();
-                let part = div().flex().flex_col().gap(dp(4.0)).child(heading("Tasks of runs"));
+                let part = div().flex().flex_col().gap(dp(4.0)).child(heading(t!("Tasks of runs")));
                 sheet.child(part.children(tasks.into_iter().take(SHOWN)).children(more(count, palette)))
             })
             .child(scores)

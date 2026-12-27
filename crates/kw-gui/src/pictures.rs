@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
+use kw_core::words::text;
 
 use crate::drawings::{dense, draw, draw_diagram, painter};
 use crate::web::web;
@@ -39,7 +40,7 @@ const MOST_WASTED: Duration = Duration::from_secs(20);
 /// Requests at the same time.
 const MOST_FETCHING: usize = 4;
 /// Why a diagram was not tried.
-const NO_TIME: &str = "others in this text needed too much time";
+const NO_TIME: &str = later!("others in this text needed too much time");
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -162,12 +163,12 @@ impl Pictures {
                             let draw = move || match painter {
                                 Some(painter) => {
                                     let pixels = draw_diagram(&source, is_dark, &painter)?;
-                                    dense(pixels).ok_or_else(|| "it has no picture".to_owned())
+                                    dense(pixels).ok_or_else(|| t!("it has no picture").to_owned())
                                 }
-                                None => Err(NO_TIME.to_owned()),
+                                None => Err(text(NO_TIME).to_owned()),
                             };
                             let drawn =
-                                on_deep_stack(draw).await.unwrap_or_else(|| Err("it has no picture".to_owned()));
+                                on_deep_stack(draw).await.unwrap_or_else(|| Err(t!("it has no picture").to_owned()));
                             return Some(match drawn {
                                 Ok(image) => (None, Some(image), None),
                                 Err(why) => (None, None, Some(SharedString::from(why))),
@@ -238,7 +239,7 @@ impl Pictures {
         let since = if self.frame < self.since { 0 } else { std::mem::replace(&mut self.since, self.frame + 1) };
         self.items.retain(|_, picture| {
             let is_asked = picture.wanted.get() >= since;
-            picture.why.as_ref().is_none_or(|why| is_asked && why != NO_TIME)
+            picture.why.as_ref().is_none_or(|why| is_asked && why != text(NO_TIME))
         });
     }
 
@@ -405,7 +406,7 @@ impl Pictures {
 
 /// The text that stands for the picture is shown instead.
 fn missing() -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-    Some(Err(ImageCacheError::Asset("there is no such picture in the workspace".into())))
+    Some(Err(ImageCacheError::Asset(t!("there is no such picture in the workspace").into())))
 }
 
 /// The pictures of a text, as long as it is drawn: the state of an element ends with the first frame without it.

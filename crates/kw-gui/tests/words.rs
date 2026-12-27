@@ -1,0 +1,137 @@
+//! The window in other languages, and with texts that are longer than the English ones.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use gpui::{Action, App};
+use image::{Rgba, RgbaImage};
+use kw_app::api::{Reply, Request};
+use kw_core::agent::AgentKind;
+use kw_core::words::Language;
+use kw_gui::shell::{
+    HandOver, NewWorktree, RemoveWorktree, SetCheck, ShowBackups, ShowHooks, ShowPermissions, ShowSettings, ShowTurns,
+    StartAgent,
+};
+use kw_gui::words::of_system;
+use rstest::rstest;
+use support::desk::{Desk, busy, desk, desk_of, desk_with_globals, facts, selected};
+use support::{lengthen, shot};
+
+fn picture(desk: &mut Desk, name: &str) -> RgbaImage {
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), name)
+}
+
+#[rstest]
+#[case::with_a_field("field", &StartAgent)]
+#[case::with_choices("choices", &ShowSettings)]
+fn given_open_dialog_when_choosing_another_language_then_it_looks_as_if_it_had_begun_with_it(
+    #[case] name: &str,
+    #[case] action: &dyn Action,
+) {
+    // Given
+    let mut korean = desk_with_globals(selected("ws_2"), busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
+    korean.chooses(|settings| settings.language = Some(Language::Korean));
+    korean.does_one(action);
+    let wanted = picture(&mut korean, &format!("korean-{name}"));
+    let mut desk = desk_with_globals(selected("ws_2"), busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
+    desk.chooses(|settings| settings.language = Some(Language::English));
+    desk.does_one(action);
+    let english = picture(&mut desk, &format!("english-{name}"));
+
+    // When
+    desk.chooses(|settings| settings.language = Some(Language::Korean));
+    let changed = picture(&mut desk, &format!("changed-{name}"));
+
+    // Then
+    assert!(english != wanted, "the languages look the same");
+    assert!(changed == wanted, "something is still in English");
+}
+
+/// Two pixels of the picture are one point.
+const POINT: u32 = 2;
+
+/// What a dialog leaves free at its sides, without the round corners and the light around a field.
+fn free() -> impl Iterator<Item = u32> {
+    10 * POINT..13 * POINT
+}
+
+/// Points above the title of every dialog, in the middle of the window.
+const IN_DIALOGS: (u32, u32) = (590, 102);
+
+/// Is there only ground at the sides of the dialog, from its top to its bottom, and is all of it in the window?
+fn holds_its_content(picture: &RgbaImage, inside: (u32, u32)) -> bool {
+    let at = |x: u32, y: u32| *picture.get_pixel(x, y);
+    let (x, y) = (inside.0 * POINT, inside.1 * POINT);
+    let ground: Rgba<u8> = at(x, y);
+    let left = (0..x).rev().find(|x| at(*x, y) != ground).unwrap();
+    let right = (x..picture.width()).find(|x| at(*x, y) != ground).unwrap();
+    let ends = |x: u32| (y..picture.height()).find(|y| at(x, *y) != ground);
+    let sides: Vec<_> = free().flat_map(|step| [ends(left + step), ends(right - step)]).collect();
+    // Below its end nothing of it may come again.
+    let is_over = |end: u32| free().all(|step| at(left + step, end + 4 * POINT) != ground);
+    sides[0].is_some_and(|end| end - y > 60 * POINT && is_over(end)) && sides.iter().all(|end| *end == sides[0])
+}
+
+fn with_long_texts(action: &dyn Action) -> Desk {
+    lengthen();
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.answers(|request| match request {
+        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::PlanRemoval { .. } => Some(Ok(Reply::Plan { facts: Box::new(facts()), blockers: Vec::new() })),
+        _ => None,
+    });
+    desk.does_one(action);
+    desk
+}
+
+#[rstest]
+#[case::settings("settings", &ShowSettings)]
+#[case::new_worktree("new-worktree", &NewWorktree)]
+#[case::agent("agent", &StartAgent)]
+#[case::removal("removal", &RemoveWorktree)]
+#[case::command_for_tests("tests", &SetCheck)]
+#[case::another_agent("another-agent", &HandOver)]
+#[case::hooks("hooks", &ShowHooks)]
+#[case::permissions("permissions", &ShowPermissions)]
+#[case::backups("backups", &ShowBackups)]
+#[case::earlier_files("turns", &ShowTurns)]
+fn given_texts_that_are_much_longer_when_opening_a_dialog_then_nothing_leaves_it(
+    #[case] name: &str,
+    #[case] action: &dyn Action,
+) {
+    // Given
+    let mut desk = with_long_texts(action);
+
+    // When
+    let picture = picture(&mut desk, &format!("long-{name}"));
+
+    // Then
+    assert!(holds_its_content(&picture, IN_DIALOGS));
+}
+
+/// The last sign in the bar on top, which shows the panel on the right.
+fn last_sign(size: (f32, f32), name: &str) -> RgbaImage {
+    let mut desk = desk_of(size, selected("ws_2"), busy(), |_| None);
+    let picture = picture(&mut desk, name);
+    image::imageops::crop_imm(&picture, picture.width() - 40 * POINT, 0, 40 * POINT, 28 * POINT).to_image()
+}
+
+#[rstest]
+#[case::names_that_have_no_room((1180.0, 720.0))]
+#[case::names_that_have_room((1900.0, 720.0))]
+fn given_views_with_much_longer_names_when_drawing_the_title_bar_then_they_do_not_cover_what_is_beside_them(
+    #[case] size: (f32, f32),
+) {
+    // Given
+    let usual = last_sign(size, &format!("bar-{}", size.0));
+    lengthen();
+
+    // When
+    let beside_long_names = last_sign(size, &format!("long-bar-{}", size.0));
+
+    // Then
+    assert!(beside_long_names == usual);
+}

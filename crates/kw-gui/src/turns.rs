@@ -72,9 +72,9 @@ fn told(effect: &Effect) -> Vec<String> {
     let shares = shares(&groups.iter().map(|(_, files)| files.len()).collect::<Vec<_>>());
     let lines = groups.into_iter().zip(shares).flat_map(|((what, files), share)| {
         let more = files.len() - share;
-        let more = (more > 0).then(|| format!("{INDENT}and {} more", count(more)));
+        let more = (more > 0).then(|| format!("{INDENT}{}", t!("and {files} more", files = count(more))));
         let names = files.iter().take(share).map(|file| format!("{INDENT}{}", file.shown()));
-        std::iter::once(format!("{} will be {what}:", count(files.len()))).chain(names).chain(more)
+        std::iter::once(t!("{files} will be {what}:", files = count(files.len()), what = what)).chain(names).chain(more)
     });
     lines.collect()
 }
@@ -165,7 +165,7 @@ impl Shell {
     pub(crate) fn turns_question(&self, open: &TurnsForm, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let plain = |text: String| div().text_color(palette.dim).child(text);
-        let sheet = Self::sheet("Go back to earlier files");
+        let sheet = Self::sheet(t!("Go back to earlier files"));
         let is_empty = open.checkpoints.as_ref().is_some_and(Vec::is_empty);
         let rows = open.checkpoints.iter().flatten().map(|one| {
             let (number, is_chosen) = (one.number, open.chosen == Some(one.number));
@@ -180,8 +180,9 @@ impl Shell {
                 .child(div().flex_none().text_color(palette.dim).child(files))
                 .child(
                     div()
-                        .w(dp(32.0))
+                        .min_w(dp(32.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_right()
                         .text_color(palette.dim)
                         .child(crate::sidebar::ago(one.at, now())),
@@ -197,31 +198,33 @@ impl Shell {
             .track_scroll(&open.scroll)
             .children(rows);
         let result = match (&open.effect, open.chosen) {
-            (Some(effect), _) if effect.is_empty() => vec!["The files are like that now.".to_owned()],
+            (Some(effect), _) if effect.is_empty() => vec![t!("The files are like that now.").to_owned()],
             (Some(effect), _) => told(effect),
-            (None, Some(_)) if open.error.is_none() => vec!["Comparing\u{2026}".to_owned()],
+            (None, Some(_)) if open.error.is_none() => vec![t!("Comparing\u{2026}").to_owned()],
             (None, _) => Vec::new(),
         };
         let staying = open.effect.as_ref().and(open.staying.first()).map(|first| {
             let more = open.staying.len() - 1;
-            let more = if more > 0 { format!(" and {} more", count(more)) } else { String::new() };
-            format!("Too large to be kept, so unchanged: {}{more}", first.shown())
+            let more =
+                if more > 0 { format!(" {}", t!("and {files} more", files = count(more))) } else { String::new() };
+            format!("{}: {}{more}", t!("Too large to be kept, so unchanged"), first.shown())
         });
-        let trouble = open.trouble.as_ref().map(|why| format!("The last turn could not be kept: {}", one_line(why)));
+        let trouble =
+            open.trouble.as_ref().map(|why| t!("The last turn could not be kept: {why}", why = one_line(why)));
         let result = result.into_iter().chain(staying).map(|line| plain(line).truncate());
-        let about = "Only files go back. Commits and what the agent remembers stay. \
-                     The files as they are now are kept, so you can return to them, and deleted ones come back then.";
+        let about = t!("Only files go back. Commits and what the agent remembers stay. \
+                     The files as they are now are kept, so you can return to them, and deleted ones come back then.");
         let action = match (open.is_busy, open.is_sure) {
-            (true, _) => "Going back\u{2026}",
-            (false, true) => "Go back anyway",
-            (false, false) => "Go back",
+            (true, _) => t!("Going back\u{2026}"),
+            (false, true) => t!("Go back anyway"),
+            (false, false) => t!("Go back"),
         };
         sheet
             .when(open.checkpoints.is_none() && open.error.is_none(), |sheet| {
-                sheet.child(plain("Looking\u{2026}".into()))
+                sheet.child(plain(t!("Looking\u{2026}").into()))
             })
             .children(trouble.map(plain))
-            .when(is_empty, |sheet| sheet.child(plain("No turn of an agent has been kept here yet.".into())))
+            .when(is_empty, |sheet| sheet.child(plain(t!("No turn of an agent has been kept here yet.").into())))
             .when(!is_empty, |sheet| {
                 sheet
                     .child(list)

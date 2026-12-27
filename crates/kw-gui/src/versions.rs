@@ -86,11 +86,10 @@ const IN_THE_AUR: bool = false;
 /// The notice, and what is told when the pointer is on it.
 fn told(version: &str, source: Option<Source>) -> (String, String) {
     match source.filter(|source| IN_THE_AUR || *source != Source::Aur) {
-        Some(source) => (
-            format!("Version {version} is out. Update {}", source.phrase()),
-            format!("{}. A click opens the page of the release", source.command()),
-        ),
-        None => (format!("Version {version} is out"), "Open the page of the release".to_owned()),
+        Some(source) => {
+            (source.told(version), t!("{source}. A click opens the page of the release", source = source.command()))
+        }
+        None => (t!("Version {version} is out", version = version), t!("Open the page of the release").to_owned()),
     }
 }
 
@@ -196,7 +195,7 @@ impl Shell {
         let open = div().id("new-version").cursor_pointer().hover(|style| style.text_color(palette.text));
         let open = open.tooltip(tip(hint.into())).child(text);
         let close = div().id("new-version-dismiss").cursor_pointer().hover(|style| style.text_color(palette.text));
-        let close = close.tooltip(tip("Do not tell about this version again".into())).child("\u{2715}");
+        let close = close.tooltip(tip(t!("Do not tell about this version again").into())).child("\u{2715}");
         let close = close.on_click(cx.listener(move |shell, _, _, cx| {
             shell.store.update(cx, |store, cx| {
                 store.ui.versions.dismissed = Some(dismissed.clone());
@@ -212,23 +211,32 @@ impl Shell {
         let version = store.other_daemon().filter(|version| store.put_off.as_ref() != Some(version))?;
         if is_after(&version, VERSION) {
             // Another start of this daemon would change nothing.
-            let text = format!(
-                "The daemon with your terminals is version {version}, and this window is still {VERSION}. Quit killerwhale and open it again to have the new one. Your terminals go on."
+            let text = t!(
+                "The daemon with your terminals is version {version}, and this window is still {window}. Quit killerwhale and open it again to have the new one. Your terminals go on.",
+                version = version,
+                window = VERSION
             );
-            let later = Self::answer("daemon-later", "Later", cx, move |shell, _, cx| {
+            let later = Self::answer("daemon-later", t!("Later"), cx, move |shell, _, cx| {
                 shell.store.update(cx, |store, _| store.put_off = Some(version.clone()));
             });
             return Some(Self::strip(NodeState::Unknown, text.into(), cx).child(later));
         }
-        let known =
-            if version.is_empty() { "from another version".to_owned() } else { format!("still version {version}") };
-        let text = format!(
-            "The daemon with your terminals is {known}, and this window is {VERSION}. What is new may not work before the daemon starts again."
-        );
-        let later = Self::answer("daemon-later", "Later", cx, move |shell, _, cx| {
+        let text = if version.is_empty() {
+            t!(
+                "The daemon with your terminals is from another version, and this window is {window}. What is new may not work before the daemon starts again.",
+                window = VERSION
+            )
+        } else {
+            t!(
+                "The daemon with your terminals is still version {version}, and this window is {window}. What is new may not work before the daemon starts again.",
+                version = version,
+                window = VERSION
+            )
+        };
+        let later = Self::answer("daemon-later", t!("Later"), cx, move |shell, _, cx| {
             shell.store.update(cx, |store, _| store.put_off = Some(version.clone()));
         });
-        let restart = Self::answer("daemon-restart", "Restart it\u{2026}", cx, |shell, window, cx| {
+        let restart = Self::answer("daemon-restart", t!("Restart it\u{2026}"), cx, |shell, window, cx| {
             let seen = shell.store.read(cx).ends();
             shell.ask_plain(Modal::Renew { seen, is_busy: false, error: None }, window, cx);
         });
@@ -241,26 +249,30 @@ impl Shell {
         let running = store.named();
         let text = match (store.connection == Connection::Live, running.len()) {
             (false, _) => {
-                "The daemon does not answer, so nobody can tell what runs in its terminals. Whatever does would end."
+                t!(
+                    "The daemon does not answer, so nobody can tell what runs in its terminals. Whatever does would end."
+                )
             }
-            (true, 0) => "Nothing runs in its terminals now.",
+            (true, 0) => t!("Nothing runs in its terminals now."),
             (true, _) => {
-                "This ends what runs in these terminals. They come back with their old output and a new shell, and agents that can go on with their conversation do. Anything else that runs there is lost."
+                t!(
+                    "This ends what runs in these terminals. They come back with their old output and a new shell, and agents that can go on with their conversation do. Anything else that runs there is lost."
+                )
             }
         };
         let more = running.len().saturating_sub(MOST_NAMED);
         let names = running.into_iter().take(MOST_NAMED).map(|name| div().truncate().child(name));
         let names = div().flex().flex_col().gap(dp(2.0)).text_size(theme::SMALL).children(names);
-        let names = names.children((more > 0).then(|| format!("and {more} more")));
-        let accept = if is_busy { "Starting\u{2026}" } else { "Restart the daemon" };
-        let hint = div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child("Tab, then Enter");
-        let cancel = self.button("cancel", "Cancel", false, cx);
+        let names = names.children((more > 0).then(|| t!("and {count} more", count = more)));
+        let accept = if is_busy { t!("Starting\u{2026}") } else { t!("Restart the daemon") };
+        let hint = div().flex_1().text_size(theme::SMALL).text_color(palette.faint).child(t!("Tab, then Enter"));
+        let cancel = self.button("cancel", t!("Cancel"), false, cx);
         let accept = self.button("accept", accept, self.is_chosen && !is_busy, cx);
         let buttons = div().flex().items_center().gap(dp(8.0)).pt(dp(6.0)).child(hint);
         let buttons = buttons
             .child(cancel.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
             .child(accept.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
-        Self::sheet("Restart the daemon?")
+        Self::sheet(t!("Restart the daemon?"))
             .child(div().text_color(palette.dim).child(text))
             .child(names)
             .children(Self::problem(error, palette))

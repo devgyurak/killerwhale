@@ -350,7 +350,7 @@ impl Drawing {
                     cx.stop_propagation();
                     view.choose(&id, cx);
                 }))
-                .child("links")
+                .child(t!("links"))
         };
         let header = div()
             .id(SharedString::from(format!("class-{at}")))
@@ -444,7 +444,7 @@ impl Drawing {
                 .cursor_pointer()
                 .hover(|style| style.text_color(palette.text))
                 .on_click(cx.listener(move |view, _, _, cx| view.show_all_members(&id, cx)))
-                .child(format!("{} more", card.more))
+                .child(t!("{count} more", count = card.more))
         });
         ground
             .stands(div())

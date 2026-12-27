@@ -94,7 +94,7 @@ impl Trees {
         let (tree, error) = match reply {
             Some(Ok(Reply::WorkingTree(tree))) => (Some(tree), None),
             Some(Err(failure)) => (None, Some(failure.message)),
-            _ => (None, Some("the daemon did not answer".to_owned())),
+            _ => (None, Some(t!("the daemon did not answer").to_owned())),
         };
         let is_new = tree.as_deref().is_some_and(|tree| known.tree.as_deref() != Some(tree));
         if is_new {
@@ -117,7 +117,7 @@ impl Trees {
         let backend = self.backend.clone();
         let reply = off_thread(move || backend.request(Request::Edit { workspace, edit }));
         cx.spawn(async move |trees, cx| {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let gone = || Err(Failure::new(FailureKind::Unavailable, t!("the request was cut off")));
             let reply = reply.recv().await.unwrap_or_else(|_| gone());
             trees.update(cx, |trees, cx| {
                 then(trees, reply.map(drop).map_err(|failure| failure.message), cx);

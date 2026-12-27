@@ -893,6 +893,18 @@ class LanguageLint(unittest.TestCase):
             problems = lint_language.check(root)
         self.assertEqual([p.split(":")[0] for p in problems], ["new.md"])
 
+    def test_given_texts_of_the_window_when_checking_then_only_translations_may_have_hangul(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
+            texts = root / "crates/kw-core/locales"
+            for name in ("ko.json", "en.json", "ko.md", "old/ko.json", "../ko.json"):
+                (texts / name).parent.mkdir(parents=True, exist_ok=True)
+                (texts / name).write_text(HANGUL, encoding="utf-8")
+            problems = lint_language.check(root)
+        reported = [p.split(":")[0].removeprefix("crates/kw-core/") for p in problems]
+        self.assertEqual(reported, ["ko.json", "locales/en.json", "locales/ko.md", "locales/old/ko.json"])
+
     def test_given_no_repository_when_checking_then_it_fails_instead_of_passing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(doc_sync.GitError):
             lint_language.check(Path(tmp))

@@ -287,7 +287,7 @@ impl Store {
                 self.attendance.resume(self.ui.last_input, now());
                 cx.notify();
             }
-            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon speaks another language"))),
+            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),
             Err(failure) => cx.emit(Trouble(failure)),
         }
         self.is_ready
@@ -493,8 +493,9 @@ impl Store {
     /// Counts at once here, and as soon as the daemon has it in the file.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         if !self.may_change_settings() {
+            let why = t!("settings.toml cannot be read, so no setting changes until it is repaired");
             let first = self.state.settings.problems.first().map(|first| format!(": {first}")).unwrap_or_default();
-            let why = format!("settings.toml cannot be read, so no setting changes until it is repaired{first}");
+            let why = format!("{why}{first}");
             cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
             return;
         }
@@ -521,14 +522,14 @@ impl Store {
                 match reply {
                     Ok(Reply::Settings(view)) => {
                         if view.settings.with_changes(&from, &to) != view.settings {
-                            let why = "the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals";
+                            let why = t!("the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals");
                             cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
                         }
                         store.settled = store.settled.with_changes(&from, &to);
                         store.settle(*view);
                         store.send_settings(cx);
                     }
-                    Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the settings were not changed"))),
+                    Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the settings were not changed")))),
                     Err(failure) => {
                         // What does not stay must not look as if it did.
                         // But what was changed after it still has to be asked for.
@@ -553,7 +554,7 @@ impl Store {
             // An error means that the window is gone.
             let _ = store.update(cx, |store, cx| match reply {
                 Ok(Reply::Settings(view)) => cx.open_with_system(Path::new(&view.file)),
-                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon gave no answer"))),
+                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon gave no answer")))),
                 // One that cannot be read is what the user wants to repair.
                 Err(_) if Path::new(&store.state.settings.file).exists() => {
                     cx.open_with_system(Path::new(&store.state.settings.file));
@@ -574,7 +575,7 @@ impl Store {
         let backend = self.backend.clone();
         let reply = off_thread(move || backend.request(request));
         cx.background_spawn(async move {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let gone = || Err(Failure::new(FailureKind::Unavailable, t!("the request was cut off")));
             reply.recv().await.unwrap_or_else(|_| gone())
         })
     }

@@ -12,7 +12,7 @@ use kw_core::graph::NodeState;
 use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
 use kw_core::ui::StartsWith;
-use kw_core::words::Language;
+use kw_core::words::{Language, text};
 
 use crate::assets::{CHECK, icon};
 use crate::backups;
@@ -23,6 +23,7 @@ use crate::look::LookForm;
 use crate::shell::Shell;
 use crate::shortcuts::{Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
+use crate::words::name_of_system;
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
 const MOST_PROBLEMS: usize = 3;
@@ -60,23 +61,23 @@ const PARTS: [Part; 8] = [
 impl Part {
     fn name(self) -> &'static str {
         match self {
-            Self::Look => "Look",
-            Self::Terminals => "Terminals",
-            Self::Agents => "Agents",
-            Self::Editor => "Files and changes",
-            Self::Notifications => "Notifications",
-            Self::Network => "Network",
-            Self::Backup => "Backup",
-            Self::Shortcuts => "Keyboard shortcuts",
+            Self::Look => t!("Look"),
+            Self::Terminals => t!("Terminals"),
+            Self::Agents => t!("Agents"),
+            Self::Editor => t!("Files and changes"),
+            Self::Notifications => t!("Notifications"),
+            Self::Network => t!("Network"),
+            Self::Backup => t!("Backup"),
+            Self::Shortcuts => t!("Keyboard shortcuts"),
         }
     }
 
     fn about(self) -> Option<&'static str> {
         match self {
-            Self::Notifications => Some(
-                "Sent while the window is closed or in the background. What is off here is still in the sidebar and the status bar.",
-            ),
-            Self::Network => Some("What killerwhale asks for on the internet by itself."),
+            Self::Notifications => Some(t!(
+                "Sent while the window is closed or in the background. What is off here is still in the sidebar and the status bar."
+            )),
+            Self::Network => Some(t!("What killerwhale asks for on the internet by itself.")),
             _ => None,
         }
     }
@@ -219,12 +220,27 @@ impl Row {
 }
 
 const BACKUP: [&str; 2] = [
-    "Encrypted backup of all settings",
-    "In a git repository of yours. Brings them to another computer, or back to this one.",
+    later!("Encrypted backup of all settings"),
+    later!("In a git repository of yours. Brings them to another computer, or back to this one."),
 ];
+const OF_BACKUP: &str = later!("restore password encryption sync");
+
+/// What can be looked for: as it is shown, and in English, as it stands in what others write about killerwhale.
+fn in_all_languages(texts: &[&'static str]) -> String {
+    texts.iter().flat_map(|own| [text(own), " ", own, " "]).collect::<String>().to_lowercase()
+}
+
+/// What the table of settings shows. Its texts are not marked one by one.
+#[cfg(test)]
+pub(crate) fn texts_of_lines() -> impl Iterator<Item = &'static str> {
+    LINES.iter().flat_map(|line| {
+        let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
+        choices.iter().copied().chain([line.name, line.about]).filter(|text| !text.is_empty() && text.is_ascii())
+    })
+}
 
 fn finds_backup(text: &str) -> bool {
-    let all = [BACKUP[0], BACKUP[1], "restore password encryption sync"].join(" ").to_lowercase();
+    let all = in_all_languages(&[BACKUP[0], BACKUP[1], OF_BACKUP]);
     text.split_whitespace().all(|word| all.contains(&word.to_lowercase()))
 }
 
@@ -232,8 +248,9 @@ fn finds_backup(text: &str) -> bool {
 fn found_lines(text: &str) -> Vec<&'static Line> {
     let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
     let is_found = |line: &&Line| {
-        let choices = if let Control::Choice(names, ..) = line.control { names.join(" ") } else { String::new() };
-        let all = [line.name, line.id, line.about, line.part.name(), &choices].join(" ").to_lowercase();
+        let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
+        let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
+        let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
         words.iter().all(|word| all.contains(word))
     };
     let mut found: Vec<_> = LINES.iter().filter(|line| line.is_here()).filter(is_found).collect();
@@ -303,22 +320,23 @@ impl SettingsForm {
 
 fn first_name(choice: StartsWith) -> &'static str {
     match choice {
-        StartsWith::Terminal => "Terminal",
+        StartsWith::Terminal => t!("Terminal"),
         StartsWith::Agent(kind) => kind.label(),
     }
 }
 
 impl Shell {
     pub(crate) fn show_settings(&mut self, part: Option<Part>, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.field("Search settings, commands, or keys such as cmd+d", window, cx, |shell, _, cx| {
-            if let Some(form) = shell.settings_form_mut() {
-                form.go_to(0);
-                form.is_on_row = false;
-                form.scroll.scroll_to_item(0);
-                shell.modal_scroll.set_offset(Point::default());
-                cx.notify();
-            }
-        });
+        let query =
+            self.field(later!("Search settings, commands, or keys such as cmd+d"), window, cx, |shell, _, cx| {
+                if let Some(form) = shell.settings_form_mut() {
+                    form.go_to(0);
+                    form.is_on_row = false;
+                    form.scroll.scroll_to_item(0);
+                    shell.modal_scroll.set_offset(Point::default());
+                    cx.notify();
+                }
+            });
         query.input.update(cx, |input, cx| input.focus(window, cx));
         let form = SettingsForm {
             query,
@@ -575,7 +593,7 @@ impl Shell {
             .track_scroll(&form.scroll)
             .children(lines)
             .when(is_empty, |list| {
-                list.text_color(palette.faint).child("No setting and no command has this name or these keys.")
+                list.text_color(palette.faint).child(t!("No setting and no command has this name or these keys."))
             });
         let now = rows.get(form.at).map(|row| row.part());
         let parts = PARTS.into_iter().map(|part| {
@@ -598,25 +616,29 @@ impl Shell {
         let parts = div().flex().flex_col().flex_none().gap(dp(2.0)).w(dp(PARTS_WIDE)).children(parts);
         let hint = match rows.get(form.at).filter(|_| has_choice) {
             Some(Row::Keys(_)) => match form.piece {
-                Piece::Row => "Enter: other keys for this command, \u{2192}: one of them, one more, or the usual ones",
-                Piece::Keys(Slot::New) => "Enter: one more shortcut",
-                Piece::Keys(_) => "Enter: other keys instead of these, or none",
-                Piece::Reset => "Enter: the usual keys",
+                Piece::Row => {
+                    t!("Enter: other keys for this command, \u{2192}: one of them, one more, or the usual ones")
+                }
+                Piece::Keys(Slot::New) => t!("Enter: one more shortcut"),
+                Piece::Keys(_) => t!("Enter: other keys instead of these, or none"),
+                Piece::Reset => t!("Enter: the usual keys"),
             },
             Some(Row::Line(line)) => match line.control {
-                Control::Switch(..) => "Enter: on or off",
-                Control::Choice(..) | Control::FirstAgent => "Enter, \u{2190} \u{2192}: another choice",
-                Control::TextSize => "\u{2190} \u{2192}: smaller or larger, Enter: the usual size",
-                Control::Letters => "\u{2190} \u{2192}: smaller or larger, Enter: as in Ghostty",
-                Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color, or \"as in Ghostty\"",
-                Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"",
+                Control::Switch(..) => t!("Enter: on or off"),
+                Control::Choice(..) | Control::FirstAgent => t!("Enter, \u{2190} \u{2192}: another choice"),
+                Control::TextSize => t!("\u{2190} \u{2192}: smaller or larger, Enter: the usual size"),
+                Control::Letters => t!("\u{2190} \u{2192}: smaller or larger, Enter: as in Ghostty"),
+                Control::Ground => t!("\u{2190} \u{2192}: another one, Enter: type a color, or \"as in Ghostty\""),
+                Control::Theme => {
+                    t!("\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"")
+                }
             },
-            Some(Row::Backup) => "Enter: back up or restore",
-            None => "\u{2191} \u{2193}: a setting, or type what you look for",
+            Some(Row::Backup) => t!("Enter: back up or restore"),
+            None => t!("\u{2191} \u{2193}: a setting, or type what you look for"),
         };
         let hint = div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(hint);
-        let file = self.button("open-settings", "Open settings.toml", false, cx);
-        let close = self.button("close", "Close", false, cx);
+        let file = self.button("open-settings", t!("Open settings.toml"), false, cx);
+        let close = self.button("close", t!("Close"), false, cx);
         let buttons = div()
             .flex()
             .items_center()
@@ -625,7 +647,7 @@ impl Shell {
             .child(file.on_click(cx.listener(|shell, _, _, cx| shell.open_settings(cx))))
             .child(hint)
             .child(close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))));
-        Self::sheet("Settings")
+        Self::sheet(t!("Settings"))
             .child(
                 div()
                     // The arrows to the sides move in the text again.
@@ -657,10 +679,10 @@ impl Shell {
         let lines = all.into_iter().take(MOST_PROBLEMS).map(|problem| div().child(problem.clone()));
         let after = match (self.may_set(cx), more) {
             (false, _) => {
-                Some("The settings from before count. Nothing can be changed here until this is repaired.".into())
+                Some(t!("The settings from before count. Nothing can be changed here until this is repaired.").into())
             }
             (true, 0) => None,
-            (true, more) => Some(format!("{more} more")),
+            (true, more) => Some(t!("{count} more", count = more)),
         };
         let after = after.map(|text: String| div().text_color(palette.dim).child(text));
         let text = div().flex_1().min_w_0().child("settings.toml").children(lines).children(after);
@@ -709,10 +731,17 @@ impl Shell {
             Control::Choice(names, now, set) => {
                 let now = now(settings);
                 let choices = names.iter().enumerate().map(|(nth, name)| {
+                    // Whoever follows the system sees which language that is.
+                    let name = match (line.id, nth) {
+                        ("language", 0) => {
+                            t!("{system} ({language})", system = text(name), language = name_of_system(cx))
+                        }
+                        _ => text(name).to_owned(),
+                    };
                     choice(nth, name, now == Some(nth), palette)
                         .on_click(cx.listener(move |shell, _, _, cx| shell.set(|settings| set(settings, nth), cx)))
                 });
-                Self::named(line, palette).child(div().flex().flex_none().gap(dp(2.0)).children(choices))
+                Self::named(line, palette).child(div().flex().flex_wrap().max_w_full().gap(dp(2.0)).children(choices))
             }
             Control::FirstAgent => {
                 let (choices, now) = form.first(settings);
@@ -729,7 +758,7 @@ impl Shell {
             Control::Ground => {
                 let is_own = self.look.background.is_some();
                 self.grounds(&form.look, cx).children(is_own.then(|| {
-                    let plain = self.button("ground-plain", "As in Ghostty", false, cx).bg(palette.panel);
+                    let plain = self.button("ground-plain", t!("As in Ghostty"), false, cx).bg(palette.panel);
                     div().flex().child(plain.on_click(cx.listener(|shell, _, _, cx| {
                         shell.change_look(|look| look.background = None, cx);
                     })))
@@ -738,7 +767,7 @@ impl Shell {
             Control::Theme => {
                 let is_own = self.look.theme.is_some();
                 self.themes(&form.look, cx).children(is_own.then(|| {
-                    let plain = self.button("theme-plain", "As in Ghostty", false, cx).bg(palette.panel);
+                    let plain = self.button("theme-plain", t!("As in Ghostty"), false, cx).bg(palette.panel);
                     div().flex().child(plain.on_click(cx.listener(|shell, _, _, cx| {
                         shell.change_look(|look| look.theme = None, cx);
                     })))
@@ -767,8 +796,9 @@ impl Shell {
         let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
         let (state, trouble) = backups::state_of(&self.store.read(cx).state.backup);
         let trouble = trouble.map(|why| small(why).text_color(palette.danger));
-        let text = div().flex().flex_col().flex_1().min_w_0().child(BACKUP[0]).child(small(BACKUP[1].to_owned()));
-        let open = self.button("open-backups", "Back up or restore\u{2026}", false, cx).bg(palette.panel);
+        let text =
+            div().flex().flex_col().flex_1().min_w_0().child(text(BACKUP[0])).child(small(text(BACKUP[1]).to_owned()));
+        let open = self.button("open-backups", t!("Back up or restore\u{2026}"), false, cx).bg(palette.panel);
         div()
             .id("backup")
             .flex()
@@ -789,10 +819,11 @@ impl Shell {
 
     /// The name of a setting and what it is about, with room for a control at its right.
     fn named(line: &'static Line, palette: Palette) -> Div {
-        let about =
-            (!line.about.is_empty()).then(|| div().text_size(theme::SMALL).text_color(palette.faint).child(line.about));
-        let text = div().flex().flex_col().flex_1().min_w_0().child(line.name).children(about);
-        div().flex().items_center().gap(dp(12.0)).child(text)
+        let about = (!line.about.is_empty())
+            .then(|| div().text_size(theme::SMALL).text_color(palette.faint).child(text(line.about)));
+        let text = div().flex().flex_col().flex_1().min_w(dp(180.0)).child(text(line.name)).children(about);
+        // In some languages the choices need a line of their own.
+        div().flex().flex_wrap().items_center().gap_x(dp(12.0)).gap_y(dp(4.0)).child(text)
     }
 }
 
@@ -807,12 +838,16 @@ pub(crate) fn switch(is_on: bool, palette: Palette) -> Div {
         .rounded(dp(4.0))
         .border_color(if is_on { palette.text } else { palette.dim })
         .when(is_on, |square| square.bg(palette.text).child(icon(CHECK, dp(12.0), palette.ground)));
-    let word =
-        div().w(dp(22.0)).text_size(theme::SMALL).text_color(palette.dim).child(if is_on { "On" } else { "Off" });
+    let word = div()
+        .min_w(dp(22.0))
+        .whitespace_nowrap()
+        .text_size(theme::SMALL)
+        .text_color(palette.dim)
+        .child(if is_on { t!("On") } else { t!("Off") });
     div().flex().flex_none().items_center().gap(dp(6.0)).child(square).child(word)
 }
 
-fn choice(nth: usize, name: &'static str, is_chosen: bool, palette: Palette) -> Stateful<Div> {
+fn choice(nth: usize, name: impl IntoElement, is_chosen: bool, palette: Palette) -> Stateful<Div> {
     div()
         .id(("choice", nth))
         .px(dp(8.0))

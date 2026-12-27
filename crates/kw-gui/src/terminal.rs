@@ -32,6 +32,7 @@ use crate::ghostty::{Adjust, Color, CopyOnSelect, CursorShape, FONT_SIZE, Settin
 use crate::links::Target;
 use crate::theme::{self, Palette};
 use crate::tool::tool;
+use crate::words::Hinted;
 use crate::{hangul, keys, shell};
 
 actions!(terminal, [Copy, Paste, SelectAll, Find, FindOlder, FindNewer, Larger, Smaller, UsualSize]);
@@ -643,7 +644,7 @@ impl TerminalView {
         self.finish(cx);
         let selected = or_nothing(self.emulator.selected_text()).filter(|text| !text.contains('\n'));
         if self.find.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let input = cx.new(|cx| InputState::new(window, cx).hinted(later!("Find"), window, cx));
             let events = cx.subscribe_in(&input, window, |view, input, event, _, cx| match event {
                 InputEvent::Change => {
                     let text = input.read(cx).value();
@@ -1307,15 +1308,15 @@ impl Render for TerminalView {
             let has_selection = self.emulator.has_selection();
             let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
                 menu.action_context(target.clone())
-                    .menu_with_disabled("Copy", Box::new(Copy), !has_selection)
-                    .menu("Paste", Box::new(Paste))
-                    .menu("Select all", Box::new(SelectAll))
-                    .menu("Find\u{2026}", Box::new(Find))
+                    .menu_with_disabled(t!("Copy"), Box::new(Copy), !has_selection)
+                    .menu(t!("Paste"), Box::new(Paste))
+                    .menu(t!("Select all"), Box::new(SelectAll))
+                    .menu(t!("Find\u{2026}"), Box::new(Find))
                     .separator()
-                    .menu("Split right", Box::new(shell::SplitRight))
-                    .menu("Split down", Box::new(shell::SplitDown))
+                    .menu(t!("Split right"), Box::new(shell::SplitRight))
+                    .menu(t!("Split down"), Box::new(shell::SplitDown))
                     .separator()
-                    .menu("Terminal look\u{2026}", Box::new(shell::ChangeLook))
+                    .menu(t!("Terminal look\u{2026}"), Box::new(shell::ChangeLook))
             };
             terminal.id("terminal").context_menu(menu).into_any_element()
         } else {
@@ -1338,9 +1339,9 @@ impl TerminalView {
         let is_empty = find.input.read(cx).value().is_empty();
         let count = match found.chosen {
             _ if is_empty => String::new(),
-            _ if found.count >= MOST_MATCHES => "Too many".to_owned(),
-            Some(chosen) => format!("{} of {}", chosen + 1, found.count),
-            None if found.count == 0 => "None".to_owned(),
+            _ if found.count >= MOST_MATCHES => t!("Too many").to_owned(),
+            Some(chosen) => t!("{chosen} of {count}", chosen = chosen + 1, count = found.count),
+            None if found.count == 0 => t!("None").to_owned(),
             None => found.count.to_string(),
         };
         div()
@@ -1371,14 +1372,15 @@ impl TerminalView {
             .child(div().w(px(190.0)).child(Input::new(&find.input).small()))
             .child(div().w(px(76.0)).text_center().text_color(palette.dim).child(count))
             .child(
-                tool("older", UP, "Older match", palette).on_click(cx.listener(|view, _, _, cx| view.step(true, cx))),
+                tool("older", UP, t!("Older match"), palette)
+                    .on_click(cx.listener(|view, _, _, cx| view.step(true, cx))),
             )
             .child(
-                tool("newer", DOWN, "Newer match", palette)
+                tool("newer", DOWN, t!("Newer match"), palette)
                     .on_click(cx.listener(|view, _, _, cx| view.step(false, cx))),
             )
             .child(
-                tool("close-find", CLOSE, "Close", palette)
+                tool("close-find", CLOSE, t!("Close"), palette)
                     .on_click(cx.listener(|view, _, window, cx| view.close_find(window, cx))),
             )
     }

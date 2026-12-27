@@ -75,12 +75,12 @@ impl Shell {
         let own = store.state.agents.iter().filter(|agent| agent.session.is_some() && agent.session == session);
         // The latest one, when others were there before it.
         let Some(agent) = own.max_by_key(|agent| (agent.is_alive(), agent.started_at)) else {
-            self.trouble = Some("There is no agent in this terminal.".into());
+            self.trouble = Some(t!("There is no agent in this terminal.").into());
             return cx.notify();
         };
         let (agent, from) = (agent.id.clone(), agent.kind);
-        let model = self.field("The one it uses anyway", window, cx, |_, _, cx| cx.notify());
-        let more = self.text("What do you want to add? (optional)", (2, 8), OnEnter::Accept, window, cx);
+        let model = self.field(later!("The one it uses anyway"), window, cx, |_, _, cx| cx.notify());
+        let more = self.text(later!("What do you want to add? (optional)"), (2, 8), OnEnter::Accept, window, cx);
         more.input.update(cx, |input, cx| input.focus(window, cx));
         let form = HandoverForm {
             agent,
@@ -123,7 +123,7 @@ impl Shell {
         let model = given(open.model.input.read(cx).value().to_string());
         let more = given(open.more.input.read(cx).value().to_string());
         if kind == open.from && model.is_none() {
-            open.error = Some("Choose another agent, or name another model for this one.".into());
+            open.error = Some(t!("Choose another agent, or name another model for this one.").into());
             return cx.notify();
         }
         (open.is_busy, open.error) = (true, None);
@@ -152,26 +152,30 @@ impl Shell {
         let from = open.from.label();
         let about = match open.kind() {
             Some(kind) if kind == open.from => {
-                format!("The conversation goes on with another model. {from} starts again in the same terminal.")
+                t!(
+                    "The conversation goes on with another model. {from} starts again in the same terminal.",
+                    from = from
+                )
             }
-            Some(kind) => format!(
-                "{from} ends, and {} goes on in the same terminal and folder. It is told the first request and the latest \
+            Some(kind) => t!(
+                "{from} ends, and {agent} goes on in the same terminal and folder. It is told the first request and the latest \
                  messages, which its provider gets with that.",
-                kind.label()
+                from = from,
+                agent = kind.label()
             ),
-            None => "Looking for agents\u{2026}".to_owned(),
+            None => t!("Looking for agents\u{2026}").to_owned(),
         };
         let action = match (open.is_busy, !open.losses.is_empty()) {
-            (true, _) => "Changing\u{2026}",
-            (false, true) => "Continue anyway",
-            (false, false) => "Continue",
+            (true, _) => t!("Changing\u{2026}"),
+            (false, true) => t!("Continue anyway"),
+            (false, false) => t!("Continue"),
         };
-        Self::sheet(format!("Continue the work of {from} with"))
+        Self::sheet(t!("Continue the work of {from} with", from = from))
             .when(open.kinds.is_some(), |sheet| sheet.child(div().flex().flex_wrap().gap(dp(6.0)).children(rows)))
-            .child(self.labelled("Model", &open.model, cx))
-            .child(self.text_field("Request", &open.more, cx))
+            .child(self.labelled(t!("Model"), &open.model, cx))
+            .child(self.text_field(t!("Request"), &open.more, cx))
             .child(div().text_color(palette.dim).child(about))
-            .child(Self::hint("The arrows choose the agent. Tab goes to the next field.", cx))
+            .child(Self::hint(t!("The arrows choose the agent. Tab goes to the next field."), cx))
             .children(Self::problem(open.error.as_deref(), palette))
             .child(self.buttons(action, open.is_ready(), cx))
             .into_any_element()

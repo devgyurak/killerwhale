@@ -57,13 +57,14 @@ pub enum Source {
 }
 
 impl Source {
-    pub const fn phrase(self) -> &'static str {
+    /// Tells about a newer one, and from where to take it.
+    pub fn told(self, version: &str) -> String {
         match self {
-            Self::Homebrew => "with brew",
-            Self::Apt => "with apt",
-            Self::Dnf => "with dnf",
-            Self::Zypper => "with zypper",
-            Self::Aur => "from the AUR",
+            Self::Homebrew => t!("Version {version} is out. Update with brew", version = version),
+            Self::Apt => t!("Version {version} is out. Update with apt", version = version),
+            Self::Dnf => t!("Version {version} is out. Update with dnf", version = version),
+            Self::Zypper => t!("Version {version} is out. Update with zypper", version = version),
+            Self::Aur => t!("Version {version} is out. Update from the AUR", version = version),
         }
     }
 

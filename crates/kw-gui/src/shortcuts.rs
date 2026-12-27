@@ -76,8 +76,12 @@ impl Keys {
     /// Why this command cannot have this shortcut, when it cannot.
     fn refusal(&self, keyed: &Keyed, shortcut: &Shortcut) -> Option<String> {
         let other = *conflicts(&self.table, &self.now, keyed, shortcut).first()?;
-        let name = all().find(|command| command.id == other.id).map_or(other.id, |command| command.name);
-        Some(format!("{} is already used for \u{201c}{name}\u{201d}", shown(shortcut, other.is_numbered)))
+        let name = all().find(|command| command.id == other.id).map_or(other.id, |command| command.shown());
+        Some(t!(
+            "{shown} is already used for \u{201c}{name}\u{201d}",
+            shown = shown(shortcut, other.is_numbered),
+            name = name
+        ))
     }
 }
 
@@ -163,7 +167,7 @@ fn stroke(shortcut: &Shortcut) -> Keystroke {
 /// As the system writes it.
 fn shown(shortcut: &Shortcut, is_numbered: bool) -> String {
     let text = Kbd::format(&stroke(shortcut));
-    if is_numbered { format!("{text} to {NUMBERS}") } else { text }
+    if is_numbered { t!("{text} to {last}", text = text, last = NUMBERS) } else { text }
 }
 
 /// Nothing while only keys such as Shift are held.
@@ -212,7 +216,7 @@ fn found(text: &str, keys: &Keys) -> Vec<&'static Command> {
     let is_found = |command: &&Command| {
         let own = keys.of_command(command.id).iter().map(|own| format!("{own} {}", shown(own, false)));
         let own = own.collect::<Vec<_>>().join(" ");
-        let all = format!("{} {} {} {own}", command.name, command.id, command.place.name()).to_lowercase();
+        let all = format!("{} {own}", command.words()).to_lowercase();
         words.iter().all(|word| all.contains(word))
     };
     let mut found: Vec<_> = all().filter(|command| command.is_here()).filter(is_found).collect();
@@ -426,8 +430,10 @@ impl Shell {
             button.text_color(palette.faint).hover(|style| style.bg(palette.hover).text_color(palette.text)).child(text)
         };
         let listens = || {
-            let more = if slot == Some(Slot::New) { "" } else { ", Backspace takes them away" };
-            div().text_color(palette.dim).child(format!("Press the keys\u{2026} Esc cancels{more}"))
+            div().text_color(palette.dim).child(match slot {
+                Some(Slot::New) => t!("Press the keys\u{2026} Esc cancels"),
+                _ => t!("Press the keys\u{2026} Esc cancels, Backspace takes them away"),
+            })
         };
         let is_at = |piece: Piece| is_chosen && form.piece == piece;
         let edge = |piece| if is_at(piece) { palette.text } else { gpui::transparent_black() };
@@ -459,7 +465,7 @@ impl Shell {
         let add = small(("keys-add", 0), "+").border_1().border_color(edge(Piece::Keys(Slot::New)));
         let add = add.on_click(cx.listener(move |shell, _, window, cx| shell.record(id, Slot::New, window, cx)));
         let is_changed = self.keys.chosen.contains_key(id);
-        let reset = small(("keys-reset", 0), "Reset").border_1().border_color(edge(Piece::Reset));
+        let reset = small(("keys-reset", 0), t!("Reset")).border_1().border_color(edge(Piece::Reset));
         let reset = reset.on_click(cx.listener(move |shell, _, _, cx| shell.reset_keys(id, cx)));
         div()
             .id(id)
@@ -482,7 +488,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(dp(6.0))
-                    .child(div().flex_1().min_w_0().truncate().child(command.name))
+                    .child(div().flex_1().min_w_0().truncate().child(command.shown()))
                     .when(is_changed, |row| row.child(reset))
                     .children(keys)
                     .child(add),

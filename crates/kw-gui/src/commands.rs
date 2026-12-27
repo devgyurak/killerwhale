@@ -27,11 +27,11 @@ impl Place {
         match self {
             // macOS shows the name of the application for the first one.
             Self::App => "killerwhale",
-            Self::File => "File",
-            Self::View => "View",
-            Self::Go => "Go",
-            Self::Agents => "Agents",
-            Self::Changes => "Changes",
+            Self::File => t!("File"),
+            Self::View => t!("View"),
+            Self::Go => t!("Go"),
+            Self::Agents => t!("Agents"),
+            Self::Changes => t!("Changes"),
         }
     }
 }
@@ -59,6 +59,16 @@ pub struct Command {
 }
 
 impl Command {
+    /// Its name in the language of the window.
+    pub fn shown(&self) -> &'static str {
+        text(self.name)
+    }
+
+    /// What it can be looked for with. The English name counts as well: it stands in what others write about killerwhale.
+    pub fn words(&self) -> String {
+        [self.shown(), self.name, self.id, self.place.name()].join(" ")
+    }
+
     /// Can it do anything on this system?
     pub fn is_here(&self) -> bool {
         cfg!(target_os = "macos") || self.id != "menu_bar_icon"
@@ -229,14 +239,14 @@ pub const NUMBERED: &[Command] = &[
 
 pub fn menus(switches: Switches) -> Vec<Menu> {
     let item = |command: &Command| MenuItem::Action {
-        name: text(command.name).into(),
+        name: command.shown().into(),
         action: command.action(),
         os_action: None,
         checked: command.is_on.is_some_and(|is_on| is_on(&switches)),
         disabled: false,
     };
     let own = |place| COMMANDS.iter().filter(move |command| command.place == place).map(item);
-    PLACES.into_iter().map(|place| Menu::new(text(place.name())).items(own(place))).collect()
+    PLACES.into_iter().map(|place| Menu::new(place.name()).items(own(place))).collect()
 }
 
 impl shell::Shell {

@@ -258,7 +258,7 @@ And also:
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
 - **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
-- **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get.
+- **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
 - **While you were away:** one line says who waits for you, what is done, and what failed, and a click brings you there.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 

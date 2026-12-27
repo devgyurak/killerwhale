@@ -20,6 +20,7 @@ use crate::link::off_thread;
 use crate::shell::StartWithNotes;
 use crate::store::Store;
 use crate::theme::{self, Palette, dp};
+use crate::words::Hinted;
 
 /// Letters of a task that fit on a button.
 const TASK: usize = 28;
@@ -152,7 +153,7 @@ impl Notes {
         let text = replaces.as_ref().map(|note| note.text.clone()).unwrap_or_default();
         let input = cx.new(|cx| {
             let input = TextareaState::new(window, cx).auto_grow(2, 12);
-            input.default_value(text).placeholder("What should change here?")
+            input.default_value(text).hinted(later!("What should change here?"), window, cx)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         // The field grows with its text.
@@ -208,7 +209,7 @@ impl Notes {
         let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false, is_review: true };
         let reply = off_thread(move || backend.request(request));
         cx.spawn(async move |view, cx| {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let gone = || Err(Failure::new(FailureKind::Unavailable, t!("the request was cut off")));
             let reply = reply.recv().await.unwrap_or_else(|_| gone());
             let _ = view.update(cx, |view, cx| {
                 view.sending.retain(|note| !notes.contains(note));
@@ -274,11 +275,11 @@ impl Notes {
                     let lines = Lines { path: own.path.clone(), from: own.first, to: own.last };
                     view.write(lines, Some(own.clone()), window, cx);
                 });
-                let state = if is_sending { "Sending\u{2026}".to_owned() } else { place(note) };
+                let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
                 let foot = div().flex().items_center().text_size(theme::SMALL).text_color(palette.faint);
                 let foot = foot.child(div().flex_1().child(state)).when(!is_sending, |foot| {
-                    let remove = Self::button(format!("note-remove-{at}"), "Remove", palette);
-                    foot.child(Self::button(format!("note-edit-{at}"), "Edit", palette).on_click(edit))
+                    let remove = Self::button(format!("note-remove-{at}"), t!("Remove"), palette);
+                    foot.child(Self::button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit))
                         .child(remove.on_click(Self::remove(note.clone(), cx)))
                 });
                 row(frame().child(div().child(note.text.clone())).child(foot).into_any_element())
@@ -288,16 +289,20 @@ impl Notes {
             self.draft.as_ref().filter(|draft| draft.lines.path == path && *draft.lines.range().end() == line)
         {
             let (first, last) = draft.lines.range().into_inner();
-            let lines = if first == last { format!("Line {last}") } else { format!("Lines {first}\u{2013}{last}") };
+            let lines = if first == last {
+                t!("Line {last}", last = last)
+            } else {
+                t!("Lines {first}\u{2013}{last}", first = first, last = last)
+            };
             let foot = div().flex().items_center().text_size(theme::SMALL).text_color(palette.faint);
             let foot = foot
                 .child(div().flex_1().child(lines))
                 .child(
-                    Self::button("note-cancel", "Cancel", palette)
+                    Self::button("note-cancel", t!("Cancel"), palette)
                         .on_click(cx.listener(|view, _, window, cx| view.cancel(window, cx))),
                 )
                 .child(
-                    Self::button("note-save", "Save", palette)
+                    Self::button("note-save", t!("Save"), palette)
                         .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
                 );
             let field = frame()
@@ -325,7 +330,7 @@ impl Notes {
             return None;
         }
         let palette = Palette::get(cx);
-        let count = if self.known.len() == 1 { "1 note".to_owned() } else { format!("{} notes", self.known.len()) };
+        let count = tn!(self.known.len(), "{count} note", "{count} notes");
         let has_unsent = self.known.iter().any(|note| !self.sending.contains(note));
         let agents = self.store.read(cx).agents_in(&self.workspace).filter(|agent| agent.session.is_some());
         let targets: Vec<_> = agents
@@ -343,15 +348,15 @@ impl Notes {
             let button = button.border_1().rounded(theme::ROUND).border_color(palette.line);
             // It would be taken for the answer to its question.
             if is_waiting || !has_unsent {
-                let why = if is_waiting { " needs an answer first" } else { "" };
-                return button.text_color(palette.faint).child(format!("{name}{why}"));
+                let text = if is_waiting { t!("{name} needs an answer first", name = name) } else { name };
+                return button.text_color(palette.faint).child(text);
             }
             button
                 .text_color(palette.text)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .on_click(cx.listener(move |view, _, _, cx| view.send(id.clone(), cx)))
-                .child(format!("Send to {name}"))
+                .child(t!("Send to {name}", name = name))
         });
         let fold = Self::button("notes-fold", "", palette).px_0().flex().items_center().gap(dp(6.0));
         let fold = fold.child(arrow(!self.is_folded, dp(12.0), palette.dim)).child(count.clone());
@@ -359,14 +364,14 @@ impl Notes {
             view.is_folded = !view.is_folded;
             cx.notify();
         }));
-        let start = Self::button("notes-start", "Start an agent\u{2026}", palette);
+        let start = Self::button("notes-start", t!("Start an agent\u{2026}"), palette);
         let start = start.on_click(|_, window, cx| window.dispatch_action(Box::new(StartWithNotes), cx));
         // It would get those that are on their way to another one as well.
         let start = self.sending.is_empty().then_some(start);
-        let copy = Self::button("notes-copy", "Copy", palette).on_click(cx.listener(|view, _, _, cx| {
+        let copy = Self::button("notes-copy", t!("Copy"), palette).on_click(cx.listener(|view, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(describe(&view.known)));
         }));
-        let clear = if self.is_clearing { format!("Remove {count}?") } else { "Clear".to_owned() };
+        let clear = if self.is_clearing { t!("Remove {notes}?", notes = count) } else { t!("Clear").to_owned() };
         let clear = Self::button("notes-clear", clear, palette);
         let clear = clear.when(self.is_clearing, |button| button.text_color(palette.danger));
         let clear = clear.on_click(cx.listener(|view, _, _, cx| {
@@ -402,7 +407,8 @@ impl Notes {
                 .child(div().min_w_0().truncate().child(text))
         });
         let rows = div().id("notes").max_h(dp(110.0)).overflow_y_scroll().children(rows);
-        let error = self.error.as_ref().map(|why| div().text_color(palette.danger).child(format!("Not sent: {why}")));
+        let error =
+            self.error.as_ref().map(|why| div().text_color(palette.danger).child(t!("Not sent: {why}", why = why)));
         let shelf = div().flex_none().flex().flex_col().gap(dp(4.0)).px(dp(12.0)).py(dp(6.0)).text_size(theme::BODY);
         Some(shelf.border_b_1().border_color(palette.line).child(bar).children(error).child(rows))
     }

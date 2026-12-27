@@ -60,13 +60,13 @@ pub fn check_name(name: &str) -> Result<PathBuf, &'static str> {
     let name = name.trim();
     let path = PathBuf::from(name);
     if name.is_empty() {
-        return Err("a name is missing");
+        return Err(t!("a name is missing"));
     }
     if name.contains('\0') || !is_inside(&path) {
-        return Err("this is not a name inside of the folder");
+        return Err(t!("this is not a name inside of the folder"));
     }
     if path.components().any(|part| part.as_os_str().eq_ignore_ascii_case(".git")) {
-        return Err("git keeps its own data under this name");
+        return Err(t!("git keeps its own data under this name"));
     }
     Ok(path)
 }

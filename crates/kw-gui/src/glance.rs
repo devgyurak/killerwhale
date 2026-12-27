@@ -10,9 +10,9 @@ use crate::store::{Connection, Store, state_of};
 
 /// Agents that have something in common.
 pub(crate) struct Standing {
-    pub one: &'static str,
-    pub several: &'static str,
-    /// Ends "the next one that".
+    /// So many of them.
+    pub counted: fn(usize) -> String,
+    /// What a click on it does.
     pub about: &'static str,
     pub state: NodeState,
     pub is_like: fn(&Agent) -> bool,
@@ -21,44 +21,39 @@ pub(crate) struct Standing {
 /// What stops somebody's work comes first.
 pub(crate) const STANDINGS: [Standing; 5] = [
     Standing {
-        one: "permission",
-        several: "permissions",
-        about: "asks for permission",
+        counted: |count| tn!(count, "{count} permission", "{count} permissions"),
+        about: later!("Go to the next one that asks for permission"),
         state: NodeState::NeedsYou,
         is_like: |agent| agent.status.activity == Activity::NeedsYou(Need::Permission),
     },
     Standing {
-        one: "question",
-        several: "questions",
-        about: "asks you something",
+        counted: |count| tn!(count, "{count} question", "{count} questions"),
+        about: later!("Go to the next one that asks you something"),
         state: NodeState::NeedsYou,
         is_like: |agent| agent.status.activity == Activity::NeedsYou(Need::Question),
     },
     Standing {
-        one: "failed",
-        several: "failed",
-        about: "has failed",
+        counted: |count| t!("{count} failed", count = count),
+        about: later!("Go to the next one that has failed"),
         state: NodeState::Failed,
         is_like: |agent| state_of(agent) == NodeState::Failed,
     },
     Standing {
-        one: "done",
-        several: "done",
-        about: "is done, which you have not seen yet",
+        counted: |count| t!("{count} done", count = count),
+        about: later!("Go to the next one that is done, which you have not seen yet"),
         state: NodeState::Done,
         is_like: |agent| state_of(agent) == NodeState::Done,
     },
     Standing {
-        one: "working",
-        several: "working",
-        about: "works",
+        counted: |count| t!("{count} working", count = count),
+        about: later!("Go to the next one that works"),
         state: NodeState::Working,
         is_like: |agent| state_of(agent) == NodeState::Working,
     },
 ];
 
-pub(crate) fn counted(count: usize, one: &str, several: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { several })
+pub(crate) fn decisions(count: usize) -> String {
+    tn!(count, "{count} decision", "{count} decisions")
 }
 
 /// What the user wants after a click outside of the window.
@@ -107,7 +102,7 @@ fn part(title: String, mut rows: Vec<(String, Errand)>) -> Option<Part> {
     let more = rows.len().saturating_sub(MOST_ROWS);
     rows.truncate(MOST_ROWS);
     if more > 0 {
-        rows.push((format!("{more} more\u{2026}"), Errand::Show));
+        rows.push((t!("{count} more\u{2026}", count = more), Errand::Show));
     }
     (!rows.is_empty()).then_some(Part { title, rows })
 }
@@ -116,8 +111,8 @@ impl Glance {
     pub fn of(store: &Store) -> Self {
         let trouble = match &store.connection {
             Connection::Live => None,
-            Connection::Opening => Some("Connecting\u{2026}".to_owned()),
-            Connection::Lost(_) => Some("The daemon does not answer".to_owned()),
+            Connection::Opening => Some(t!("Connecting\u{2026}").to_owned()),
+            Connection::Lost(_) => Some(t!("The daemon does not answer").to_owned()),
         };
         if trouble.is_some() {
             return Self { sign: None, parts: Vec::new(), trouble };
@@ -140,11 +135,9 @@ impl Glance {
         };
         let signs = [NodeState::NeedsYou, NodeState::Working, NodeState::Failed, NodeState::Done];
         let sign = signs.map(|state| (state, count(state))).into_iter().find(|(_, count)| *count > 0);
-        let asked = counted(decisions.len(), "decision", "decisions");
-        let asked = part(asked, decisions.iter().map(decision).collect());
+        let asked = part(self::decisions(decisions.len()), decisions.iter().map(decision).collect());
         let agents = kinds.iter().filter_map(|(standing, agents)| {
-            let title = counted(agents.len(), standing.one, standing.several);
-            part(title, agents.iter().map(|one| agent(one)).collect())
+            part((standing.counted)(agents.len()), agents.iter().map(|one| agent(one)).collect())
         });
         Self { sign, parts: asked.into_iter().chain(agents).collect(), trouble: None }
     }
@@ -155,7 +148,7 @@ impl Glance {
             return trouble.clone();
         }
         let titles: Vec<_> = self.parts.iter().map(|part| part.title.as_str()).collect();
-        if titles.is_empty() { "No agent works or waits".to_owned() } else { titles.join(", ") }
+        if titles.is_empty() { t!("No agent works or waits").to_owned() } else { titles.join(", ") }
     }
 }
 

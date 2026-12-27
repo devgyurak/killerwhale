@@ -176,7 +176,7 @@ fn given_open_screen_when_going_down_then_the_first_setting_is_chosen() {
     keys(&mut desk, &["down", "right"]);
 
     // Then
-    assert_eq!(written(&desk), "text_size = 115");
+    assert_eq!(written(&desk), "language = \"en\"");
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn given_screen_when_using_the_mouse_then_a_part_and_its_switches_can_be_reached
 
 /// The switch for the menu bar, which only macOS has.
 #[cfg(target_os = "macos")]
-const MENU_BAR: (f32, f32) = (917.0, 294.0);
+const MENU_BAR: (f32, f32) = (917.0, 345.0);
 
 #[test]
 #[cfg(target_os = "macos")]
