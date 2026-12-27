@@ -106,6 +106,7 @@ pub(crate) struct Line {
 }
 
 const AWAKE: [AwakeMode; 3] = [AwakeMode::Off, AwakeMode::Agents, AwakeMode::Always];
+const COMEBACKS: [Option<bool>; 3] = [None, Some(false), Some(true)];
 const WATCHES: [RadarMode; 3] = [RadarMode::Off, RadarMode::Show, RadarMode::Tell];
 
 macro_rules! lines {
@@ -133,9 +134,11 @@ const LINES: &[Line] = lines! {
         |settings| WATCHES.iter().position(|mode| *mode == settings.agents.watches),
         |settings, nth| settings.agents.watches = WATCHES.get(nth).copied().unwrap_or_default(),
     );
-    Agents "agents.go_on_after_limit": "Go on after a usage limit", "Agents that a limit has stopped go on by themselves when it is over, which spends usage." => Control::Switch(
-        |settings| settings.agents.goes_on == Some(true),
-        |settings, is_on| settings.agents.goes_on = Some(is_on),
+    Agents "agents.go_on_after_limit": "Go on after a usage limit", "Agents that a limit has stopped go on by themselves when it is over, which spends usage." => Control::Choice(
+        // It spends usage, so a question that was not asked yet must not look like an answer.
+        &["Ask me", "No", "Yes"],
+        |settings| COMEBACKS.iter().position(|choice| *choice == settings.agents.goes_on),
+        |settings, nth| settings.agents.goes_on = COMEBACKS.get(nth).copied().flatten(),
     );
     Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as killerwhale runs." => Control::Choice(
         &["Never", "With agents", "Always"],
@@ -194,7 +197,7 @@ impl Row {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Line(line) => line.id,
             Self::Backup => "backup",
@@ -266,6 +269,11 @@ pub(crate) struct SettingsForm {
 impl SettingsForm {
     fn step(&mut self, step: isize, count: usize) {
         self.go_to(beside(self.at, step, count));
+    }
+
+    /// On the screen as it opens nothing is chosen, so that Enter changes nothing by accident.
+    fn has_choice(&self, cx: &App) -> bool {
+        self.is_on_row || !self.query.input.read(cx).value().trim().is_empty()
     }
 
     fn go_to(&mut self, at: usize) {
@@ -368,8 +376,12 @@ impl Shell {
 
     pub(crate) fn step_settings(&mut self, step: isize, cx: &mut Context<Self>) {
         let count = self.setting_rows(cx).len();
-        if let Some(form) = self.settings_form_mut() {
-            form.step(step, count);
+        let has_choice = self.chosen_setting(cx).is_some();
+        match self.settings_form_mut() {
+            Some(form) if has_choice => form.step(step, count),
+            Some(form) if step > 0 => form.go_to(0),
+            // Above the first one is nothing.
+            _ => return,
         }
         self.reveal_setting(cx);
         cx.notify();
@@ -400,12 +412,14 @@ impl Shell {
     }
 
     fn chosen_setting(&self, cx: &App) -> Option<Row> {
-        self.setting_rows(cx).get(self.settings_form()?.at).copied()
+        let form = self.settings_form().filter(|form| form.has_choice(cx))?;
+        self.setting_rows(cx).get(form.at).copied()
     }
 
     /// A click in a row chooses it, so that Enter is not for another one afterwards.
     pub(crate) fn pick_setting(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_form().is_some_and(|form| form.recording.is_some()) {
+        // Within its row, what is clicked ends it. Drawn without it, that would be somewhere else when the button comes up.
+        if self.settings_form().and_then(|form| form.recording.as_ref()).is_some_and(|own| !row.is_of(own.id)) {
             self.end_recording(None, window, cx);
         }
         let at = self.setting_rows(cx).iter().position(|one| one.id() == row.id());
@@ -453,8 +467,10 @@ impl Shell {
             }
             Control::FirstAgent => {
                 let Some((choices, now)) = self.settings_form().map(|form| form.first(settings)) else { return };
-                let next = choices.get((now + 1) % choices.len()).copied();
-                self.set(|settings| settings.starts_with = next, cx);
+                let next = (now + 1) % choices.len();
+                if next != now {
+                    self.set(|settings| settings.starts_with = choices.get(next).copied(), cx);
+                }
             }
             Control::TextSize => self.set(|settings| settings.text = None, cx),
             Control::Letters => self.change_look(|look| look.larger = 0, cx),
@@ -485,15 +501,20 @@ impl Shell {
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
+            Control::Switch(is_on, _) if is_on(settings) == (step > 0) => {}
             Control::Switch(_, set) => self.set(|settings| set(settings, step > 0), cx),
             Control::Choice(names, now, set) => {
                 let next = now(settings).map_or(0, |now| beside(now, step, names.len()));
-                self.set(|settings| set(settings, next), cx);
+                if now(settings) != Some(next) {
+                    self.set(|settings| set(settings, next), cx);
+                }
             }
             Control::FirstAgent => {
                 let (choices, now) = form.first(settings);
-                let next = choices.get(beside(now, step, choices.len())).copied();
-                self.set(|settings| settings.starts_with = next, cx);
+                let at = beside(now, step, choices.len());
+                if at != now {
+                    self.set(|settings| settings.starts_with = choices.get(at).copied(), cx);
+                }
             }
             Control::TextSize => self.set(|settings| settings.text = Some(settings.next_text_size(step > 0)), cx),
             Control::Letters => self.enlarge(if step > 0 { 1 } else { -1 }, cx),
@@ -517,6 +538,7 @@ impl Shell {
         let high = (high - theme::pixels(taken, cx)).max(least);
         let has_parts = window.viewport_size().width >= theme::pixels(ROOM_FOR_PARTS, cx);
         let rows = self.setting_rows(cx);
+        let has_choice = form.has_choice(cx);
         let mut lines = Vec::new();
         let mut group = None;
         for (at, row) in rows.iter().enumerate() {
@@ -525,7 +547,7 @@ impl Shell {
                 group = Some(row.group());
                 lines.push(self.setting_head(*row, is_first, palette).into_any_element());
             }
-            let is_chosen = at == form.at;
+            let is_chosen = has_choice && at == form.at;
             lines.push(match row {
                 Row::Line(line) => self.setting_line(line, is_chosen, form, cx).into_any_element(),
                 Row::Backup => self.backup_line(is_chosen, cx).into_any_element(),
@@ -566,7 +588,7 @@ impl Shell {
                 }))
         });
         let parts = div().flex().flex_col().flex_none().gap(dp(2.0)).w(dp(PARTS_WIDE)).children(parts);
-        let hint = match rows.get(form.at) {
+        let hint = match rows.get(form.at).filter(|_| has_choice) {
             Some(Row::Keys(_)) => match form.piece {
                 Piece::Row => "Enter: other keys for this command, \u{2192}: one of them, one more, or the usual ones",
                 Piece::Keys(Slot::New) => "Enter: one more shortcut",
@@ -578,11 +600,11 @@ impl Shell {
                 Control::Choice(..) | Control::FirstAgent => "Enter, \u{2190} \u{2192}: another choice",
                 Control::TextSize => "\u{2190} \u{2192}: smaller or larger, Enter: the usual size",
                 Control::Letters => "\u{2190} \u{2192}: smaller or larger, Enter: as in Ghostty",
-                Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color",
-                Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes",
+                Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color, or \"as in Ghostty\"",
+                Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"",
             },
             Some(Row::Backup) => "Enter: back up or restore",
-            None => "",
+            None => "\u{2191} \u{2193}: a setting, or type what you look for",
         };
         let hint = div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(hint);
         let file = self.button("open-settings", "Open settings.toml", false, cx);

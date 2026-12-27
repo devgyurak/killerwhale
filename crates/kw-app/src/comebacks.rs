@@ -38,11 +38,7 @@ impl Comebacks {
     }
 
     pub fn set(&self, choice: Option<bool>) {
-        let mut inner = self.inner();
-        inner.choice = choice;
-        if choice == Some(false) {
-            inner.waits.clear();
-        }
+        self.inner().choice = choice;
     }
 
     /// Those that go on by themselves, the next one first.
@@ -67,12 +63,9 @@ impl Comebacks {
     }
 
     /// Takes note of who was stopped, and tells who can go on now. The limits show the next window as soon as one is over,
-    /// so the time is kept as it was.
+    /// so the time is kept as it was. That is so after a no as well, because the user can change their mind.
     pub fn follow(&self, agents: &[Agent], limits: &[Limits], now: Millis) -> Vec<AgentId> {
         let mut inner = self.inner();
-        if inner.choice == Some(false) {
-            return Vec::new();
-        }
         let mut before = std::mem::take(&mut inner.waits);
         for agent in agents.iter().filter(|agent| agent.session.is_some()) {
             let Some(since) = stopped_since(agent) else { continue };
@@ -86,7 +79,7 @@ impl Comebacks {
                 inner.waits.insert(agent.id.clone(), wait);
             }
         }
-        if inner.choice.is_none() {
+        if inner.choice != Some(true) {
             return Vec::new();
         }
         let due = inner.waits.values().filter(|wait| !wait.is_done && wait.comeback.at <= now);
@@ -103,5 +96,52 @@ impl Comebacks {
         if let Some(wait) = self.inner().waits.get_mut(agent) {
             wait.comeback.trouble = Some(why);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    fn agent() -> Agent {
+        let status = json!({ "activity": { "done": "failed" }, "source": "hook", "since": 100, "updated": 100, "seen": true, "pending": null });
+        let agent = json!({ "id": "ag_1", "kind": "claude", "session": "se_1", "workspace": null, "cwd": "/code", "conversation": null, "pid": null, "status": status, "started_at": 1, "ended_at": null, "limited": 100 });
+        serde_json::from_value(agent).unwrap()
+    }
+
+    fn limits(used: u8, resets_at: Millis) -> Vec<Limits> {
+        let window = json!({ "minutes": 300, "used_percent": used, "resets_at": resets_at, "model": null });
+        let limits = json!([{ "kind": "claude", "windows": [window], "plan": null, "updated": 0 }]);
+        serde_json::from_value(limits).unwrap()
+    }
+
+    #[rstest]
+    #[case::yes(&[true], 1)]
+    #[case::yes_after_no(&[false, true], 1)]
+    #[case::no(&[false], 0)]
+    #[case::no_after_yes(&[true, false], 0)]
+    fn given_agent_that_waits_when_answering_after_its_limit_is_over_then_only_the_last_answer_counts(
+        #[case] answers: &[bool],
+        #[case] expected: usize,
+    ) {
+        // Given
+        let (agents, comebacks) = ([agent()], Comebacks::default());
+        comebacks.follow(&agents, &limits(100, 900), 200);
+        // The plan has its next window.
+        comebacks.follow(&agents, &limits(2, 18_000_000), 70_000);
+
+        // When
+        answers.iter().for_each(|answer| {
+            comebacks.set(Some(*answer));
+            comebacks.follow(&agents, &limits(2, 18_000_000), 70_100);
+        });
+
+        // Then
+        let due = comebacks.follow(&agents, &limits(2, 18_000_000), 70_200);
+        assert_eq!((due.len(), comebacks.all().len()), (expected, expected));
+        assert!(comebacks.unasked().is_empty());
     }
 }

@@ -13,21 +13,23 @@ use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::settings::Settings;
-use kw_core::ui::StartsWith;
+use kw_core::ui::{StartsWith, TerminalLook};
+use kw_gui::ghostty::Places;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{ShowKeys, ShowSettings};
+use kw_gui::shell::{ChangeLook, ReviewChanges, ShowKeys, ShowSettings};
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, chosen, desk, desk_of, selected};
 use support::shot;
 
 fn with_screen(value: Value) -> Desk {
+    with_agents(value, &[AgentKind::Claude, AgentKind::Codex])
+}
+
+fn with_agents(value: Value, agents: &'static [AgentKind]) -> Desk {
     let mut desk = desk(selected("ws_2"), value);
     desk.opened("se_1");
-    desk.answers(|request| {
-        let found = vec![AgentKind::Claude, AgentKind::Codex];
-        matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(found)))
-    });
+    desk.answers(|request| matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(agents.to_vec()))));
     desk.does(ShowSettings);
     desk.settle();
     desk
@@ -82,6 +84,71 @@ fn given_search_for_a_setting_when_using_only_the_keyboard_then_it_changes(
 
     // Then
     assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, true));
+}
+
+#[rstest]
+#[case::nothing_looked_for("", &["enter", "right", "left"])]
+#[case::only_a_space(" ", &["enter"])]
+#[case::up_from_nothing("", &["up", "enter"])]
+#[case::first_agent_that_counts_already("start_with", &["down", "up", "left"])]
+#[case::no_color("terminal.background", &["enter", "enter"])]
+#[case::no_theme("terminal.theme", &["enter", "enter"])]
+fn given_chosen_look_when_pressing_enter_without_a_choice_then_it_stays(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let terminal = TerminalLook { background: Some([1, 2, 3]), theme: Some("Mine".into()), larger: 2 };
+    let before = Settings { text: Some(150), terminal, ..Settings::default() };
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!((settings(&desk), is_open(&desk)), (before, true));
+}
+
+#[rstest]
+#[case::whole_name("material", "Material")]
+#[case::beginning("mat", "Material")]
+#[case::anywhere("ruv", "Gruvbox Material")]
+fn given_themes_with_similar_names_when_pressing_enter_then_the_one_that_fits_best_is_taken(
+    #[case] typed: &str,
+    #[case] expected: &str,
+) {
+    // Given
+    let themes = tempfile::tempdir().unwrap();
+    let write = |name: &str| std::fs::write(themes.path().join(name), "background = 102030\n").unwrap();
+    ["Gruvbox Material", "Material", "Material Dark"].iter().for_each(|name| write(name));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), busy()));
+    let places = Places { themes: vec![themes.path().to_path_buf()], ..Places::default() };
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.follow_ghostty(places, cx));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("terminal.theme");
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write(typed);
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(settings(&desk).terminal.theme.as_deref(), Some(expected));
+}
+
+#[test]
+fn given_open_screen_when_going_down_then_the_first_setting_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+
+    // When
+    keys(&mut desk, &["down", "right"]);
+
+    // Then
+    assert_eq!(written(&desk), "text_size = 115");
 }
 
 #[test]
@@ -223,6 +290,160 @@ fn given_file_that_cannot_be_read_when_changing_something_then_the_line_is_told_
     shot(&mut desk.cx, desk.window.into(), "settings-broken");
     assert_eq!(settings(&desk), Settings::default());
     assert!(!desk.daemon.asked(|request| matches!(request, Request::ChangeSettings { .. })));
+    let told = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert!(told.is_some_and(|told| told.ends_with("line 2: invalid table header")));
+}
+
+#[test]
+fn given_file_that_cannot_be_read_when_changing_how_changes_look_then_it_is_not_written_later() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk(selected("ws_2"), value);
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    desk.settle();
+    let shell = desk.shell();
+    let review = shell.update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.is_split = true, cx));
+    desk.settle();
+
+    // When
+    desk.learns(chosen(Settings::default(), busy()));
+    review.update(&mut desk.cx, |review, cx| review.style(|style| style.shows_whitespace = true, cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(written(&desk), "[changes]|show_whitespace = true");
+}
+
+#[rstest]
+#[case::theme_that_is_not_here("terminal.theme", &["down", "left", "right"])]
+#[case::color_to_the_left("terminal.background", &["down", "left"])]
+#[case::question_that_was_not_asked("go_on_after_limit", &["down", "up", "left"])]
+fn given_look_of_ones_own_when_an_arrow_leads_nowhere_then_nothing_changes(
+    #[case] search: &str,
+    #[case] pressed: &[&'static str],
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before.clone(), busy()));
+    desk.write(search);
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(settings(&desk), before);
+}
+
+#[rstest]
+#[case::theme("terminal.theme", "[terminal]|background = \"#123456\"")]
+#[case::background("terminal.background", "[terminal]|theme = \"Mine\"")]
+fn given_look_of_ones_own_when_typing_as_in_ghostty_then_it_is_gone(#[case] search: &str, #[case] expected: &str) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write(search);
+    keys(&mut desk, &["enter"]);
+
+    // When
+    desk.write("As in Ghostty");
+    keys(&mut desk, &["enter"]);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::enter(&["enter"], "[agents]|go_on_after_limit = false")]
+#[case::right(&["down", "up", "right"], "[agents]|go_on_after_limit = false")]
+#[case::twice(&["enter", "enter"], "[agents]|go_on_after_limit = true")]
+#[case::all_around(&["enter", "enter", "enter"], "")]
+fn given_question_about_usage_that_was_not_asked_when_choosing_then_no_comes_before_yes(
+    #[case] pressed: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("go_on_after_limit");
+
+    // When
+    keys(&mut desk, pressed);
+
+    // Then
+    assert_eq!(written(&desk), expected);
+}
+
+#[rstest]
+#[case::theme(&["tab", "tab"], &["enter"], "[terminal]|background = \"#123456\"")]
+#[case::background(&["tab"], &["enter"], "[terminal]|theme = \"Mine\"")]
+#[case::background_and_on_to_the_next_field(&["tab"], &["tab", "enter"], "[terminal]|theme = \"Mine\"")]
+fn given_dialog_for_the_look_when_typing_as_in_ghostty_then_it_is_gone(
+    #[case] first: &[&'static str],
+    #[case] last: &[&'static str],
+    #[case] expected: &str,
+) {
+    // Given
+    let mut before = Settings::default();
+    (before.terminal.background, before.terminal.theme) = (Some(GROUND), Some("Mine".into()));
+    let mut desk = desk(selected("ws_2"), chosen(before, busy()));
+    desk.opened("se_1");
+    desk.does(ChangeLook);
+    keys(&mut desk, first);
+
+    // When
+    desk.write("as in Ghostty");
+    shot(&mut desk.cx, desk.window.into(), "look-plain");
+    keys(&mut desk, last);
+
+    // Then
+    assert_eq!((written(&desk).as_str(), is_open(&desk)), (expected, false));
+}
+
+#[test]
+fn given_no_agent_here_when_pressing_enter_on_what_starts_first_then_nothing_is_written() {
+    // Given
+    let mut desk = with_agents(chosen(Settings::default(), busy()), &[]);
+    desk.write("start_with");
+
+    // When
+    keys(&mut desk, &["enter", "enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+
+    // When
+    keys(&mut desk, &["enter", "backspace", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = []");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_chosen_command_that_is_not_found_any_more_when_going_down_then_the_first_one_is_chosen() {
+    // Given
+    let mut desk = with_screen(chosen(Settings::default(), busy()));
+    desk.write("split cmd+");
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // When
+    keys(&mut desk, &["down", "enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_down = []|split_right = []");
 }
 
 #[test]
@@ -377,4 +598,22 @@ fn given_kind_that_is_off_when_it_happens_then_it_is_not_sent_and_with_the_other
 
     // Then
     assert_eq!(heard.map(|heard| heard.borrow().len()), [0, 1]);
+}
+
+#[test]
+fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_it_is_not_sent() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(only("done", false), before));
+    let heard = listen(&mut desk);
+    desk.learns(chosen(only("done", false), later));
+
+    // When
+    desk.chooses(|settings| settings.notifications = only("none", false).notifications);
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!(heard.borrow().len(), 0);
 }

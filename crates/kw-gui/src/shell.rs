@@ -584,6 +584,20 @@ impl Shell {
         self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.edit), cx));
     }
 
+    fn wear_style(&self, style: ReviewStyle, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            open.view.update(cx, |view, cx| view.style(|own| *own = style, cx));
+        }
+        self.follow_clash_style(style, cx);
+    }
+
+    /// A view of changes has its new style already. When that was refused, it would be written with the next change.
+    pub(crate) fn keep_style(&self, cx: &mut Context<Self>) {
+        if !self.may_set(cx) {
+            self.wear_style(self.store.read(cx).settings.review, cx);
+        }
+    }
+
     /// Somebody may have changed them in the file, too.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_keys(cx);
@@ -605,10 +619,7 @@ impl Shell {
             }
         }
         if before.review != now.review {
-            for open in &self.reviews {
-                open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
-            }
-            self.follow_clash_style(now.review, cx);
+            self.wear_style(now.review, cx);
         }
         if before.problems != now.problems
             && let Some(first) = now.problems.first()
@@ -780,6 +791,7 @@ impl Shell {
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
+            shell.keep_style(cx);
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
