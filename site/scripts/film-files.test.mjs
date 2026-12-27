@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { FILM, publish, replace } from "./film-files.mjs";
 
 const folder = () => mkdtemp(path.join(tmpdir(), "killerwhale-film-test-"));
@@ -67,6 +70,30 @@ test("what another run is still at stays", async () => {
   await mkdir(path.join(place, `.film-${process.ppid}`));
   await replace(await film("new"), place);
   assert.deepEqual((await readdir(place)).sort(), [`.film-${process.ppid}`, ...WHOLE].sort());
+});
+
+test("runs that end at the same time leave one film", async () => {
+  const place = await shots("old");
+  const script = `import { replace } from ${JSON.stringify(new URL("film-files.mjs", import.meta.url))};
+    for (let round = 0; round < 40; round++) await replace(process.argv[1], process.argv[2]);`;
+  const run = async (text) => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, await film(text), place]);
+  await Promise.all(["one", "two", "three"].map(run));
+  const [first] = await texts(place);
+  assert.ok(["one", "two", "three"].includes(first));
+  assert.deepEqual(await texts(place), all(first));
+  await publish(place, path.join(await folder(), "shots"));
+  assert.deepEqual((await readdir(place)).sort(), WHOLE);
+});
+
+test("a list that git has given other ends of lines still fits", async () => {
+  const place = await shots("old");
+  const list = path.join(place, ".film.json");
+  await writeFile(list, (await readFile(list, "utf8")).replaceAll("\n", "\r\n"));
+  await publish(place, path.join(await folder(), "shots"));
+});
+
+test("the film of the repository is of one film", async () => {
+  await publish(fileURLToPath(new URL("../../assets/readme", import.meta.url)), path.join(await folder(), "shots"));
 });
 
 test("a link in the place of a file is replaced and not followed", async () => {
