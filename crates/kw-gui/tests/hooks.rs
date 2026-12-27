@@ -128,9 +128,13 @@ fn given_new_user_when_going_on_from_their_agent_then_they_have_read_about_hooks
     // Given
     let mut desk = newcomer_told(AgentKind::Codex, None, true, HookWord::Waits);
     shot(&mut desk.cx, desk.window.into(), "hooks-choice");
+    // The one for the welcome, held too long.
+    desk.press("enter", "enter");
+    desk.settle();
     let before = desk.daemon.asked(|request| matches!(request, Request::AnswerHooks { .. }));
 
     // When
+    desk.pass(600);
     desk.press("enter", "enter");
 
     // Then
@@ -146,6 +150,7 @@ fn given_new_user_when_they_leave_hooks_off_then_the_daemon_hears_it_and_nobody_
     // When
     desk.click(MouseButton::Left, CHOICE.0, CHOICE.1);
     shot(&mut desk.cx, desk.window.into(), "hooks-choice-off");
+    desk.pass(600);
     desk.press("enter", "enter");
 
     // Then

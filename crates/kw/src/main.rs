@@ -864,7 +864,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let mut app = App { client, json: cli.json };
     // Only somebody who reads it here has been told. In a terminal of ours the window tells them.
-    if std::io::stderr().is_terminal() && caller().session.is_none() {
+    if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && caller().session.is_none() {
         app.tell_about_hooks();
     }
     match cli.command {

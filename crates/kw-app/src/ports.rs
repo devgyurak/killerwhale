@@ -636,8 +636,8 @@ pub trait AgentPrograms: Send + Sync {
     /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have
     /// none.
     fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks>;
-    /// Takes our entries out of the settings of all agents, as if there had never been any: they may be added again. Tells
-    /// of those where that did not work.
+    /// Takes out of the settings of all agents what [`Self::add_hooks`] has added, as if it had never been there: it may be
+    /// added again. Tells of those where that did not work.
     fn withdraw_hooks(&self) -> Vec<AgentHooks>;
     /// Whether [`Self::add_hooks`] does anything here.
     fn adds_hooks(&self) -> bool;

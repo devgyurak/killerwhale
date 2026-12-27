@@ -860,6 +860,8 @@ impl Engine {
             // Without a word none were added, and those that are there are from the user.
             let has_added = self.hook_word.get() != HookWord::Waits;
             self.choose(caller, |settings| settings.agents.adds_hooks = false)?;
+            // They may be wanted again before the next round, which would not know that they were gone.
+            *self.hook_turns() = HookTurns::default();
             let failed = if has_added { self.programs.withdraw_hooks() } else { Vec::new() };
             if let Some(AgentHooks { kind, file, state: Err(why) }) = failed.into_iter().next() {
                 let message = format!("the hooks of {} may still be in {file}: {why}", kind.label());

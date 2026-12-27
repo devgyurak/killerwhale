@@ -9,7 +9,8 @@ use crate::ports::{Change, Store, StoreError};
 
 const KIND: &str = "word";
 const ID: &str = "hooks";
-/// What is there once somebody has used an earlier version, with the window or without.
+/// What is there once somebody has used an earlier version, with the window or without. It may also have added hooks and
+/// left none of these.
 const TRACES: [&str; 4] = ["ui", "project", "session", "agent"];
 
 pub struct Word {
@@ -24,13 +25,14 @@ fn write(store: &dyn Store, word: HookWord) -> Result<(), StoreError> {
 
 impl Word {
     /// Before anybody else writes into `store`, because what they write looks like that of an earlier version.
-    pub fn open(store: Arc<dyn Store>) -> Result<Self, StoreError> {
+    /// `has_added` when there is a note about hooks that were added.
+    pub fn open(store: Arc<dyn Store>, has_added: bool) -> Result<Self, StoreError> {
         let stored = store.load(KIND)?;
         let stored = stored.iter().find(|(id, _)| id == ID).and_then(|(_, json)| serde_json::from_str(json).ok());
         let known = if let Some(known) = stored {
             known
         } else {
-            let mut is_used = false;
+            let mut is_used = has_added;
             for kind in TRACES {
                 is_used |= !store.load(kind)?.is_empty();
             }

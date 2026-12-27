@@ -6,7 +6,6 @@ mod support;
 
 use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use kw_app::api::{Reply, Request, SettingsView};
 use kw_app::ports::{Change, Store};
@@ -114,9 +113,11 @@ fn given_new_user_when_they_have_heard_of_hooks_then_installed_agents_get_them_a
     // Given
     let world = world_with_usual_folder("");
     world.kw("", &["status"]);
-    // Longer than the daemon takes to give them to somebody who knows.
-    let started = Instant::now();
-    world.until("the daemon has had its turn", || started.elapsed() > Duration::from_secs(5));
+    // A daemon that started later has given them to somebody who knows, so this one has had its turn, too.
+    let other = world_with_usual_folder("");
+    other.kw("", &["status"]);
+    answer_hooks(&other, true);
+    other.until("somebody else has hooks", || other.path(".codex/hooks.json").exists());
     let before = (hook_word(&world), world.path(".claude/settings.json").exists());
 
     // When
@@ -136,6 +137,8 @@ fn given_new_user_when_they_leave_hooks_off_then_the_ones_they_added_themselves_
     world.kw("", &["status"]);
 
     // When
+    // As with "Back" in the first questions.
+    answer_hooks(&world, false);
     answer_hooks(&world, false);
 
     // Then
@@ -154,7 +157,7 @@ fn read_in_a_terminal(world: &World) -> String {
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();
     let inner = std::fs::File::options().read(true).write(true).open(Path::new(name.to_str().unwrap())).unwrap();
     let mut command = world.command(&world.path(""), &["status"]);
-    let out = command.stderr(inner.try_clone().unwrap()).output().unwrap();
+    let out = command.stdin(inner.try_clone().unwrap()).stderr(inner.try_clone().unwrap()).output().unwrap();
     assert!(out.status.success());
     (&inner).write_all(b"the end").unwrap();
     let (mut outer, mut seen, mut buffer) = (std::fs::File::from(outer), String::new(), [0; 1024]);
@@ -214,7 +217,27 @@ fn given_user_of_an_earlier_version_when_they_do_not_want_hooks_then_the_setting
 }
 
 #[test]
-fn given_hooks_that_were_left_off_when_turning_them_on_later_then_agents_get_them() {
+fn given_earlier_version_that_left_nothing_but_hooks_when_the_user_does_not_want_them_then_they_are_gone() {
+    // Given
+    let world = world_of_an_earlier_version();
+    let store = SqliteStore::open(&world.path("kw/state.db")).unwrap();
+    let traces = ["ui", "project", "session", "agent"].map(|kind| (kind, store.load(kind).unwrap()));
+    let traces =
+        traces.into_iter().flat_map(|(kind, all)| all.into_iter().map(move |(id, _)| Change::Delete { kind, id }));
+    store.commit(&traces.collect::<Vec<_>>()).unwrap();
+    drop(store);
+    world.kw("", &["status"]);
+    let before = hook_word(&world);
+
+    // When
+    world.kw("", &["hooks", "off"]);
+
+    // Then
+    assert_eq!((before, world.path(".codex/hooks.json").exists()), (HookWord::Owed, false));
+}
+
+#[test]
+fn given_hooks_that_were_left_off_when_turning_them_on_at_once_then_agents_get_them() {
     // Given
     let world = world_of_an_earlier_version();
     world.kw("", &["hooks", "off"]);

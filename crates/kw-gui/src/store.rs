@@ -741,9 +741,11 @@ impl Store {
         if let Some(group) = group.or(project.group.as_deref()) {
             self.ui.collapsed_groups.remove(group);
         }
-        // One that is gone has another id when it comes again.
+        // One that is gone has another id when it comes again. One that is still to be asked about may just have been added,
+        // before the daemon has told about it here.
         let projects = &self.state.projects;
-        self.ui.tests_questions.retain(|id, _| projects.iter().any(|project| project.id == *id));
+        let is_known = |id: &ProjectId| projects.iter().any(|project| project.id == *id);
+        self.ui.tests_questions.retain(|id, question| *question == TestsQuestion::Open || is_known(id));
         self.ui.tests_questions.entry(project.id.clone()).or_insert(TestsQuestion::Open);
         self.save(cx);
     }

@@ -260,6 +260,8 @@ impl Shell {
     /// The button that goes on, and Enter.
     pub(crate) fn accept_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_projects = !self.store.read(cx).state.projects.is_empty();
+        let now = cx.background_executor().now();
+        let is_noticed = now.saturating_duration_since(self.asked_at) >= NOTICED;
         let Some(Modal::Welcome(open)) = &mut self.modal else { return };
         if open.is_busy {
             return;
@@ -270,10 +272,13 @@ impl Shell {
         }
         if open.greets {
             open.greets = false;
+            self.asked_at = now;
             return cx.notify();
         }
         let (step, at, adds_hooks) = (open.step(), open.at, open.adds_hooks);
         match step {
+            // An Enter for the welcome, held a little too long, says nothing about hooks.
+            Step::Agent if adds_hooks.is_some() && !is_noticed => return,
             Step::Agent => {
                 // They are still looked for.
                 let Some(chosen) = open.chosen else { return };

@@ -420,7 +420,9 @@ fn leave_hooks_off(data: &Path) -> Result<()> {
         other => other?,
     };
     client.request(&Request::AnswerHooks { wanted: false })?;
-    print("no agent gets hooks by itself any more, and those that were added are gone");
+    print(
+        "no agent gets hooks by itself any more, and those that were added are gone; the ones you installed yourself stay",
+    );
     Ok(())
 }
 

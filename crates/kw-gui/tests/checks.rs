@@ -8,6 +8,7 @@ use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, WorkspaceId};
+use kw_core::project::Project;
 use kw_core::ui::{TestsQuestion, Ui};
 use kw_gui::checks::{in_words, part};
 use kw_gui::shell::{CheckWorktree, SetCheck};
@@ -117,6 +118,30 @@ fn given_project_that_was_added_later_when_the_user_does_not_want_its_tests_to_r
     // Then
     assert_eq!(question(&desk), Some(TestsQuestion::Answered));
     assert!(!desk.daemon.asked(|request| matches!(request, Request::SetCheck(_) | Request::SuggestCheck { .. })));
+}
+
+/// One that the daemon has just told about in its answer, and not yet to everybody.
+fn new_project(id: &str) -> Project {
+    let project = json!({"id": id, "name": id, "root": "/code/new", "kind": "git", "start_dir": null, "added_at": 0});
+    serde_json::from_value(project).unwrap()
+}
+
+#[test]
+fn given_two_projects_that_were_added_at_once_when_the_answers_come_first_then_each_is_asked_about() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), busy(), |_| None);
+    desk.opened("se_1");
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.added(&new_project("pr_8"), None, cx);
+        store.added(&new_project("pr_9"), None, cx);
+    });
+
+    // Then
+    let asked = desk.store.read_with(&desk.cx, |store, _| store.ui.tests_questions.clone());
+    let open = |id| (ProjectId::new(id), TestsQuestion::Open);
+    assert_eq!(asked, [open("pr_8"), open("pr_9")].into());
 }
 
 const NO: (f32, f32) = (956.0, 51.0);
