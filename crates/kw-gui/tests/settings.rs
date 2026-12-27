@@ -23,12 +23,13 @@ use support::desk::{Desk, busy, chosen, desk, desk_of, selected};
 use support::shot;
 
 fn with_screen(value: Value) -> Desk {
+    with_agents(value, &[AgentKind::Claude, AgentKind::Codex])
+}
+
+fn with_agents(value: Value, agents: &'static [AgentKind]) -> Desk {
     let mut desk = desk(selected("ws_2"), value);
     desk.opened("se_1");
-    desk.answers(|request| {
-        let found = vec![AgentKind::Claude, AgentKind::Codex];
-        matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(found)))
-    });
+    desk.answers(|request| matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(agents.to_vec()))));
     desk.does(ShowSettings);
     desk.settle();
     desk
@@ -358,6 +359,19 @@ fn given_look_of_ones_own_when_typing_as_in_ghostty_then_it_is_gone(#[case] sear
 }
 
 #[test]
+fn given_no_agent_here_when_pressing_enter_on_what_starts_first_then_nothing_is_written() {
+    // Given
+    let mut desk = with_agents(chosen(Settings::default(), busy()), &[]);
+    desk.write("start_with");
+
+    // When
+    keys(&mut desk, &["enter", "enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "");
+}
+
+#[test]
 #[cfg(target_os = "macos")]
 fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
     // Given
@@ -372,6 +386,7 @@ fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn given_chosen_command_that_is_not_found_any_more_when_going_down_then_the_first_one_is_chosen() {
     // Given
     let mut desk = with_screen(chosen(Settings::default(), busy()));

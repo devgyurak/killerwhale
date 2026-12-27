@@ -436,8 +436,10 @@ impl Shell {
             }
             Control::FirstAgent => {
                 let Some((choices, now)) = self.settings_form().map(|form| form.first(settings)) else { return };
-                let next = choices.get((now + 1) % choices.len()).copied();
-                self.set(|settings| settings.starts_with = next, cx);
+                let next = (now + 1) % choices.len();
+                if next != now {
+                    self.set(|settings| settings.starts_with = choices.get(next).copied(), cx);
+                }
             }
             Control::TextSize => self.set(|settings| settings.text = None, cx),
             Control::Letters => self.change_look(|look| look.larger = 0, cx),
