@@ -315,12 +315,13 @@ impl Review {
         cx.notify();
     }
 
-    /// Changes the list without moving what the user looks at.
+    /// Changes the list without moving what the user looks at, or the line they have stepped to.
     fn keep_place(&mut self, change: impl FnOnce(&mut Sheet)) {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
+        let own = self.cursor.and_then(|at| self.sheet.place_of(at));
         change(&mut self.sheet);
-        self.cursor = None;
+        self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
         if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
             self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });
@@ -360,12 +361,14 @@ impl Review {
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
         self.style(|style| style.shows_classes = false, cx);
-        if !self.show_place(&path, line, is_gone, cx) {
+        let is_shown = self.show_place(&path, line, is_gone, cx);
+        // Nobody asks for the list of what is not committed, because it comes by itself.
+        if !is_shown || self.scope != Scope::Uncommitted {
             self.awaited = Some((path, line, is_gone));
-            // This list may be older than what was seen.
-            if self.is_listed {
-                self.ask_files(cx);
-            }
+        }
+        // This list may be older than what was seen, and so may be the lines of the file.
+        if self.is_listed {
+            self.ask_files(cx);
         }
     }
 
@@ -425,8 +428,12 @@ impl Review {
 
     fn show_wanted(&mut self) {
         let Some((key, line, is_gone)) = &self.wanted else { return };
-        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at].load);
-        match section {
+        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at]);
+        // What is there may be older than the line that is wanted.
+        if section.is_some_and(|section| section.is_stale) || self.loading.contains(key) {
+            return;
+        }
+        match section.map(|section| &section.load) {
             Some(Load::Ready(_)) => {}
             Some(Load::Waiting | Load::Loading) => return,
             _ => {

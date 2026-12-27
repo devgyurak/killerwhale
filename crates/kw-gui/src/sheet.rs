@@ -347,11 +347,12 @@ impl Sheet {
         (0..from.min(self.len())).rev().find(|at| self.starts_change(*at))
     }
 
-    /// Something that stays the same while files come and go.
-    pub fn place_of(&self, at: usize) -> Option<(Key, Option<u32>)> {
+    /// Something that stays the same while files come and go: the number of a line, and whether that is gone from the new
+    /// version. Two lines of a change can have one number.
+    pub fn place_of(&self, at: usize) -> Option<(Key, Option<(u32, bool)>)> {
         let item = self.item(at)?;
         let file = &self.sections[item.section()].file;
-        let line = if let Item::Line(_, line) = item { Some(line.number()) } else { None };
+        let line = if let Item::Line(_, line) = item { Some((line.number(), line.is_only_gone())) } else { None };
         Some(((file.area, file.path.clone()), line))
     }
 
@@ -366,12 +367,17 @@ impl Sheet {
     }
 
     /// The item at a place, or the closest one that is left.
-    pub fn at_place(&self, (key, line): &(Key, Option<u32>)) -> Option<usize> {
+    pub fn at_place(&self, (key, line): &(Key, Option<(u32, bool)>)) -> Option<usize> {
         let section = self.find(key)?;
         let items = self.items(section);
-        let Some(line) = line else { return Some(items.start) };
+        let Some((line, is_gone)) = *line else { return Some(items.start) };
         let lines = &self.sections[section].lines;
-        let nearest = lines.iter().position(|candidate| candidate.number() >= *line);
+        let nearest = if is_gone {
+            let own = lines.iter().position(|candidate| candidate.is_gone_at(line));
+            own.or_else(|| lines.iter().position(|candidate| candidate.number() >= line))
+        } else {
+            lines.iter().position(|candidate| !candidate.is_only_gone() && candidate.number() >= line)
+        };
         Some((items.start + 1 + nearest.unwrap_or(lines.len())).min(items.end - 1))
     }
 }

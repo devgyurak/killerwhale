@@ -71,8 +71,7 @@ fn file_lines(state: &State, file: &SharedFile) -> String {
 fn class_lines(state: &State, class: &SharedClass, all: &SharedClasses) -> String {
     let by = |shares: &[Share]| names(state, shares.iter().map(|share| share.workspace.clone()));
     let kind = class.kind.label().map(|kind| format!("{kind} ")).unwrap_or_default();
-    let place = class.by.iter().find_map(|share| share.place.as_ref());
-    let place = place.map(|place| format!("  {}:{}", FileName(place.path.clone()).shown(), place.first));
+    let place = class.place.as_ref().map(|place| format!("  {}:{}", FileName(place.path.clone()).shown(), place.first));
     // Those that did something else to it than the rest.
     let own = |share: &Share| if share.change == class.change { ' ' } else { sign(share.change) };
     let who = class.by.iter().map(|share| format!("{}{}", own(share), name(state, &share.workspace)));

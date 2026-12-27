@@ -18,7 +18,7 @@ use kw_core::git::ChangeKind;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::overlay::{FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files};
 use kw_core::path::FileName;
-use kw_core::radar::{Findings, RadarMode};
+use kw_core::radar::Findings;
 use kw_core::source_control::{ChangeSet, Scope, short_ref};
 
 use crate::classes::gaps_of;
@@ -66,8 +66,8 @@ impl Layer {
     }
 }
 
-/// The names of the worktrees, and the conflicts that are known.
-type Basis = (Vec<(WorkspaceId, String)>, Option<Findings>);
+/// The names of the worktrees.
+type Names = Vec<(WorkspaceId, String)>;
 
 pub struct Overlay {
     store: Entity<Store>,
@@ -84,11 +84,17 @@ pub struct Overlay {
     layers: Vec<(WorkspaceId, Layer)>,
     /// Those that the user has taken out of the picture.
     hidden: BTreeSet<WorkspaceId>,
-    /// Of our own look for conflicts, for as long as the changes are the same. The daemon's are used while it watches.
+    /// What the last look for conflicts has found, without the worktrees that have changed since. Those of the watch in the
+    /// daemon do not say which changes they were made for.
     findings: Option<Findings>,
+    /// Was that look for the changes as they are now?
+    is_tried: bool,
+    /// How often in a row that look could not say all, and how many rounds it still rests because of that.
+    blind_looks: u32,
+    rests: u32,
     files: Vec<SharedFile>,
     /// What the files and the picture were put together with, besides the changes.
-    arranged_for: Option<Basis>,
+    arranged_for: Option<Names>,
     most: usize,
     drawing: Drawing,
     left_out: usize,
@@ -118,6 +124,9 @@ async fn asked(all: &WeakEntity<Overlay>, request: Request, cx: &mut AsyncApp) -
     Some(reply.await)
 }
 
+/// Rounds between two looks for conflicts when one worktree cannot be read again and again.
+const MOST_RESTS: u32 = 64;
+
 const ODD: &str = "the daemon gave an unexpected answer";
 
 impl Overlay {
@@ -135,6 +144,9 @@ impl Overlay {
             layers: Vec::new(),
             hidden: BTreeSet::new(),
             findings: None,
+            is_tried: false,
+            blind_looks: 0,
+            rests: 0,
             files: Vec::new(),
             arranged_for: None,
             most: MOST_SHOWN,
@@ -177,13 +189,15 @@ impl Overlay {
         if project.is_some() && project != self.project {
             self.project = project;
             self.forget();
+            // An answer that is on its way is about the other project.
+            (self.looking, self.is_resting, self.is_outdated) = (None, false, false);
             self.wake(cx);
             return;
         }
         if self.is_shown {
             let ids: Vec<_> = store.state.workspaces.iter().map(|workspace| &workspace.id).collect();
             self.layers.retain(|(id, _)| ids.contains(&id));
-            if self.arranged_for.as_ref() != Some(&self.basis(cx)) {
+            if self.arranged_for.as_ref() != Some(&self.names(cx)) {
                 self.arrange(cx);
             }
             if self.looking.is_none() {
@@ -193,7 +207,8 @@ impl Overlay {
     }
 
     fn forget(&mut self) {
-        (self.base, self.error, self.findings) = (None, None, None);
+        (self.base, self.error, self.findings, self.is_tried) = (None, None, None, false);
+        (self.blind_looks, self.rests) = (0, 0);
         self.layers.clear();
         self.hidden.clear();
         self.files.clear();
@@ -271,22 +286,37 @@ impl Overlay {
             let reply = asked(all, Request::Look { workspace: id.clone(), look: Look::Classes { query } }, cx).await?;
             all.update(cx, |all, cx| all.receive_classes(id, set, reply, cx)).ok()?;
         }
-        let is_open = |all: &Self, cx: &App| {
-            let radar = all.store.read(cx).state.radar;
-            radar == RadarMode::Off && all.findings.is_none() && all.files.iter().any(SharedFile::is_shared)
-        };
-        if all.read_with(cx, is_open).ok()? {
+        if all.update(cx, |all, _| all.wants_findings()).ok()? {
             let reply = asked(all, Request::FindConflicts { project }, cx).await?;
             all.update(cx, |all, cx| {
                 // Without an answer it stays unknown, and is said to be.
                 if let Ok(Reply::Conflicts(findings)) = reply {
-                    all.findings = Some(findings);
-                    all.arrange(cx);
+                    all.receive_findings(findings, cx);
                 }
             })
             .ok()?;
         }
         Some(())
+    }
+
+    fn wants_findings(&mut self) -> bool {
+        if self.is_tried && self.blind_looks > 0 {
+            self.rests = self.rests.saturating_sub(1);
+            self.is_tried = self.rests > 0;
+        }
+        !self.is_tried && self.files.iter().any(SharedFile::is_shared)
+    }
+
+    fn receive_findings(&mut self, findings: Findings, cx: &mut Context<Self>) {
+        // What could not be read once may be there the next time. It is looked for less and less often. A worktree that is
+        // hidden now can be shown again.
+        let has_files = |layer: &Layer| layer.set.as_ref().is_some_and(|set| !set.files.is_empty());
+        let mut changed = self.layers.iter().filter(|(_, layer)| has_files(layer));
+        let is_blind = changed.any(|(id, _)| findings.blind_to(id).is_some());
+        self.blind_looks = if is_blind { self.blind_looks + 1 } else { 0 };
+        self.rests = 2_u32.saturating_pow(self.blind_looks).min(MOST_RESTS);
+        (self.findings, self.is_tried) = (Some(findings), true);
+        self.arrange(cx);
     }
 
     /// The worktrees to look at, in their order.
@@ -346,7 +376,10 @@ impl Overlay {
             if !layer.has_changes() {
                 layer.read_for.clone_from(&layer.set);
             }
-            self.findings = None;
+            (self.is_tried, self.blind_looks) = (false, 0);
+            if let Some(findings) = &mut self.findings {
+                findings.forget(id);
+            }
         }
         self.arrange(cx);
     }
@@ -369,18 +402,14 @@ impl Overlay {
         workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
     }
 
-    fn basis(&self, cx: &Context<Self>) -> Basis {
-        let state = &self.store.read(cx).state;
-        let watched = state.conflicts.iter().find(|findings| Some(&findings.project) == self.project.as_ref());
-        let findings = if state.radar == RadarMode::Off { self.findings.as_ref() } else { watched };
-        (self.layers.iter().map(|(id, _)| (id.clone(), self.name(id, cx))).collect(), findings.cloned())
+    fn names(&self, cx: &App) -> Names {
+        self.layers.iter().map(|(id, _)| (id.clone(), self.name(id, cx))).collect()
     }
 
     /// Puts together what is known of the worktrees that are not taken out.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let seen = || self.layers.iter().filter(|(id, _)| !self.hidden.contains(id));
-        let basis = self.basis(cx);
-        let findings = basis.1.as_ref();
+        let findings = self.findings.as_ref();
         let files = lay_files(seen().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..]))), findings);
         let mut all = lay_classes(seen().filter_map(|(id, layer)| Some((id, &layer.classes.as_ref()?.changes))));
         let left_out = all.limit(MOST_CLASSES);
@@ -394,7 +423,7 @@ impl Overlay {
         };
         let drawing = Drawing::new(cards, &all.relations.iter().map(line).collect::<Vec<_>>());
         (self.files, self.drawing, self.left_out) = (files, drawing, left_out);
-        self.arranged_for = Some(basis);
+        self.arranged_for = Some(self.names(cx));
         cx.notify();
     }
 
@@ -458,6 +487,11 @@ impl Overlay {
                 (Some(why), None) => notes.push(format!("{name} could not be looked at: {why}")),
                 (Some(why), Some(_)) => notes.push(format!("{name} may be out of date: {why}")),
                 (None, _) => {}
+            }
+            let blind = self.findings.as_ref().and_then(|findings| findings.blind_to(id));
+            let has_shared = |file: &SharedFile| file.is_shared() && file.by.iter().any(|share| share.workspace == *id);
+            if let Some(why) = blind.filter(|_| layer.error.is_none() && self.files.iter().any(has_shared)) {
+                notes.push(format!("Nobody knows whether {name} conflicts: {why}"));
             }
             if let Some(why) = layer.classes_error.as_ref().filter(|_| self.shows_classes) {
                 notes.push(format!("The classes of {name} could not be read: {why}"));

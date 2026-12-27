@@ -4,6 +4,7 @@
 
 mod support;
 
+use rstest::rstest;
 use support::World;
 
 /// A folder deep inside of a worktree.
@@ -64,6 +65,36 @@ fn given_worktrees_with_changes_when_listing_those_of_all_then_shared_files_come
     assert_eq!(text, expected);
 }
 
+const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+
+#[rstest]
+#[case::both_moved(Some("b.txt"), "R two  +0 -0")]
+#[case::moved_and_new(None, "U two  +1 -0")]
+fn given_file_that_two_worktrees_give_one_name_when_listing_those_of_all_then_it_is_one_and_they_conflict(
+    #[case] moved: Option<&str>,
+    #[case] expected: &str,
+) {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::write(world.path("app/packages/web/a.txt"), LINES).unwrap();
+    std::fs::write(world.path("app/packages/web/b.txt"), LINES.to_uppercase()).unwrap();
+    world.git("app", &["add", "-A"]);
+    world.git("app", &["commit", "-qm", "texts"]);
+    ["one", "two"].iter().for_each(|name| drop(world.kw("app", &["worktree", "create", name])));
+    world.git(&deep(&world, "one"), &["mv", "a.txt", "c.txt"]);
+    write(&world, "two", "c.txt", "new\n");
+    moved.iter().for_each(|from| world.git(&deep(&world, "two"), &["mv", "-f", from, "c.txt"]));
+
+    // When
+    let text = world.kw("app", &["changes", "--all"]);
+
+    // Then
+    let head = "since each left main:\npackages/web/c.txt  conflict: one and two\n  R one  +0 -0\n  ";
+    let rest = text.strip_prefix(head).unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(rest, expected);
+}
+
 #[test]
 fn given_class_that_several_worktrees_change_when_listing_the_classes_of_all_then_it_is_there_once_with_their_names() {
     // Given
@@ -79,6 +110,22 @@ fn given_class_that_several_worktrees_change_when_listing_the_classes_of_all_the
         + packages/web/new/Why  packages/web/new.py:1  why\n";
     assert!(text.starts_with(expected), "{text}");
     assert!(!text.contains("Later"), "{text}");
+}
+
+#[test]
+fn given_class_that_one_worktree_moves_and_another_changes_when_listing_then_it_is_shown_where_it_is_now() {
+    // Given
+    let world = world(&["card", "tidy"]);
+    write(&world, "card", "shop.py", PAY);
+    let (from, to) = (format!("{}/shop.py", deep(&world, "tidy")), format!("{}/moved.py", deep(&world, "tidy")));
+    std::fs::rename(from, to).unwrap();
+
+    // When
+    let text = world.kw("app/packages/web", &["classes", "--all"]);
+
+    // Then
+    let expected = "~ packages/web/moved/Order  packages/web/moved.py:1  moved from packages/web/shop  card, tidy\n";
+    assert!(text.contains(expected), "{text}");
 }
 
 #[test]
