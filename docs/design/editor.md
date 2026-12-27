@@ -123,5 +123,7 @@ In short:
 
 ### Colors of code
 
-- Colors of code come from tree-sitter for a chosen set of languages.
+- Colors of code come from tree-sitter for a chosen set of languages, in the editor, in the review of changes, and in code in Markdown.
+- Script and style parts inside of HTML, Svelte, and Astro have the colors of their own language.
+- The rules of the library for GraphQL, Lua, Protocol Buffers, CMake, and diffs miss colors or give too many. They are corrected when the window starts. <!-- sync: crates/kw-gui/src/syntax.rs::prepare -->
 - Other files are shown without colors. <!-- sync: crates/kw-gui/src/syntax.rs::language -->

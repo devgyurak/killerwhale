@@ -3,10 +3,11 @@
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Once;
 
 use gpui::{HighlightStyle, Hsla};
 use gpui_component::Rope;
-use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
+use gpui_component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
 use kw_core::text::Indent;
 
 /// Longer texts stay without colors: parsing them takes time and memory, and nobody reads them from end to end.
@@ -23,11 +24,54 @@ pub struct Ink {
     color: Hsla,
 }
 
+/// Other names that languages go by in Markdown, which the library does not know.
+const MORE_NAMES: &[(&str, &str)] = &[("gql", "graphql"), ("patch", "diff")];
+
+/// Colors that the library leaves out or gets wrong. Later rules win.
+fn corrected(language: &str, colors: &str) -> String {
+    match language {
+        // It has none at all.
+        "graphql" => include_str!("../assets/colors/graphql.scm").into(),
+        // Its last rule takes the color of every function away.
+        "lua" => colors.trim_end().strip_suffix("(identifier) @variable").unwrap_or(colors).into(),
+        "proto" => format!("{colors}\n[\"\\\"proto2\\\"\" \"\\\"proto3\\\"\"] @string\n"),
+        // A condition only other editors know. Without it every argument looks like a constant.
+        "cmake" => {
+            colors.replace(r#"#lua-match? @constant "^[%u@][%u%d_]+$""#, r#"#match? @constant "^[A-Z@][A-Z0-9_]+$""#)
+        }
+        // Nearer to red than the color of keywords.
+        "diff" => format!("{colors}\n[(deletion) (old_file)] @constant\n"),
+        _ => colors.into(),
+    }
+}
+
+/// Makes the library ready. Before that, GraphQL has no colors.
+pub fn prepare() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let known = LanguageRegistry::singleton();
+        for name in ["graphql", "lua", "proto", "cmake", "diff"] {
+            if let Some(mut language) = known.language(name) {
+                language.highlights = corrected(name, &language.highlights).into();
+                // Nobody asks for them, and in Lua they take colors away, too.
+                language.locals = "".into();
+                known.register(name, &language);
+            }
+        }
+        for (more, name) in MORE_NAMES {
+            if let Some(language) = known.language(name) {
+                known.register(more, &language);
+            }
+        }
+    });
+}
+
 /// Name of the language of a file, if there are colors for it.
 pub fn language(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
     Some(match (name, path.extension().and_then(|extension| extension.to_str()).unwrap_or(name)) {
         ("Cargo.lock" | "uv.lock" | "poetry.lock", _) => "toml",
+        ("CMakeLists.txt", _) | (_, "cmake") => "cmake",
         ("Makefile" | "makefile" | "GNUmakefile", _) | (_, "mk") => "make",
         (".bashrc" | ".zshrc" | ".profile" | ".envrc", _) | (_, "sh" | "bash" | "zsh") => "bash",
         (_, "rs") => "rust",
@@ -46,6 +90,12 @@ pub fn language(path: &Path) -> Option<&'static str> {
         (_, "php") => "php",
         (_, "sql") => "sql",
         (_, "html" | "htm") => "html",
+        (_, "svelte") => "svelte",
+        (_, "astro") => "astro",
+        (_, "graphql" | "gql") => "graphql",
+        (_, "proto") => "proto",
+        (_, "lua") => "lua",
+        (_, "diff" | "patch") => "diff",
         (_, "css" | "scss") => "css",
         (_, "json" | "jsonc") => "json",
         (_, "toml") => "toml",
@@ -70,6 +120,7 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let Some(language) = language(path).filter(|_| !text.is_empty() && text.len() <= MOST_BYTES) else {
         return Vec::new();
     };
+    prepare();
     let mut highlighter = SyntaxHighlighter::new(language);
     highlighter.update(None, &Rope::from(text), None);
     let theme = if is_dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
@@ -165,6 +216,105 @@ mod tests {
             inks.iter().find(|ink| (ink.start..ink.end).contains(&at)).map(|ink| ink.color)
         };
         assert!(color("fn").is_some() && color("\"one\"").is_some() && color("fn") != color("\"one\""));
+    }
+
+    #[rstest]
+    #[case::svelte("App.svelte", "<script lang=\"ts\">\n  const total = \"one\";\n</script>\n{#if total}<p>{total}</p>{/if}\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "if", "p>", "color"])]
+    #[case::astro("a.astro", "---\nconst total = \"one\";\n---\n<p class=\"x\">{total}</p>\n<style>\n  p { color: red; }\n</style>\n", &["const", "\"one\"", "p class", "class", "color"])]
+    #[case::graphql("a.graphql", "# one\ntype User implements Node {\n  id: ID! @key(name: \"x\")\n}\nquery Find($id: ID) { user(id: $id) { name } }\n", &["# one", "type", "User", "id", "@key", "\"x\"", "query", "Find", "$id", "user("])]
+    #[case::protocol_buffers("a.proto", "syntax = \"proto3\";\nmessage User {\n  string name = 1;\n}\n", &["syntax", "\"proto3\"", "message", "User", "string", "1"])]
+    #[case::cmake("CMakeLists.txt", "# one\nif(WIN32)\n  set(NAME \"x\")\nendif()\n", &["# one", "if", "set", "\"x\"", "endif"])]
+    #[case::lua("a.lua", "-- one\nlocal function run(a) return \"x\" end\n", &["-- one", "local", "run", "\"x\"", "end"])]
+    #[case::diff("a.patch", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n", &["--- a", "+++ b", "@@", "-old", "+new"])]
+    fn given_file_of_a_language_when_coloring_then_its_parts_have_colors(
+        #[case] path: &str,
+        #[case] text: &str,
+        #[case] parts: &[&str],
+    ) {
+        // Given
+        let path = Path::new(path);
+
+        // When
+        let inks = inks(text, path, true);
+
+        // Then
+        let has_color = |part: &&&str| {
+            let at = u32::try_from(text.find(**part).unwrap()).unwrap();
+            inks.iter().any(|ink| (ink.start..ink.end).contains(&at))
+        };
+        let plain: Vec<_> = parts.iter().filter(|part| !has_color(part)).collect();
+        assert!(plain.is_empty(), "without a color: {plain:?}");
+    }
+
+    #[rstest]
+    #[case::cmake("CMakeLists.txt", "add_executable(app main.cpp)\n", "main.cpp")]
+    #[case::lua("a.lua", "local total = other\n", "other")]
+    fn given_ordinary_word_when_coloring_then_it_stays_quiet(
+        #[case] path: &str,
+        #[case] text: &str,
+        #[case] word: &str,
+    ) {
+        // Given
+        let at = u32::try_from(text.find(word).unwrap()).unwrap();
+
+        // When
+        let inks = inks(text, Path::new(path), true);
+
+        // Then
+        assert!(!inks.is_empty() && !inks.iter().any(|ink| (ink.start..ink.end).contains(&at)), "{inks:?}");
+    }
+
+    #[rstest]
+    #[case::added("+new")]
+    #[case::removed("-old")]
+    fn given_lines_of_a_diff_when_coloring_then_new_and_gone_ones_differ(#[case] line: &str) {
+        // Given
+        let text = "@@ -1 +1 @@\n-old\n+new\n";
+
+        // When
+        let inks = inks(text, Path::new("a.diff"), true);
+
+        // Then
+        let at = u32::try_from(text.find(line).unwrap()).unwrap();
+        let of_line: Vec<_> =
+            inks.iter().filter(|ink| (ink.start..ink.end).contains(&at)).map(|ink| ink.color).collect();
+        let others = inks.iter().filter(|ink| !(ink.start..ink.end).contains(&at)).map(|ink| ink.color);
+        assert_eq!(of_line.len(), 1);
+        assert!(others.into_iter().all(|color| color != of_line[0]));
+    }
+
+    #[rstest]
+    #[case::graphql("gql")]
+    #[case::diff("patch")]
+    #[case::protocol_buffers("protobuf")]
+    #[case::svelte("svelte")]
+    fn given_name_in_markdown_when_looking_for_its_language_then_it_has_colors(#[case] name: &str) {
+        // Given
+        prepare();
+
+        // When
+        let language = LanguageRegistry::singleton().language(name);
+
+        // Then
+        assert!(language.is_some_and(|language| language.has_grammar() && !language.highlights.is_empty()));
+    }
+
+    #[rstest]
+    #[case::svelte("App.svelte")]
+    #[case::astro("index.astro")]
+    #[case::graphql("schema.graphql")]
+    #[case::protocol_buffers("user.proto")]
+    #[case::cmake("CMakeLists.txt")]
+    #[case::lua("init.lua")]
+    fn given_file_that_does_not_tell_when_asking_for_its_indent_then_it_is_two_spaces(#[case] path: &str) {
+        // Given
+        let language = language(Path::new(path)).unwrap();
+
+        // When
+        let indent = usual_indent(language);
+
+        // Then
+        assert_eq!(indent, Indent { width: 2, has_tabs: false });
     }
 
     #[rstest]

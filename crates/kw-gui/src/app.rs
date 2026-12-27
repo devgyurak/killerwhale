@@ -65,6 +65,7 @@ fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
 
 fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
+    crate::syntax::prepare();
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     shortcuts::install(cx);
     // Only for when there is no window. The window asks first whether anything would be lost.
