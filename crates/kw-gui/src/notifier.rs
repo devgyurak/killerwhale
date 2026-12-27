@@ -29,7 +29,8 @@ pub(crate) fn install(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+    use std::collections::HashSet;
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::Duration;
 
     use block2::{DynBlock, RcBlock};
@@ -47,15 +48,64 @@ mod system {
     use crate::news::Notice;
     use crate::notices::{Permission, look};
 
-    /// Only a service that does not answer lets so many wait.
-    const WAITING: usize = 256;
+    /// How often the permission is looked up while macOS asks for it.
+    const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
-    const LONGEST_SHOW: Duration = Duration::from_secs(5);
-
-    enum Word {
-        Notice(Notice),
+    /// What the worker has not taken yet.
+    #[derive(Default)]
+    struct Mail {
+        /// Only the newest for each tag, so that there are never more than there are agents and questions.
+        notices: Vec<Notice>,
+        /// macOS has these now.
+        arrived: Vec<SharedString>,
         /// The user has said whether we may show notifications.
-        Answered,
+        is_answered: bool,
+    }
+
+    impl Mail {
+        fn add(&mut self, notice: Notice) {
+            self.notices.retain(|other| tag(other) != tag(&notice));
+            self.notices.push(notice);
+        }
+
+        fn is_empty(&self) -> bool {
+            self.notices.is_empty() && self.arrived.is_empty() && !self.is_answered
+        }
+    }
+
+    fn tag(notice: &Notice) -> &SharedString {
+        match notice {
+            Notice::Show(notification) => &notification.tag,
+            Notice::TakeBack(tag) => tag,
+        }
+    }
+
+    /// Nobody who puts something in waits for the worker, and nothing gets lost.
+    #[derive(Default)]
+    struct Letterbox {
+        mail: Mutex<Mail>,
+        bell: Condvar,
+    }
+
+    impl Letterbox {
+        fn put(&self, change: impl FnOnce(&mut Mail)) {
+            change(&mut self.mail.lock().unwrap_or_else(PoisonError::into_inner));
+            self.bell.notify_one();
+        }
+
+        /// Waits until there is something, or for `longest`. Then it is empty.
+        fn take(&self, longest: Option<Duration>) -> Mail {
+            let mail = self.mail.lock().unwrap_or_else(PoisonError::into_inner);
+            let is_waiting = |mail: &mut Mail| mail.is_empty();
+            let mut mail = match longest {
+                Some(longest) => {
+                    let waited = self.bell.wait_timeout_while(mail, longest, is_waiting);
+                    waited.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => self.bell.wait_while(mail, is_waiting).unwrap_or_else(PoisonError::into_inner),
+            };
+            std::mem::take(&mut mail)
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -67,41 +117,71 @@ mod system {
 
     /// Whether we may show notifications. macOS drops what comes before the user has said so, and that waits here. It
     /// answers at once when they have said so earlier.
+    #[derive(Default)]
     enum Permit {
+        #[default]
         Unasked,
         Asking(Vec<SystemNotification>),
         Settled,
     }
 
-    impl Permit {
-        /// The user can put the question away and say so in the settings of the system later, so `look` asks for that.
-        fn follow(&mut self, word: Word, look: impl Fn() -> Permission) -> Vec<Deed> {
-            match (word, &mut *self) {
-                (Word::Notice(Notice::Show(notification)), Self::Unasked) => {
-                    *self = Self::Asking(vec![notification]);
-                    vec![Deed::Ask]
+    /// Decides what macOS is told.
+    #[derive(Default)]
+    struct Clerk {
+        permit: Permit,
+        /// The tags that nobody has taken back.
+        wanted: HashSet<SharedString>,
+    }
+
+    impl Clerk {
+        fn is_asking(&self) -> bool {
+            matches!(self.permit, Permit::Asking(_))
+        }
+
+        /// `look` finds out whether the user has put the question away and said so in the settings of the system.
+        fn work(&mut self, mail: Mail, look: impl Fn() -> Permission) -> Vec<Deed> {
+            let mut deeds = if mail.is_answered { self.settle() } else { Vec::new() };
+            for notice in mail.notices {
+                match notice {
+                    Notice::Show(notification) => deeds.extend(self.show(notification)),
+                    Notice::TakeBack(tag) => {
+                        self.wanted.remove(&tag);
+                        if let Permit::Asking(held) = &mut self.permit {
+                            held.retain(|notification| notification.tag != tag);
+                        }
+                        deeds.push(Deed::Remove(tag));
+                    }
                 }
-                (Word::Notice(Notice::Show(notification)), Self::Asking(held)) => {
+            }
+            // It was taken back while macOS was about to show it, which does not find it then.
+            deeds.extend(mail.arrived.into_iter().filter(|tag| !self.wanted.contains(tag)).map(Deed::Remove));
+            if self.is_asking() && matches!(look(), Permission::Allowed | Permission::Refused) {
+                deeds.extend(self.settle());
+            }
+            deeds
+        }
+
+        fn show(&mut self, notification: SystemNotification) -> Option<Deed> {
+            self.wanted.insert(notification.tag.clone());
+            match &mut self.permit {
+                Permit::Unasked => {
+                    self.permit = Permit::Asking(vec![notification]);
+                    Some(Deed::Ask)
+                }
+                Permit::Asking(held) => {
                     held.retain(|other| other.tag != notification.tag);
                     held.push(notification);
-                    if matches!(look(), Permission::Allowed | Permission::Refused) { self.settle() } else { Vec::new() }
+                    None
                 }
-                (Word::Notice(Notice::Show(notification)), Self::Settled) => vec![Deed::Show(notification)],
-                (Word::Notice(Notice::TakeBack(tag)), permit) => {
-                    if let Self::Asking(held) = permit {
-                        held.retain(|notification| notification.tag != tag);
-                    }
-                    vec![Deed::Remove(tag)]
-                }
-                (Word::Answered, permit) => permit.settle(),
+                Permit::Settled => Some(Deed::Show(notification)),
             }
         }
 
         /// Shows what has waited.
         fn settle(&mut self) -> Vec<Deed> {
-            match std::mem::replace(self, Self::Settled) {
-                Self::Asking(held) => held.into_iter().map(Deed::Show).collect(),
-                Self::Unasked | Self::Settled => Vec::new(),
+            match std::mem::replace(&mut self.permit, Permit::Settled) {
+                Permit::Asking(held) => held.into_iter().map(Deed::Show).collect(),
+                Permit::Unasked | Permit::Settled => Vec::new(),
             }
         }
     }
@@ -160,7 +240,7 @@ mod system {
     }
 
     pub(super) struct Poster {
-        words: SyncSender<Word>,
+        letterbox: Arc<Letterbox>,
         /// The center does not keep it.
         _listener: Retained<Listener>,
     }
@@ -170,11 +250,10 @@ mod system {
         pub(super) fn new(clicked: async_channel::Sender<String>) -> Option<Self> {
             // The framework ends a process that is not in an application.
             NSBundle::mainBundle().bundleIdentifier()?;
-            let (words, pending) = sync_channel(WAITING);
-            let answered = words.clone();
-            // One thread for all, so that nothing is taken back before it is shown. It ends with the application.
-            let worker =
-                std::thread::Builder::new().name("notifications".into()).spawn(move || work(&pending, &answered));
+            let letterbox = Arc::new(Letterbox::default());
+            let theirs = letterbox.clone();
+            // One thread for all, because macOS can take long. It ends with the application.
+            let worker = std::thread::Builder::new().name("notifications".into()).spawn(move || work(&theirs));
             if let Err(error) = worker {
                 log::error!("cannot start the thread for notifications: {error}");
                 return None;
@@ -184,25 +263,24 @@ mod system {
                 UNUserNotificationCenter::currentNotificationCenter()
                     .setDelegate(Some(ProtocolObject::from_ref(&*listener)));
             });
-            Some(Self { words, _listener: listener })
+            Some(Self { letterbox, _listener: listener })
         }
 
-        /// Does not wait for the system, which can take long.
+        /// Does not wait for the system.
         pub(super) fn post(&self, notice: Notice) {
-            if self.words.try_send(Word::Notice(notice)).is_err() {
-                log::warn!("a notification is left out, because the system takes none");
-            }
+            self.letterbox.put(|mail| mail.add(notice));
         }
     }
 
-    fn work(pending: &Receiver<Word>, answered: &SyncSender<Word>) {
+    fn work(letterbox: &Arc<Letterbox>) -> ! {
         let center = autoreleasepool(|_| UNUserNotificationCenter::currentNotificationCenter());
-        let mut permit = Permit::Unasked;
-        for word in pending {
-            for deed in permit.follow(word, look) {
+        let mut clerk = Clerk::default();
+        loop {
+            let mail = letterbox.take(clerk.is_asking().then_some(LOOK_AGAIN));
+            for deed in clerk.work(mail, look) {
                 autoreleasepool(|_| match deed {
-                    Deed::Ask => ask(&center, answered.clone()),
-                    Deed::Show(notification) => show(&center, &notification),
+                    Deed::Ask => ask(&center, letterbox.clone()),
+                    Deed::Show(notification) => show(&center, &notification, letterbox.clone()),
                     Deed::Remove(tag) => remove(&center, &tag),
                 });
             }
@@ -216,33 +294,28 @@ mod system {
     }
 
     /// macOS asks the user only the first time, and answers at once after that.
-    fn ask(center: &UNUserNotificationCenter, answered: SyncSender<Word>) {
+    fn ask(center: &UNUserNotificationCenter, letterbox: Arc<Letterbox>) {
         let answered = RcBlock::new(move |_: Bool, error: *mut NSError| {
             warn("may not show notifications", error);
-            // Must not get lost, or nothing is ever shown. The worker always takes what comes, so this hardly waits. At the
-            // end of the application nobody needs it.
-            let _ = answered.send(Word::Answered);
+            letterbox.put(|mail| mail.is_answered = true);
         });
         let wish = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
         center.requestAuthorizationWithOptions_completionHandler(wish, &answered);
     }
 
-    fn show(center: &UNUserNotificationCenter, notification: &SystemNotification) {
+    fn show(center: &UNUserNotificationCenter, notification: &SystemNotification, letterbox: Arc<Letterbox>) {
         // Without a trigger it is shown at once. One with the same tag is replaced.
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&notification.tag),
             &content(notification),
             None,
         );
-        let (tell, told) = channel();
+        let tag = notification.tag.clone();
         let shown = RcBlock::new(move |error: *mut NSError| {
             warn("cannot show a notification", error);
-            // Nobody waits for it any more.
-            let _ = tell.send(());
+            letterbox.put(|mail| mail.arrived.push(tag.clone()));
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&shown));
-        // What is taken back before that would be shown after all. A service that does not answer must not stop the rest.
-        let _ = told.recv_timeout(LONGEST_SHOW);
     }
 
     fn content(notification: &SystemNotification) -> Retained<UNMutableNotificationContent> {
@@ -271,54 +344,25 @@ mod system {
             SystemNotification { tag: tag.into(), title: title.into(), body: "web / main".into(), actions: Vec::new() }
         }
 
-        fn told(permit: &mut Permit, words: impl IntoIterator<Item = Word>) -> Vec<Deed> {
-            words.into_iter().flat_map(|word| permit.follow(word, || Permission::NotAsked)).collect()
+        fn ask(tag: &'static str) -> Notice {
+            Notice::Show(news(tag, "asks"))
         }
 
-        fn tell(tag: &'static str, title: &'static str) -> Word {
-            Word::Notice(Notice::Show(news(tag, title)))
+        fn mail(notices: impl IntoIterator<Item = Notice>) -> Mail {
+            let mut mail = Mail::default();
+            notices.into_iter().for_each(|notice| mail.add(notice));
+            mail
         }
 
-        #[test]
-        fn given_first_news_when_macos_has_not_answered_then_it_is_asked_once_and_nothing_is_shown() {
-            // Given
-            let mut permit = Permit::Unasked;
-
-            // When
-            let deeds = told(&mut permit, [tell("ag_1", "asks"), tell("ag_2", "asks")]);
-
-            // Then
-            assert_eq!(deeds, [Deed::Ask]);
+        /// macOS asks the user, and `ag_1` waits for the answer.
+        fn asking() -> Clerk {
+            let mut clerk = Clerk::default();
+            assert_eq!(clerk.work(mail([ask("ag_1")]), || Permission::NotAsked), [Deed::Ask]);
+            clerk
         }
 
-        #[test]
-        fn given_news_that_wait_for_the_answer_when_it_comes_then_only_what_still_matters_is_shown() {
-            // Given
-            let mut permit = Permit::Unasked;
-            told(&mut permit, [tell("ag_1", "asks"), tell("ag_2", "asks"), tell("ag_1", "is done")]);
-
-            // When
-            let deeds = told(&mut permit, [Word::Notice(Notice::TakeBack("ag_2".into())), Word::Answered]);
-
-            // Then
-            assert_eq!(deeds, [Deed::Remove("ag_2".into()), Deed::Show(news("ag_1", "is done"))]);
-        }
-
-        #[rstest]
-        #[case::allowed(Permission::Allowed)]
-        #[case::refused(Permission::Refused)]
-        fn given_question_that_was_put_away_when_the_settings_answer_it_then_nothing_is_held_any_more(
-            #[case] permission: Permission,
-        ) {
-            // Given
-            let mut permit = Permit::Unasked;
-            told(&mut permit, [tell("ag_1", "asks")]);
-
-            // When
-            let deeds = permit.follow(tell("ag_2", "asks"), || permission);
-
-            // Then
-            assert_eq!(deeds, [Deed::Show(news("ag_1", "asks")), Deed::Show(news("ag_2", "asks"))]);
+        fn settled() -> Clerk {
+            Clerk { permit: Permit::Settled, ..Clerk::default() }
         }
 
         #[rstest]
@@ -326,27 +370,99 @@ mod system {
         #[case::nobody_knows(Permission::Unknown)]
         fn given_open_question_when_more_news_come_then_they_are_held(#[case] permission: Permission) {
             // Given
-            let mut permit = Permit::Unasked;
-            told(&mut permit, [tell("ag_1", "asks")]);
+            let mut clerk = asking();
 
             // When
-            let deeds = permit.follow(tell("ag_2", "asks"), || permission);
+            let deeds = clerk.work(mail([ask("ag_2")]), || permission);
 
             // Then
             assert_eq!(deeds, []);
         }
 
         #[test]
-        fn given_answer_when_more_news_come_then_they_are_shown_at_once() {
+        fn given_news_that_wait_for_the_answer_when_it_comes_then_only_what_still_matters_is_shown() {
             // Given
-            let mut permit = Permit::Unasked;
-            told(&mut permit, [tell("ag_1", "asks"), Word::Answered]);
+            let mut clerk = asking();
+            let later = [ask("ag_2"), Notice::Show(news("ag_1", "is done"))];
+            clerk.work(mail(later), || Permission::NotAsked);
+            let taken_back = clerk.work(mail([Notice::TakeBack("ag_2".into())]), || Permission::NotAsked);
 
             // When
-            let deeds = told(&mut permit, [tell("ag_2", "asks")]);
+            let deeds = clerk.work(Mail { is_answered: true, ..Mail::default() }, || Permission::Allowed);
+
+            // Then
+            assert_eq!(taken_back, [Deed::Remove("ag_2".into())]);
+            assert_eq!(deeds, [Deed::Show(news("ag_1", "is done"))]);
+        }
+
+        #[rstest]
+        #[case::allowed(Permission::Allowed)]
+        #[case::refused(Permission::Refused)]
+        fn given_question_that_was_put_away_when_the_settings_answer_it_then_what_waits_is_shown_without_more_news(
+            #[case] permission: Permission,
+        ) {
+            // Given
+            let mut clerk = asking();
+
+            // When
+            let deeds = clerk.work(Mail::default(), || permission);
+
+            // Then
+            assert_eq!((deeds, clerk.is_asking()), (vec![Deed::Show(news("ag_1", "asks"))], false));
+        }
+
+        #[test]
+        fn given_answer_when_more_news_come_then_they_are_shown_at_once() {
+            // Given
+            let mut clerk = settled();
+
+            // When
+            let deeds = clerk.work(mail([ask("ag_2")]), || Permission::Allowed);
 
             // Then
             assert_eq!(deeds, [Deed::Show(news("ag_2", "asks"))]);
+        }
+
+        #[test]
+        fn given_notification_taken_back_before_macos_had_it_when_it_arrives_then_it_is_removed_again() {
+            // Given
+            let mut clerk = settled();
+            clerk.work(mail([ask("ag_1"), ask("ag_2")]), || Permission::Allowed);
+            clerk.work(mail([Notice::TakeBack("ag_1".into())]), || Permission::Allowed);
+
+            // When
+            let arrived = vec!["ag_1".into(), "ag_2".into()];
+            let deeds = clerk.work(Mail { arrived, ..Mail::default() }, || Permission::Allowed);
+
+            // Then
+            assert_eq!(deeds, [Deed::Remove("ag_1".into())]);
+        }
+
+        #[test]
+        fn given_worker_that_is_busy_when_a_thousand_changes_come_then_the_newest_of_each_agent_is_left() {
+            // Given
+            let letterbox = Letterbox::default();
+
+            // When
+            (0..500).flat_map(|_| [ask("ag_1"), Notice::TakeBack("ag_1".into())]).for_each(|notice| {
+                letterbox.put(|mail| mail.add(notice));
+            });
+            letterbox.put(|mail| mail.add(ask("ag_2")));
+
+            // Then
+            assert_eq!(letterbox.take(None).notices, [Notice::TakeBack("ag_1".into()), ask("ag_2")]);
+        }
+
+        #[test]
+        fn given_empty_letterbox_when_waiting_long_enough_then_there_is_no_mail() {
+            // Given
+            let letterbox = Letterbox::default();
+
+            // When
+            let mail = letterbox.take(Some(Duration::from_millis(1)));
+
+            // Then
+            assert!(mail.is_empty());
         }
 
         #[test]
