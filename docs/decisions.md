@@ -117,6 +117,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | The worktree on the screen after an absence | Its news stays in the line until the worktree is opened again, although it is on the screen. Otherwise the first key would take away what somebody with one worktree came back for |
 | Hiding the line | "Not now" forgets nothing, and only "Mark all as seen" does |
 | Whether somebody is at the computer | Only what the window sees itself. The system could tell when the mouse was moved last in any application, but somebody who works elsewhere has not seen the window either |
+| Sound of notifications | The one of the system, as in Orca at first, without a choice of others. A choice can follow when somebody misses it |
 | Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
 | New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
 | Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |

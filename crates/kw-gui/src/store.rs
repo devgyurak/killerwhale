@@ -65,10 +65,10 @@ pub struct Store {
     /// What the user has chosen, also what the daemon has not heard yet.
     pub settings: Settings,
     /// The settings the daemon has told, or taken from us.
-    settled: Settings,
+    pub(crate) settled: Settings,
     settings_revision: u64,
     /// The change of settings that the daemon has not answered yet, from and to.
-    sent_settings: Option<(Settings, Settings)>,
+    pub(crate) sent_settings: Option<(Settings, Settings)>,
     /// The stored look has arrived. Before that it must not be overwritten.
     is_ready: bool,
     is_loading: bool,
@@ -232,7 +232,7 @@ impl Store {
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
-                self.settle(view);
+                self.settle(view, cx);
                 self.remember();
                 self.tell_news(cx);
                 if self.is_ready {
@@ -467,7 +467,7 @@ impl Store {
     }
 
     /// Takes over what counts for the daemon, except where the user has just chosen something else here.
-    fn settle(&mut self, view: SettingsView) {
+    fn settle(&mut self, view: SettingsView, cx: &mut Context<Self>) {
         // An answer can be faster than the state that was made before it.
         if view.revision >= self.settings_revision {
             self.settings_revision = view.revision;
@@ -476,8 +476,8 @@ impl Store {
                 Some((from, to)) => view.settings.with_changes(from, to).with_changes(to, &self.settings),
                 None => view.settings.with_changes(&self.settled, &self.settings),
             };
-            self.drop_unwanted_news();
             self.settled = view.settings.clone();
+            self.drop_unwanted_news(cx);
             self.state.settings = view;
         }
     }
@@ -498,7 +498,6 @@ impl Store {
             return;
         }
         change(&mut self.settings);
-        self.drop_unwanted_news();
         cx.notify();
         self.send_settings(cx);
     }
@@ -523,7 +522,7 @@ impl Store {
                             cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
                         }
                         store.settled = store.settled.with_changes(&from, &to);
-                        store.settle(*view);
+                        store.settle(*view, cx);
                         store.send_settings(cx);
                     }
                     Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the settings were not changed"))),
@@ -535,6 +534,7 @@ impl Store {
                         store.send_settings(cx);
                     }
                 }
+                store.tell_held(cx);
                 cx.notify();
             });
         })

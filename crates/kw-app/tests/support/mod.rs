@@ -298,6 +298,10 @@ impl Terminal for FakeTerminal {
         Ok(())
     }
 
+    fn press(&self, key: u8) -> Result<(), TerminalError> {
+        self.write(&[key])
+    }
+
     fn resize(&self, _: GridSize) -> Result<(), TerminalError> {
         Ok(())
     }
