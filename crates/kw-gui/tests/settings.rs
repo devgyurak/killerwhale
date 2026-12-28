@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 
-use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
+use gpui::MouseButton;
+#[cfg(target_os = "macos")]
+use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
@@ -45,6 +47,7 @@ fn keys(desk: &mut Desk, keys: &[&'static str]) {
 }
 
 /// A key as the system sends it. An Enter from [`keys`] also writes a line break into the search field.
+#[cfg(target_os = "macos")]
 fn real_key(desk: &mut Desk, key: &'static str) {
     let keystroke = Keystroke { key_char: None, ..Keystroke::parse(key).unwrap() };
     let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
