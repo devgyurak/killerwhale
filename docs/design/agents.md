@@ -55,6 +55,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 ### Open questions
 
 - A question that hooks reported stays open until the tool call or dialog that asked goes on, the turn ends, or the title shows work again after it rested.
+- One that names no tool call, as those of Grok, counts as answered with the next report of any other tool: what follows an answer looks the same. With tools that run beside it, it can look answered too early. The other way around the agent would look as if it waited until the end of its turn, each time.
 - Copilot tells that it needs a permission, but not for which tool, so that question is open until every tool that had begun by then is done, or the turn is over.
 - It can look open for longer than it is when Copilot refuses a tool and does not say so, but never shorter, because a prompt that is written into an open dialog would answer it. Its dialogs of servers have no end that it tells, so they last until the turn ends.
 - Other tools and subagents work on meanwhile, and several may ask at once. A question that names no tool counts as one more beside an open permission, and the other way around. When that tool is done, the question stays open until something else is. <!-- sync: crates/kw-core/src/agent/status.rs::note -->
@@ -140,7 +141,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
 - Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
-- Enter does not wait behind text that the program has not read yet. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
+- Enter does not wait behind text that the terminal has not taken yet. What the system holds for the program, such as one short line, counts as taken, because nobody is told when that was read. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 
 ### Agents that may be asking something
 
@@ -223,7 +224,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 ### Consent
 
 - It uses the plan of the user, so nobody goes on before they have said so. The first time a limit stops an agent the window asks, and `kw limits` names the command. <!-- sync: crates/kw-app/src/comebacks.rs::unasked -->
-- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer, or when the answer was no before. After a no nobody else is told, also not when the text is typed already: then it stays on the line, and the agent waits for another yes and an empty line. A no counts before it is written to the file. <!-- sync: crates/kw-app/src/prompts.rs::send_while -->
+- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer, or when the answer was no before. After a no nobody else is told, also not when the text is typed already: then it stays on the line, and the agent waits for another yes and an empty line. A no counts as soon as the daemon has it, before it is written to the file. The window shows it at once, and sends it after the answer to a change from right before. <!-- sync: crates/kw-app/src/prompts.rs::send_while -->
 - An agent in one of our terminals cannot give it. <!-- sync: crates/kw-app/src/engine/settings.rs::change_settings -->
 
 ### Who
@@ -239,7 +240,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 
 ### How
 
-- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again.
+- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again. That is so as well when its program has not read the line for half a minute: then the text stands there, and it is tried again once the line is empty. Several are told at the same time. <!-- sync: crates/kw-app/src/comebacks.rs::tell_one -->
 - When it goes on in another way, for example because the user writes something or Claude Code continues by itself, the matter is over.
 
 ### Asleep

@@ -6,7 +6,7 @@ use kw_core::project::Millis;
 
 use super::Engine;
 use crate::api::{Failure, FailureKind};
-use crate::prompts::{Manner, Unsent};
+use crate::prompts::{Manner, Text, Unsent};
 
 /// Where agents ask something, counted from the end.
 const LINES: usize = 40;
@@ -23,7 +23,7 @@ impl Engine {
         let before = shown();
         let due = self.comebacks.follow(&agents.all(), &agents.limits(), agents.now());
         self.comebacks.tell(&due, |id, permit| {
-            self.may_go_on(id).map_err(|failure| Unsent { failure, typed: false })?;
+            self.may_go_on(id).map_err(|failure| Unsent { failure, text: Text::NotTyped })?;
             self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, permit)
         });
         if shown() != before {

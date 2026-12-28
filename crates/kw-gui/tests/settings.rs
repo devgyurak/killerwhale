@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 
-use gpui::MouseButton;
+use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
@@ -41,6 +41,14 @@ fn keys(desk: &mut Desk, keys: &[&'static str]) {
     for key in keys {
         desk.press(key, key);
     }
+    desk.settle();
+}
+
+/// A key as the system sends it. An Enter from [`keys`] also writes a line break into the search field.
+fn real_key(desk: &mut Desk, key: &'static str) {
+    let keystroke = Keystroke { key_char: None, ..Keystroke::parse(key).unwrap() };
+    let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+    desk.cx.update_window(desk.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     desk.settle();
 }
 
@@ -513,6 +521,23 @@ fn given_shortcut_that_the_arrows_have_chosen_when_the_file_has_others_then_only
 
     // Then
     assert_eq!(written(&desk), format!("[keys]|split_right = {expected}"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_shortcut_that_was_pressed_wrong_when_pressing_it_anew_at_once_then_the_wrong_one_does_not_stay() {
+    // Given
+    let mut chosen_before = Settings::default();
+    chosen_before.keys.insert("split_right".to_owned(), vec!["cmd+d".to_owned(), "cmd+alt+x".to_owned()]);
+    let mut desk = with_screen(chosen(chosen_before, busy()));
+    desk.write("split_right");
+    ["down", "right", "enter", "cmd-alt-z"].iter().for_each(|key| real_key(&mut desk, key));
+
+    // When
+    ["enter", "cmd-alt-y"].iter().for_each(|key| real_key(&mut desk, key));
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+alt+y\", \"cmd+alt+x\"]");
 }
 
 #[test]

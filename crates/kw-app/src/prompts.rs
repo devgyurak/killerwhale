@@ -21,18 +21,33 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// How long a prompt waits for the one before it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// Where the text of a prompt is that was not submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    NotTyped,
+    /// The program has not read all of it for so long that nobody waits any more.
+    Unread,
+    Typed,
+}
+
 /// A prompt that was not submitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
     pub failure: Failure,
-    /// Its text is in the terminal.
-    pub typed: bool,
+    pub text: Text,
+}
+
+impl Unsent {
+    /// Another one would only be in the way of its text.
+    pub fn is_typed(&self) -> bool {
+        self.text != Text::NotTyped
+    }
 }
 
 impl From<Unsent> for Failure {
     fn from(unsent: Unsent) -> Self {
-        let Unsent { failure, typed } = unsent;
-        let message = if typed { "the text was typed but not submitted: " } else { "" };
+        let message = if unsent.is_typed() { "the text was typed but not submitted: " } else { "" };
+        let failure = unsent.failure;
         Self { message: format!("{message}{}", failure.message), ..failure }
     }
 }
@@ -166,7 +181,7 @@ impl Prompts {
         manner: Manner,
         wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
-        let not_typed = |failure| Unsent { failure, typed: false };
+        let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
@@ -179,7 +194,7 @@ impl Prompts {
         // Not while the program takes it in: a "no" has to be heard meanwhile.
         drop(permit);
         sessions.wait(PASTE_PAUSE);
-        let typed = |failure| Unsent { failure, typed: true };
+        let typed = |failure| Unsent { failure, text: Text::Typed };
         let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.
@@ -200,6 +215,9 @@ impl Prompts {
                 Ok(false) => return Err(conflict("somebody is typing there, too")),
                 // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
+                Err(e @ TerminalError::InputFull) => {
+                    return Err(Unsent { failure: terminal_failure(e), text: Text::Unread });
+                }
                 Err(e) => return Err(typed(terminal_failure(e))),
             }
             std::thread::sleep(LOOK_AGAIN);
@@ -218,7 +236,11 @@ impl Prompts {
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
             && let Some(_permit) = wanted()
         {
-            input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(|e| typed(terminal_failure(e)))?;
+            match input.submit_untouched(untouched, |line| line.len() == Some(0)) {
+                // The first one is on its way, and only the second one is not.
+                Ok(_) | Err(TerminalError::InputFull) => {}
+                Err(e) => return Err(typed(terminal_failure(e))),
+            }
         }
         Ok(())
     }

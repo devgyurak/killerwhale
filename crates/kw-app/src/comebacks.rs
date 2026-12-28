@@ -10,7 +10,7 @@ use kw_core::id::AgentId;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
 
-use crate::prompts::Unsent;
+use crate::prompts::{Text, Unsent};
 
 struct Wait {
     since: Millis,
@@ -115,27 +115,35 @@ impl Comebacks {
     pub fn tell<'a>(
         &'a self,
         due: &[AgentId],
-        send: impl Fn(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
+        send: impl Fn(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent> + Sync,
     ) {
-        for id in due {
-            let noes = self.inner().noes;
-            // The user may have said no while another one was told.
-            if !self.is_on() {
-                break;
-            }
-            let is_refused = Cell::new(false);
-            let permit = || {
-                // After a no and another yes the line has to be looked at once more.
-                let permit = self.permit().filter(|_| self.inner().noes == noes);
-                is_refused.set(permit.is_none());
-                permit
-            };
-            match send(id, &permit) {
-                // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
-                Err(unsent) if !unsent.typed || is_refused.get() => self.not_told(id, unsent.failure.message),
-                // Otherwise the text is on its line, where the user sees it.
-                _ => self.told(id),
-            }
+        // All at once, because a terminal whose program does not read takes long, and the others must not wait for it.
+        std::thread::scope(|scope| due.iter().for_each(|id| drop(scope.spawn(|| self.tell_one(id, &send)))));
+    }
+
+    fn tell_one<'a>(
+        &'a self,
+        id: &AgentId,
+        send: &impl Fn(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
+    ) {
+        let noes = self.inner().noes;
+        // The user may have said no while another one was told.
+        if !self.is_on() {
+            return;
+        }
+        let is_refused = Cell::new(false);
+        let permit = || {
+            // After a no and another yes the line has to be looked at once more.
+            let permit = self.permit().filter(|_| self.inner().noes == noes);
+            is_refused.set(permit.is_none());
+            permit
+        };
+        match send(id, &permit) {
+            // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
+            // It is tried again also when the program was too slow, once its line is empty.
+            Err(unsent) if unsent.text != Text::Typed || is_refused.get() => self.not_told(id, unsent.failure.message),
+            // Otherwise the text is on its line, where the user sees it.
+            _ => self.told(id),
         }
     }
 
@@ -233,25 +241,44 @@ mod tests {
         (comebacks, agents, due)
     }
 
-    fn unsent(typed: bool) -> Unsent {
-        Unsent { failure: Failure::new(FailureKind::Conflict, "not now"), typed }
+    fn unsent(text: Text) -> Unsent {
+        Unsent { failure: Failure::new(FailureKind::Conflict, "not now"), text }
     }
 
     #[test]
-    fn given_two_that_can_go_on_when_the_user_says_no_after_the_first_then_the_second_is_not_told() {
+    fn given_two_that_can_go_on_when_the_user_says_no_after_one_then_the_other_is_not_told() {
         // Given
         let (comebacks, _, due) = due(&["ag_1", "ag_2"]);
         let told = Mutex::new(Vec::new());
 
         // When
-        comebacks.tell(&due, |id, _| {
+        comebacks.tell(&due, |id, permit| {
+            let permit = permit().ok_or_else(|| unsent(Text::NotTyped))?;
             told.lock().unwrap().push(id.to_string());
+            drop(permit);
             comebacks.set(Some(false));
             Ok(())
         });
 
         // Then
-        assert_eq!((due.len(), told.into_inner().unwrap()), (2, vec!["ag_1".to_owned()]));
+        assert_eq!((due.len(), told.into_inner().unwrap().len()), (2, 1));
+    }
+
+    #[test]
+    fn given_two_that_can_go_on_when_the_program_of_one_does_not_read_then_the_other_is_told_meanwhile() {
+        // Given
+        let (comebacks, _, due) = due(&["ag_1", "ag_2"]);
+        let both = std::sync::Barrier::new(2);
+
+        // When
+        comebacks.tell(&due, |_, _| {
+            // Neither of them ends before the other one is under way.
+            both.wait();
+            Ok(())
+        });
+
+        // Then
+        assert!(comebacks.all().is_empty());
     }
 
     #[test]
@@ -266,7 +293,7 @@ mod tests {
             comebacks.set(Some(false));
             comebacks.set(Some(true));
             permits.lock().unwrap().push(permit().is_some());
-            Err(unsent(true))
+            Err(unsent(Text::Typed))
         });
 
         // Then
@@ -275,10 +302,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::no_before_enter(false, 1)]
-    #[case::somebody_types_there(true, 0)]
-    fn given_text_that_was_typed_but_not_submitted_when_the_user_wants_it_again_then_only_after_a_no_it_is_tried_again(
+    #[case::no_before_enter(false, Text::Typed, 1)]
+    #[case::somebody_types_there(true, Text::Typed, 0)]
+    #[case::program_that_does_not_read(true, Text::Unread, 1)]
+    fn given_text_that_was_typed_but_not_submitted_when_the_user_wants_it_again_then_not_when_somebody_types_there(
         #[case] still_wanted: bool,
+        #[case] text: Text,
         #[case] expected: usize,
     ) {
         // Given
@@ -288,7 +317,7 @@ mod tests {
         comebacks.tell(&due, |_, permit| {
             comebacks.set(Some(still_wanted));
             drop(permit());
-            Err(unsent(true))
+            Err(unsent(text))
         });
         comebacks.set(Some(true));
 

@@ -250,12 +250,14 @@ impl Shell {
         cx.set_menus(menus(switches));
     }
 
-    /// The shortcut that the arrows have chosen stays the chosen one, also when the file has it in another place now.
+    /// The shortcut that the arrows have chosen stays the chosen one, also when the file has it in another place now. When
+    /// the user has pressed another one for it, that is chosen.
     fn keep_piece(&mut self, new: &Keys, cx: &App) {
+        let pressed = self.settings_form_mut().and_then(|form| form.pressed.take());
         let Some(form) = self.settings_form() else { return };
         let Piece::Keys(Slot::One(nth)) = form.piece else { return };
         let Some(Row::Keys(command)) = self.setting_rows(cx).into_iter().nth(form.at) else { return };
-        let was = self.keys.of_command(command.id).get(nth);
+        let was = pressed.as_ref().or_else(|| self.keys.of_command(command.id).get(nth));
         let at = new.of_command(command.id).iter().position(|own| Some(own) == was);
         if let Some(form) = self.settings_form_mut() {
             // Without it only the place for one more is left, because the row would stand for all of them.
@@ -327,6 +329,10 @@ impl Shell {
                 Some(why) => why,
                 None => {
                     let mut own = self.keys.of_command(id).to_vec();
+                    let is_other = !own.contains(&new);
+                    if let (Slot::One(_), Some(form)) = (slot, self.settings_form_mut()) {
+                        form.pressed = is_other.then(|| new.clone());
+                    }
                     match slot {
                         Slot::All => own = vec![new],
                         Slot::One(nth) if nth < own.len() => own[nth] = new,
