@@ -76,6 +76,18 @@ pub fn missing_language(
     Some(known.unwrap_or_else(|| "C.UTF-8".to_owned()))
 }
 
+/// The languages somebody on Linux wants to read, the best one first. `LANGUAGE` is a list, and counts unless the locale is
+/// the plain one for programs.
+pub fn wanted_languages(value: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let value = |name: &str| value(name).filter(|value| !value.is_empty());
+    let Some(locale) = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(value) else { return Vec::new() };
+    if matches!(locale.split('.').next(), Some("C" | "POSIX")) {
+        return Vec::new();
+    }
+    let list = value("LANGUAGE").unwrap_or_default();
+    list.split(':').filter(|one| !one.is_empty()).map(str::to_owned).chain([locale.clone()]).collect()
+}
+
 /// `PATH` without the folders Orca adds for its own terminals.
 pub fn own_path(path: &str) -> String {
     let foreign = |dir: &&str| dir.split('/').any(|part| matches!(part, ".orca" | "Orca.app"));
@@ -87,6 +99,28 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::locale(&[("LANG", "ko_KR.UTF-8")], &["ko_KR.UTF-8"])]
+    #[case::list_first(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "ko:en")], &["ko", "en", "en_US.UTF-8"])]
+    #[case::messages_before_the_rest(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "ko_KR.UTF-8")], &["ko_KR.UTF-8"])]
+    #[case::all_before_everything(&[("LC_ALL", "de_DE"), ("LC_MESSAGES", "ko_KR"), ("LANG", "fr_FR")], &["de_DE"])]
+    #[case::empty_is_none(&[("LC_ALL", ""), ("LANG", "ko_KR")], &["ko_KR"])]
+    #[case::for_programs(&[("LC_ALL", "C.UTF-8"), ("LANGUAGE", "ko")], &[])]
+    #[case::nothing(&[("LANGUAGE", "ko")], &[])]
+    fn given_variables_of_a_desktop_when_looking_for_the_languages_then_the_most_wanted_one_is_first(
+        #[case] ours: &[(&str, &str)],
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let value = |name: &str| ours.iter().find(|(own, _)| *own == name).map(|(_, value)| (*value).to_owned());
+
+        // When
+        let found = wanted_languages(value);
+
+        // Then
+        assert_eq!(found, expected);
+    }
 
     #[rstest]
     #[case::of_the_user(Some("ko_KR"), "ko_KR.UTF-8")]

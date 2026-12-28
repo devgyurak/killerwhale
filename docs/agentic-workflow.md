@@ -79,7 +79,7 @@ The settings of the repository enforce these. They are not in a file, so change 
 
 ## Language
 
-`lint_language.py` fails on Hangul in tracked and untracked (not ignored) `.md`, `.toml`, `.yml`, `.yaml`, `.sh`, `.py`, `.ts`, `.mjs`, and `.json` files, and in comments of `.rs` files (string literals are allowed because tests use Korean input). A line containing `lang-ok` is allowed, for unicode test data and trigger phrases; `description:` lines in Markdown frontmatter are allowed without it. The Stop gate, pre-commit, and CI run it. The rule is in `.claude/rules/docs.md`.
+`lint_language.py` fails on Hangul in tracked and untracked (not ignored) `.md`, `.toml`, `.yml`, `.yaml`, `.sh`, `.py`, `.ts`, `.mjs`, and `.json` files, and in comments of `.rs` files (string literals are allowed because tests use Korean input). A line containing `lang-ok` is allowed, for unicode test data and trigger phrases; `description:` lines in Markdown frontmatter are allowed without it. The texts of the window in other languages, `crates/kw-core/locales/*.json` except `en.json`, are not checked. The Stop gate, pre-commit, and CI run it. The rule is in `.claude/rules/docs.md`.
 
 ## Subagents
 

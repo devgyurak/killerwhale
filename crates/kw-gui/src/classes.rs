@@ -24,6 +24,7 @@ use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
 use crate::palette::search;
 use crate::theme::{self, Palette};
+use crate::words::Hinted;
 
 /// Members of a class before somebody asks for the others.
 const MOST_ROWS: usize = 14;
@@ -93,19 +94,23 @@ fn card(class: &ClassChange, shows_all: bool) -> Card {
 /// What a picture of these reports leaves out. `hidden` classes are too many for it.
 pub(crate) fn gaps_of(reports: &[&ClassReport], hidden: usize) -> Vec<String> {
     let mut notes = Vec::new();
-    notes.extend((hidden > 0).then(|| format!("{hidden} more classes are not shown.")));
+    notes.extend((hidden > 0).then(|| t!("{count} more classes are not shown.", count = hidden)));
     let unread = reports.iter().map(|report| report.unread).max().unwrap_or(0);
-    notes.extend((unread > 0).then(|| format!("{unread} files were not read, so lines to their classes are missing.")));
+    notes.extend(
+        (unread > 0).then(|| t!("{count} files were not read, so lines to their classes are missing.", count = unread)),
+    );
     let list = |names: BTreeSet<&str>| {
         let more = names.len().saturating_sub(4);
         let list = names.into_iter().take(4).collect::<Vec<_>>().join(", ");
-        if more > 0 { format!("{list} and {more} more") } else { list }
+        if more > 0 { t!("{list} and {count} more", list = list, count = more) } else { list }
     };
     let broken: BTreeSet<_> = reports.iter().flat_map(|report| report.broken.iter().map(String::as_str)).collect();
-    notes.extend((!broken.is_empty()).then(|| format!("Could not be read completely: {}.", list(broken))));
+    notes.extend((!broken.is_empty()).then(|| t!("Could not be read completely: {list}.", list = list(broken))));
     let open = reports.iter().flat_map(|report| report.changes.unresolved.iter().map(|it| it.name.as_str()));
     let open: BTreeSet<_> = open.collect();
-    notes.extend((!open.is_empty()).then(|| format!("No line is drawn for names that are not clear: {}.", list(open))));
+    notes.extend(
+        (!open.is_empty()).then(|| t!("No line is drawn for names that are not clear: {list}.", list = list(open))),
+    );
     notes
 }
 
@@ -230,7 +235,7 @@ impl ClassView {
             cx.notify();
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a class"));
+        let input = cx.new(|cx| InputState::new(window, cx).hinted(later!("Find a class"), window, cx));
         let typing = cx.subscribe_in(&input, window, |view, _, event, _, cx| match event {
             InputEvent::PressEnter { .. } => {
                 if let Some(id) = view.found(cx).first().map(|name| name.id.clone()) {
@@ -274,8 +279,7 @@ impl ClassView {
         let changed = self.drawing.cards.iter().filter(|card| is_changed(card.change)).count();
         let count = match (changed, self.report.is_some()) {
             (_, false) => String::new(),
-            (1, _) => "1 class changed".to_owned(),
-            (count, _) => format!("{count} classes changed"),
+            (count, _) => tn!(count, "{count} class changed", "{count} classes changed"),
         };
         let button = |id: &'static str, label: &'static str| {
             let button = div().id(id).flex_none().px(px(7.0)).py(px(2.0)).rounded(theme::ROUND).cursor_pointer();
@@ -285,20 +289,21 @@ impl ClassView {
         let bar = div().flex().flex_1().items_center().gap(px(6.0)).child(div().flex_none().child(count));
         bar.child(div().flex_1())
             .when(!self.chosen.is_empty(), |bar| {
-                bar.child(button("classes-only-changes", "Only changes").on_click(cx.listener(|view, _, _, cx| {
+                bar.child(button("classes-only-changes", t!("Only changes")).on_click(cx.listener(|view, _, _, cx| {
                     view.chosen.clear();
                     view.look_around(cx);
                 })))
             })
             .child(
-                button("classes-find", "Find class").on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
+                button("classes-find", t!("Find class"))
+                    .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
             )
     }
 
     /// What the picture does not show, so that nobody takes it for everything.
     fn gaps(&self) -> Vec<String> {
         let reports: Vec<_> = [self.report.as_ref(), self.nearby.as_ref()].into_iter().flatten().collect();
-        let mut notes: Vec<_> = self.error.iter().map(|why| format!("This may be out of date: {why}")).collect();
+        let mut notes: Vec<_> = self.error.iter().map(|why| t!("This may be out of date: {why}", why = why)).collect();
         let hidden = reports.iter().map(|report| report.hidden as usize).max().unwrap_or(0);
         notes.extend(gaps_of(&reports, hidden));
         notes
@@ -361,10 +366,10 @@ impl Render for ClassView {
             strip.border_b_1().border_color(palette.line).child(note)
         });
         let empty = match (&self.report, &self.error) {
-            (None, None) => Some("Reading the classes\u{2026}"),
-            (None, Some(_)) => Some("The classes could not be read"),
+            (None, None) => Some(t!("Reading the classes\u{2026}")),
+            (None, Some(_)) => Some(t!("The classes could not be read")),
             (Some(_), _) if self.drawing.cards.is_empty() => {
-                Some("No class changed. Pick one with \u{201c}Find class\u{201d} to see what is around it.")
+                Some(t!("No class changed. Pick one with \u{201c}Find class\u{201d} to see what is around it."))
             }
             _ => None,
         };

@@ -33,14 +33,19 @@ pub(crate) struct Bringing {
 }
 
 fn left_out(count: usize) -> Option<String> {
-    let what = if count == 1 { "one link or other special file was" } else { "links and other special files were" };
-    (count > 0).then(|| format!("Copied, but {what} left out"))
+    (count > 0).then(|| {
+        tn!(
+            count,
+            "Copied, but one link or other special file was left out",
+            "Copied, but links and other special files were left out"
+        )
+    })
 }
 
 fn reasons(mut failed: Vec<String>) -> String {
     let more = failed.len().saturating_sub(MOST_REASONS);
     failed.truncate(MOST_REASONS);
-    failed.extend((more > 0).then(|| format!("and {more} more")));
+    failed.extend((more > 0).then(|| t!("and {count} more", count = more)));
     failed.join("\n")
 }
 
@@ -60,9 +65,9 @@ impl Explorer {
         let can_stop = self.bringing.into.is_some();
         self.bringing.progress.map(|(at, all)| {
             let text = match (can_stop, all) {
-                (false, _) => "Stopping\u{2026}".to_owned(),
-                (true, 1) => "Copying\u{2026}".to_owned(),
-                (true, _) => format!("Copying {at} of {all}\u{2026}"),
+                (false, _) => t!("Stopping\u{2026}").to_owned(),
+                (true, 1) => t!("Copying\u{2026}").to_owned(),
+                (true, _) => t!("Copying {at} of {all}\u{2026}", at = at, all = all),
             };
             (text, can_stop)
         })
@@ -147,9 +152,9 @@ impl Explorer {
         }
         if self.bringing.progress.is_some() || paths.len() > MOST {
             let why = if paths.len() > MOST {
-                format!("Nothing was copied: at most {MOST} files and folders can be dropped at once")
+                t!("Nothing was copied: at most {most} files and folders can be dropped at once", most = MOST)
             } else {
-                "Nothing was copied: others are still being copied".to_owned()
+                t!("Nothing was copied: others are still being copied").to_owned()
             };
             return cx.emit(ExplorerSignal::Failed(why));
         }
@@ -178,7 +183,7 @@ impl Explorer {
                     }
                     Ok(_) => {}
                     Err(_) if is_stopped => {}
-                    Err(why) => failed.push(format!("{name} was not copied: {why}")),
+                    Err(why) => failed.push(t!("{name} was not copied: {why}", name = name, why = why)),
                 }
                 if is_stopped {
                     break;

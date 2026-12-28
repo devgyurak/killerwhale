@@ -20,15 +20,15 @@ pub struct Shortcut {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    #[error("use a shortcut like cmd+k or ctrl+shift+p")]
+    #[error("{}", t!("use a shortcut like cmd+k or ctrl+shift+p"))]
     Unknown,
-    #[error("press a key, not only cmd, ctrl, alt, or shift")]
+    #[error("{}", t!("press a key, not only cmd, ctrl, alt, or shift"))]
     NoKey,
-    #[error("use at least one of cmd, ctrl, and alt")]
+    #[error("{}", t!("use at least one of cmd, ctrl, and alt"))]
     NoModifier,
-    #[error("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1")]
+    #[error("{}", t!("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1"))]
     NoNumber,
-    #[error("fields for text need it themselves")]
+    #[error("{}", t!("fields for text need it themselves"))]
     ForText,
 }
 
@@ -259,13 +259,13 @@ pub fn effective(
     let (mut own, mut problems) = (BTreeSet::new(), Vec::new());
     for (id, wanted) in chosen {
         let Some(command) = all.iter().find(|command| command.id == id) else {
-            problems.push(format!("there is no command {id}"));
+            problems.push(t!("there is no command {id}", id = id));
             continue;
         };
         let read = |text: &String| {
             text.parse()
                 .and_then(|new| allowed(all, command, &new, keyboard))
-                .map_err(|why| format!("{id} cannot have {text}: {why}"))
+                .map_err(|why| t!("{id} cannot have {keys}: {why}", id = id, keys = text, why = why))
         };
         match wanted.iter().map(read).collect::<Result<Vec<_>, _>>() {
             Ok(mut new) => {
@@ -297,7 +297,7 @@ pub fn effective(
             return (now, problems);
         }
         let names = bad.iter().map(|command| command.id).collect::<Vec<_>>().join(", ");
-        problems.push(format!("these shortcuts conflict and do not count: {names}"));
+        problems.push(t!("these shortcuts conflict and do not count: {names}", names = names));
         for command in bad {
             own.remove(command.id);
             now.insert(command.id, command.usual.clone());

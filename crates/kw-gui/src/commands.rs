@@ -4,6 +4,7 @@ use gpui::{Action, Context, Menu, MenuItem};
 use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_core::keys::Scope;
 use kw_core::ui::EditStyle;
+use kw_core::words::{Language, language, text};
 
 use crate::store::Store;
 use crate::{editor, review, shell, terminal};
@@ -26,11 +27,11 @@ impl Place {
         match self {
             // macOS shows the name of the application for the first one.
             Self::App => "killerwhale",
-            Self::File => "File",
-            Self::View => "View",
-            Self::Go => "Go",
-            Self::Agents => "Agents",
-            Self::Changes => "Changes",
+            Self::File => t!("File"),
+            Self::View => t!("View"),
+            Self::Go => t!("Go"),
+            Self::Agents => t!("Agents"),
+            Self::Changes => t!("Changes"),
         }
     }
 }
@@ -58,6 +59,16 @@ pub struct Command {
 }
 
 impl Command {
+    /// Its name in the language of the window.
+    pub fn shown(&self) -> &'static str {
+        text(self.name)
+    }
+
+    /// What it can be looked for with. The English name counts as well: it stands in what others write about killerwhale.
+    pub fn words(&self) -> String {
+        [self.shown(), self.name, self.id, self.place.name()].join(" ")
+    }
+
     /// Can it do anything on this system?
     pub fn is_here(&self) -> bool {
         cfg!(target_os = "macos") || self.id != "menu_bar_icon"
@@ -78,6 +89,8 @@ pub struct Switches {
     pub has_comebacks: bool,
     pub menu_bar: bool,
     pub new_versions: bool,
+    /// The menus have texts.
+    pub language: Language,
 }
 
 impl Switches {
@@ -87,6 +100,7 @@ impl Switches {
             has_comebacks: store.state.has_comebacks,
             menu_bar: store.settings.window.menu_bar,
             new_versions: store.settings.window.new_versions,
+            language: language(),
         }
     }
 }
@@ -225,7 +239,7 @@ pub const NUMBERED: &[Command] = &[
 
 pub fn menus(switches: Switches) -> Vec<Menu> {
     let item = |command: &Command| MenuItem::Action {
-        name: command.name.into(),
+        name: command.shown().into(),
         action: command.action(),
         os_action: None,
         checked: command.is_on.is_some_and(|is_on| is_on(&switches)),
@@ -260,7 +274,8 @@ mod tests {
         // Given
         let edit =
             EditStyle { wraps: false, saves_alone: true, previews: false, asks_servers: true, web_pictures: false };
-        let switches = Switches { edit, has_comebacks: true, menu_bar: false, new_versions: true };
+        let switches =
+            Switches { edit, has_comebacks: true, menu_bar: false, new_versions: true, language: Language::English };
 
         // When
         let menus = menus(switches);

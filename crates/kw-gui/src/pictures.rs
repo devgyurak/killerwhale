@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use kw_core::markdown::{FileLink, Link, STACK, link};
+use kw_core::words::text;
 
 use crate::drawings::{dense, draw, draw_diagram, painter};
 use crate::web::web;
@@ -39,7 +40,7 @@ const MOST_WASTED: Duration = Duration::from_secs(20);
 /// Requests at the same time.
 const MOST_FETCHING: usize = 4;
 /// Why a diagram was not tried.
-const NO_TIME: &str = "others in this text needed too much time";
+const NO_TIME: &str = later!("others in this text needed too much time");
 /// How often files are looked at, as those in tabs.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -60,7 +61,13 @@ struct Picture {
     stamp: Option<Stamp>,
     image: Option<Arc<RenderImage>>,
     /// Why a diagram has no picture.
-    why: Option<SharedString>,
+    why: Option<Why>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Why {
+    NoTime,
+    Said(SharedString),
 }
 
 /// Where a text is, and what may be shown in it.
@@ -158,19 +165,19 @@ impl Pictures {
                             return None;
                         }
                         if let Some((source, is_dark)) = diagram_in(&address) {
+                            let said = |why: &str| Why::Said(why.to_owned().into());
                             let source = source.to_owned();
                             let draw = move || match painter {
                                 Some(painter) => {
-                                    let pixels = draw_diagram(&source, is_dark, &painter)?;
-                                    dense(pixels).ok_or_else(|| "it has no picture".to_owned())
+                                    let pixels = draw_diagram(&source, is_dark, &painter).map_err(|why| said(&why))?;
+                                    dense(pixels).ok_or_else(|| said(t!("it has no picture")))
                                 }
-                                None => Err(NO_TIME.to_owned()),
+                                None => Err(Why::NoTime),
                             };
-                            let drawn =
-                                on_deep_stack(draw).await.unwrap_or_else(|| Err("it has no picture".to_owned()));
+                            let drawn = on_deep_stack(draw).await.unwrap_or_else(|| Err(said(t!("it has no picture"))));
                             return Some(match drawn {
                                 Ok(image) => (None, Some(image), None),
-                                Err(why) => (None, None, Some(SharedString::from(why))),
+                                Err(why) => (None, None, Some(why)),
                             });
                         }
                         if found.is_none() && !address.starts_with("data:") {
@@ -238,7 +245,7 @@ impl Pictures {
         let since = if self.frame < self.since { 0 } else { std::mem::replace(&mut self.since, self.frame + 1) };
         self.items.retain(|_, picture| {
             let is_asked = picture.wanted.get() >= since;
-            picture.why.as_ref().is_none_or(|why| is_asked && why != NO_TIME)
+            picture.why.as_ref().is_none_or(|why| is_asked && *why != Why::NoTime)
         });
     }
 
@@ -340,7 +347,10 @@ impl Pictures {
         let picture = self.items.get(address)?;
         let why = picture.why.clone()?;
         picture.wanted.set(self.frame);
-        Some(why)
+        Some(match why {
+            Why::NoTime => text(NO_TIME).into(),
+            Why::Said(why) => why,
+        })
     }
 }
 
@@ -405,7 +415,7 @@ impl Pictures {
 
 /// The text that stands for the picture is shown instead.
 fn missing() -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-    Some(Err(ImageCacheError::Asset("there is no such picture in the workspace".into())))
+    Some(Err(ImageCacheError::Asset(t!("there is no such picture in the workspace").into())))
 }
 
 /// The pictures of a text, as long as it is drawn: the state of an element ends with the first frame without it.

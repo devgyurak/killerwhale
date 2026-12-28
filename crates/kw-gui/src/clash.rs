@@ -100,16 +100,19 @@ impl Shell {
 
     pub(crate) fn clash_view(&self, clash: &Clash, steps: &[Step], base: &str, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let back = self.button("back-to-merges", "\u{2039} Merge order", false, cx);
+        let back = self.button("back-to-merges", t!("\u{2039} Merge order"), false, cx);
         let back = back.on_click(cx.listener(|shell, _, _, cx| {
             shell.clash = None;
             cx.notify();
         }));
-        let names = clash.sides.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" and ");
+        let names = match &clash.sides[..] {
+            [(one, _), (other, _)] => t!("{one} and {other}", one = one, other = other),
+            sides => sides.iter().map(|(name, _)| name.as_str()).collect(),
+        };
         let step = steps.iter().find(|step| step.workspace == clash.own);
         let is_old = step.is_some_and(|step| step.conflict.is_some() && step.conflict != clash.then);
         let is_old = is_old.then(|| {
-            let text = "They conflict in other files by now. Go back to see which.";
+            let text = t!("They conflict in other files by now. Go back to see which.");
             div().flex_none().text_size(theme::SMALL).text_color(palette.danger).child(text)
         });
         let head = div()
@@ -134,7 +137,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .when(nth > 0, |side| side.border_l_1().border_color(palette.line))
-                .child(title.truncate().child(format!("What {name} changes")))
+                .child(title.truncate().child(t!("What {name} changes", name = name)))
                 .child(div().flex_1().min_h_0().child(review.clone()))
         });
         let sides = div().flex_1().min_h_0().flex().children(sides);
@@ -147,21 +150,21 @@ impl Shell {
         let there = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace));
         let states: Vec<_> = there.map(|agent| &agent.status.activity).collect();
         if states.iter().any(|state| matches!(state, Activity::Working | Activity::NeedsYou(_))) {
-            return Some("An agent can solve it once the one at work there is done.");
+            return Some(t!("An agent can solve it once the one at work there is done."));
         }
         let is_unknown = states.contains(&&Activity::Unknown);
-        is_unknown.then_some(
-            "Nobody can tell whether the agent there is at work. Another one can solve it once it has ended.",
-        )
+        is_unknown.then_some(t!(
+            "Nobody can tell whether the agent there is at work. Another one can solve it once it has ended."
+        ))
     }
 
     pub(crate) fn solve_button(&self, step: &Step, steps: &[Step], base: &str, cx: &Context<Self>) -> AnyElement {
         let workspaces = &self.store.read(cx).state.workspaces;
         let is_known = |id: &WorkspaceId| workspaces.iter().any(|known| known.id == *id && known.present);
         let hindrance = if step.conflict.is_none() {
-            Some("This conflict is gone.")
+            Some(t!("This conflict is gone."))
         } else if !step.with.iter().filter_map(|rival| rival.workspace.as_ref()).all(is_known) {
-            Some("The other worktree is gone.")
+            Some(t!("The other worktree is gone."))
         } else {
             self.hindrance(&step.workspace, cx)
         };
@@ -174,7 +177,7 @@ impl Shell {
             steps.iter().any(|other| other.workspace == *id && other.missing.contains(&Missing::Commit))
         };
         let open: Vec<_> = step.with.iter().filter_map(|rival| rival.workspace.clone()).filter(open).collect();
-        let button = self.button("solve", "Let an agent solve it\u{2026}", false, cx);
+        let button = self.button("solve", t!("Let an agent solve it\u{2026}"), false, cx);
         button
             .on_click(cx.listener(move |shell, _, window, cx| shell.solve(&step, &open, &base, window, cx)))
             .into_any_element()

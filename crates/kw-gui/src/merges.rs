@@ -88,7 +88,7 @@ impl Merges {
         self.asking = Some(cx.spawn(async move |merges, cx| {
             let answer = match reply.await {
                 Ok(Reply::MergeOrder(order)) => Ok(order),
-                Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
+                Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                 Err(failure) => Err(failure.message),
             };
             // The window may be gone.
@@ -118,13 +118,13 @@ pub fn conflicts(
     let others: Vec<_> = findings.of(own).collect();
     let called = |other: Option<&WorkspaceId>| other.map_or_else(|| base.to_owned(), &name);
     let in_words = others.iter().map(|(other, conflict)| {
-        let files = if conflict.count == 1 { "1 file".to_owned() } else { format!("{} files", conflict.count) };
-        format!("Would conflict with {} in {files}", called(*other))
+        let files = tn!(conflict.count, "{count} file", "{count} files");
+        t!("Would conflict with {name} in {files}", name = called(*other), files = files)
     });
     let short = match others.as_slice() {
         [] => return None,
-        [(other, _)] => format!("conflicts with {}", called(*other)),
-        several => format!("conflicts with {}", several.len()),
+        [(other, _)] => t!("conflicts with {name}", name = called(*other)),
+        several => t!("conflicts with {count}", count = several.len()),
     };
     Some((short, in_words.collect()))
 }
@@ -149,10 +149,10 @@ impl Shell {
         }
         let say = |text: String| div().text_color(palette.dim).child(text).into_any_element();
         let content = match merges.answer(&project) {
-            None => vec![say("Trying out the merges\u{2026}".to_owned())],
-            Some(Err(why)) => vec![say(format!("The order is not known: {why}"))],
+            None => vec![say(t!("Trying out the merges\u{2026}").to_owned())],
+            Some(Err(why)) => vec![say(t!("The order is not known: {why}", why = why))],
             Some(Ok(order)) if order.steps.is_empty() && order.blind.is_empty() => {
-                vec![say(format!("No worktree has work that {} does not have.", short_ref(&order.base)))]
+                vec![say(t!("No worktree has work that {base} does not have.", base = short_ref(&order.base)))]
             }
             Some(Ok(order)) => {
                 let steps = order.steps.iter().enumerate().map(|(at, step)| self.merge_step(at, step, order, cx));
@@ -160,8 +160,9 @@ impl Shell {
             }
         };
         let base = merges.answer(&project).and_then(|answer| answer.as_ref().ok()).map(|order| short_ref(&order.base));
-        let title = base.map_or_else(|| "Merge order".to_owned(), |base| format!("Merge order into {base}"));
-        let refresh = self.button("renew-merges", "Refresh", false, cx);
+        let title =
+            base.map_or_else(|| t!("Merge order").to_owned(), |base| t!("Merge order into {base}", base = base));
+        let refresh = self.button("renew-merges", t!("Refresh"), false, cx);
         let refresh = refresh.when(merges.asking.is_some(), |button| button.opacity(0.4));
         let head = div()
             .flex()
@@ -171,11 +172,11 @@ impl Shell {
             .child(div().flex_1().min_w(dp(160.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(self.radar_choice(cx))
             .child(
-                self.button("set-check", "Set test command\u{2026}", false, cx)
+                self.button("set-check", t!("Set test command\u{2026}"), false, cx)
                     .on_click(cx.listener(|shell, _, window, cx| shell.set_check(window, cx))),
             )
             .child(refresh.on_click(cx.listener(|shell, _, _, cx| shell.merges.update(cx, Merges::renew))));
-        let about = "Tried out with what is not committed. Nothing is merged: that stays with you.";
+        let about = t!("Tried out with what is not committed. Nothing is merged: that stays with you.");
         let about = div().text_size(theme::SMALL).text_color(palette.faint).child(about);
         let sheet = div().flex().flex_col().gap(dp(10.0)).max_w(dp(760.0)).p(dp(20.0)).child(head).child(about);
         div().id("merges").size_full().overflow_y_scroll().child(sheet.children(content)).into_any_element()
@@ -186,9 +187,13 @@ impl Shell {
         let palette = Palette::get(cx);
         let now = self.store.read(cx).state.radar;
         let choices = [
-            (RadarMode::Off, "Off", "Worktrees are only compared while you look here."),
-            (RadarMode::Show, "Show", "Worktrees that would conflict are marked in the sidebar."),
-            (RadarMode::Tell, "Tell agents", "They are marked, and agents that work in them get one line about it."),
+            (RadarMode::Off, t!("Off"), t!("Worktrees are only compared while you look here.")),
+            (RadarMode::Show, t!("Show"), t!("Worktrees that would conflict are marked in the sidebar.")),
+            (
+                RadarMode::Tell,
+                t!("Tell agents"),
+                t!("They are marked, and agents that work in them get one line about it."),
+            ),
         ];
         let choices = choices.into_iter().map(|(mode, label, about)| {
             div()
@@ -204,23 +209,27 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| shell.ask(Request::WatchConflicts { mode }, cx)))
                 .child(label)
         });
-        let label = div().pr(dp(4.0)).text_color(palette.dim).child("Conflict watch");
+        let label = div().pr(dp(4.0)).text_color(palette.dim).child(t!("Conflict watch"));
         div().flex().flex_none().items_center().gap(dp(2.0)).text_size(theme::SMALL).child(label).children(choices)
     }
 
     fn unseen(&self, blind: &Blind, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let text = format!("{} could not be looked at: {}", self.worktree_name(&blind.workspace, cx), blind.why);
+        let text = t!(
+            "{name} could not be looked at: {why}",
+            name = self.worktree_name(&blind.workspace, cx),
+            why = blind.why
+        );
         div().text_color(palette.dim).child(text).into_any_element()
     }
 
     fn merge_step(&self, at: usize, step: &Step, order: &MergeOrder, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
-        let files = if step.files == 1 { "1 file".to_owned() } else { format!("{} files", step.files) };
+        let files = tn!(step.files, "{count} file", "{count} files");
         let missing = step.missing.iter().map(|missing| match missing {
-            Missing::Rest => "an agent may be at work in it".to_owned(),
-            Missing::Commit => "not everything is committed".to_owned(),
-            Missing::Check => "its check has not passed with these files".to_owned(),
+            Missing::Rest => t!("an agent may be at work in it").to_owned(),
+            Missing::Commit => t!("not everything is committed").to_owned(),
+            Missing::Check => t!("its check has not passed with these files").to_owned(),
         });
         let about = std::iter::once(files).chain(missing).collect::<Vec<_>>().join(", ");
         let there = step.workspace.clone();
@@ -265,42 +274,47 @@ impl Shell {
             let other = rival.workspace.as_ref();
             let name = other.map_or_else(|| short_ref(&order.base).to_owned(), |id| self.worktree_name(id, cx));
             let files: Vec<_> = rival.conflict.files.iter().collect();
-            groups.push((format!("{own}-{nth}"), name, Some(other), files, rival.conflict.count));
+            let title = t!("Conflicts with {name}", name = name);
+            groups.push((format!("{own}-{nth}"), title, Some(other), files, rival.conflict.count));
         }
         let others = step.others();
         if !others.is_empty() || step.with.is_empty() {
             let count = if step.with.is_empty() { conflict.count } else { count_of(&others) };
-            groups.push((format!("{own}-all"), "the ones before it together".to_owned(), None, others, count));
+            groups.push((
+                format!("{own}-all"),
+                t!("Conflicts with the ones before it together").to_owned(),
+                None,
+                others,
+                count,
+            ));
         }
-        let groups = groups.into_iter().map(|(id, name, other, files, count)| {
-            let rest = count.saturating_sub(count_of(&files));
-            let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
-            let rows = files.into_iter().enumerate().map(|(at, file)| {
-                let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
-                let (file, all) = (file.clone(), all.clone());
-                div()
-                    .id(SharedString::from(format!("clash-{id}-{at}")))
-                    .max_w_full()
-                    .flex()
-                    .items_center()
-                    .gap(dp(5.0))
-                    .text_color(palette.dim)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.text).underline())
-                    .child(file_icon(&file.0, palette.dim))
-                    .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
-                    .tooltip(|window, cx| Tooltip::new("Compare what both sides changed").build(window, cx))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
-                    }))
+        let groups =
+            groups.into_iter().map(|(id, title, other, files, count)| {
+                let rest = count.saturating_sub(count_of(&files));
+                let all: Vec<FileName> = files.iter().map(|file| (*file).clone()).collect();
+                let rows = files.into_iter().enumerate().map(|(at, file)| {
+                    let (own, other, base) = (own.clone(), other.map(|other| other.cloned()), order.base.clone());
+                    let (file, all) = (file.clone(), all.clone());
+                    div()
+                        .id(SharedString::from(format!("clash-{id}-{at}")))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap(dp(5.0))
+                        .text_color(palette.dim)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.text).underline())
+                        .child(file_icon(&file.0, palette.dim))
+                        .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
+                        .tooltip(|window, cx| Tooltip::new(t!("Compare what both sides changed")).build(window, cx))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
+                        }))
+                });
+                div().flex().flex_col().child(div().text_color(palette.danger).child(title)).children(rows).children(
+                    (rest > 0).then(|| div().text_color(palette.dim).child(t!("and {count} more", count = rest))),
+                )
             });
-            div()
-                .flex()
-                .flex_col()
-                .child(div().text_color(palette.danger).child(format!("Conflicts with {name}")))
-                .children(rows)
-                .children((rest > 0).then(|| div().text_color(palette.dim).child(format!("and {rest} more"))))
-        });
         div()
             .flex()
             .flex_col()

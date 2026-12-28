@@ -202,7 +202,7 @@ impl Files {
                 FolderState::Failed(why) => (None, Some(Listing::Failed(why))),
                 // The folder above will say the same. The root has none.
                 FolderState::Missing if seen.path.as_os_str().is_empty() => {
-                    (None, Some(Listing::Failed("The folder of this workspace is not there".to_owned())))
+                    (None, Some(Listing::Failed(t!("The folder of this workspace is not there").to_owned())))
                 }
                 FolderState::Missing => (None, None),
             };
@@ -243,13 +243,13 @@ impl Files {
         let backend = self.backend.clone();
         let reply = off_thread(move || backend.request(Request::Files { workspace, ask }));
         cx.spawn(async move |files, cx| {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let gone = || Err(Failure::new(FailureKind::Unavailable, t!("the request was cut off")));
             let reply = reply.recv().await.unwrap_or_else(|_| gone());
             // The window may be gone, and nobody looks then.
             let _ = files.update(cx, |files, cx| files.look(cx));
             match reply {
                 Ok(Reply::Files(answer)) => Ok(answer),
-                Ok(_) => Err("the daemon gave an answer to something else".to_owned()),
+                Ok(_) => Err(t!("the daemon gave an answer to something else").to_owned()),
                 Err(failure) => Err(failure.message),
             }
         })

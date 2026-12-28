@@ -48,7 +48,11 @@ impl Effect {
 
     /// Those with files in them, and what happens to these.
     pub fn groups(&self) -> impl Iterator<Item = (&'static str, &[FileName])> {
-        let all = [("deleted", &self.deleted), ("restored", &self.restored), ("changed", &self.changed)];
+        let all = [
+            (t!("deleted|files will be"), &self.deleted),
+            (t!("restored|files will be"), &self.restored),
+            (t!("changed|files will be"), &self.changed),
+        ];
         all.into_iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| (what, files.as_slice()))
     }
 
@@ -59,7 +63,7 @@ impl Effect {
 
 /// `1 file`, `2 files`.
 pub fn count(files: usize) -> String {
-    if files == 1 { "1 file".to_owned() } else { format!("{files} files") }
+    tn!(files, "{count} file", "{count} files")
 }
 
 /// The files of a worktree, as git would store them.
@@ -109,11 +113,11 @@ impl Checkpoint {
 
     /// In a few words, such as `before Claude Code`.
     pub fn label(&self) -> String {
-        let who = self.agent.map_or("an agent", AgentKind::label);
+        let who = self.agent.map_or(t!("an agent"), AgentKind::label);
         match self.moment {
-            Moment::Before => format!("before {who}"),
-            Moment::After => format!("after {who}"),
-            Moment::Rewind => "before going back".to_owned(),
+            Moment::Before => t!("before {agent}", agent = who),
+            Moment::After => t!("after {agent}", agent = who),
+            Moment::Rewind => t!("before going back").to_owned(),
         }
     }
 }

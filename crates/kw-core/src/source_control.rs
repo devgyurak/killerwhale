@@ -112,12 +112,12 @@ pub enum Operation {
 impl Operation {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Merge => "merge",
-            Self::Rebase => "rebase",
-            Self::CherryPick => "cherry-pick",
-            Self::Revert => "revert",
+            Self::Merge => t!("merge"),
+            Self::Rebase => t!("rebase"),
+            Self::CherryPick => t!("cherry-pick"),
+            Self::Revert => t!("revert"),
             Self::Patches => "git am",
-            Self::Bisect => "bisect",
+            Self::Bisect => t!("bisect"),
         }
     }
 }
@@ -446,28 +446,28 @@ pub enum Primary {
 
 pub fn primary(tree: &WorkingTree, has_message: bool) -> Primary {
     if tree.has(Area::Conflicts) {
-        return Primary::Blocked("Resolve the conflicts before committing");
+        return Primary::Blocked(t!("Resolve the conflicts before committing"));
     }
     if tree.operation == Some(Operation::Patches) {
-        return Primary::Blocked("Finish or abort git am first");
+        return Primary::Blocked(t!("Finish or abort git am first"));
     }
     if tree.has(Area::Staged) {
-        return if has_message { Primary::Commit } else { Primary::Blocked("Enter a commit message") };
+        return if has_message { Primary::Commit } else { Primary::Blocked(t!("Enter a commit message")) };
     }
     if tree.files.iter().any(ChangedFile::can_stage) {
         return Primary::StageAll;
     }
     if tree.operation.is_some() {
-        return Primary::Blocked("Finish the operation in the terminal");
+        return Primary::Blocked(t!("Finish the operation in the terminal"));
     }
     match (&tree.head, &tree.branch, &tree.upstream) {
-        (None, _, _) => Primary::Blocked("Nothing to commit"),
-        (_, None, _) => Primary::Blocked("Nothing to commit, and no branch to push"),
+        (None, _, _) => Primary::Blocked(t!("Nothing to commit")),
+        (_, None, _) => Primary::Blocked(t!("Nothing to commit, and no branch to push")),
         (_, _, None) => Primary::Publish,
         _ if tree.ahead > 0 && tree.behind > 0 => Primary::Sync,
         _ if tree.behind > 0 => Primary::Pull,
         _ if tree.ahead > 0 => Primary::Push,
-        _ => Primary::Blocked("Nothing to commit"),
+        _ => Primary::Blocked(t!("Nothing to commit")),
     }
 }
 
@@ -628,15 +628,15 @@ mod tests {
 
     #[rstest]
     #[case::staged(BOTH, None, true, Primary::Commit)]
-    #[case::staged_without_message(BOTH, None, false, Primary::Blocked("Enter a commit message"))]
-    #[case::conflict_too(&[BOTH, CONFLICT].concat(), None, true, Primary::Blocked("Resolve the conflicts before committing"))]
+    #[case::staged_without_message(BOTH, None, false, Primary::Blocked(t!("Enter a commit message")))]
+    #[case::conflict_too(&[BOTH, CONFLICT].concat(), None, true, Primary::Blocked(t!("Resolve the conflicts before committing")))]
     #[case::only_new_files(NEW, None, true, Primary::StageAll)]
     #[case::nothing_can_be_staged(DIRTY_SUBMODULE, None, false, Primary::Publish)]
     #[case::no_upstream("", None, false, Primary::Publish)]
     #[case::ahead("", Some((2, 0)), false, Primary::Push)]
     #[case::behind("", Some((0, 1)), false, Primary::Pull)]
     #[case::both("", Some((2, 1)), false, Primary::Sync)]
-    #[case::level("", Some((0, 0)), false, Primary::Blocked("Nothing to commit"))]
+    #[case::level("", Some((0, 0)), false, Primary::Blocked(t!("Nothing to commit")))]
     fn given_working_tree_when_choosing_the_main_action_then_it_is_the_next_step(
         #[case] records: &str,
         #[case] upstream: Option<(u32, u32)>,

@@ -40,24 +40,28 @@ const PROJECT: usize = 2;
 impl Step {
     fn title(self) -> &'static str {
         match self {
-            Self::Agent => "Pick your default agent",
-            Self::Look => "Make it feel like home",
-            Self::Project => "Add your first project",
-            Self::Tests => "Test what agents say is done?",
+            Self::Agent => t!("Pick your default agent"),
+            Self::Look => t!("Make it feel like home"),
+            Self::Project => t!("Add your first project"),
+            Self::Tests => t!("Test what agents say is done?"),
         }
     }
 
     fn about(self) -> &'static str {
         match self {
             Self::Agent => {
-                "killerwhale works with every agent that runs in a terminal. New worktrees start with this one."
+                t!("killerwhale works with every agent that runs in a terminal. New worktrees start with this one.")
             }
-            Self::Look => "Terminals look as in your Ghostty, unless you choose something else here.",
+            Self::Look => t!("Terminals look as in your Ghostty, unless you choose something else here."),
             Self::Project => {
-                "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it."
+                t!(
+                    "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it."
+                )
             }
             Self::Tests => {
-                "killerwhale can run the tests whenever an agent is done, and shows whether they pass. Nothing runs before you say so."
+                t!(
+                    "killerwhale can run the tests whenever an agent is done, and shows whether they pass. Nothing runs before you say so."
+                )
             }
         }
     }
@@ -357,8 +361,12 @@ impl Shell {
     }
 
     fn choose_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) };
+        let options = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("Add project").into()),
+        };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
             let Ok(chosen) = chosen.await else { return };
@@ -400,7 +408,7 @@ impl Shell {
                     let is_plain = failure.kind == FailureKind::Invalid && !as_folder;
                     open.plain = is_plain.then_some(path);
                     open.error = Some(if is_plain {
-                        "This folder is in no git repository. Terminals and agents work in it, but there are no worktrees and no changes to look at."
+                        t!("This folder is in no git repository. Terminals and agents work in it, but there are no worktrees and no changes to look at.")
                             .to_owned()
                     } else {
                         failure.message
@@ -451,10 +459,10 @@ impl Shell {
             // What is there cannot be taken back here.
             let is_past = at < open.at && open.tests.is_none();
             let name = match step {
-                Step::Agent => "Agent",
-                Step::Look => "Look",
-                Step::Project => "Project",
-                Step::Tests => "Tests",
+                Step::Agent => t!("Agent"),
+                Step::Look => t!("Look"),
+                Step::Project => t!("Project"),
+                Step::Tests => t!("Tests"),
             };
             let dim = if at == open.at { palette.text } else { palette.faint };
             mark.child(div().h(dp(2.0)).w_full().rounded_full().bg(color))
@@ -466,7 +474,7 @@ impl Shell {
                 })
         });
         let title = open.offered().map_or(SharedString::from(step.title()), |kind| {
-            format!("Let {} report what it does", kind.label()).into()
+            t!("Let {agent} report what it does", agent = kind.label()).into()
         });
         let content = match step {
             Step::Agent => match open.offered() {
@@ -498,9 +506,10 @@ impl Shell {
     fn greeting(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let logo = if palette.is_dark { LOGO_REVERSED } else { LOGO };
-        let title = div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to killerwhale");
+        let title =
+            div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(t!("Welcome to killerwhale"));
         let about =
-            "Give several agents their work and step away. Back again, see what changed and what needs you first.";
+            t!("Give several agents their work and step away. Back again, see what changed and what needs you first.");
         let about = div().max_w(dp(420.0)).text_center().text_color(palette.dim).child(about);
         let greeting = div().flex().flex_col().items_center().pt(dp(36.0)).pb(dp(28.0));
         let greeting = greeting.child(icon(logo, dp(132.0), palette.text)).child(title.pt(dp(20.0)).pb(dp(10.0)));
@@ -519,28 +528,28 @@ impl Shell {
                 .on_click(cx.listener(|shell, _, window, cx| shell.accept_welcome(window, cx)))
         };
         if open.is_leaving {
-            let text = "Skip the setup? \u{201c}Set up killerwhale\u{201d} in the palette brings it back.";
+            let text = t!("Skip the setup? \u{201c}Set up killerwhale\u{201d} in the palette brings it back.");
             return row
                 .child(div().flex_1().min_w_0().text_color(palette.dim).child(text))
-                .child(later("skip", "Skip"))
-                .child(next("Keep going"));
+                .child(later("skip", t!("Skip")))
+                .child(next(t!("Keep going")));
         }
         let has_projects = !self.store.read(cx).state.projects.is_empty();
         let is_changing = self.reports.is_changing();
         let label = match open.step() {
-            _ if open.greets => "Get started",
-            Step::Agent if open.offer == Some(Offer::Asked) && is_changing => "Installing\u{2026}",
-            Step::Agent if open.offer == Some(Offer::Asked) => "Install hooks",
-            Step::Look if has_projects => "Done",
-            Step::Agent | Step::Look => "Continue",
-            Step::Project if open.is_busy => "Adding\u{2026}",
-            Step::Project if has_projects => "Done",
-            Step::Project => "Choose a folder\u{2026}",
-            Step::Tests => "Yes, run them",
+            _ if open.greets => t!("Get started"),
+            Step::Agent if open.offer == Some(Offer::Asked) && is_changing => t!("Installing\u{2026}"),
+            Step::Agent if open.offer == Some(Offer::Asked) => t!("Install hooks"),
+            Step::Look if has_projects => t!("Done"),
+            Step::Agent | Step::Look => t!("Continue"),
+            Step::Project if open.is_busy => t!("Adding\u{2026}"),
+            Step::Project if has_projects => t!("Done"),
+            Step::Project => t!("Choose a folder\u{2026}"),
+            Step::Tests => t!("Yes, run them"),
         };
         let has_offer = open.offered().is_some();
         let back = (open.at > 0 && open.tests.is_none() || has_offer).then(|| {
-            self.button("back", "Back", false, cx).on_click(cx.listener(|shell, _, _, cx| {
+            self.button("back", t!("Back"), false, cx).on_click(cx.listener(|shell, _, _, cx| {
                 shell.change_welcome(cx, |open| match open.offer.take() {
                     Some(_) => {}
                     None => open.at = open.at.saturating_sub(1),
@@ -549,7 +558,7 @@ impl Shell {
         });
         let at = open.at;
         let without = (open.offer == Some(Offer::Asked)).then(|| {
-            self.button("without", "Not now", false, cx)
+            self.button("without", t!("Not now"), false, cx)
                 .on_click(cx.listener(move |shell, _, window, cx| shell.ask_next(at, window, cx)))
         });
         let lacks_command = |open: &Welcome| {
@@ -560,7 +569,8 @@ impl Shell {
         let is_waiting =
             !open.greets && (open.is_busy || open.step() == Step::Agent && is_looking || lacks_command(open));
         // Both answers are as easy to reach.
-        let later = if open.tests.is_some() { later("not-now", "Not now") } else { later("later", "Set up later") };
+        let later =
+            if open.tests.is_some() { later("not-now", t!("Not now")) } else { later("later", t!("Set up later")) };
         row.child(later)
             .child(div().flex_1())
             .children(back)
@@ -613,15 +623,15 @@ impl Shell {
         let (there, missing): (Vec<_>, Vec<_>) = AgentKind::ALL.into_iter().partition(is_there);
         let agents = there.into_iter().map(|kind| (kind, true)).chain(missing.into_iter().map(|kind| (kind, false)));
         let agents = agents.map(|(kind, is_there)| {
-            let about = if is_there { "Installed" } else { "Not installed" };
+            let about = if is_there { t!("Installed") } else { t!("Not installed") };
             choice(format!("agent-{}", kind.program()).into(), StartsWith::Agent(kind), kind.label(), about, is_there)
         });
         let terminal =
-            choice("agent-none".into(), StartsWith::Terminal, "Only a terminal", "Start agents yourself", true);
+            choice("agent-none".into(), StartsWith::Terminal, t!("Only a terminal"), t!("Start agents yourself"), true);
         let remark = match &open.installed {
-            None => Some("Looking for installed agents\u{2026}"),
+            None => Some(t!("Looking for installed agents\u{2026}")),
             Some(found) if found.is_empty() => {
-                Some("No agent was found on your PATH. Pick one to install later, or go on with a terminal.")
+                Some(t!("No agent was found on your PATH. Pick one to install later, or go on with a terminal."))
             }
             Some(_) => None,
         };
@@ -640,11 +650,11 @@ impl Shell {
     fn first_project(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let usual = match self.store.read(cx).settings.starts_with {
-            Some(StartsWith::Agent(kind)) => format!("{} starts in it right away.", kind.label()),
-            _ => "A terminal opens in it right away.".to_owned(),
+            Some(StartsWith::Agent(kind)) => t!("{agent} starts in it right away.", agent = kind.label()),
+            _ => t!("A terminal opens in it right away.").to_owned(),
         };
         let plain = open.plain.clone().map(|path| {
-            self.button("plain", "Add it as a plain folder", false, cx)
+            self.button("plain", t!("Add it as a plain folder"), false, cx)
                 .on_click(cx.listener(move |shell, _, window, cx| shell.add_first(path.clone(), true, window, cx)))
         });
         div()
@@ -658,12 +668,16 @@ impl Shell {
 
     fn first_tests(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
-        let about = "Runs in your account at the top of the worktree, with the code that agents wrote there. It takes time and battery. \u{201c}Set the test command of the project\u{201d} in the palette changes it or turns it off.";
+        let about = t!(
+            "Runs in your account at the top of the worktree, with the code that agents wrote there. It takes time and battery. \u{201c}Set the test command of the project\u{201d} in the palette changes it or turns it off."
+        );
         div()
             .flex()
             .flex_col()
             .gap(dp(12.0))
-            .children(open.tests_command().map(|command| self.labelled("Command that tests this project", command, cx)))
+            .children(
+                open.tests_command().map(|command| self.labelled(t!("Command that tests this project"), command, cx)),
+            )
             .child(div().text_size(theme::SMALL).text_color(palette.dim).child(about))
             .children(Self::problem(open.error.as_deref(), palette))
     }

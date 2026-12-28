@@ -42,6 +42,13 @@ struct News {
     body: String,
 }
 
+impl News {
+    /// Its texts may be in another language now.
+    fn is_same(&self, other: &Self) -> bool {
+        self.since == other.since
+    }
+}
+
 /// The id of the agent or the question, and what it is. An agent can wait for a permission and for an answer at once.
 type Key = (String, NoticeKind);
 type Waiting = HashMap<Key, News>;
@@ -77,26 +84,30 @@ fn waiting(state: &State) -> Waiting {
         // Nobody can go to one in another application from here.
         let Some(session) = agent.session.clone() else { return Vec::new() };
         let since = agent.status.since;
+        let name = agent.kind.label();
         let kinds = match state_of(agent) {
             NodeState::NeedsYou => {
                 let needs = agent.status.needs().into_iter().map(|(need, since)| match need {
-                    Need::Permission => (NoticeKind::Permission, "asks for permission", since),
-                    Need::Question => (NoticeKind::Question, "asks you something", since),
+                    Need::Permission => {
+                        (NoticeKind::Permission, t!("{agent} asks for permission", agent = name), since)
+                    }
+                    Need::Question => (NoticeKind::Question, t!("{agent} asks you something", agent = name), since),
                 });
                 needs.collect()
             }
-            NodeState::Failed => vec![(NoticeKind::Failed, "has failed", since)],
-            NodeState::Done if !is_worker(session) => vec![(NoticeKind::Done, "is done", since)],
+            NodeState::Failed => vec![(NoticeKind::Failed, t!("{agent} has failed", agent = name), since)],
+            NodeState::Done if !is_worker(session) => {
+                vec![(NoticeKind::Done, t!("{agent} is done", agent = name), since)]
+            }
             _ => Vec::new(),
         };
-        let news = kinds.into_iter().map(|(kind, says, since)| {
-            let title = format!("{} {says}", agent.kind.label());
+        let news = kinds.into_iter().map(|(kind, title, since)| {
             ((agent.id.to_string(), kind), News { since, title, body: place(state, agent.workspace.as_ref()) })
         });
         news.collect()
     });
     let questions = state.teams.decisions.iter().map(|decision| {
-        let title = "Your agents need a decision".to_owned();
+        let title = t!("Your agents need a decision").to_owned();
         let worker = state.teams.workers.iter().rfind(|worker| worker.task == decision.task);
         let body = place(state, worker.and_then(|worker| worker.workspace.as_ref()));
         ((decision.id.to_string(), NoticeKind::Decision), News { since: decision.asked_at, title, body })
@@ -135,7 +146,7 @@ impl Store {
 
     fn tell(&mut self, key: Key, news: News, cx: &mut Context<Self>) {
         // It is gone when its kind was turned off meanwhile, or another one when something new has happened.
-        if self.told.pending.get(&key) != Some(&news) {
+        if !self.told.pending.get(&key).is_some_and(|other| other.is_same(&news)) {
             return;
         }
         // Until the daemon has answered, nobody knows whether the kind is still on.
@@ -145,10 +156,9 @@ impl Store {
             return;
         }
         self.told.pending.remove(&key);
-        let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&key)) == Some(&news);
-        if self.told.is_watched || !still_waits {
-            return;
-        }
+        // Written anew, because the user may have chosen another language since.
+        let now = waiting(&self.state).remove(&key).filter(|other| other.is_same(&news));
+        let Some(news) = now.filter(|_| !self.told.is_watched) else { return };
         let (tag, title, body) = (tag_of(&key).into(), news.title.into(), news.body.into());
         self.told.shown.insert(key, news.since);
         announce(Notice::Show(SystemNotification { tag, title, body, actions: Vec::new() }), cx);

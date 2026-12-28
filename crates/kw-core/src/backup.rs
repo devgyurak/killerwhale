@@ -116,13 +116,16 @@ impl Kept {
     }
 
     pub fn summary(&self) -> String {
-        let more = if self.differs_elsewhere { ", and remarks or entries that are not known here" } else { "" };
         match self.changes.len() {
-            _ if !self.is_readable => "from a newer killerwhale".to_owned(),
-            0 if self.differs_elsewhere => "differs only in remarks or entries that are not known here".to_owned(),
-            0 => "as it is now".to_owned(),
-            1 => format!("1 setting is different{more}"),
-            count => format!("{count} settings are different{more}"),
+            _ if !self.is_readable => t!("from a newer killerwhale").to_owned(),
+            0 if self.differs_elsewhere => t!("differs only in remarks or entries that are not known here").to_owned(),
+            0 => t!("as it is now").to_owned(),
+            count if self.differs_elsewhere => tn!(
+                count,
+                "{count} setting is different, and remarks or entries that are not known here",
+                "{count} settings are different, and remarks or entries that are not known here"
+            ),
+            count => tn!(count, "{count} setting is different", "{count} settings are different"),
         }
     }
 
@@ -131,7 +134,7 @@ impl Kept {
         let has_keys = self.changes.iter().any(|change| change.name.starts_with("keys."));
         let is_other = self.system != system;
         (is_other && has_keys)
-            .then_some("It is from another system. Look through the shortcuts: they may be taken here.")
+            .then_some(t!("It is from another system. Look through the shortcuts: they may be taken here."))
     }
 }
 
@@ -200,33 +203,35 @@ impl Readers {
     pub fn text(self) -> &'static str {
         match self {
             Self::Everybody => {
-                "Everybody can read this repository and try passwords as often as they like. A private one is better."
+                t!(
+                    "Everybody can read this repository and try passwords as often as they like. A private one is better."
+                )
             }
-            Self::Company => "Everybody in the company can read this repository.",
-            Self::Invited => "It is private: only those with access to it can read it.",
-            Self::Unknown => "killerwhale cannot tell who else can read this repository.",
+            Self::Company => t!("Everybody in the company can read this repository."),
+            Self::Invited => t!("It is private: only those with access to it can read it."),
+            Self::Unknown => t!("killerwhale cannot tell who else can read this repository."),
         }
     }
 }
 
-const SECRET: &str = "leave the password out of the address: git takes it from where you keep it";
+const SECRET: &str = later!("leave the password out of the address: git takes it from where you keep it");
 
 /// Where the backups go, as git gets it. Never with a password: it would be seen among the running programs.
 pub fn address(text: &str) -> Result<String, String> {
     let text = text.trim();
     let wrong = |why: &str| Err(why.to_owned());
     if text.is_empty() {
-        return wrong("name a repository, such as git@github.com:you/settings.git");
+        return wrong(t!("name a repository, such as git@github.com:you/settings.git"));
     }
     if text.starts_with('-') || text.contains(char::is_control) {
-        return wrong("this is no address of a repository");
+        return wrong(t!("this is no address of a repository"));
     }
     if let Some((scheme, rest)) = text.split_once("://") {
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         // A slash in a password, or a token behind the path.
         let has_secret = if scheme == "file" { host.contains('@') } else { path.contains(['@', '?', '#']) };
         if has_secret {
-            return wrong(SECRET);
+            return wrong(crate::words::text(SECRET));
         }
         let (user, host) = host.rsplit_once('@').map_or((None, host), |(user, host)| (Some(user), host));
         return match scheme {
@@ -237,14 +242,14 @@ pub fn address(text: &str) -> Result<String, String> {
                 Ok(format!("{scheme}://{}{host}/{path}", user.map(|user| format!("{user}@")).unwrap_or_default()))
             }
             "file" => Ok(text.to_owned()),
-            _ => wrong("the address must begin with https://, http://, ssh://, git://, or file://"),
+            _ => wrong(t!("the address must begin with https://, http://, ssh://, git://, or file://")),
         };
     }
     let is_folder = text.starts_with('/');
     // `you:password@host:path`
     let has_secret = |(_, path): (&str, &str)| path.split('/').next().is_some_and(|first| first.contains('@'));
     if !is_folder && text.split_once(':').is_some_and(has_secret) {
-        return wrong(SECRET);
+        return wrong(crate::words::text(SECRET));
     }
     // `ext::` and the like run programs.
     let is_short = !text.contains("::")
@@ -254,7 +259,7 @@ pub fn address(text: &str) -> Result<String, String> {
     if is_folder || is_short {
         Ok(text.to_owned())
     } else {
-        wrong("this is no address of a repository; a folder begins with a slash")
+        wrong(t!("this is no address of a repository; a folder begins with a slash"))
     }
 }
 

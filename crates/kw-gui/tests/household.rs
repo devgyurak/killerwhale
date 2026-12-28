@@ -15,6 +15,7 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::ui::Ui;
+use kw_core::words::Language;
 use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
 use kw_gui::household::{House, Sign, answer_notification, move_in, run_errand, store};
@@ -136,6 +137,15 @@ impl Home {
         self.signs.borrow().last().cloned().flatten().unwrap()
     }
 
+    fn titles(&self) -> Vec<String> {
+        let heard = self.heard.borrow();
+        let shown = heard.iter().filter_map(|notice| match notice {
+            Notice::Show(n) => Some(n.title.to_string()),
+            Notice::TakeBack(_) => None,
+        });
+        shown.collect()
+    }
+
     fn told(&self) -> Vec<String> {
         let heard = self.heard.borrow();
         let shown = heard.iter().filter_map(|notice| match notice {
@@ -183,6 +193,35 @@ fn given_closed_window_when_an_agent_asks_then_the_user_is_told_once_and_the_ico
     // Then
     assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1?".to_owned()], 0, false));
     assert_eq!(home.sign().sign, Some((NodeState::NeedsYou, 2)));
+}
+
+#[rstest]
+#[case::nothing_else(None)]
+#[case::another_state(Some(()))]
+fn given_agent_that_has_just_asked_when_the_language_changes_then_the_user_is_told_in_it_and_the_icon_has_it(
+    #[case] learns_later: Option<()>,
+) {
+    // Given
+    let before = busy();
+    let mut home = home(true, before.clone());
+    home.close();
+    let asks = asking(before);
+    let mut later = asks.clone();
+    later["agents"][2]["cwd"] = json!("/elsewhere");
+    home.learns(asks);
+
+    // When
+    home.changes(|store, cx| store.change_settings(|settings| settings.language = Some(Language::Korean), cx));
+    learns_later.iter().for_each(|()| home.learns(later.clone()));
+    home.passes();
+
+    // Then
+    assert_eq!((home.told(), home.sign().language), (vec!["ag_1?".to_owned()], Language::Korean));
+    let titles = home.titles();
+    assert_eq!(
+        titles,
+        ["Claude Code \u{c5d0}\u{c774}\u{c804}\u{d2b8}\u{ac00} \u{c9c8}\u{bb38}\u{d569}\u{b2c8}\u{b2e4}"]
+    );
 }
 
 #[test]

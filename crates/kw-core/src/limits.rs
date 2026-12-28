@@ -65,11 +65,11 @@ impl LimitWindow {
 
     fn length(&self) -> String {
         match self.minutes {
-            WEEK_MINUTES => "week".into(),
-            MONTH_MINUTES => "month".into(),
-            minutes if minutes % 1440 == 0 => format!("{}d", minutes / 1440),
-            minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
-            minutes => format!("{minutes}m"),
+            WEEK_MINUTES => t!("week").into(),
+            MONTH_MINUTES => t!("month").into(),
+            minutes if minutes % 1440 == 0 => t!("{days}d", days = minutes / 1440),
+            minutes if minutes % 60 == 0 => t!("{hours}h", hours = minutes / 60),
+            minutes => t!("{minutes}m", minutes = minutes),
         }
     }
 
@@ -77,10 +77,10 @@ impl LimitWindow {
     pub fn left(&self, now: Millis) -> Option<String> {
         let hours = self.resets_at?.saturating_sub(now) / 3_600_000;
         Some(match (hours / 24, hours % 24) {
-            (0, 0) => "<1h".to_owned(),
-            (0, hours) => format!("{hours}h"),
-            (days, 0) => format!("{days}d"),
-            (days, hours) => format!("{days}d {hours}h"),
+            (0, 0) => t!("<1h").to_owned(),
+            (0, hours) => t!("{hours}h", hours = hours),
+            (days, 0) => t!("{days}d", days = days),
+            (days, hours) => t!("{days}d {hours}h", days = days, hours = hours),
         })
     }
 

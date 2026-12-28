@@ -153,25 +153,25 @@ impl What {
 
     pub fn text(self) -> String {
         match self {
-            Self::Permission(kind) => format!("{} asks for permission", kind.label()),
-            Self::Question(kind) => format!("{} asks you something", kind.label()),
-            Self::Decision => "Your agents need a decision".into(),
-            Self::Done(kind) => format!("{} is done", kind.label()),
-            Self::Failed(kind) => format!("{} has failed", kind.label()),
-            Self::CheckPassed => "The check has passed".into(),
-            Self::CheckFailed => "The check has failed".into(),
-            Self::Conflict => "New conflict".into(),
+            Self::Permission(kind) => t!("{agent} asks for permission", agent = kind.label()),
+            Self::Question(kind) => t!("{agent} asks you something", agent = kind.label()),
+            Self::Decision => t!("Your agents need a decision").into(),
+            Self::Done(kind) => t!("{agent} is done", agent = kind.label()),
+            Self::Failed(kind) => t!("{agent} has failed", agent = kind.label()),
+            Self::CheckPassed => t!("The check has passed").into(),
+            Self::CheckFailed => t!("The check has failed").into(),
+            Self::Conflict => t!("New conflict").into(),
             Self::Pull(news) => match news {
-                PullNews::Opened => "Pull request opened",
-                PullNews::Merged => "Pull request merged",
-                PullNews::Closed => "Pull request closed",
-                PullNews::Draft => "Pull request is a draft again",
-                PullNews::Ready => "Pull request is ready for review",
-                PullNews::Approved => "Pull request approved",
-                PullNews::ChangesRequested => "Changes requested in the pull request",
-                PullNews::ChecksFailed => "Checks of the pull request have failed",
-                PullNews::ChecksPassed => "Checks of the pull request have passed",
-                PullNews::Over => "Pull request is no longer open",
+                PullNews::Opened => t!("Pull request opened"),
+                PullNews::Merged => t!("Pull request merged"),
+                PullNews::Closed => t!("Pull request closed"),
+                PullNews::Draft => t!("Pull request is a draft again"),
+                PullNews::Ready => t!("Pull request is ready for review"),
+                PullNews::Approved => t!("Pull request approved"),
+                PullNews::ChangesRequested => t!("Changes requested in the pull request"),
+                PullNews::ChecksFailed => t!("Checks of the pull request have failed"),
+                PullNews::ChecksPassed => t!("Checks of the pull request have passed"),
+                PullNews::Over => t!("Pull request is no longer open"),
             }
             .into(),
         }
@@ -180,21 +180,14 @@ impl What {
 
 impl Group {
     pub fn count(self, count: usize) -> String {
-        let one = count == 1;
         match self {
-            Self::Waits if one => "1 waits for you".into(),
-            Self::Waits => format!("{count} wait for you"),
-            Self::Failed if one => "1 agent failed".into(),
-            Self::Failed => format!("{count} agents failed"),
-            Self::CheckFailed if one => "1 check failed".into(),
-            Self::CheckFailed => format!("{count} checks failed"),
-            Self::Conflict if one => "1 new conflict".into(),
-            Self::Conflict => format!("{count} new conflicts"),
-            Self::Pull if one => "1 pull request changed".into(),
-            Self::Pull => format!("{count} pull requests changed"),
-            Self::CheckPassed if one => "1 check passed".into(),
-            Self::CheckPassed => format!("{count} checks passed"),
-            Self::Done => format!("{count} done"),
+            Self::Waits => tn!(count, "{count} waits for you", "{count} wait for you"),
+            Self::Failed => tn!(count, "{count} agent failed", "{count} agents failed"),
+            Self::CheckFailed => tn!(count, "{count} check failed", "{count} checks failed"),
+            Self::Conflict => tn!(count, "{count} new conflict", "{count} new conflicts"),
+            Self::Pull => tn!(count, "{count} pull request changed", "{count} pull requests changed"),
+            Self::CheckPassed => tn!(count, "{count} check passed", "{count} checks passed"),
+            Self::Done => t!("{count} done", count = count),
         }
     }
 }
@@ -597,12 +590,11 @@ impl Chronicle {
 
 /// `42 minutes`, `3 hours`, or `2 days`.
 pub fn time_away(time: Millis) -> String {
-    let some = |count: Millis, one: &str| if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") };
     match time / 60_000 {
-        0 => "less than a minute".into(),
-        minutes if minutes < 100 => some(minutes, "minute"),
-        minutes if minutes < 48 * 60 => some(minutes / 60, "hour"),
-        minutes => some(minutes / (24 * 60), "day"),
+        0 => t!("less than a minute").into(),
+        minutes if minutes < 100 => tn!(minutes, "{count} minute", "{count} minutes"),
+        minutes if minutes < 48 * 60 => tn!(minutes / 60, "{count} hour", "{count} hours"),
+        minutes => tn!(minutes / (24 * 60), "{count} day", "{count} days"),
     }
 }
 
@@ -613,10 +605,12 @@ pub fn summary(time: Millis, events: &[Event], unknown_pulls: usize) -> Option<S
     let mut parts: Vec<_> = counts.into_iter().map(|(group, count)| group.count(count)).collect();
     parts.extend(match unknown_pulls {
         0 => None,
-        1 => Some("1 pull request not known".to_owned()),
-        count => Some(format!("{count} pull requests not known")),
+        count => Some(tn!(count, "{count} pull request not known", "{count} pull requests not known")),
     });
-    (!parts.is_empty()).then(|| format!("Away for {} \u{b7} {}", time_away(time), parts.join(" \u{b7} ")))
+    (!parts.is_empty()).then(|| {
+        let away = t!("Away for {time}", time = time_away(time));
+        format!("{away} \u{b7} {}", parts.join(" \u{b7} "))
+    })
 }
 
 #[cfg(test)]

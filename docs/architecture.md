@@ -31,6 +31,7 @@ Begin with this page, then read the one about what you change. Each begins with 
 | [Classes](design/classes.md) | The class diagram |
 | [All worktrees](design/overlay.md) | What all worktrees have changed, in one view |
 | [Window](design/window.md) | Layout, settings, shortcuts, sidebar, dialogs, and measurements |
+| [Languages of the window](design/languages.md) | Which language it has, what stays English, and how texts are added |
 | [While you were away](design/absence.md) | What has happened while the user was away, and how they are told |
 | [Terminals in the window](design/window-terminals.md) | Drawing, input methods, keys, search, and links |
 | [Files, editor, and review](design/editor.md) | Files, language servers, unsaved text, and notes about changes |

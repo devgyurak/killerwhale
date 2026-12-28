@@ -26,6 +26,7 @@ use kw_core::markdown::{FileLink, Link, is_markdown, link};
 use kw_core::path::{FileName, one_line};
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
+use kw_core::words::text;
 use kw_lsp::{Ability, path_of};
 use lsp_types::{ShowDocumentParams, TextEdit};
 
@@ -49,8 +50,8 @@ const CONSULT_AFTER: Duration = Duration::from_millis(150);
 const TEXT: f32 = 12.5;
 const LINE: f32 = 19.0;
 
-const STALE: &str = "This file changed on disk since your edits. Compare, reload, or overwrite it.";
-const NOT_UTF8: &str = "This file is not UTF-8 text. It can only be read, because saving it would lose bytes.";
+const STALE: &str = later!("This file changed on disk since your edits. Compare, reload, or overwrite it.");
+const NOT_UTF8: &str = later!("This file is not UTF-8 text. It can only be read, because saving it would lose bytes.");
 
 actions!(killerwhale, [Save, ToggleFileWrap, FormatFile, NextProblem, PreviousProblem, TogglePreview]);
 
@@ -455,12 +456,12 @@ impl FileView {
         let found = match state {
             FileState::Same => return,
             FileState::Text { document, .. } => OnDisk::Text(document.clone()),
-            FileState::Binary { .. } => OnDisk::Unreadable("Binary file, cannot be displayed"),
-            FileState::TooLarge { .. } => OnDisk::Unreadable("This file is too large to be edited here"),
+            FileState::Binary { .. } => OnDisk::Unreadable(t!("Binary file, cannot be displayed")),
+            FileState::TooLarge { .. } => OnDisk::Unreadable(t!("This file is too large to be edited here")),
             FileState::Missing => OnDisk::Missing,
             FileState::Failed(why) => {
                 if !matches!(self.shown, Shown::Text(_)) {
-                    self.shown = Shown::Remark(format!("The file could not be read: {why}").into());
+                    self.shown = Shown::Remark(t!("The file could not be read: {why}", why = why).into());
                     cx.notify();
                 }
                 return;
@@ -480,7 +481,7 @@ impl FileView {
                 self.open(Buffer::new(*document), text, window, cx);
             }
             (_, OnDisk::Unreadable(why)) => self.shown = Shown::Remark(why.into()),
-            (_, OnDisk::Missing) => self.shown = Shown::Remark("This file is not there any more".into()),
+            (_, OnDisk::Missing) => self.shown = Shown::Remark(t!("This file is not there any more").into()),
         }
         if !matches!(self.news(), Some(News::Changed(_))) {
             self.compared = None;
@@ -600,7 +601,7 @@ impl FileView {
     pub fn save(&mut self, by: SaveBy, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         self.saving_alone = None;
         cx.spawn(async move |view, cx| {
-            let gone = || "the file was closed".to_owned();
+            let gone = || t!("the file was closed").to_owned();
             while let Some(free) = view.update(cx, |view, _| view.free()).map_err(|_| gone())? {
                 // An error means that it is free.
                 let _ = free.recv().await;
@@ -627,7 +628,7 @@ impl FileView {
         let Some(permit) = open.buffer.permit(by) else {
             return match by {
                 SaveBy::Itself => Ok(None),
-                _ => self.fail(NOT_UTF8, cx),
+                _ => self.fail(text(NOT_UTF8), cx),
             };
         };
         let text = open.editor.read(cx).text().to_string();
@@ -685,13 +686,13 @@ impl FileView {
                 Ok(())
             }
             // The next look brings the newer version, and the question what to do with it.
-            Ok(FileAnswer::ChangedMeanwhile) => self.fail(STALE, cx),
+            Ok(FileAnswer::ChangedMeanwhile) => self.fail(kw_core::words::text(STALE), cx),
             Ok(FileAnswer::GoneMeanwhile) => {
                 self.is_gone = true;
-                if by == SaveBy::Itself { Ok(()) } else { self.fail("The file is not there any more.", cx) }
+                if by == SaveBy::Itself { Ok(()) } else { self.fail(t!("The file is not there any more."), cx) }
             }
-            Ok(_) => self.fail("the daemon gave an answer to something else", cx),
-            Err(why) => self.fail(format!("The file was not saved: {why}"), cx),
+            Ok(_) => self.fail(t!("the daemon gave an answer to something else"), cx),
+            Err(why) => self.fail(t!("The file was not saved: {why}", why = why), cx),
         }
     }
 
@@ -723,7 +724,7 @@ impl FileView {
         let News::Changed(document) = &open.buffer.news else { return };
         let texts = (Text::new(document.text.clone()), Text::new(open.editor.read(cx).text().to_string()));
         let (Some(disk), Some(mine)) = texts else {
-            self.error = Some("These versions are too long to be compared.".into());
+            self.error = Some(t!("These versions are too long to be compared.").into());
             return cx.notify();
         };
         let hunks = compare(&disk, &mine, Whitespace::Shown);
@@ -826,7 +827,7 @@ impl FileView {
         let path = self.place.borrow().clone();
         let able = self.languages.update(cx, |languages, _| languages.able(Ability::Format, &path, &text));
         let Some(client) = able.into_iter().next() else {
-            self.error = Some("No program that formats this file is running.".into());
+            self.error = Some(t!("No program that formats this file is running.").into());
             return cx.notify();
         };
         let answer = client.format(&path, indent.tab_size, indent.hard_tabs);
@@ -842,7 +843,7 @@ impl FileView {
                     }
                 }
                 (_, Ok(Err(kw_lsp::Fault::Refused(why)))) => {
-                    view.error = Some(format!("The file was not formatted: {why}").into());
+                    view.error = Some(t!("The file was not formatted: {why}", why = why).into());
                     cx.notify();
                 }
                 _ => {}
@@ -992,7 +993,8 @@ impl FileView {
                 }
                 Way::Nowhere => {
                     if let Goto::Name(name) = wanted {
-                        let trouble = format!("There is no heading \u{201c}{}\u{201d} in this file", one_line(&name));
+                        let trouble =
+                            t!("There is no heading \u{201c}{heading}\u{201d} in this file", heading = one_line(&name));
                         cx.emit(EditorSignal::Trouble(trouble.into()));
                     }
                 }
@@ -1058,7 +1060,7 @@ impl FileView {
             Some(Link::Web(address)) => match links::Target::read(&address) {
                 Some(links::Target::Web(address)) => cx.open_url(&address),
                 _ => {
-                    let trouble = "This address was not opened: it has letters that hide where it leads";
+                    let trouble = t!("This address was not opened: it has letters that hide where it leads");
                     cx.emit(EditorSignal::Trouble(trouble.into()));
                 }
             },
@@ -1076,13 +1078,13 @@ impl FileView {
         bar.text_size(theme::SMALL)
             .border_b_1()
             .border_color(palette.line)
-            .child(button("source", "Source", Reading::Source))
-            .child(button("both", "Side by side", Reading::Both))
-            .child(button("preview", "Preview", Reading::Preview))
+            .child(button("source", t!("Source"), Reading::Source))
+            .child(button("both", t!("Side by side"), Reading::Both))
+            .child(button("preview", t!("Preview"), Reading::Preview))
             .when(reading != Reading::Source, |bar| {
-                let contents = toggle("contents", "Contents", self.has_contents, palette);
+                let contents = toggle("contents", t!("Contents"), self.has_contents, palette);
                 let has_headings = self.preview().is_some_and(|preview| !preview.headings().is_empty());
-                let find = toggle("find-in-preview", "Find", self.finding.is_some(), palette);
+                let find = toggle("find-in-preview", t!("Find"), self.finding.is_some(), palette);
                 bar.child(div().flex_1())
                     .child(find.on_click(cx.listener(|view, _, window, cx| view.find_in_preview(window, cx))))
                     .children(has_headings.then(|| {
@@ -1106,7 +1108,7 @@ impl FileView {
             self.lose_finding(window, cx);
         }
         if let Some(obstacle) = &self.obstacle {
-            return Self::remark("There is no preview of this file", obstacle.clone(), cx);
+            return Self::remark(t!("There is no preview of this file"), obstacle.clone(), cx);
         }
         let place = self.place.borrow().clone();
         let mono = self.font.family.clone();
@@ -1158,40 +1160,45 @@ impl FileView {
             row.child(palette.mark(kw_core::graph::NodeState::Failed))
                 .child(div().flex_1().min_w(dp(200.0)).child(text))
         };
-        let overwrite =
-            Self::small("overwrite", "Overwrite", palette).on_click(cx.listener(|view, _, _, cx| view.overwrite(cx)));
+        let overwrite = Self::small("overwrite", t!("Overwrite"), palette)
+            .on_click(cx.listener(|view, _, _, cx| view.overwrite(cx)));
         match &open.buffer.news {
             News::Changed(_) => {
-                let text = "This file changed on disk while you have unsaved edits. Overwrite replaces the newer disk content.";
+                let text = t!(
+                    "This file changed on disk while you have unsaved edits. Overwrite replaces the newer disk content."
+                );
                 let compare = if self.compared.is_none() {
-                    Self::small("compare", "Compare", palette)
+                    Self::small("compare", t!("Compare"), palette)
                         .on_click(cx.listener(|view, _, window, cx| view.compare(window, cx)))
                 } else {
-                    Self::small("compare", "Back to the text", palette).on_click(cx.listener(|view, _, window, cx| {
-                        view.compared = None;
-                        window.focus(&view.focus_handle(cx), cx);
-                        cx.notify();
-                    }))
+                    Self::small("compare", t!("Back to the text"), palette).on_click(cx.listener(
+                        |view, _, window, cx| {
+                            view.compared = None;
+                            window.focus(&view.focus_handle(cx), cx);
+                            cx.notify();
+                        },
+                    ))
                 };
-                let reload = Self::small("reload", "Reload from Disk", palette);
+                let reload = Self::small("reload", t!("Reload from Disk"), palette);
                 let reload = reload.on_click(cx.listener(|view, _, window, cx| view.reload(window, cx)));
-                let keep = Self::small("keep", "Keep My Edits", palette);
+                let keep = Self::small("keep", t!("Keep My Edits"), palette);
                 let keep = keep.on_click(cx.listener(|view, _, window, cx| view.keep_mine(window, cx)));
                 Some(row(text.into()).child(compare).child(reload).child(overwrite).child(keep))
             }
             News::Unreadable(why) => {
-                Some(row(format!("The file on disk is another one now: {why}.").into()).child(overwrite))
+                Some(row(t!("The file on disk is another one now: {why}.", why = why).into()).child(overwrite))
             }
-            News::Gone if open.is_dirty => Some(row("This file was deleted. Saving creates it again.".into())),
+            News::Gone if open.is_dirty => Some(row(t!("This file was deleted. Saving creates it again.").into())),
             News::Gone | News::None => match &self.error {
                 Some(why) => {
-                    let close = Self::small("dismiss", "Dismiss", palette).on_click(cx.listener(|view, _, _, cx| {
-                        view.error = None;
-                        cx.notify();
-                    }));
+                    let close =
+                        Self::small("dismiss", t!("Dismiss"), palette).on_click(cx.listener(|view, _, _, cx| {
+                            view.error = None;
+                            cx.notify();
+                        }));
                     Some(row(why.clone()).child(close))
                 }
-                None if open.buffer.is_lossy => Some(row(NOT_UTF8.into())),
+                None if open.buffer.is_lossy => Some(row(text(NOT_UTF8).into())),
                 None => None,
             },
         }
@@ -1207,7 +1214,7 @@ impl FileView {
                 Row::Removed(line) => (&own.disk, line, "\u{2212}", Some(palette.removed_ground), palette.removed),
                 Row::Folded { lines, .. } => {
                     let row = div().h(dp(LINE)).pl(dp(60.0)).bg(palette.panel).text_color(palette.faint);
-                    return row.child(format!("\u{22ef}  {lines} unchanged lines")).into_any_element();
+                    return row.child(t!("\u{22ef}  {lines} unchanged lines", lines = lines)).into_any_element();
                 }
             };
             let drawn = draw(text.line(line), text.start(line), &[], &[], palette.hover);
@@ -1233,7 +1240,7 @@ impl FileView {
             .size_full()
             .flex()
             .flex_col()
-            .child(title.child("\u{2212} on disk   + your unsaved edits"))
+            .child(title.child(t!("\u{2212} on disk   + your unsaved edits")))
             .child(div().flex_1().min_h_0().font(font).text_size(dp(TEXT)).line_height(dp(LINE)).child(list))
             .into_any_element()
     }
@@ -1285,7 +1292,8 @@ impl FileView {
         let at = editor.cursor_position();
         let selected = editor.selected_range().len();
         let indent = editor.indent_tab_size();
-        let indent = if indent.hard_tabs { "Tabs".to_owned() } else { format!("{} spaces", indent.tab_size) };
+        let indent =
+            if indent.hard_tabs { t!("Tabs").to_owned() } else { t!("{count} spaces", count = indent.tab_size) };
         let mut form = vec![if open.buffer.form.crlf { "CRLF" } else { "LF" }];
         form.extend(open.buffer.form.bom.then_some("BOM"));
         let part = |text: String| div().flex_none().child(text);
@@ -1308,10 +1316,14 @@ impl FileView {
             .children(self.status(cx).map(|status| {
                 div().flex_initial().min_w_0().max_w(dp(260.0)).truncate().text_color(palette.faint).child(status)
             }))
-            .children(self.is_saving.then(|| part("Saving\u{2026}".to_owned())))
-            .children((selected > 0 && reading != Reading::Preview).then(|| part(format!("{selected} selected"))))
+            .children(self.is_saving.then(|| part(t!("Saving\u{2026}").to_owned())))
             .children(
-                (reading != Reading::Preview).then(|| part(format!("Ln {}, Col {}", at.line + 1, at.character + 1))),
+                (selected > 0 && reading != Reading::Preview)
+                    .then(|| part(t!("{selected} selected", selected = selected))),
+            )
+            .children(
+                (reading != Reading::Preview)
+                    .then(|| part(t!("Ln {line}, Col {column}", line = at.line + 1, column = at.character + 1))),
             )
             .child(part(indent))
             .child(part(form.join(" ")))

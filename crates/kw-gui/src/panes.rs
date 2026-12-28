@@ -74,7 +74,7 @@ pub fn title(session: &Session) -> String {
     let program = session.command.first().and_then(|program| program.rsplit('/').next());
     let own = session.name.as_deref().or(Some(session.title.trim())).filter(|name| !name.is_empty());
     let folder = session.cwd.file_name().map(|name| name.to_string_lossy().into_owned());
-    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| "shell".to_owned())
+    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| t!("shell").to_owned())
 }
 
 impl Shell {
@@ -119,19 +119,25 @@ impl Shell {
         if !self.store.read(cx).is_ready() {
             return div().into_any_element();
         }
-        let add = self.button("welcome-add", "Add project\u{2026}", true, cx);
+        let add = self.button("welcome-add", t!("Add project\u{2026}"), true, cx);
         let add = add.on_click(cx.listener(|shell, _, window, cx| shell.add_project(None, window, cx)));
-        let line = "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it.";
-        self.message("No projects yet", vec![line.into_any_element(), div().flex().child(add).into_any_element()], cx)
+        let line = t!(
+            "Choose a folder in a git repository. Agents you start in its terminals show up here, in whatever folder below it."
+        );
+        self.message(
+            t!("No projects yet"),
+            vec![line.into_any_element(), div().flex().child(add).into_any_element()],
+            cx,
+        )
     }
 
     fn no_tabs(&self, cx: &Context<Self>) -> AnyElement {
-        let terminal = self.button("empty-terminal", "New terminal", false, cx);
+        let terminal = self.button("empty-terminal", t!("New terminal"), false, cx);
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
-        let agent = self.button("empty-agent", "Start agent\u{2026}", true, cx);
+        let agent = self.button("empty-agent", t!("Start agent\u{2026}"), true, cx);
         let agent = agent.on_click(cx.listener(|shell, _, window, cx| shell.ask_agent(Vec::new(), window, cx)));
         let buttons = div().flex().gap(dp(8.0)).child(agent).child(terminal).into_any_element();
-        self.message("Nothing runs here", vec![buttons], cx)
+        self.message(t!("Nothing runs here"), vec![buttons], cx)
     }
 
     fn node(
@@ -296,7 +302,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let sign = div().id("zoomed").flex().flex_none().items_center().h(dp(22.0)).px(dp(8.0)).cursor_pointer();
         let sign = sign.rounded(theme::ROUND).bg(palette.selected).text_size(theme::SMALL);
-        let about = "Show all parts of the window again";
+        let about = t!("Show all parts of the window again");
         Some(
             sign.hover(|style| style.bg(palette.hover))
                 .tooltip(move |window, cx| Tooltip::new(about).action(&Zoom, None).build(window, cx))
@@ -304,7 +310,7 @@ impl Shell {
                     shell.is_zoomed = false;
                     cx.notify();
                 }))
-                .child(format!("Zoomed \u{b7} {count} hidden")),
+                .child(t!("Zoomed \u{b7} {count} hidden", count = count)),
         )
     }
 
@@ -325,9 +331,9 @@ impl Shell {
             .h_full()
             .relative()
             .child(self.spots.mark(Stop::Tabs))
-            .child(button("tab", "New terminal", None, PLUS))
-            .child(button("right", "New terminal on the right", Some(Edge::Right), SPLIT_RIGHT))
-            .child(button("down", "New terminal below", Some(Edge::Down), SPLIT_DOWN))
+            .child(button("tab", t!("New terminal"), None, PLUS))
+            .child(button("right", t!("New terminal on the right"), Some(Edge::Right), SPLIT_RIGHT))
+            .child(button("down", t!("New terminal below"), Some(Edge::Down), SPLIT_DOWN))
     }
 
     /// Lies over the content of a group while something is dragged, and shows where a tab would go.
@@ -388,9 +394,9 @@ impl Shell {
         let is_shown = at == group.active;
         let mut kind = None;
         let (label, state) = match content {
-            Content::Agents => ("Agents".to_owned(), None),
-            Content::Merges => ("Merge order".to_owned(), None),
-            Content::Overlay => ("All worktrees".to_owned(), None),
+            Content::Agents => (t!("Agents").to_owned(), None),
+            Content::Merges => (t!("Merge order").to_owned(), None),
+            Content::Overlay => (t!("All worktrees").to_owned(), None),
             Content::Review(scope) => (name_of(scope), None),
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
@@ -523,7 +529,7 @@ impl Shell {
                     Some(session) => Self::session_menu(&shell, session, menu).separator(),
                     None => menu,
                 };
-                menu.item(split("Split right", Edge::Right)).item(split("Split down", Edge::Down))
+                menu.item(split(t!("Split right"), Edge::Right)).item(split(t!("Split down"), Edge::Down))
             })
     }
 
@@ -532,17 +538,17 @@ impl Shell {
         let palette = Palette::get(cx);
         let is_cut_off = self.store.read(cx).state.sessions.iter().any(|s| s.id == *session && s.is_cut_off());
         let (text, can_restart) = match link {
-            Link::Ended(_) if is_cut_off => ("Cut off when the daemon ended".to_owned(), true),
-            Link::Ended(Some(code)) => (format!("Ended with code {code}"), true),
-            Link::Ended(None) => ("Ended by a signal".to_owned(), true),
+            Link::Ended(_) if is_cut_off => (t!("Cut off when the daemon ended").to_owned(), true),
+            Link::Ended(Some(code)) => (t!("Ended with code {code}", code = code), true),
+            Link::Ended(None) => (t!("Ended by a signal").to_owned(), true),
             Link::Broken(why) => (why.clone(), false),
             Link::Connecting | Link::Live => return None,
         };
         let (again, gone) = (session.clone(), session.clone());
-        let restart = self.button("restart", "Restart", true, cx).on_click(cx.listener(move |shell, _, _, cx| {
+        let restart = self.button("restart", t!("Restart"), true, cx).on_click(cx.listener(move |shell, _, _, cx| {
             shell.ask(Request::RestartSession { session: again.clone(), size: None }, cx);
         }));
-        let forget = self.button("forget", "Close", false, cx).on_click(cx.listener(move |shell, _, _, cx| {
+        let forget = self.button("forget", t!("Close"), false, cx).on_click(cx.listener(move |shell, _, _, cx| {
             shell.end_session(&gone, Request::ForgetSession { session: gone.clone() }, cx);
         }));
         let bar = div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(6.0));

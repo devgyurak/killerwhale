@@ -155,7 +155,8 @@ impl Daemon {
     }
 
     fn control(&self, what: &[&str]) -> Result<(), Failure> {
-        let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot start the daemon: {why}"));
+        let failed =
+            |why: String| Failure::new(FailureKind::Unavailable, t!("cannot start the daemon: {why}", why = why));
         let mut command = Command::new(&self.program);
         command.arg("daemon").args(what).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
         let output = command.output().map_err(|e| failed(format!("{}: {e}", self.program.display())))?;
@@ -200,7 +201,7 @@ impl Backend for Daemon {
             match states.recv() {
                 Ok(state) => {
                     if !each(state) {
-                        return Failure::new(FailureKind::Conflict, "the window was closed");
+                        return Failure::new(FailureKind::Conflict, t!("the window was closed"));
                     }
                 }
                 Err(error) => return failure(error),
@@ -216,13 +217,18 @@ impl Backend for Daemon {
         // An update may have replaced it while this window went on. Everything would end for a daemon that differs again.
         let answer = Command::new(&self.program).arg("--version").stdin(Stdio::null()).output();
         let answer = answer.map_err(|e| {
-            Failure::new(FailureKind::Unavailable, format!("cannot start {}: {e}", self.program.display()))
+            Failure::new(
+                FailureKind::Unavailable,
+                t!("cannot start {program}: {error}", program = self.program.display(), error = e),
+            )
         })?;
         let answer = String::from_utf8_lossy(&answer.stdout);
-        let version = answer.split_whitespace().next_back().unwrap_or("unknown");
+        let version = answer.split_whitespace().next_back().unwrap_or(t!("unknown"));
         if version != VERSION {
-            let why = format!(
-                "`kw` is version {version} by now, and this window is {VERSION}. Quit killerwhale and open it again first"
+            let why = t!(
+                "`kw` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",
+                version = version,
+                window = VERSION
             );
             return Err(Failure::new(FailureKind::Conflict, why));
         }

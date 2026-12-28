@@ -51,19 +51,19 @@ struct MovedGroup(String);
 pub fn ago(since: Millis, now: Millis) -> String {
     let seconds = now.saturating_sub(since) / 1000;
     match seconds {
-        0..60 => "now".to_owned(),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86_400),
+        0..60 => t!("now").to_owned(),
+        60..3600 => t!("{minutes}m", minutes = seconds / 60),
+        3600..86_400 => t!("{hours}h", hours = seconds / 3600),
+        _ => t!("{days}d", days = seconds / 86_400),
     }
 }
 
 /// The time until then, such as `2h`.
 pub(crate) fn left(at: Millis, now: Millis) -> String {
     match at.saturating_sub(now).div_ceil(60_000) {
-        minutes @ 0..60 => format!("{}m", minutes.max(1)),
-        minutes @ 60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
-        minutes => format!("{}d {}h", minutes / 1440, minutes % 1440 / 60),
+        minutes @ 0..60 => t!("{minutes}m", minutes = minutes.max(1)),
+        minutes @ 60..1440 => t!("{hours}h {minutes}m", hours = minutes / 60, minutes = minutes % 60),
+        minutes => t!("{days}d {hours}h", days = minutes / 1440, hours = minutes % 1440 / 60),
     }
 }
 
@@ -144,10 +144,10 @@ impl Shell {
         }
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
-            let about = "These agents run in terminals of killerwhale, in folders of no project.";
+            let about = t!("These agents run in terminals of killerwhale, in folders of no project.");
             let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(dp(8.0)).pb(dp(3.0));
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
-            rows.push(head.child("No project").into_any_element());
+            rows.push(head.child(t!("No project")).into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
         }
         if !store.state.archives.is_empty() {
@@ -166,7 +166,7 @@ impl Shell {
             .cursor_pointer()
             .on_click(cx.listener(|shell, _, window, cx| shell.add_project(None, window, cx)))
             .child(icon(PLUS, dp(13.0), palette.text))
-            .child("Add project");
+            .child(t!("Add project"));
         div()
             .id("left-panel")
             .flex()
@@ -223,7 +223,7 @@ impl Shell {
                 let color = if is_urgent { palette.danger } else { palette.dim };
                 let gauge = div().w(dp(26.0)).h(dp(3.0)).rounded_full().bg(palette.line);
                 let gauge = gauge.child(div().h_full().w(gpui::relative(used)).rounded_full().bg(color));
-                let left = window.left(now).filter(|_| is_urgent).map(|left| format!("{left} left"));
+                let left = window.left(now).filter(|_| is_urgent).map(|left| t!("{left} left", left = left));
                 div()
                     .flex()
                     .items_center()
@@ -234,12 +234,16 @@ impl Shell {
                     .children(left.map(|left| div().text_color(palette.faint).child(left)))
             });
             let about = known.iter().map(|window| {
-                let reset = window.left(now).map(|left| format!(", resets in {left}")).unwrap_or_default();
+                let reset = window
+                    .left(now)
+                    .map(|left| format!(", {}", t!("resets in {left}", left = left)))
+                    .unwrap_or_default();
                 format!("{} {}%{reset}", window.label(), window.used_percent)
             });
             let about = about.collect::<Vec<_>>().join(" \u{b7} ");
             let why = untold.iter().find(|untold| untold.kind == limits.kind);
-            let why = why.map(|untold| format!(" (not asked anew: {})", untold.why)).unwrap_or_default();
+            let why =
+                why.map(|untold| format!(" ({})", t!("not asked anew: {why}", why = untold.why))).unwrap_or_default();
             let plan = limits.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default();
             let about = format!("{}{plan}: {about}{why}", limits.kind.label());
             div()
@@ -255,7 +259,7 @@ impl Shell {
         });
         let is_unknown = |untold: &&Untold| all.iter().all(|limits| limits.kind != untold.kind);
         let unknown = untold.iter().filter(is_unknown).map(|untold| {
-            let about = format!("{}: the limits are not known, {}", untold.kind.label(), untold.why);
+            let about = t!("{agent}: the limits are not known, {why}", agent = untold.kind.label(), why = untold.why);
             div()
                 .id(untold.kind.label())
                 .flex()
@@ -276,9 +280,9 @@ impl Shell {
         let palette = Palette::get(cx);
         let is_held = self.is_limits_held();
         let about = if is_held {
-            "The agents were asked for their limits just now."
+            t!("The agents were asked for their limits just now.")
         } else {
-            "Ask the agents for their limits"
+            t!("Ask the agents for their limits")
         };
         let button = div()
             .id("refresh-limits")
@@ -340,10 +344,12 @@ impl Shell {
                 shell.store.update(cx, |store, cx| store.move_group_down(&moved.0, cx));
             }));
         space.context_menu(move |menu, _, _| {
-            menu.item(Self::does(&shell, "New group\u{2026}", |shell, window, cx| {
+            menu.item(Self::does(&shell, t!("New group\u{2026}"), |shell, window, cx| {
                 shell.ask_name(Naming::NewGroup(None), window, cx);
             }))
-            .item(Self::does(&shell, "Add project\u{2026}", |shell, window, cx| shell.add_project(None, window, cx)))
+            .item(Self::does(&shell, t!("Add project\u{2026}"), |shell, window, cx| {
+                shell.add_project(None, window, cx)
+            }))
         })
     }
 
@@ -462,16 +468,18 @@ impl Shell {
             .child(head)
             .context_menu(move |menu, _, _| {
                 let (add, rename, remove) = (own.clone(), own.clone(), own.clone());
-                menu.item(Self::does(&shell, "Add project\u{2026}", move |shell, window, cx| {
+                menu.item(Self::does(&shell, t!("Add project\u{2026}"), move |shell, window, cx| {
                     shell.add_project(Some(add.clone()), window, cx);
                 }))
                 .separator()
-                .item(Self::does(&shell, "Rename group\u{2026}", move |shell, window, cx| {
+                .item(Self::does(&shell, t!("Rename group\u{2026}"), move |shell, window, cx| {
                     shell.ask_name(Naming::RenamedGroup(rename.clone()), window, cx);
                 }))
-                .item(Self::does(&shell, "Remove group", move |shell, _, cx| shell.remove_group(remove.clone(), cx)))
+                .item(Self::does(&shell, t!("Remove group"), move |shell, _, cx| {
+                    shell.remove_group(remove.clone(), cx)
+                }))
                 .separator()
-                .item(Self::does(&shell, "New group\u{2026}", |shell, window, cx| {
+                .item(Self::does(&shell, t!("New group\u{2026}"), |shell, window, cx| {
                     shell.ask_name(Naming::NewGroup(None), window, cx);
                 }))
             })
@@ -504,13 +512,13 @@ impl Shell {
 
     pub(crate) fn session_menu(shell: &WeakEntity<Self>, session: &SessionId, menu: PopupMenu) -> PopupMenu {
         let (rename, next, close) = (session.clone(), session.clone(), session.clone());
-        menu.item(Self::does(shell, "Rename\u{2026}", move |shell, window, cx| {
+        menu.item(Self::does(shell, t!("Rename\u{2026}"), move |shell, window, cx| {
             shell.ask_name(Naming::Terminal(rename.clone()), window, cx);
         }))
-        .item(Self::does(shell, "Continue with another agent\u{2026}", move |shell, window, cx| {
+        .item(Self::does(shell, t!("Continue with another agent\u{2026}"), move |shell, window, cx| {
             shell.ask_handover(Some(next.clone()), window, cx);
         }))
-        .item(Self::does(shell, "Close", move |shell, window, cx| shell.close_session(close.clone(), window, cx)))
+        .item(Self::does(shell, t!("Close"), move |shell, window, cx| shell.close_session(close.clone(), window, cx)))
     }
 
     /// An entry of a menu. The menu gives the keyboard back when it closes, so what it opens has to come after that.
@@ -545,7 +553,7 @@ impl Shell {
         let group: SharedString = format!("project-{id}").into();
         let new = {
             let id = id.clone();
-            tool(format!("new-{id}"), PLUS, "New worktree", palette)
+            tool(format!("new-{id}"), PLUS, t!("New worktree"), palette)
                 .size(dp(20.0))
                 .invisible()
                 .group_hover(group.clone(), gpui::Styled::visible)
@@ -593,29 +601,29 @@ impl Shell {
                 let id = || menu_id.clone();
                 let (worktree, new, other, none, again, gone) = (id(), id(), id(), id(), id(), id());
                 let menu = menu.when(is_git, |menu| {
-                    let new = Self::does(&shell, "New worktree\u{2026}", move |shell, window, cx| {
+                    let new = Self::does(&shell, t!("New worktree\u{2026}"), move |shell, window, cx| {
                         shell.new_worktree(Some(worktree.clone()), window, cx);
                     });
                     menu.item(new)
                 });
-                let menu = menu.item(Self::does(&shell, "Refresh", move |shell, _, cx| {
+                let menu = menu.item(Self::does(&shell, t!("Refresh"), move |shell, _, cx| {
                     shell.ask(Request::RefreshProject { project: again.clone() }, cx);
                 }));
                 let menu = menu.separator();
-                let menu = menu.item(Self::does(&shell, "New group\u{2026}", move |shell, window, cx| {
+                let menu = menu.item(Self::does(&shell, t!("New group\u{2026}"), move |shell, window, cx| {
                     shell.ask_name(Naming::NewGroup(Some(new.clone())), window, cx);
                 }));
                 let menu = menu.when(has_groups, |menu| {
-                    menu.item(Self::does(&shell, "Move to group\u{2026}", move |shell, window, cx| {
+                    menu.item(Self::does(&shell, t!("Move to group\u{2026}"), move |shell, window, cx| {
                         shell.ask_name(Naming::Group(other.clone()), window, cx);
                     }))
                 });
                 let menu = menu.when(is_grouped, |menu| {
-                    menu.item(Self::does(&shell, "Take out of group", move |shell, _, cx| {
+                    menu.item(Self::does(&shell, t!("Take out of group"), move |shell, _, cx| {
                         shell.store.update(cx, |store, cx| store.move_into(&none, None, cx));
                     }))
                 });
-                menu.separator().item(Self::does(&shell, "Remove project\u{2026}", move |shell, window, cx| {
+                menu.separator().item(Self::does(&shell, t!("Remove project\u{2026}"), move |shell, window, cx| {
                     shell.ask_forget(gone.clone(), window, cx);
                 }))
             })
@@ -636,7 +644,7 @@ impl Shell {
             _ => None,
         };
         let mut about = vec![workspace.name.clone()];
-        about.extend(branch_name.as_ref().map(|branch| format!("Branch {branch}")));
+        about.extend(branch_name.as_ref().map(|branch| t!("Branch {branch}", branch = branch)));
         about.push(path.to_string());
         about.extend(describe(digest, pull));
         let findings = store.state.conflicts.iter().find(|findings| findings.project == workspace.project);
@@ -651,12 +659,12 @@ impl Shell {
         });
         // Nothing to see there would mean that it goes together with all the others.
         let blind = findings.filter(|_| workspace.present).and_then(|findings| findings.blind_to(&id));
-        about.extend(blind.map(|why| format!("Not compared with the other worktrees: {why}")));
-        let conflict = conflict.or_else(|| blind.map(|_| ("not compared".to_owned(), Tone::Plain)));
+        about.extend(blind.map(|why| t!("Not compared with the other worktrees: {why}", why = why)));
+        let conflict = conflict.or_else(|| blind.map(|_| (t!("not compared").to_owned(), Tone::Plain)));
         let card = store.state.checks.iter().find(|card| card.workspace == id && workspace.present);
         about.extend(card.into_iter().flat_map(in_words));
         let cost = store.state.costs.iter().find(|cost| cost.workspace == id);
-        about.extend(cost.map(|cost| format!("Agents have used {} here", cost.bill.label())));
+        about.extend(cost.map(|cost| t!("Agents have used {bill} here", bill = cost.bill.label())));
         let about: SharedString = about.join("\n").into();
         let outcome = Self::outcome_line(digest, pull, conflict, card.and_then(part), palette);
         let branch = branch_name.or_else(|| workspace.head.as_ref().map(|head| head.chars().take(7).collect()));
@@ -702,7 +710,11 @@ impl Shell {
                             .text_ellipsis_middle()
                             .text_size(theme::SMALL)
                             .text_color(palette.dim)
-                            .children(if workspace.present { branch } else { Some("folder is missing".to_owned()) }),
+                            .children(if workspace.present {
+                                branch
+                            } else {
+                                Some(t!("folder is missing").to_owned())
+                            }),
                     ),
             )
             .children(outcome)
@@ -755,14 +767,14 @@ impl Shell {
         }
         let id = &workspace.id;
         let menu = menu.when(workspace.present, |menu| {
-            menu.item(there(shell, "Start agent\u{2026}", id, |shell, window, cx| {
+            menu.item(there(shell, t!("Start agent\u{2026}"), id, |shell, window, cx| {
                 shell.ask_agent(Vec::new(), window, cx);
             }))
-            .item(there(shell, "New terminal", id, |shell, window, cx| shell.new_terminal(None, window, cx)))
+            .item(there(shell, t!("New terminal"), id, |shell, window, cx| shell.new_terminal(None, window, cx)))
             .when(is_git, |menu| {
-                menu.item(there(shell, "Review the whole branch", id, Self::review_branch))
-                    .item(there(shell, "Check", id, Self::check_selected))
-                    .item(there(shell, "Go back to earlier files\u{2026}", id, Self::show_turns))
+                menu.item(there(shell, t!("Review the whole branch"), id, Self::review_branch))
+                    .item(there(shell, t!("Check"), id, Self::check_selected))
+                    .item(there(shell, t!("Go back to earlier files\u{2026}"), id, Self::show_turns))
             })
             .separator()
         });
@@ -770,18 +782,18 @@ impl Shell {
             Self::does(shell, label, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         };
         let folder = workspace.path.as_path().to_path_buf();
-        let label = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in the file manager" };
+        let label = if cfg!(target_os = "macos") { t!("Reveal in Finder") } else { t!("Show in the file manager") };
         let menu = menu.when(workspace.present, |menu| {
             menu.item(Self::does(shell, label, move |_, _, cx| cx.reveal_path(&folder)))
         });
-        let menu = menu.item(copy("Copy path", workspace.path.as_path().display().to_string()));
+        let menu = menu.item(copy(t!("Copy path"), workspace.path.as_path().display().to_string()));
         let menu = match &workspace.branch {
-            Some(branch) => menu.item(copy("Copy name of the branch", branch.clone())),
+            Some(branch) => menu.item(copy(t!("Copy name of the branch"), branch.clone())),
             None => menu,
         };
         let removed = id.clone();
         menu.when(is_git && !workspace.is_main, |menu| {
-            menu.separator().item(Self::does(shell, "Remove worktree\u{2026}", move |shell, window, cx| {
+            menu.separator().item(Self::does(shell, t!("Remove worktree\u{2026}"), move |shell, window, cx| {
                 shell.ask_removal(removed.clone(), window, cx);
             }))
         })
@@ -804,25 +816,28 @@ impl Shell {
         let (shell, session) = (cx.weak_entity(), agent.session.clone());
         let id = agent.id.clone();
         let since = match ago(agent.status.since, now()) {
-            now if now == "now" => "since just now".to_owned(),
-            time => format!("for {time}"),
+            new if new == t!("now") => t!("since just now").to_owned(),
+            time => t!("for {time}", time = time),
         };
         let (kind, folder) = (agent.kind.label(), agent.cwd.display());
-        let line = "The line below: the last half hour. Grey is work, orange is waiting for you.";
+        let line = t!("The line below: the last half hour. Grey is work, orange is waiting for you.");
         let comeback = store.state.comebacks.iter().find(|comeback| comeback.agent == agent.id);
         let goes_on = comeback.map(|comeback| match &comeback.trouble {
-            Some(why) => ("should go on".to_owned(), format!("The usage limit is over, but {why}.\n")),
+            Some(why) => (t!("should go on").to_owned(), t!("The usage limit is over, but {why}.", why = why) + "\n"),
             None => {
                 let left = left(comeback.at, now());
-                (format!("resumes in {left}"), format!("A usage limit was reached. It goes on by itself in {left}.\n"))
+                (
+                    t!("resumes in {left}", left = left),
+                    t!("A usage limit was reached. It goes on by itself in {left}.", left = left) + "\n",
+                )
             }
         });
         let (goes_on, reason) = goes_on.unzip();
         let reason = reason.unwrap_or_default();
         let about = format!("{label}\n{kind} \u{b7} {} {since}\n{reason}{folder}\n{line}", doing(agent));
         let waits_for = match agent.status.activity {
-            Activity::NeedsYou(Need::Permission) => Some("permission"),
-            Activity::NeedsYou(Need::Question) => Some("question"),
+            Activity::NeedsYou(Need::Permission) => Some(t!("permission")),
+            Activity::NeedsYou(Need::Question) => Some(t!("question")),
             _ => None,
         };
         div()
@@ -874,8 +889,9 @@ impl Shell {
             .when(is_wide || waits_for.is_none(), |row| {
                 row.child(
                     div()
-                        .w(dp(24.0))
+                        .min_w(dp(24.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_right()
                         .text_size(theme::SMALL)
                         .text_color(if state == NodeState::NeedsYou { palette.signal } else { palette.dim })
@@ -902,7 +918,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))
             .on_click(cx.listener(|shell, _, window, cx| shell.show_archives(window, cx)))
-            .child(format!("Archived ({count})"))
+            .child(t!("Archived ({count})", count = count))
     }
 
     /// The user has looked at what an agent did.

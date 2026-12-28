@@ -51,7 +51,7 @@ impl Bill {
 
     /// Such as `$1.24`, `$0.40 + 12k tokens`, or `12k tokens` when no price is known.
     pub fn label(&self) -> String {
-        let rest = || format!("{} tokens", short(self.unpriced));
+        let rest = || t!("{count} tokens", count = short(self.unpriced));
         match (self.micros, self.unpriced) {
             (0, 1..) => rest(),
             (micros, 0) => dollars(micros),
@@ -496,10 +496,10 @@ impl Score {
     /// Such as `7 of 9 passed (78%)`.
     pub fn check_label(&self) -> String {
         match self.checked {
-            0 => "never checked".to_owned(),
+            0 => t!("never checked").to_owned(),
             checked => {
                 let share = percent(self.passed.into(), checked.into());
-                format!("{} of {checked} passed ({share}%)", self.passed)
+                t!("{passed} of {checked} passed ({share}%)", passed = self.passed, checked = checked, share = share)
             }
         }
     }
@@ -507,10 +507,15 @@ impl Score {
     /// Such as `12% changed again, 5 reviews`.
     pub fn review_label(&self) -> String {
         match self.reviewed {
-            0 => "never reviewed".to_owned(),
+            0 => t!("never reviewed").to_owned(),
             count => {
                 let share = percent(self.corrected, self.written);
-                format!("{share}% changed again, {count} review{}", if count == 1 { "" } else { "s" })
+                tn!(
+                    count,
+                    "{share}% changed again, {count} review",
+                    "{share}% changed again, {count} reviews",
+                    share = share
+                )
             }
         }
     }
@@ -996,7 +1001,7 @@ mod tests {
         // Then
         let labels: Vec<_> = scores.iter().map(|s| (s.kind, s.works, s.check_label(), s.review_label())).collect();
         let claude = (AgentKind::Claude, 2, "1 of 2 passed (50%)".into(), "25% changed again, 1 review".into());
-        let codex = (AgentKind::Codex, 1, "never checked".into(), "never reviewed".into());
+        let codex = (AgentKind::Codex, 1, t!("never checked").into(), t!("never reviewed").into());
         assert_eq!(labels, [claude, codex]);
     }
 

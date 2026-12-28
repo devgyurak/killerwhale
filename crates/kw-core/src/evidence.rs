@@ -30,11 +30,11 @@ pub struct CheckPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
-    #[error("the command is empty")]
+    #[error("{}", t!("the command is empty"))]
     Empty,
-    #[error("a command has one line of at most {LONGEST_COMMAND} bytes, without control characters")]
+    #[error("{}", t!("a command has one line of at most {most} bytes, without control characters", most = LONGEST_COMMAND))]
     NotALine,
-    #[error("the time is between 1 and {MOST_MINUTES} minutes")]
+    #[error("{}", t!("the time is between 1 and {most} minutes", most = MOST_MINUTES))]
     Time,
 }
 
@@ -285,10 +285,10 @@ impl Evidence {
     pub fn label(&self) -> String {
         let took = lasted(self.took);
         match self.ending {
-            Ending::Passed => format!("passed in {took}"),
-            Ending::Failed(code) => format!("failed with {code} after {took}"),
-            Ending::TimedOut => format!("stopped after {took}, which was too long"),
-            Ending::CutOff => format!("cut off after {took}"),
+            Ending::Passed => t!("passed in {took}", took = took),
+            Ending::Failed(code) => t!("failed with {code} after {took}", code = code, took = took),
+            Ending::TimedOut => t!("stopped after {took}, which was too long", took = took),
+            Ending::CutOff => t!("cut off after {took}", took = took),
         }
     }
 }
@@ -308,23 +308,25 @@ impl Evidence {
     pub fn tests_label(&self) -> Option<String> {
         let names: Vec<_> = self.tests.iter().take(NAMED).map(|test| test.shown()).collect();
         let more = self.more_tests + (self.tests.len() - names.len());
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        (!names.is_empty()).then(|| format!("Tests: {}{more}", names.join(", ")))
+        let more = if more > 0 { format!(" {}", t!("and {count} more", count = more)) } else { String::new() };
+        (!names.is_empty()).then(|| t!("Tests: {names}", names = names.join(", ") + &more))
     }
 }
 
 impl Swap {
     pub fn label(&self) -> String {
         match self {
-            Self::Proven => "The new tests fail without the change".into(),
-            Self::Unproven => "The new tests also pass without the change".into(),
-            Self::NoTests => "No test file has changed".into(),
-            Self::OnlyTests => "Only tests have changed".into(),
-            Self::Unclear(Doubt::OldFails) => "Not clear: the old code fails with its own tests in a fresh copy".into(),
-            Self::Unclear(Doubt::NewFails) => "Not clear: the new code fails in a fresh copy, too".into(),
-            Self::Unclear(Doubt::TookTooLong) => "Not clear: a run in the fresh copy took too long".into(),
-            Self::Unclear(Doubt::CutOff) => "Not clear: a run in the fresh copy was cut off".into(),
-            Self::Unclear(Doubt::Failed(why)) => format!("Not clear: {}", one_line(why)),
+            Self::Proven => t!("The new tests fail without the change").into(),
+            Self::Unproven => t!("The new tests also pass without the change").into(),
+            Self::NoTests => t!("No test file has changed").into(),
+            Self::OnlyTests => t!("Only tests have changed").into(),
+            Self::Unclear(Doubt::OldFails) => {
+                t!("Not clear: the old code fails with its own tests in a fresh copy").into()
+            }
+            Self::Unclear(Doubt::NewFails) => t!("Not clear: the new code fails in a fresh copy, too").into(),
+            Self::Unclear(Doubt::TookTooLong) => t!("Not clear: a run in the fresh copy took too long").into(),
+            Self::Unclear(Doubt::CutOff) => t!("Not clear: a run in the fresh copy was cut off").into(),
+            Self::Unclear(Doubt::Failed(why)) => t!("Not clear: {why}", why = one_line(why)),
         }
     }
 }

@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::input::InputState;
 use kw_core::ui::TerminalLook;
+use kw_core::words::text;
 
 use crate::assets::{CHECK, MINUS, PLUS, icon};
 use crate::dialogs::{Field, Modal};
@@ -20,15 +21,15 @@ use crate::theme::{self, Palette, dp};
 
 /// Grounds that text is easy to read on, and what they are called.
 const GROUNDS: [(&str, Color); 9] = [
-    ("Black", Color(0x00, 0x00, 0x00)),
-    ("Ink", Color(0x12, 0x13, 0x16)),
-    ("Graphite", Color(0x1e, 0x1f, 0x22)),
-    ("Slate", Color(0x28, 0x2c, 0x34)),
-    ("Deep sea", Color(0x0d, 0x1b, 0x2a)),
-    ("Forest", Color(0x10, 0x20, 0x1a)),
-    ("Plum", Color(0x23, 0x1a, 0x2b)),
-    ("Paper", Color(0xfa, 0xf8, 0xf3)),
-    ("White", Color(0xff, 0xff, 0xff)),
+    (later!("Black"), Color(0x00, 0x00, 0x00)),
+    (later!("Ink"), Color(0x12, 0x13, 0x16)),
+    (later!("Graphite"), Color(0x1e, 0x1f, 0x22)),
+    (later!("Slate"), Color(0x28, 0x2c, 0x34)),
+    (later!("Deep sea"), Color(0x0d, 0x1b, 0x2a)),
+    (later!("Forest"), Color(0x10, 0x20, 0x1a)),
+    (later!("Plum"), Color(0x23, 0x1a, 0x2b)),
+    (later!("Paper"), Color(0xfa, 0xf8, 0xf3)),
+    (later!("White"), Color(0xff, 0xff, 0xff)),
 ];
 const MOST_THEMES: usize = 6;
 const LEAST_LARGER: i8 = -7;
@@ -63,15 +64,16 @@ impl LookForm {
 }
 
 /// Typed into a field, it takes away what was chosen.
-const PLAIN: &str = "as in ghostty";
+const PLAIN: &str = later!("as in Ghostty");
 
 fn is_plain(typed: &str) -> bool {
-    typed.trim().eq_ignore_ascii_case(PLAIN)
+    [PLAIN, text(PLAIN)].iter().any(|plain| plain.to_lowercase() == typed.trim().to_lowercase())
 }
 
 /// Could it become that?
 fn is_begun(typed: &str) -> bool {
-    PLAIN.starts_with(&typed.trim().to_lowercase())
+    let typed = typed.trim().to_lowercase();
+    [PLAIN, text(PLAIN)].iter().any(|plain| plain.to_lowercase().starts_with(&typed))
 }
 
 /// The next of several in this direction. Before the first one is none of them, which is as in Ghostty. An own one that is
@@ -166,7 +168,7 @@ impl Shell {
             }
             cx.notify();
         });
-        let theme = self.field("Part of a name", window, cx, |shell, _, cx| {
+        let theme = self.field(later!("Part of a name"), window, cx, |shell, _, cx| {
             let Some(form) = shell.modal.as_ref().and_then(Modal::look_form) else { return };
             if is_plain(&form.theme.input.read(cx).value()) {
                 shell.wear_theme(None, cx);
@@ -198,12 +200,12 @@ impl Shell {
 
     pub(crate) fn look_question(&self, form: &LookForm, before: &TerminalLook, cx: &Context<Self>) -> AnyElement {
         let is_changed = self.look != TerminalLook::default();
-        let reset = self.button("look-reset", "As in Ghostty", false, cx);
+        let reset = self.button("look-reset", t!("As in Ghostty"), false, cx);
         let reset = reset.when(!is_changed, |button| button.opacity(0.4));
-        let undo = self.button("look-undo", "Undo", false, cx);
+        let undo = self.button("look-undo", t!("Undo"), false, cx);
         let undo = undo.when(self.look == *before, |button| button.opacity(0.4));
         let before = before.clone();
-        let done = self.button("accept", "Done", true, cx);
+        let done = self.button("accept", t!("Done"), true, cx);
         let buttons = div()
             .flex()
             .gap(dp(8.0))
@@ -216,7 +218,10 @@ impl Shell {
                 shell.change_look(|look| *look = before.clone(), cx);
             })))
             .child(done.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
-        Self::sheet("Look: text size, terminals").child(self.look_choices(form, cx)).child(buttons).into_any_element()
+        Self::sheet(t!("Look: text size, terminals"))
+            .child(self.look_choices(form, cx))
+            .child(buttons)
+            .into_any_element()
     }
 
     pub(crate) fn look_choices(&self, form: &LookForm, cx: &Context<Self>) -> Div {
@@ -249,7 +254,7 @@ impl Shell {
                 .rounded(theme::ROUND)
                 .border_color(if is_chosen { palette.text } else { palette.line })
                 .cursor_pointer()
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(text(name)).build(window, cx))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.change_look(|look| look.background = Some([red, green, blue]), cx);
                 }))
@@ -258,15 +263,18 @@ impl Shell {
         let typed = form.color.input.read(cx).value();
         let is_wrong = !is_begun(&typed) && Color::read(&typed).is_none();
         let remark = is_wrong.then(|| {
-            div().text_size(theme::SMALL).text_color(palette.danger).child("A color is written like #1e1f22 or #abc.")
+            div()
+                .text_size(theme::SMALL)
+                .text_color(palette.danger)
+                .child(t!("A color is written like #1e1f22 or #abc."))
         });
         div()
             .flex()
             .flex_col()
             .gap(dp(6.0))
-            .child(heading("Terminal background", now.to_string(), palette))
+            .child(heading(t!("Terminal background"), now.to_string(), palette))
             .child(div().flex().gap(dp(6.0)).children(swatches))
-            .child(self.labelled("Another color", &form.color, cx))
+            .child(self.labelled(t!("Another color"), &form.color, cx))
             .children(remark)
     }
 
@@ -277,7 +285,7 @@ impl Shell {
                 shell.resize_text(|chosen| Some(chosen.next_text_size(is_larger)), cx);
             }))
         };
-        Self::steps("Text size of the window", format!("{now} %"), cx)
+        Self::steps(t!("Text size of the window"), format!("{now} %"), cx)
             .child(step("text-smaller", MINUS, false))
             .child(step("text-larger", PLUS, true))
     }
@@ -348,7 +356,7 @@ impl Shell {
     }
 
     fn steps(name: &'static str, now: String, cx: &Context<Self>) -> Div {
-        let name = div().flex_1().child(heading(name, now, Palette::get(cx)));
+        let name = div().flex_1().min_w_0().child(heading(name, now, Palette::get(cx)));
         div().flex().items_center().gap(dp(6.0)).child(name)
     }
 
@@ -356,7 +364,7 @@ impl Shell {
         let size = self.settings.font_size.unwrap_or(FONT_SIZE);
         let step =
             |id, sign, by| self.step(id, sign, cx).on_click(cx.listener(move |shell, _, _, cx| shell.enlarge(by, cx)));
-        Self::steps("Text size of terminals", format!("{size} pt"), cx)
+        Self::steps(t!("Text size of terminals"), t!("{size} pt", size = size), cx)
             .child(step("smaller", MINUS, -1))
             .child(step("larger", PLUS, 1))
     }
@@ -384,11 +392,12 @@ impl Shell {
         });
         let chips: Vec<_> = chips.collect();
         let remark = match form.themes.as_ref().map(Vec::len) {
-            Some(0) => Some("Themes come with Ghostty, and none were found on this computer.".to_owned()),
-            Some(1) if wanted.is_empty() => Some("One theme of Ghostty is there.".to_owned()),
-            Some(count) if wanted.is_empty() => Some(format!("{count} themes of Ghostty are there.")),
-            Some(_) if chips.is_empty() && !is_begun(wanted) => Some("No theme is called like this.".to_owned()),
-            None => Some("Looking for the themes of Ghostty\u{2026}".to_owned()),
+            Some(0) => Some(t!("Themes come with Ghostty, and none were found on this computer.").to_owned()),
+            Some(count) if wanted.is_empty() => {
+                Some(tn!(count, "One theme of Ghostty is there.", "{count} themes of Ghostty are there."))
+            }
+            Some(_) if chips.is_empty() && !is_begun(wanted) => Some(t!("No theme is called like this.").to_owned()),
+            None => Some(t!("Looking for the themes of Ghostty\u{2026}").to_owned()),
             _ => None,
         };
         let remark = remark.map(|text| div().text_size(theme::SMALL).text_color(palette.faint).child(text));
@@ -396,8 +405,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(dp(6.0))
-            .child(heading("Terminal theme", now.unwrap_or_else(|| "as in Ghostty".to_owned()), palette))
-            .child(self.labelled("Search themes", &form.theme, cx))
+            .child(heading(t!("Terminal theme"), now.unwrap_or_else(|| t!("as in Ghostty").to_owned()), palette))
+            .child(self.labelled(t!("Search themes"), &form.theme, cx))
             .child(div().flex().flex_wrap().gap(dp(6.0)).children(chips))
             .children(remark)
     }
@@ -406,5 +415,5 @@ impl Shell {
 /// What can be chosen, and what is chosen now.
 fn heading(name: &'static str, now: String, palette: Palette) -> Div {
     let now = div().text_size(theme::SMALL).text_color(palette.dim).child(now);
-    div().flex().items_baseline().gap(dp(8.0)).child(name).child(now)
+    div().flex().flex_wrap().items_baseline().gap(dp(8.0)).child(name).child(now)
 }

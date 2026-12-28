@@ -105,11 +105,11 @@ struct Half {
 
 pub fn name_of(scope: &Scope) -> String {
     match scope {
-        Scope::Uncommitted => "Changes".to_owned(),
-        Scope::Since(None) => "Branch".to_owned(),
-        Scope::Since(Some(base)) => format!("Since {}", short_ref(base)),
-        Scope::Incoming(base) => format!("New in {}", short_ref(base)),
-        Scope::Commit(id) => format!("Commit {}", id.get(..7).unwrap_or(id)),
+        Scope::Uncommitted => t!("Changes").to_owned(),
+        Scope::Since(None) => t!("Branch").to_owned(),
+        Scope::Since(Some(base)) => t!("Since {base}", base = short_ref(base)),
+        Scope::Incoming(base) => t!("New in {base}", base = short_ref(base)),
+        Scope::Commit(id) => t!("Commit {commit}", commit = id.get(..7).unwrap_or(id)),
     }
 }
 
@@ -490,11 +490,11 @@ impl Review {
             Ok(Reply::Versions(versions)) => {
                 load(*versions, paths.each_ref().map(PathBuf::as_path), whitespace, is_dark)
             }
-            Ok(_) => Load::Failed("the daemon gave another answer".to_owned()),
+            Ok(_) => Load::Failed(t!("the daemon gave another answer").to_owned()),
             Err(failure) => Load::Failed(failure.message),
         });
         cx.spawn(async move |review, cx| {
-            let gone = || Load::Failed("the comparison was cut off".to_owned());
+            let gone = || Load::Failed(t!("the comparison was cut off").to_owned());
             let loaded = loaded.recv().await.unwrap_or_else(|_| gone());
             let _ = review.update(cx, |review, cx| {
                 review.loading.remove(&key);
@@ -598,7 +598,7 @@ impl Review {
         let (file, path) = (&section.file, &section.file.path);
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let folder = path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
-        let original = file.original.as_ref().map(|original| format!("from {}", original.display()));
+        let original = file.original.as_ref().map(|original| t!("from {path}", path = original.display()));
         let copied = path.display().to_string();
         div()
             .id(SharedString::from(format!("{id}-{at}")))
@@ -624,7 +624,7 @@ impl Review {
             .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
             .child(div().min_w_0().truncate().text_color(palette.faint).child(original.unwrap_or(folder)))
             .when(file.area == Area::Staged, |row| {
-                row.child(div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child("staged"))
+                row.child(div().flex_none().text_size(theme::SMALL).text_color(palette.dim).child(t!("staged")))
             })
             .child(div().flex_1())
             .child(
@@ -638,7 +638,7 @@ impl Review {
                         cx.stop_propagation();
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
                     })
-                    .child("copy path"),
+                    .child(t!("copy path")),
             )
             .children(counts(file.lines, &palette))
     }
@@ -655,12 +655,12 @@ impl Review {
                     .h(dp(height))
                     .p(dp(12.0))
                     .text_color(palette.faint)
-                    .child("Comparing\u{2026}")
+                    .child(t!("Comparing\u{2026}"))
                     .into_any_element();
             }
             Load::Nothing(why) => ((*why).to_owned(), None),
-            Load::Failed(why) => (format!("This file could not be compared: {why}"), Some("Try again")),
-            Load::OnDemand(why) => (why.clone(), Some("Compare")),
+            Load::Failed(why) => (t!("This file could not be compared: {why}", why = why), Some(t!("Try again"))),
+            Load::OnDemand(why) => (why.clone(), Some(t!("Compare"))),
         };
         let action = action.map(|label| {
             div()
@@ -703,7 +703,7 @@ impl Review {
         };
         match line {
             Line::Inline(Row::Folded { after, lines, .. }) | Line::Sides(Pair::Folded { after, lines, .. }) => {
-                let text = format!("\u{22ef}  {lines} unchanged lines");
+                let text = t!("\u{22ef}  {lines} unchanged lines", lines = lines);
                 div()
                     .id(SharedString::from(format!("fold-{section}-{after}")))
                     .h(dp(LINE + 5.0))
@@ -822,48 +822,51 @@ impl Review {
         let bar = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap(dp(6.0))
-            .h(dp(30.0))
+            .gap_x(dp(6.0))
+            .min_h(dp(30.0))
             .px(dp(12.0))
             .text_size(theme::SMALL)
             .border_b_1()
             .border_color(palette.line)
             .when(!is_part, |bar| {
-                bar.child(toggle("lines", "Lines", !shows_classes).on_click(switch(false)))
-                    .child(toggle("classes", "Classes", shows_classes).on_click(switch(true)))
+                bar.child(toggle("lines", t!("Lines"), !shows_classes).on_click(switch(false)))
+                    .child(toggle("classes", t!("Classes"), shows_classes).on_click(switch(true)))
             });
         if let Some((view, _)) = self.classes.as_ref().filter(|_| shows_classes) {
             return bar.child(view.update(cx, |view, cx| view.controls(cx)));
         }
-        bar.child(div().flex_none().child(if files == 1 { "1 file".to_owned() } else { format!("{files} files") }))
+        bar.child(div().flex_none().child(tn!(files, "{count} file", "{count} files")))
             .children(counts(Some(lines), &palette))
             .child(div().flex_1())
             .child(
-                tool("previous", UP, "Previous change", palette)
+                tool("previous", UP, t!("Previous change"), palette)
                     .on_click(cx.listener(|review, _, _, cx| review.step(false, cx))),
             )
             .child(
-                tool("next", DOWN, "Next change", palette)
+                tool("next", DOWN, t!("Next change"), palette)
                     .on_click(cx.listener(|review, _, _, cx| review.step(true, cx))),
             )
-            .child(toggle("fold", if is_folded { "Unfold all" } else { "Fold all" }, false).on_click(cx.listener(
-                move |review, _, _, cx| {
+            .child(toggle("fold", if is_folded { t!("Unfold all") } else { t!("Fold all") }, false).on_click(
+                cx.listener(move |review, _, _, cx| {
                     review.keep_place(|sheet| sheet.fold_all(!is_folded));
                     cx.notify();
-                },
-            )))
+                }),
+            ))
             .when(!is_part, |bar| {
-                bar.child(toggle("split", "Side by side", is_split).on_click(cx.listener(|review, _, _, cx| {
+                bar.child(toggle("split", t!("Side by side"), is_split).on_click(cx.listener(|review, _, _, cx| {
                     review.style(|style| style.is_split = !style.is_split, cx);
                 })))
             })
-            .child(toggle("wrap", "Wrap", wraps).on_click(cx.listener(|review, _, _, cx| {
+            .child(toggle("wrap", t!("Wrap"), wraps).on_click(cx.listener(|review, _, _, cx| {
                 review.style(|style| style.wraps = !style.wraps, cx);
             })))
-            .child(toggle("whitespace", "Whitespace", shows_whitespace).on_click(cx.listener(|review, _, _, cx| {
-                review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
-            })))
+            .child(toggle("whitespace", t!("Whitespace"), shows_whitespace).on_click(cx.listener(
+                |review, _, _, cx| {
+                    review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+                },
+            )))
     }
 
     fn strip(text: String, palette: Palette) -> Div {
@@ -886,9 +889,9 @@ impl Render for Review {
         let classes_shown = classes.is_some();
         let content = match (&self.error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
-            (Some(why), false) => centered(format!("The changes could not be read: {why}")),
-            (None, false) => centered("Looking for changes\u{2026}".to_owned()),
-            (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered("Nothing changed".to_owned()),
+            (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
+            (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered(t!("Nothing changed").to_owned()),
             _ => {
                 let review = cx.entity();
                 let items = list(self.list.clone(), move |at, window, cx| {
@@ -916,13 +919,17 @@ impl Render for Review {
         };
         let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
         let stale = self.error.as_ref().filter(|_| self.is_listed);
-        let stale = stale.map(|why| Self::strip(format!("This may be out of date: {why}"), palette));
+        let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
         let conflicts = (self.conflicts > 0).then(|| {
-            let text = format!("{} with conflicts are not shown here. Resolve them first.", self.conflicts);
+            let text = tn!(
+                self.conflicts,
+                "{count} file with conflicts is not shown here. Resolve it first.",
+                "{count} files with conflicts are not shown here. Resolve them first."
+            );
             Self::strip(text, palette)
         });
         let left_out = (self.left_out > 0)
-            .then(|| Self::strip(format!("{} more files changed and are not shown.", self.left_out), palette));
+            .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = self.left_out), palette));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

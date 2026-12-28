@@ -39,7 +39,7 @@ fn successors(workspace: &WorkspaceId, ended: Ended) -> VecDeque<Request> {
 
 /// A shell opens instead.
 fn silent(why: &str) -> Trouble {
-    Trouble(Failure::new(FailureKind::Conflict, format!("The conversation does not go on: {why}")))
+    Trouble(Failure::new(FailureKind::Conflict, t!("The conversation does not go on: {why}", why = why)))
 }
 
 impl Store {
@@ -184,7 +184,7 @@ impl Shell {
                 };
                 self.store.update(cx, |store, cx| {
                     if ended.talk.take_if(|talk| store.is_held(talk, &ended.session)).is_some() {
-                        cx.emit(silent("it is open in another terminal"));
+                        cx.emit(silent(t!("it is open in another terminal")));
                     }
                     store.start_again(successors(&workspace, ended), spot, focus, cx);
                 });

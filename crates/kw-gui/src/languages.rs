@@ -67,7 +67,7 @@ impl Installed {
             return Ok(known.clone());
         }
         let own = self.shell.variables();
-        let own = Arc::new(own.map_err(|error| NotStarted::Failed(format!("the login shell: {error}")))?);
+        let own = Arc::new(own.map_err(|error| NotStarted::Failed(t!("the login shell: {error}", error = error)))?);
         *known = Some(own.clone());
         Ok(own)
     }
@@ -402,13 +402,13 @@ impl Languages {
             match &server.stage {
                 // Said once, for the one that knows most.
                 Stage::NotInstalled if has_any || server.tool.is_linter => None,
-                Stage::NotInstalled => Some(format!("{} not installed", server.tool.programs[0].0)),
+                Stage::NotInstalled => Some(t!("{programs} not installed", programs = server.tool.programs[0].0)),
                 Stage::Failed(why) => Some(format!("{name}: {why}")),
                 Stage::Running(_) if server.is_ready => Some(match &server.work {
                     Some(work) => format!("{name}: {work}"),
                     None => name.to_owned(),
                 }),
-                Stage::Starting | Stage::Running(_) => Some(format!("{name} starting")),
+                Stage::Starting | Stage::Running(_) => Some(t!("{name} starting", name = name)),
             }
         };
         let own: Vec<_> = own.iter().filter_map(say).collect();

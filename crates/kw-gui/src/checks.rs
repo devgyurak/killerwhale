@@ -54,36 +54,38 @@ impl CheckForm {
 /// A few words for the line of a worktree. What is in order and what is out of date stay quiet.
 pub fn part(card: &Card) -> Option<(&'static str, Tone)> {
     match (card.stage, &card.evidence) {
-        (Some(Stage::Checking | Stage::Swapping), _) => return Some(("checking\u{2026}", Tone::Plain)),
-        (Some(Stage::Waiting), _) => return Some(("check waits", Tone::Plain)),
-        (None, None) => return card.trouble.is_some().then_some(("could not be checked", Tone::Danger)),
+        (Some(Stage::Checking | Stage::Swapping), _) => return Some((t!("checking\u{2026}"), Tone::Plain)),
+        (Some(Stage::Waiting), _) => return Some((t!("check waits"), Tone::Plain)),
+        (None, None) => return card.trouble.is_some().then_some((t!("could not be checked"), Tone::Danger)),
         (None, Some(evidence)) if card.standing == Standing::Fresh => {
             return match evidence.ending {
-                Ending::Passed if evidence.swap == Some(Swap::Unproven) => Some(("tests prove nothing", Tone::Danger)),
-                Ending::Passed => Some(("checked", Tone::Plain)),
-                Ending::Failed(_) => Some(("check failed", Tone::Danger)),
-                Ending::TimedOut => Some(("check took too long", Tone::Danger)),
+                Ending::Passed if evidence.swap == Some(Swap::Unproven) => {
+                    Some((t!("tests prove nothing"), Tone::Danger))
+                }
+                Ending::Passed => Some((t!("checked"), Tone::Plain)),
+                Ending::Failed(_) => Some((t!("check failed"), Tone::Danger)),
+                Ending::TimedOut => Some((t!("check took too long"), Tone::Danger)),
                 Ending::CutOff => None,
             };
         }
         (None, Some(_)) if card.standing == Standing::Unknown => {
-            return Some(("check may be out of date", Tone::Plain));
+            return Some((t!("check may be out of date"), Tone::Plain));
         }
         (None, Some(_)) => {}
     }
-    Some(("check out of date", Tone::Plain))
+    Some((t!("check out of date"), Tone::Plain))
 }
 
 /// All that is known, one line each.
 pub fn in_words(card: &Card) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.extend(card.trouble.as_ref().map(|why| format!("The last check did not run: {why}")));
+    lines.extend(card.trouble.as_ref().map(|why| t!("The last check did not run: {why}", why = why)));
     if let Some(evidence) = &card.evidence {
         let standing = match card.standing {
-            _ if evidence.was_disturbed => "files changed while it ran",
-            Standing::Fresh => "with the files as they are",
-            Standing::Stale => "files have changed since then",
-            Standing::Unknown => "not known whether files have changed since then",
+            _ if evidence.was_disturbed => t!("files changed while it ran"),
+            Standing::Fresh => t!("with the files as they are"),
+            Standing::Stale => t!("files have changed since then"),
+            Standing::Unknown => t!("not known whether files have changed since then"),
         };
         lines.push(format!("{}: {}, {standing}", evidence.command, evidence.label()));
         lines.extend(evidence.swap.as_ref().map(Swap::label));
@@ -203,14 +205,14 @@ impl Shell {
         if self.modal.is_some() || !is_open || project.kind != ProjectKind::Git || self.plan_of(&id, cx).is_some() {
             return None;
         }
-        let text = format!(
-            "Run the tests of {} whenever an agent is done? It takes time and battery, and you can change it later.",
-            project.name
+        let text = t!(
+            "Run the tests of {name} whenever an agent is done? It takes time and battery, and you can change it later.",
+            name = project.name
         );
         let (no, yes) = (id.clone(), id);
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
-        let no = Self::answer("tests-off", "Not now", cx, move |shell, _, cx| shell.answer_tests(&no, cx));
-        let yes = Self::answer("tests-on", "Choose the command\u{2026}", cx, move |shell, window, cx| {
+        let no = Self::answer("tests-off", t!("Not now"), cx, move |shell, _, cx| shell.answer_tests(&no, cx));
+        let yes = Self::answer("tests-on", t!("Choose the command\u{2026}"), cx, move |shell, window, cx| {
             shell.ask_check(yes.clone(), None, window, cx);
             if let Some(Modal::Check(open)) = &mut shell.modal {
                 open.is_automatic = true;
@@ -245,7 +247,14 @@ impl Shell {
     pub(crate) fn switch(id: &'static str, label: &'static str, is_on: bool, palette: Palette) -> Stateful<Div> {
         let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
         let tick = tick.when(is_on, |tick| tick.bg(palette.text));
-        div().id(id).flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick).child(label)
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(dp(8.0))
+            .cursor_pointer()
+            .child(tick)
+            .child(div().flex_1().min_w_0().child(label))
     }
 
     fn tick(
@@ -267,29 +276,29 @@ impl Shell {
         let palette = Palette::get(cx);
         let projects = &self.store.read(cx).state.projects;
         let name = projects.iter().find(|project| project.id == open.project).map(|project| project.name.clone());
-        let title = format!("Test command of {}", name.unwrap_or_default());
-        let about = "Runs in your account at the top of the worktree, with the code that agents wrote there.";
+        let title = t!("Test command of {name}", name = name.unwrap_or_default());
+        let about = t!("Runs in your account at the top of the worktree, with the code that agents wrote there.");
         let about = div().text_size(theme::SMALL).text_color(palette.dim).child(about);
-        let auto = "Check when an agent has finished";
+        let auto = t!("Check when an agent has finished");
         let auto = Self::tick("check-auto", auto, open.is_automatic, |open| open.is_automatic = !open.is_automatic, cx);
-        let swaps = "Try new tests with the old code, where they should fail";
+        let swaps = t!("Try new tests with the old code, where they should fail");
         let swaps = Self::tick("check-swap", swaps, open.swaps, |open| open.swaps = !open.swaps, cx);
         let is_empty = CheckForm::text(&open.command, cx).is_empty();
         let action = match (is_empty && open.is_set, &open.then) {
-            (true, _) => "Forget it",
-            (false, Some(_)) => "Save and check",
-            (false, None) => "Save",
+            (true, _) => t!("Forget it"),
+            (false, Some(_)) => t!("Save and check"),
+            (false, None) => t!("Save"),
         };
         let is_ready = open.request(cx).is_some() && !open.is_busy;
         Self::sheet(title)
-            .child(self.labelled("Command", &open.command, cx))
+            .child(self.labelled(t!("Command"), &open.command, cx))
             .child(about)
             .child(auto)
             .child(swaps)
             .when(open.swaps, |sheet| {
-                sheet.child(self.labelled("Prepare the copy with the old code (optional)", &open.setup, cx))
+                sheet.child(self.labelled(t!("Prepare the copy with the old code (optional)"), &open.setup, cx))
             })
-            .child(self.labelled("Stop it after so many minutes", &open.minutes, cx))
+            .child(self.labelled(t!("Stop it after so many minutes"), &open.minutes, cx))
             .children(Self::problem(open.error.as_deref(), palette))
             .child(self.buttons(action, is_ready, cx))
             .into_any_element()
@@ -306,7 +315,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let card = self.card_of(id, cx);
         let is_under_way = card.as_ref().is_some_and(|card| card.stage.is_some());
-        let (label, tone) = card.as_ref().and_then(part).unwrap_or(("not checked", Tone::Plain));
+        let (label, tone) = card.as_ref().and_then(part).unwrap_or((t!("not checked"), Tone::Plain));
         let color = if tone == Tone::Danger { palette.danger } else { palette.dim };
         let link = |name: &str, label: &'static str| {
             let link = div().id(SharedString::from(format!("{name}-{id}"))).flex_none().text_color(palette.dim);
@@ -314,13 +323,13 @@ impl Shell {
         };
         let (own, there) = (id.clone(), id.clone());
         let output = self.output_of_check(id, cx).map(|session| {
-            link("output", "Output").on_click(cx.listener(move |shell, _, window, cx| {
+            link("output", t!("Output")).on_click(cx.listener(move |shell, _, window, cx| {
                 shell.store.update(cx, |store, cx| store.select(&there, cx));
                 shell.open_tab(Content::Terminal(session.clone()), window, cx);
             }))
         });
         let run = (!is_under_way).then(|| {
-            let run = link("check", "Check now");
+            let run = link("check", t!("Check now"));
             run.on_click(cx.listener(move |shell, _, window, cx| shell.check_worktree(&own, window, cx)))
         });
         let head = div().flex().gap(dp(12.0)).child(div().flex_1().text_color(color).child(label));

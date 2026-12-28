@@ -22,6 +22,7 @@ use gpui_component::tooltip::Tooltip;
 use kw_core::markdown::{self, BESIDE, COLUMN, FoldHead, Heading, LETTER, Look, Obstacle, Shown, Table, is_diagram};
 use kw_core::path::one_line;
 use kw_core::seek::seek;
+use kw_core::words::text;
 
 use crate::assets::{COPY, arrow};
 use crate::pictures::{self, Pictures, Scope, Wanted, on_deep_stack, pictures};
@@ -46,13 +47,18 @@ const GAP: f32 = 10.0;
 const TRACKS: f32 = 240.0;
 
 /// Quotes that begin with `[!NOTE]` and the like, as on GitHub.
-const CALLOUTS: [(&str, &str); 5] =
-    [("note", "Note"), ("tip", "Tip"), ("important", "Important"), ("warning", "Warning"), ("caution", "Caution")];
+const CALLOUTS: [(&str, &str); 5] = [
+    ("note", later!("Note")),
+    ("tip", later!("Tip")),
+    ("important", later!("Important")),
+    ("warning", later!("Warning")),
+    ("caution", later!("Caution")),
+];
 
 fn callout(title: &'static str, cx: &App) -> Div {
     let palette = Palette::get(cx);
     let color = if matches!(title, "Warning" | "Caution") { palette.danger } else { palette.dim };
-    let heading = div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(title);
+    let heading = div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(text(title));
     div().pl(dp(14.0)).py(dp(6.0)).mb(dp(10.0)).border_l_2().border_color(color).child(heading)
 }
 
@@ -164,7 +170,7 @@ fn draw_diagram(source: &SharedString, parts: &Arc<Parts>, cx: &App) -> Div {
         .pb(dp(4.0))
         .text_size(theme::SMALL)
         .text_color(palette.dim)
-        .child(format!("This diagram is not drawn: {why}"));
+        .child(t!("This diagram is not drawn: {why}", why = why));
     part.child(why).child(text.child(source.clone()))
 }
 
@@ -294,7 +300,7 @@ pub async fn check(text: String, look: Look) -> Result<Checked, SharedString> {
         let shown = markdown::show(&text, &look)?;
         Ok(Checked { shown, look })
     };
-    let checked = on_deep_stack(read).await.ok_or("The file could not be read")?;
+    let checked = on_deep_stack(read).await.ok_or(t!("The file could not be read"))?;
     checked.map_err(|obstacle: Obstacle| obstacle.to_string().into())
 }
 
@@ -587,15 +593,11 @@ impl Preview {
     /// Pictures from the web are only there when the user wants them, here or everywhere.
     fn offer(&self, count: usize, cx: &App) -> Div {
         let palette = Palette::get(cx);
-        let text = if count == 1 {
-            "One picture from the web is not loaded".to_owned()
-        } else {
-            format!("{count} pictures from the web are not loaded")
-        };
+        let text = tn!(count, "One picture from the web is not loaded", "{count} pictures from the web are not loaded");
         let parts = self.parts.clone();
         let row = div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(4.0)).bg(palette.panel);
         row.border_b_1().border_color(palette.line).text_size(theme::SMALL).text_color(palette.dim).child(text).child(
-            toggle("load-pictures", "Load", false, palette)
+            toggle("load-pictures", t!("Load"), false, palette)
                 .border_1()
                 .border_color(palette.line)
                 .text_color(palette.text)
@@ -629,7 +631,7 @@ impl Preview {
             .scrollable(true)
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
-                tool("copy-code", COPY, "Copy the code", palette)
+                tool("copy-code", COPY, t!("Copy the code"), palette)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
             })
             .px(margin)

@@ -153,7 +153,7 @@ impl Outcomes {
     /// Why nobody knows about this one. What was wrong with another one may have nothing to do with it.
     pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<String> {
         let own = self.pulls.get(workspace).and_then(|pull| pull.refused.clone());
-        own.or_else(|| Some(format!("not asked yet, because another question failed: {}", self.trouble()?)))
+        own.or_else(|| Some(t!("not asked yet, because another question failed: {why}", why = self.trouble()?)))
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
@@ -343,7 +343,7 @@ impl Outcomes {
                 };
                 let answer = match reply.await {
                     Ok(Reply::PullRequest(answer)) => Ok(answer),
-                    Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
+                    Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                     Err(failure) => Err(failure.message),
                 };
                 let is_heard = outcomes.update(cx, |outcomes, cx| {
@@ -510,12 +510,8 @@ fn short(count: u32) -> String {
     if count < 10_000 { count.to_string() } else { format!("{}k", count / 1000) }
 }
 
-fn some(count: u32, one: &str, several: &str) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        count => Some(format!("{count} {several}")),
-    }
+fn some(count: u32, text: impl FnOnce(u32) -> String) -> Option<String> {
+    (count > 0).then(|| text(count))
 }
 
 /// Commits that nobody but this computer has.
@@ -532,8 +528,11 @@ pub fn parts(digest: &Digest) -> Vec<Part> {
     let line = |count: u32, sign: &str, tone| (count > 0).then(|| (format!("{sign}{}", short(count)), tone));
     let state = match (digest.conflicts, digest.operation) {
         (0, Some(operation)) => Some((operation.label().to_owned(), Tone::Danger)),
-        (0, None) => (digest.uncommitted > 0).then(|| (format!("{} uncommitted", digest.uncommitted), Tone::Plain)),
-        (conflicts, _) => some(conflicts, "conflict", "conflicts").map(|text| (text, Tone::Danger)),
+        (0, None) => {
+            (digest.uncommitted > 0).then(|| (t!("{count} uncommitted", count = digest.uncommitted), Tone::Plain))
+        }
+        (conflicts, _) => some(conflicts, |count| tn!(count, "{count} conflict", "{count} conflicts"))
+            .map(|text| (text, Tone::Danger)),
     };
     let parts = [
         line(lines.added, "+", Tone::Added),
@@ -549,9 +548,9 @@ pub fn parts(digest: &Digest) -> Vec<Part> {
 pub fn pull_part(pull: &PullRequest) -> Part {
     let number = pull.number;
     match (pull.state, pull.checks) {
-        (PullState::Merged, _) => (format!("#{number} merged"), Tone::Plain),
-        (PullState::Closed, _) => (format!("#{number} closed"), Tone::Plain),
-        _ if pull.has_conflicts => (format!("#{number} conflicts"), Tone::Danger),
+        (PullState::Merged, _) => (t!("#{number} merged", number = number), Tone::Plain),
+        (PullState::Closed, _) => (t!("#{number} closed", number = number), Tone::Plain),
+        _ if pull.has_conflicts => (t!("#{number} conflicts", number = number), Tone::Danger),
         (_, Checks::Failed) => (format!("#{number} \u{2717}"), Tone::Danger),
         (_, Checks::Passed) => (format!("#{number} \u{2713}"), Tone::Added),
         (_, Checks::Pending) => (format!("#{number} \u{2026}"), Tone::Plain),
@@ -567,42 +566,57 @@ pub fn describe(digest: Option<&Digest>, pull: Option<&PullRequest>) -> Vec<Stri
             let base = short_ref(&distance.base);
             if distance.lines.added + distance.lines.removed > 0 {
                 let lines_changed = distance.lines;
-                lines.push(format!(
-                    "{} lines added, {} removed since {base}",
-                    lines_changed.added, lines_changed.removed
+                lines.push(t!(
+                    "{added} lines added, {removed} removed since {base}",
+                    added = lines_changed.added,
+                    removed = lines_changed.removed,
+                    base = base
                 ));
             }
-            lines.extend(some(distance.behind, "new commit", "new commits").map(|new| format!("{new} in {base}")));
+            lines.extend(some(distance.behind, |count| {
+                tn!(count, "{count} new commit in {base}", "{count} new commits in {base}", base = base)
+            }));
         }
-        lines.extend(some(digest.uncommitted, "file not committed", "files not committed"));
-        lines.extend(some(digest.conflicts, "file with conflicts", "files with conflicts"));
-        lines.extend(digest.operation.map(|operation| format!("{} in progress", operation.label())));
-        lines.extend(some(unpushed(digest), "commit not pushed", "commits not pushed"));
-        lines.extend(some(digest.behind, "commit to pull", "commits to pull"));
+        lines.extend(some(digest.uncommitted, |count| {
+            tn!(count, "{count} file not committed", "{count} files not committed")
+        }));
+        lines.extend(some(digest.conflicts, |count| {
+            tn!(count, "{count} file with conflicts", "{count} files with conflicts")
+        }));
+        lines.extend(digest.operation.map(|operation| t!("{operation} in progress", operation = operation.label())));
+        lines.extend(some(unpushed(digest), |count| {
+            tn!(count, "{count} commit not pushed", "{count} commits not pushed")
+        }));
+        lines.extend(some(digest.behind, |count| tn!(count, "{count} commit to pull", "{count} commits to pull")));
     }
     if let Some(pull) = pull {
         let state = match pull.state {
-            PullState::Open => "open",
-            PullState::Draft => "a draft",
-            PullState::Merged => "merged",
-            PullState::Closed => "closed",
+            PullState::Open => t!("open|pull request"),
+            PullState::Draft => t!("a draft"),
+            PullState::Merged => t!("merged|pull request"),
+            PullState::Closed => t!("closed|pull request"),
         };
-        lines.push(format!("Pull request #{} is {state}: {}", pull.number, pull.title));
+        lines.push(t!(
+            "Pull request #{number} is {state}: {title}",
+            number = pull.number,
+            state = state,
+            title = pull.title
+        ));
         if pull.is_open() {
             let checks = match pull.checks {
                 Checks::None => None,
-                Checks::Failed => Some("Its checks have failed"),
-                Checks::Cancelled => Some("Its checks were cancelled"),
-                Checks::Pending => Some("Its checks run"),
-                Checks::Passed => Some("Its checks have passed"),
-                Checks::Neutral => Some("Its checks have ended"),
+                Checks::Failed => Some(t!("Its checks have failed")),
+                Checks::Cancelled => Some(t!("Its checks were cancelled")),
+                Checks::Pending => Some(t!("Its checks run")),
+                Checks::Passed => Some(t!("Its checks have passed")),
+                Checks::Neutral => Some(t!("Its checks have ended")),
             };
             let review = pull.review.map(|review| match review {
-                Review::Approved => "It is approved",
-                Review::ChangesRequested => "A reviewer asks for changes",
-                Review::Required => "It waits for a review",
+                Review::Approved => t!("It is approved"),
+                Review::ChangesRequested => t!("A reviewer asks for changes"),
+                Review::Required => t!("It waits for a review"),
             });
-            let conflicts = pull.has_conflicts.then_some("It has conflicts with its base");
+            let conflicts = pull.has_conflicts.then_some(t!("It has conflicts with its base"));
             lines.extend([checks, review, conflicts].into_iter().flatten().map(str::to_owned));
         }
     }

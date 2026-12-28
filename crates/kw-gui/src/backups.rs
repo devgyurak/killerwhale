@@ -19,6 +19,7 @@ use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
 use crate::theme::{self, Palette, dp};
+use crate::words::Hinted;
 
 /// After the last letter of an address, before anybody is asked about it.
 const TYPED: Duration = Duration::from_millis(600);
@@ -108,34 +109,34 @@ impl BackupsForm {
 /// How it stands, and what is wrong.
 pub(crate) fn state_of(view: &BackupView) -> (String, Option<String>) {
     let since = |at| match ago(at, now()).as_str() {
-        "now" => "just now".to_owned(),
-        time => format!("{time} ago"),
+        now if now == t!("now") => t!("just now").to_owned(),
+        time => t!("{time} ago", time = time),
     };
-    let how = if view.is_automatic { "changes are backed up by themselves" } else { "only when you say so" };
+    let how = if view.is_automatic { t!("changes are backed up by themselves") } else { t!("only when you say so") };
     let state = match (&view.repository, view.last) {
-        (None, _) => "Not set up.".to_owned(),
-        (Some(_), None) => format!("Not backed up from here yet, {how}."),
+        (None, _) => t!("Not set up.").to_owned(),
+        (Some(_), None) => t!("Not backed up from here yet, {how}.", how = how),
         (Some(_), Some(last)) if view.is_behind => {
-            format!("Last backup {}, and changed since; {how}.", since(last))
+            t!("Last backup {since}, and changed since; {how}.", since = since(last), how = how)
         }
-        (Some(_), Some(last)) => format!("Last backup {}, {how}.", since(last)),
+        (Some(_), Some(last)) => t!("Last backup {since}, {how}.", since = since(last), how = how),
     };
     let trouble = view.trouble.as_deref().map(one_line);
     let trouble = trouble.map(|why| match view.repository {
-        Some(_) => format!("The last backup failed: {why}"),
-        None => format!("Nothing is backed up: {why}"),
+        Some(_) => t!("The last backup failed: {why}", why = why),
+        None => t!("Nothing is backed up: {why}", why = why),
     });
     (state, trouble)
 }
 
 /// What would change, a line for each setting.
 fn told(kept: &Kept) -> Vec<String> {
-    let value = |value: &Option<String>| value.as_deref().map_or_else(|| "as usual".to_owned(), one_line);
+    let value = |value: &Option<String>| value.as_deref().map_or_else(|| t!("as usual").to_owned(), one_line);
     let line = |change: &kw_core::settings::Difference| {
         format!("{}: {} \u{2192} {}", change.name, value(&change.from), value(&change.to))
     };
     let more = kept.changes.len().saturating_sub(NAMED);
-    let more = (more > 0).then(|| format!("and {more} more"));
+    let more = (more > 0).then(|| t!("and {count} more", count = more));
     let remark = kept.remark(std::env::consts::OS).map(str::to_owned);
     kept.changes.iter().take(NAMED).map(line).chain(more).chain(remark).collect()
 }
@@ -149,8 +150,8 @@ fn secret(field: &Field, cx: &App) -> Secret {
 }
 
 impl Shell {
-    fn hidden_field(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Field {
-        let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+    fn hidden_field(hint: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Field {
+        let input = cx.new(|cx| InputState::new(window, cx).masked(true).hinted(hint, window, cx));
         let events = cx.subscribe_in(&input, window, |shell: &mut Self, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 shell.accept(window, cx);
@@ -168,8 +169,8 @@ impl Shell {
             shell.ask_readers(TYPED, cx);
             cx.notify();
         });
-        let password = Self::hidden_field("Opens the backups. killerwhale does not keep it", window, cx);
-        let again = Self::hidden_field("The same password", window, cx);
+        let password = Self::hidden_field(later!("Opens the backups. killerwhale does not keep it"), window, cx);
+        let again = Self::hidden_field(later!("The same password"), window, cx);
         let first = if view.repository.is_some() { &password } else { &repository };
         first.input.update(cx, |input, cx| input.focus(window, cx));
         if let Some(known) = view.repository {
@@ -340,7 +341,8 @@ impl Shell {
             Does::Automatic => self.switch_automatic(window, cx),
             Does::NewPassword => self.ask_again(Again::New, window, cx),
             Does::Undo => {
-                let words = ("Going back\u{2026}", "The settings are as before. The same again takes that back.");
+                let words =
+                    (t!("Going back\u{2026}"), t!("The settings are as before. The same again takes that back."));
                 self.change_backups(words, Request::UndoRestore, window, cx);
             }
         }
@@ -355,8 +357,10 @@ impl Shell {
         let password = secret(&open.password, cx);
         if let Some(kept) = open.chosen() {
             let request = Request::RestoreSettings { repository: Some(repository), password, backup: kept.id.clone() };
-            let words =
-                ("Restoring\u{2026}", "The settings are restored. Those from before are kept: you can undo it.");
+            let words = (
+                t!("Restoring\u{2026}"),
+                t!("The settings are restored. Those from before are kept: you can undo it."),
+            );
             return self.change_backups(words, request, window, cx);
         }
         let view = &self.store.read(cx).state.backup;
@@ -367,21 +371,21 @@ impl Shell {
             is_automatic: Some(open.is_automatic),
             replaces_password: open.asks_again == Some(Again::New),
         };
-        let words = ("Backing up\u{2026}", "The settings are backed up.");
+        let words = (t!("Backing up\u{2026}"), t!("The settings are backed up."));
         if password.expose().is_empty() {
             if has_key && open.asks_again.is_none() {
                 return self.change_backups(words, Request::BackUpSettings(ask), window, cx);
             }
             let input = open.password.input.clone();
             input.update(cx, |input, cx| input.focus(window, cx));
-            return self.refuse_backup("The password is missing.".to_owned(), cx);
+            return self.refuse_backup(t!("The password is missing.").to_owned(), cx);
         }
         let request = Request::BackUpSettings(BackUp { password: Some(password.clone()), ..ask });
         if open.asks_again.is_some() {
             if secret(&open.again, cx) != password {
                 let input = open.again.input.clone();
                 input.update(cx, |input, cx| input.focus(window, cx));
-                return self.refuse_backup("These are two different passwords.".to_owned(), cx);
+                return self.refuse_backup(t!("These are two different passwords.").to_owned(), cx);
             }
             return self.change_backups(words, request, window, cx);
         }
@@ -420,10 +424,10 @@ impl Shell {
         if password.expose().is_empty() {
             let input = open.password.input.clone();
             input.update(cx, |input, cx| input.focus(window, cx));
-            return self.refuse_backup("The password is missing.".to_owned(), cx);
+            return self.refuse_backup(t!("The password is missing.").to_owned(), cx);
         }
         let request = Request::ListBackups { repository: Some(repository), password };
-        self.ask_backups(("Looking\u{2026}", request), window, cx, |shell, answer, window, cx| {
+        self.ask_backups((t!("Looking\u{2026}"), request), window, cx, |shell, answer, window, cx| {
             let asked = shell.asked;
             let Some(open) = shell.backups_form(asked) else { return };
             match answer {
@@ -457,8 +461,10 @@ impl Shell {
         let Some(Modal::Backups(open)) = &mut self.modal else { return };
         // Off counts at once. On needs the password, and a backup shows that everything works.
         if open.is_automatic && was_automatic {
-            let words =
-                ("Stopping\u{2026}", "Nothing is backed up by itself any more. The backups stay where they are.");
+            let words = (
+                t!("Stopping\u{2026}"),
+                t!("Nothing is backed up by itself any more. The backups stay where they are."),
+            );
             return self.change_backups(words, Request::StopBackups { forgets: false }, window, cx);
         }
         open.is_automatic = !open.is_automatic;
@@ -504,28 +510,30 @@ impl Shell {
         });
         let origins: Vec<_> = origins.collect();
         let origins = (view.repository.is_none() && !origins.is_empty()).then(|| {
-            let about = small("Or the one of a project:".to_owned());
+            let about = small(t!("Or the one of a project:").to_owned());
             div().flex().flex_col().child(about).children(origins)
         });
-        let place = format!(
-            "The backups go to the branch {BRANCH} there. In a repository that you share, everybody sees that branch, \
-             and it may start their CI. Best is a private repository of your own."
+        let place = t!(
+            "The backups go to the branch {branch} there. In a repository that you share, everybody sees that branch, \
+             and it may start their CI. Best is a private repository of your own.",
+            branch = BRANCH
         );
         let repository = self
-            .labelled("Git repository", &open.repository, cx)
+            .labelled(t!("Git repository"), &open.repository, cx)
             .children(readers.map(|text| small(text.to_owned()).text_color(palette.text)))
             .child(small(place))
             .children(origins);
-        let label = if open.asks_again == Some(Again::New) { "New password" } else { "Password" };
+        let label = if open.asks_again == Some(Again::New) { t!("New password") } else { t!("Password") };
         let warning = match open.asks_again {
-            Some(Again::First) => Some("This is the first backup there, so type the password once more."),
-            Some(Again::New) => Some("Backups that are there already still open with the old password."),
+            Some(Again::First) => Some(t!("This is the first backup there, so type the password once more.")),
+            Some(Again::New) => Some(t!("Backups that are there already still open with the old password.")),
             None => None,
         };
-        let again = open.asks_again.is_some().then(|| self.labelled("The same once more", &open.again, cx));
-        let forgotten = "Nobody can tell you this password again. Without it the backups cannot be opened.";
+        let again = open.asks_again.is_some().then(|| self.labelled(t!("The same once more"), &open.again, cx));
+        let forgotten = t!("Nobody can tell you this password again. Without it the backups cannot be opened.");
         let new_password = open.can_change_password(view).then(|| {
-            let link = self.link("new-password", "Choose another password\u{2026}", open.does == Does::NewPassword, cx);
+            let link =
+                self.link("new-password", t!("Choose another password\u{2026}"), open.does == Does::NewPassword, cx);
             div().flex().child(link.on_click(does(Does::NewPassword)))
         });
         let password = div()
@@ -538,11 +546,11 @@ impl Shell {
             .child(small(forgotten.to_owned()))
             .children(new_password);
         let about = if open.is_automatic && !view.is_automatic {
-            "Begins with the next backup. The key goes into the keychain of this computer."
+            t!("Begins with the next backup. The key goes into the keychain of this computer.")
         } else {
-            "Shortly after a change. The key is in the keychain of this computer, and never in a file."
+            t!("Shortly after a change. The key is in the keychain of this computer, and never in a file.")
         };
-        let text_of = div().flex().flex_col().flex_1().min_w_0().child("Back up changes by themselves");
+        let text_of = div().flex().flex_col().flex_1().min_w_0().child(t!("Back up changes by themselves"));
         let automatic = div()
             .id("automatic")
             .flex()
@@ -554,7 +562,7 @@ impl Shell {
             .rounded(theme::ROUND)
             .when(open.does == Does::Automatic, |row| row.bg(palette.selected))
             .on_click(does(Does::Automatic));
-        Self::sheet("Encrypted backup of the settings")
+        Self::sheet(t!("Encrypted backup of the settings"))
             .child(div().flex().flex_col().child(small(state)).children(trouble))
             .child(repository)
             .child(password)
@@ -579,14 +587,17 @@ impl Shell {
         let is_ready = open.is_ready();
         let does = |does| cx.listener(move |shell, _, window, cx| shell.do_with_backups(does, window, cx));
         let undo = can_undo.then(|| {
-            self.link("undo-restore", "Undo the last restoring", open.does == Does::Undo, cx).on_click(does(Does::Undo))
+            self.link("undo-restore", t!("Undo the last restoring"), open.does == Does::Undo, cx)
+                .on_click(does(Does::Undo))
         });
-        let list = self.button("list-backups", "Restore\u{2026}", open.does == Does::List, cx);
-        let main = self.button("accept", "Back up now", open.does == Does::BackUp, cx);
-        let close = self.button("cancel", "Close", false, cx);
+        let list = self.button("list-backups", t!("Restore\u{2026}"), open.does == Does::List, cx);
+        let main = self.button("accept", t!("Back up now"), open.does == Does::BackUp, cx);
+        let close = self.button("cancel", t!("Close"), false, cx);
         let faint = |button: Stateful<Div>| button.when(!is_ready, |button| button.opacity(0.4));
         div()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(dp(8.0))
             .pt(dp(6.0))
@@ -626,13 +637,13 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
             .children(rows);
-        let closed =
-            (shelf.closed > 0).then(|| small(format!("{} more were not opened with this password.", shelf.closed)));
+        let closed = (shelf.closed > 0)
+            .then(|| small(t!("{closed} more were not opened with this password.", closed = shelf.closed)));
         let changes = open.chosen().map(told).unwrap_or_default().into_iter().map(|line| small(line).truncate());
         let changes = div().flex().flex_col().children(changes);
-        let about = "All settings become those of the backup. The ones from now are kept, so you can undo it.";
-        let back = self.button("cancel", "Back", false, cx);
-        let main = self.button("accept", "Restore", true, cx).when(!open.is_ready(), |button| button.opacity(0.4));
+        let about = t!("All settings become those of the backup. The ones from now are kept, so you can undo it.");
+        let back = self.button("cancel", t!("Back"), false, cx);
+        let main = self.button("accept", t!("Restore"), true, cx).when(!open.is_ready(), |button| button.opacity(0.4));
         let buttons = div()
             .flex()
             .justify_end()
@@ -640,7 +651,7 @@ impl Shell {
             .pt(dp(6.0))
             .child(back.on_click(cx.listener(|shell, _, window, cx| shell.turn_away(window, cx))))
             .child(main.on_click(cx.listener(|shell, _, window, cx| shell.accept(window, cx))));
-        Self::sheet("Restore the settings")
+        Self::sheet(t!("Restore the settings"))
             .child(list)
             .children(closed)
             .child(changes)
