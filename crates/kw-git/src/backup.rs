@@ -71,15 +71,31 @@ impl Names {
     }
 }
 
+/// A link leads to a place that somebody else has chosen.
 fn is_ours(folder: &Path) -> bool {
-    std::fs::symlink_metadata(folder.join(OURS)).is_ok_and(|meta| meta.is_file())
+    let is_own = std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+    is_own && std::fs::symlink_metadata(folder.join(OURS)).is_ok_and(|meta| meta.is_file())
 }
 
-/// Leaves the mark for last, so that a folder that is only half empty is still known as ours.
+/// What git makes in a repository without a working tree, as far as it can be broken or in the way.
+const PARTS: &[&str] = &[
+    "HEAD",
+    "config",
+    "objects",
+    "refs",
+    "packed-refs",
+    "info",
+    "logs",
+    "HEAD.lock",
+    "config.lock",
+    "packed-refs.lock",
+];
+
+/// Takes away what git makes there. Anything else is not from us.
 fn empty(folder: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
-        if entry.file_name() == OURS {
+        if !entry.file_name().to_str().is_some_and(|name| PARTS.contains(&name)) {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -97,7 +113,8 @@ fn claim(folder: &Path) -> std::io::Result<()> {
     if is_ours(folder) {
         return Ok(());
     }
-    if std::fs::read_dir(folder)?.next().is_some() {
+    let is_link = std::fs::symlink_metadata(folder)?.is_symlink();
+    if is_link || std::fs::read_dir(folder)?.next().is_some() {
         let why = format!("{} is not from killerwhale, so it is left alone; move it away", folder.display());
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, why));
     }
@@ -135,6 +152,8 @@ fn reason(message: &str) -> PlaceError {
             let first = BRANCH.split('/').next().unwrap_or(BRANCH);
             PlaceError::Failed(format!("a branch called `{first}` or one inside of `{BRANCH}` is in the way there"))
         }
+        // Only here are there such names. Whoever locked this one was ended before, because nobody else works here.
+        () if has(&["unable to create"]) && has(&["refs/backups/"]) => PlaceError::Failed(line()),
         () if has(&[
             "fetch first",
             "non-fast-forward",
@@ -344,7 +363,13 @@ impl BackupRepository {
 
     fn add_from(&self, folder: &Path, address: &str, after: Option<&str>, sealed: &str) -> Result<(), GitError> {
         let blob = |text: &str| self.put(Self::write(folder, &["hash-object", "-w", "--stdin"]), text.to_owned());
-        let (readme, sealed) = (blob(README)?, blob(sealed)?);
+        // Somebody may have written something of their own into it.
+        let kept = match after {
+            Some(after) => text(&self.git.ok(Self::read(folder, &["ls-tree", after, "--", "README.md"]))?),
+            None => String::new(),
+        };
+        let kept = kept.split_once('\t').and_then(|(entry, _)| entry.rsplit(' ').next()).map(str::to_owned);
+        let (readme, sealed) = (kept.map_or_else(|| blob(README), Ok)?, blob(sealed)?);
         let tree = format!("100644 blob {readme}\tREADME.md\n100644 blob {sealed}\t{FILE}\n");
         let tree = self.put(Self::write(folder, &["mktree"]), tree)?;
         let parent = after.map(|after| ["-p", after]);

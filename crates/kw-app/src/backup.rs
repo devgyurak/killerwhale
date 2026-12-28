@@ -20,7 +20,7 @@ const PLAN: (&str, &str) = ("settings_backup", "plan");
 const COPIES: &str = "settings_copy";
 const MOST_COPIES: usize = 10;
 /// For git to be gone.
-const LAST_WORDS: Duration = Duration::from_secs(2);
+const LAST_WORDS: Duration = Duration::from_secs(4);
 /// How often another computer may be faster.
 const TRIES: usize = 3;
 /// The user often changes several things one after the other.
@@ -222,13 +222,15 @@ impl Backups {
         // Until the plan is written as well, this program can end at any time, and then goes on with one of them.
         let old_keys = if is_automatic && was_automatic { self.old_keys() } else { Vec::new() };
         if is_automatic {
-            self.keep_key(&key, &old_keys)?;
+            self.keep_key(ask, &key, &old_keys)?;
         }
         let pushed = self.push(&repository, ask, key.clone(), &text, versions);
         let pushed = pushed
-            .and_then(|used| if is_automatic { self.keep_key(&used, &old_keys).map(|()| used) } else { Ok(used) });
-        let used = pushed.inspect_err(|_| {
-            if is_automatic {
+            .and_then(|used| if is_automatic { self.keep_key(ask, &used, &old_keys).map(|()| used) } else { Ok(used) });
+        let used = pushed.inspect_err(|failure| {
+            // Without an answer nobody knows whether the backup has arrived, and then one of them opens the newest one.
+            let is_unclear = was_automatic && failure.message == PlaceError::Offline.to_string();
+            if is_automatic && !is_unclear {
                 self.take_keys_back(&old_keys);
             }
         })?;
@@ -242,7 +244,7 @@ impl Backups {
         kept?;
         if is_automatic {
             // One that stays opens nothing that it did not open before, and goes with the next backup.
-            let _ = self.keep_key(&used, &[]);
+            let _ = self.keep_key(ask, &used, &[]);
         }
         if !is_automatic && was_automatic {
             self.ports.keychain.forget().map_err(unavailable)?;
@@ -258,10 +260,13 @@ impl Backups {
     }
 
     /// Before the old ones, which stay until they are not needed any more.
-    fn keep_key(&self, key: &Key, old: &[Key]) -> Result<(), Failure> {
+    fn keep_key(&self, ask: &BackUp, key: &Key, old: &[Key]) -> Result<(), Failure> {
         let all: Vec<_> = std::iter::once(key).chain(old.iter().filter(|old| *old != key)).cloned().collect();
-        if self.ports.keychain.keys().as_ref() == Ok(&all) {
-            return Ok(());
+        match self.ports.keychain.keys() {
+            Ok(kept) if kept == all => return Ok(()),
+            // To write there the system may ask for its password, and without one of ours nobody may be there.
+            Err(why) if ask.password.is_none() => return Err(unavailable(why)),
+            _ => {}
         }
         let failed = |why| unavailable(format!("without a keychain nothing is backed up by itself: {why}"));
         self.ports.keychain.keep(&all).map_err(failed)
@@ -392,6 +397,8 @@ impl Backups {
         let Err(why) = self.back_up_now(&BackUp::default(), preferences) else { return true };
         let mut inner = lock(&self.inner);
         let wait = RETRY.saturating_mul(1 << inner.failed.min(10)).min(LONGEST_RETRY);
+        // It can have failed only after a long time.
+        let now = self.ports.clock.now();
         (inner.failed, inner.rests_until) = (inner.failed.saturating_add(1), now.saturating_add(wait));
         let is_new = inner.trouble.as_ref() != Some(&why.message);
         inner.trouble = Some(why.message);

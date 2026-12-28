@@ -3946,6 +3946,7 @@ dependencies = [
  "kw-app",
  "rstest",
  "rusqlite",
+ "rustix",
  "tempfile",
 ]
 

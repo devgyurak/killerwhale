@@ -11,7 +11,8 @@ use kw_core::backup::{BRANCH, BackupView, Kept, LONGEST_PASSWORD, Readers, Secre
 use kw_core::path::one_line;
 use kw_core::settings::Difference;
 use kw_ipc::ClientError;
-use rustix::termios::{LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcsetattr};
+use rustix::process::getpgrp;
+use rustix::termios::{LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcgetpgrp, tcsetattr};
 use serde_json::json;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -71,6 +72,10 @@ fn before() -> MutexGuard<'static, Option<Termios>> {
 fn put_back(before: &mut Option<Termios>) {
     if let Some(before) = before.take() {
         let stdin = std::io::stdin();
+        // When a shell has taken it back, it has its own ways there, and whoever touches it from behind is stopped.
+        if tcgetpgrp(&stdin).is_ok_and(|front| front != getpgrp()) {
+            return;
+        }
         // The terminal may be gone, or show nothing any more. Then waiting for it would take forever.
         let _ = tcflush(stdin.as_fd(), QueueSelector::IFlush);
         let _ = tcsetattr(stdin.as_fd(), OptionalActions::Now, &before);

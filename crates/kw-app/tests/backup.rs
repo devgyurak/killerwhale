@@ -62,6 +62,8 @@ struct Repository {
     meanwhile: Mutex<Vec<String>>,
     /// The computer dies while a version goes there.
     is_last: AtomicBool,
+    /// Nobody hears that a version has arrived.
+    is_silent: AtomicBool,
 }
 
 impl Repository {
@@ -93,7 +95,7 @@ impl BackupPlace for Repository {
             return Err(PlaceError::Faster);
         }
         all.push(sealed.to_owned());
-        Ok(())
+        if self.is_silent.load(Ordering::Relaxed) { Err(PlaceError::Offline) } else { Ok(()) }
     }
 }
 
@@ -101,6 +103,9 @@ impl BackupPlace for Repository {
 struct Keys {
     kept: Mutex<Vec<Key>>,
     is_missing: bool,
+    /// How often it can still be read until the system locks it. To write there it would ask the user.
+    reads: Mutex<Option<usize>>,
+    questions: AtomicUsize,
 }
 
 impl Keychain for Keys {
@@ -108,12 +113,20 @@ impl Keychain for Keys {
         if self.is_missing {
             return Err("there is no keychain".into());
         }
+        if *self.reads.lock().unwrap() == Some(0) {
+            self.questions.fetch_add(1, Ordering::Relaxed);
+        }
         *self.kept.lock().unwrap() = keys.to_vec();
         Ok(())
     }
 
     fn keys(&self) -> Result<Vec<Key>, String> {
-        if self.is_missing { Err("there is no keychain".into()) } else { Ok(self.kept.lock().unwrap().clone()) }
+        let mut reads = self.reads.lock().unwrap();
+        if self.is_missing || *reads == Some(0) {
+            return Err("there is no keychain".into());
+        }
+        *reads = reads.map(|left| left - 1);
+        Ok(self.kept.lock().unwrap().clone())
     }
 
     fn forget(&self) -> Result<(), String> {
@@ -514,6 +527,46 @@ fn given_computer_that_dies_while_backups_move_when_it_is_on_again_then_they_go_
     // Then
     assert!(died);
     assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (2, None, 1));
+}
+
+#[test]
+fn given_new_password_that_arrives_without_an_answer_when_time_goes_on_then_the_next_backup_needs_nobody() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+    repository.is_silent.store(true, Ordering::Relaxed);
+    let moved = desk.back_up(&BackUp { replaces_password: true, ..automatic(OTHER) });
+    repository.is_silent.store(false, Ordering::Relaxed);
+
+    // When
+    desk.edit("text_size = 90\n");
+    desk.after(1);
+    desk.after(11);
+
+    // Then
+    assert!(moved.is_err());
+    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (3, None, 1));
+}
+
+#[rstest]
+#[case::at_once(0)]
+#[case::after_the_first_look(1)]
+#[case::after_the_second_look(2)]
+fn given_keychain_that_is_locked_meanwhile_when_backing_up_by_itself_then_the_system_asks_nobody(#[case] reads: usize) {
+    // Given
+    let desk = computer("desk", &Arc::default(), MINE);
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+    *desk.keys.reads.lock().unwrap() = Some(reads);
+
+    // When
+    desk.edit("text_size = 90\n");
+    desk.after(1);
+    desk.after(11);
+
+    // Then
+    assert_eq!(desk.keys.questions.load(Ordering::Relaxed), 0);
+    assert!(desk.view().trouble.is_some_and(|why| why.contains("there is no keychain")));
 }
 
 #[test]

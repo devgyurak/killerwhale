@@ -162,6 +162,34 @@ fn given_no_terminal_when_backing_up_then_the_password_is_not_taken_from_a_pipe(
     assert!(refused.contains("only read from a terminal"), "{refused}");
 }
 
+/// Reads until the other side has ended, or for so long that git itself would give up.
+fn is_closed_soon(mut stream: std::net::TcpStream) -> bool {
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    std::io::copy(&mut stream, &mut std::io::sink()).is_ok()
+}
+
+#[test]
+fn given_server_that_does_not_answer_when_the_daemon_stops_then_git_ends_with_it() {
+    // Given
+    let world = world(MINE);
+    world.kw("", &["daemon", "start"]);
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let repository = format!("http://{}/settings.git", server.local_addr().unwrap());
+    let endpoint = Endpoint::new(world.path("kw"));
+    let mut client = Client::connect(&endpoint, Caller { session: None, cwd: None }).unwrap();
+    let password = Some(Secret::new(PASSWORD.to_owned()));
+    let ask = BackUp { repository: Some(repository), password, ..BackUp::default() };
+    // Its answer is lost with the daemon.
+    std::thread::spawn(move || drop(client.request(&Request::BackUpSettings(ask))));
+    let (asked, _) = server.accept().unwrap();
+
+    // When
+    world.kw("", &["daemon", "stop"]);
+
+    // Then
+    assert!(is_closed_soon(asked));
+}
+
 /// The way the window goes, which has no command.
 #[test]
 fn given_terminal_of_an_agent_when_it_asks_for_backups_or_tries_to_restore_then_it_is_refused() {

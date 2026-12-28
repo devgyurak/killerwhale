@@ -5,11 +5,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::{SettingsFile, Unwritten};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 
 /// No settings are this large, and it is read every few seconds.
 const LARGEST: u64 = 1 << 20;
 /// Each of them was left by two editors at once.
-const MOST_ASIDE: usize = 100;
+const MOST_ASIDE: u32 = 100;
 const READ_ONLY: &str = "it is read-only";
 
 fn failed(e: impl std::fmt::Display) -> Unwritten {
@@ -53,7 +55,7 @@ impl TextFile {
             if self.read().map_err(failed)?.as_deref() != before {
                 return Err(Unwritten::Changed);
             }
-            std::fs::rename(&temporary, &target).map_err(failed)
+            put(&temporary, &target, before, new)
         });
         // What matters is that it was not put in place.
         result.inspect_err(|_| drop(std::fs::remove_file(&temporary)))
@@ -61,11 +63,7 @@ impl TextFile {
 
     /// Deletes the file, but not what an editor has put in its place since somebody looked.
     fn take_away(&self, before: &str) -> Result<(), Unwritten> {
-        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        // What is still there from another time is all that somebody has of it.
-        let asides = (1..).map(|n: u32| self.path.with_file_name(format!(".{name}.killerwhale-old-{n}")));
-        let is_free = |aside: &PathBuf| is_missing(aside);
-        let aside = asides.take(MOST_ASIDE).find(is_free).ok_or_else(|| failed("its folder is full of old ones"))?;
+        let aside = aside(&self.path)?;
         std::fs::rename(&self.path, &aside).map_err(failed)?;
         if read(&aside).is_ok_and(|now| now.as_deref() == Some(before)) {
             return std::fs::remove_file(&aside).map_err(failed);
@@ -75,13 +73,53 @@ impl TextFile {
             Ok(()) => std::fs::remove_file(&aside).map_err(failed)?,
             // This disk has no hard links.
             Err(_) if is_missing(&self.path) => std::fs::rename(&aside, &self.path).map_err(failed)?,
-            Err(_) => {
-                let why = "somebody else has changed it twice just now, and what they had the first time is in";
-                return Err(failed(format!("{why} {}", aside.display())));
-            }
+            Err(_) => return Err(is_in(&aside)),
         }
         Err(Unwritten::Changed)
     }
+}
+
+/// A free name for what somebody else had. What is still there from another time is all that somebody has of it.
+fn aside(path: &Path) -> Result<PathBuf, Unwritten> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut all = (1..=MOST_ASIDE).map(|n| path.with_file_name(format!(".{name}.killerwhale-old-{n}")));
+    all.find(|aside| is_missing(aside)).ok_or_else(|| failed("its folder is full of old ones"))
+}
+
+fn is_in(aside: &Path) -> Unwritten {
+    let why = "somebody else has changed it twice just now, and what they had the first time is in";
+    failed(format!("{why} {}", aside.display()))
+}
+
+/// Puts the new text in place, but not over what an editor has saved since somebody looked.
+fn put(temporary: &Path, target: &Path, before: Option<&str>, new: &str) -> Result<(), Unwritten> {
+    let swap = || renameat_with(CWD, temporary, CWD, target, RenameFlags::EXCHANGE);
+    let has = |path: &Path, text: &str| read(path).is_ok_and(|now| now.as_deref() == Some(text));
+    let is_put = match before {
+        None => renameat_with(CWD, temporary, CWD, target, RenameFlags::NOREPLACE),
+        Some(_) => swap(),
+    };
+    match (is_put, before) {
+        // This disk can do neither.
+        (Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP | Errno::OPNOTSUPP), _) => {
+            return std::fs::rename(temporary, target).map_err(failed);
+        }
+        (Err(Errno::EXIST | Errno::NOENT), _) => return Err(Unwritten::Changed),
+        (Err(e), _) => return Err(failed(e)),
+        (Ok(()), None) => return Ok(()),
+        // What was there is of no use any more.
+        (Ok(()), Some(before)) if has(temporary, before) => return std::fs::remove_file(temporary).map_err(failed),
+        (Ok(()), Some(_)) => {}
+    }
+    swap().map_err(failed)?;
+    if has(temporary, new) {
+        return Err(Unwritten::Changed);
+    }
+    // They have saved once more meanwhile. The newest one stays in place.
+    swap().map_err(failed)?;
+    let aside = aside(target)?;
+    std::fs::rename(temporary, &aside).map_err(failed)?;
+    Err(is_in(&aside))
 }
 
 fn is_missing(path: &Path) -> bool {
@@ -152,6 +190,23 @@ mod tests {
         // Then
         assert_eq!((gone, file.read()), (Err(Unwritten::Changed), Ok(Some("saved by an editor".into()))));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn given_file_that_an_editor_saves_after_the_last_look_when_another_text_is_put_there_then_theirs_stays() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let (new, target) = (dir.path().join("new"), dir.path().join("settings.toml"));
+        std::fs::write(&new, "new").unwrap();
+        std::fs::write(&target, "saved by an editor").unwrap();
+
+        // When
+        let over = put(&new, &target, Some("what was there at the last look"), "new");
+        let made = put(&new, &target, None, "new");
+
+        // Then
+        assert_eq!((over, made), (Err(Unwritten::Changed), Err(Unwritten::Changed)));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "saved by an editor");
     }
 
     #[test]

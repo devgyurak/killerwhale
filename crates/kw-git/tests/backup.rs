@@ -294,6 +294,43 @@ fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_o
     assert_eq!(git(&place.path("code"), &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
 }
 
+#[test]
+fn given_text_of_somebody_else_in_our_readme_when_backing_up_again_then_it_stays() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    git(&place.path(""), &["clone", "-q", "-b", "killerwhale/settings", "server.git", "theirs"]);
+    std::fs::write(place.path("theirs/README.md"), "notes\n").unwrap();
+    git(&place.path("theirs"), &["commit", "-qam", "notes"]);
+    git(&place.path("theirs"), &["push", "-q"]);
+    let newest = one.fetch(&place.server()).unwrap().remove(0);
+
+    // When
+    one.add(&place.server(), Some(&newest.id), "second\n").unwrap();
+
+    // Then
+    assert_eq!(place.on_server(&["show", "killerwhale/settings:README.md"]), "notes");
+    assert_eq!(place.on_server(&["show", "killerwhale/settings:settings.sealed"]), "second");
+}
+
+#[test]
+fn given_file_of_somebody_else_in_our_broken_repository_when_it_is_made_anew_then_that_file_stays() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    std::fs::write(place.path("one/sha1/notes.txt"), "mine").unwrap();
+    std::fs::write(place.path("one/sha1/HEAD"), "").unwrap();
+
+    // When
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["first\n"]);
+    assert_eq!(std::fs::read_to_string(place.path("one/sha1/notes.txt")).unwrap(), "mine");
+}
+
 #[rstest]
 #[case::folder("one/sha1")]
 #[case::behind_a_link("elsewhere/sha1")]
@@ -345,6 +382,27 @@ fn given_server_that_takes_forever_when_the_program_ends_then_git_is_gone_and_no
     assert_eq!((waiting, later), (Err(PlaceError::Offline), Err(PlaceError::Offline)));
     let pid = std::fs::read_to_string(place.path("pid")).unwrap();
     assert!(!Command::new("kill").args(["-0", pid.trim()]).status().unwrap().success());
+}
+
+#[test]
+fn given_lock_that_a_git_left_here_when_fetching_then_it_works_again() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    one.fetch(&place.server()).unwrap();
+    let kept = std::fs::read_dir(place.path("one/sha1/refs/backups")).unwrap().next().unwrap().unwrap().path();
+    let mut lock = kept.clone().into_os_string();
+    lock.push(".lock");
+    // It locks only what has to change.
+    std::fs::remove_file(&kept).unwrap();
+    std::fs::write(&lock, "").unwrap();
+
+    // When
+    let found = one.fetch(&place.server());
+
+    // Then
+    assert_eq!(sealed(found), ["first\n"]);
 }
 
 #[test]
