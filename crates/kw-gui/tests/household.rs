@@ -181,7 +181,7 @@ fn given_closed_window_when_an_agent_asks_then_the_user_is_told_once_and_the_ico
     home.cx.run_until_parked();
 
     // Then
-    assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1".to_owned()], 0, false));
+    assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1?".to_owned()], 0, false));
     assert_eq!(home.sign().sign, Some((NodeState::NeedsYou, 2)));
 }
 
@@ -330,7 +330,7 @@ fn given_window_in_front_when_an_agent_asks_then_nothing_is_told_until_the_windo
     home.passes();
 
     // Then
-    assert_eq!((in_front, home.told()), (vec![], vec!["ag_1".to_owned()]));
+    assert_eq!((in_front, home.told()), (vec![], vec!["ag_1?".to_owned()]));
 }
 
 #[test]
@@ -349,8 +349,8 @@ fn given_agent_that_was_told_about_when_the_window_comes_back_in_front_then_it_i
     home.comes_to_front();
 
     // Then
-    assert_eq!(told, ["ag_1"]);
-    assert_eq!(home.heard.borrow().last(), Some(&Notice::TakeBack("ag_1".into())));
+    assert_eq!(told, ["ag_1?"]);
+    assert_eq!(home.heard.borrow().last(), Some(&Notice::TakeBack("ag_1?".into())));
 }
 
 #[test]

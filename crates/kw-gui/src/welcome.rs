@@ -293,6 +293,7 @@ impl Shell {
                     return;
                 }
             }
+            // It counted when it was typed or clicked.
             Step::Look => {}
             Step::Project if has_projects => return self.end_welcome(window, cx),
             Step::Project => return self.choose_first(window, cx),

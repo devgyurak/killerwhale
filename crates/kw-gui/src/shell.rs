@@ -47,6 +47,7 @@ use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{Review, ReviewSignal};
+use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
 use crate::store::{Connection, Store, Trouble, state_of};
@@ -114,6 +115,7 @@ actions!(
         ShowPermissions,
         ShowHooks,
         ShowKeys,
+        ShowSettings,
         OpenSettings,
         ToggleChanges,
         ReviewChanges,
@@ -135,6 +137,9 @@ actions!(
         NextChoice,
         PreviousChoice,
         NextRow,
+        /// To the right.
+        NextValue,
+        PreviousValue,
         PreviousRow,
         Quit,
     ]
@@ -576,6 +581,20 @@ impl Shell {
         self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.edit), cx));
     }
 
+    fn wear_style(&self, style: ReviewStyle, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            open.view.update(cx, |view, cx| view.style(|own| *own = style, cx));
+        }
+        self.follow_clash_style(style, cx);
+    }
+
+    /// A view of changes has its new style already. When that was refused, it would be written with the next change.
+    pub(crate) fn keep_style(&self, cx: &mut Context<Self>) {
+        if !self.may_set(cx) {
+            self.wear_style(self.store.read(cx).settings.review, cx);
+        }
+    }
+
     /// Somebody may have changed them in the file, too.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_keys(cx);
@@ -596,10 +615,7 @@ impl Shell {
             }
         }
         if before.review != now.review {
-            for open in &self.reviews {
-                open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
-            }
-            self.follow_clash_style(now.review, cx);
+            self.wear_style(now.review, cx);
         }
         if before.problems != now.problems
             && let Some(first) = now.problems.first()
@@ -766,6 +782,7 @@ impl Shell {
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
+            shell.keep_style(cx);
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -1746,7 +1763,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
-            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| shell.show_keys(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| {
+                shell.show_settings(Some(Part::Shortcuts), window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowSettings, window, cx| {
+                shell.show_settings(None, window, cx)
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)

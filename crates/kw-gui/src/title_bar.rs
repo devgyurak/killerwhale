@@ -12,9 +12,10 @@ use gpui_component::tooltip::Tooltip;
 use kw_core::layout::{Content, Edge, Layout};
 
 use crate::assets::{self, CLASSES, CREW, MERGES, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::settings::Part;
 use crate::shell::{
     BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowKeys, ShowMerges,
-    SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
+    ShowSettings, SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
 use crate::tour::Stop;
@@ -168,12 +169,15 @@ impl Shell {
             .item(make("Go to anything\u{2026}", assets::SEARCH, Box::new(OpenPalette), |shell, window, cx| {
                 shell.open_palette(window, cx);
             }))
+            .item(make("Settings\u{2026}", assets::SLIDERS, Box::new(ShowSettings), |shell, window, cx| {
+                shell.show_settings(None, window, cx);
+            }))
             .item(make(
                 "Keyboard shortcuts\u{2026}",
                 assets::KEYS,
                 Box::new(ShowKeys),
                 |shell, window, cx| {
-                    shell.show_keys(window, cx);
+                    shell.show_settings(Some(Part::Shortcuts), window, cx);
                 },
             ))
         };

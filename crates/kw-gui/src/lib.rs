@@ -55,6 +55,7 @@ pub mod preview;
 mod questions;
 mod reading;
 pub mod review;
+pub mod settings;
 pub mod sheet;
 pub mod shell;
 pub mod shortcuts;

@@ -280,7 +280,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     std::thread::spawn(move || {
         loop {
             asking.follow_limits();
-            asking.follow_comebacks();
+            std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
+    let telling = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            telling.follow_comebacks();
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
