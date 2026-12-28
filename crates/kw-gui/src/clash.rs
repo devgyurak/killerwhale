@@ -105,7 +105,10 @@ impl Shell {
             shell.clash = None;
             cx.notify();
         }));
-        let names = clash.sides.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" and ");
+        let names = match &clash.sides[..] {
+            [(one, _), (other, _)] => t!("{one} and {other}", one = one, other = other),
+            sides => sides.iter().map(|(name, _)| name.as_str()).collect(),
+        };
         let step = steps.iter().find(|step| step.workspace == clash.own);
         let is_old = step.is_some_and(|step| step.conflict.is_some() && step.conflict != clash.then);
         let is_old = is_old.then(|| {

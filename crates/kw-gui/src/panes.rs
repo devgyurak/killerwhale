@@ -74,7 +74,7 @@ pub fn title(session: &Session) -> String {
     let program = session.command.first().and_then(|program| program.rsplit('/').next());
     let own = session.name.as_deref().or(Some(session.title.trim())).filter(|name| !name.is_empty());
     let folder = session.cwd.file_name().map(|name| name.to_string_lossy().into_owned());
-    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| "shell".to_owned())
+    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| t!("shell").to_owned())
 }
 
 impl Shell {

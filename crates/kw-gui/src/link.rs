@@ -223,7 +223,7 @@ impl Backend for Daemon {
             )
         })?;
         let answer = String::from_utf8_lossy(&answer.stdout);
-        let version = answer.split_whitespace().next_back().unwrap_or("unknown");
+        let version = answer.split_whitespace().next_back().unwrap_or(t!("unknown"));
         if version != VERSION {
             let why = t!(
                 "`kw` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",

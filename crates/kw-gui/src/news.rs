@@ -156,11 +156,9 @@ impl Store {
             return;
         }
         self.told.pending.remove(&key);
-        let now = self.told.waiting.as_ref().and_then(|all| all.get(&key)).filter(|other| other.is_same(&news));
-        let still_waits = now.is_some();
-        if self.told.is_watched || !still_waits {
-            return;
-        }
+        // Written anew, because the user may have chosen another language since.
+        let now = waiting(&self.state).remove(&key).filter(|other| other.is_same(&news));
+        let Some(news) = now.filter(|_| !self.told.is_watched) else { return };
         let (tag, title, body) = (tag_of(&key).into(), news.title.into(), news.body.into());
         self.told.shown.insert(key, news.since);
         announce(Notice::Show(SystemNotification { tag, title, body, actions: Vec::new() }), cx);

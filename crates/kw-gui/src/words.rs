@@ -76,6 +76,7 @@ mod tests {
 
     /// Literals that look like a text for people and are none, or none that can be translated.
     const NOT_FOR_PEOPLE: &[&str] = &[
+        " Mono",
         "Aa",
         "npm ci",
         "npm test",
@@ -98,8 +99,8 @@ mod tests {
     ];
     /// Texts in these stand in tables, which the test asks for theirs.
     const WITH_TABLES: &[&str] = &["commands.rs", "settings.rs"];
-    /// Files with nothing for people: names of files and languages, and what the program says to a terminal or its log.
-    const WITHOUT_TEXTS: &[&str] = &["file_icons.rs", "syntax.rs", "main.rs", "notifier.rs"];
+    /// Files with nothing for people: names of files and languages, letters, and what the program says to a terminal or its log.
+    const WITHOUT_TEXTS: &[&str] = &["file_icons.rs", "hangul.rs", "syntax.rs", "main.rs", "notifier.rs"];
 
     /// A piece of a program that is a string: what stands before it, and what it says.
     struct Literal {
@@ -326,7 +327,7 @@ mod tests {
         open.map(|(_, literal)| format!("{name}: {}", literal.text)).collect()
     }
 
-    /// Two words, or one that begins with a large letter and goes on with small ones, or that something follows.
+    /// Two words, or one that begins with a large letter and goes on with small ones, or that something stands beside.
     fn looks_like_a_text(text: &str) -> bool {
         let mut bare = text.to_owned();
         names(text).iter().for_each(|name| bare = bare.replace(&format!("{{{name}}}"), " "));
@@ -337,6 +338,6 @@ mod tests {
         let words = bare.split_whitespace().filter(|word| is_word(word)).count();
         let mut letters = text.chars();
         let is_name = letters.next().is_some_and(char::is_uppercase) && letters.next().is_some_and(char::is_lowercase);
-        words > 1 || words == 1 && (is_name || text != bare || text.ends_with('\u{2026}'))
+        words > 1 || words == 1 && (is_name || text != bare || text.trim() != text || text.ends_with('\u{2026}'))
     }
 }
