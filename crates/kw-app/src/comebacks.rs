@@ -141,7 +141,10 @@ impl Comebacks {
         look: impl Fn() -> Result<(), Failure>,
         send: impl FnOnce(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
     ) {
-        let noes = self.inner().noes;
+        let (noes, since) = {
+            let inner = self.inner();
+            (inner.noes, inner.waits.get(id).map(|wait| wait.since))
+        };
         // The user may have said no while another one was told.
         if !self.is_on() {
             return;
@@ -162,22 +165,18 @@ impl Comebacks {
             // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
             // It is tried again also when the program was too slow, once its line is empty.
             Err(unsent) if unsent.text != Text::Typed || is_refused.get() => {
-                self.not_told(id, obstacle.take().unwrap_or(unsent.failure.message));
+                let why = obstacle.take().unwrap_or(unsent.failure.message);
+                self.settle(id, since, |wait| wait.comeback.trouble = Some(why));
             }
             // Otherwise the text is on its line, where the user sees it.
-            _ => self.told(id),
+            _ => self.settle(id, since, |wait| wait.is_done = true),
         }
     }
 
-    fn told(&self, agent: &AgentId) {
-        if let Some(wait) = self.inner().waits.get_mut(agent) {
-            wait.is_done = true;
-        }
-    }
-
-    fn not_told(&self, agent: &AgentId, why: String) {
-        if let Some(wait) = self.inner().waits.get_mut(agent) {
-            wait.comeback.trouble = Some(why);
+    /// The wait that began then. The agent can have been stopped once more while it was told, and that is another one.
+    fn settle(&self, agent: &AgentId, since: Option<Millis>, change: impl FnOnce(&mut Wait)) {
+        if let Some(wait) = self.inner().waits.get_mut(agent).filter(|wait| Some(wait.since) == since) {
+            change(wait);
         }
     }
 }
@@ -330,6 +329,26 @@ mod tests {
         // Then
         assert_eq!(permits.into_inner().unwrap(), [true, false]);
         assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), 1);
+    }
+
+    #[test]
+    fn given_agent_that_is_being_told_when_a_limit_stops_it_once_more_then_it_waits_for_the_end_of_that_one() {
+        // Given
+        let (comebacks, mut agents, due) = due(&["ag_1"]);
+
+        // When
+        comebacks.tell(
+            &due[0],
+            || Ok(()),
+            |_, _| {
+                (agents[0].status.since, agents[0].limited) = (71_000, Some(71_000));
+                comebacks.follow(&agents, &limits(100, 90_000), 71_100);
+                Ok(())
+            },
+        );
+
+        // Then
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 200_000), due);
     }
 
     #[rstest]

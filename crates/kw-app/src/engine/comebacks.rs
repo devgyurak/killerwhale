@@ -19,8 +19,8 @@ impl Engine {
         self.comebacks.all().iter().any(|next| next.keeps_awake(now))
     }
 
-    /// Each agent is told by a thread of its own, which ends after half a minute at the latest. Nobody waits for it: others
-    /// may be due meanwhile.
+    /// Each agent is told by a thread of its own, which gives up when its program does not read for some time. Nobody waits
+    /// for it: others may be due meanwhile.
     pub fn follow_comebacks(self: &Arc<Self>) {
         let agents = self.sessions.agents();
         let follow = || self.comebacks.follow(&agents.all(), &agents.limits(), agents.now());
