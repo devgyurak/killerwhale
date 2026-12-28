@@ -365,9 +365,18 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("api.js", "module.exports = class Api {};\nmodule.exports.default = module.exports;"), ("cart.js", "const api = require('./api');\nclass Cart extends api.default {}"), ("bag.js", "import Api from './api.js';\nclass Bag extends Api {}"), ("box.js", "const Api = require('./api');\nclass Box extends Api {}"), ("can.js", "const { default: Api } = require('./api');\nclass Can extends Api {}")],
     &["bag/Bag Extends api/Api", "box/Box Extends api/Api", "can/Can Extends api/Api", "cart/Cart Extends api/Api"]
 )]
-#[case::taken_out_of_the_class_that_a_module_is_by_what_it_calls_itself(
-    &[("api.js", "module.exports = class Api {};"), ("cart.js", "const { Api } = require('./api');\nclass Cart extends Api {}"), ("bag.js", "import { Api } from './api.js';\nclass Bag extends Api {}")],
-    &[]
+#[case::a_class_given_by_its_own_name_by_way_of_another(
+    &[("api.js", "class Api {}\nconst out = module.exports = Api;\nout.Api = Api;"), ("cart.js", "const { Api } = require('./api');\nclass Cart extends Api {}"), ("bag.js", "import { Api } from './api.js';\nclass Bag extends Api {}")],
+    &["bag/Bag Extends api/Api", "cart/Cart Extends api/Api"]
+)]
+#[case::a_class_given_by_its_own_name_in_quotes(
+    &[("api.js", "class Api {}\nmodule.exports = Api;\nmodule.exports['Api'] = Api;"), ("cart.js", "const { Api } = require('./api');\nclass Cart extends Api {}"), ("bag.js", "import { Api } from './api.js';\nclass Bag extends Api {}")],
+    &["bag/Bag Extends api/Api", "cart/Cart Extends api/Api"]
+)]
+// As tsc writes it for `module.exports = Api; module.exports.Api = Api;`.
+#[case::a_class_given_by_its_own_name_in_a_declaration(
+    &[("api.d.ts", "export = Api;\ndeclare class Api { n: number; }\ndeclare namespace Api { export { Api }; }"), ("cart.ts", "import { Api } from './api';\nexport class Cart extends Api {}")],
+    &["cart/Cart Extends api/Api"]
 )]
 #[case::taken_out_of_the_class_that_a_module_is(
     &[("api.js", "class Api {}\nclass Child {}\nclass Other {}\nApi.Child = Child;\nmodule.exports = Api;\nmodule.exports.Other = Other;"), ("cart.js", "const { Child, Other } = require('./api');\nclass Cart extends Child {}\nclass Bag extends Other {}")],

@@ -924,24 +924,9 @@ impl<'f> Linker<'f> {
             None => Entity::Space(String::new()),
         };
         for name in path {
-            let found = self.inside(family, &at, name, index, steps + 1)?;
-            if family == Family::Script && self.is_only_itself(&at, &found, name, index, steps + 1) {
-                return Err(Miss::Outside);
-            }
-            at = found;
+            at = self.inside(family, &at, name, index, steps + 1)?;
         }
         Ok(at)
-    }
-
-    /// `Order` of `module.exports = class Order {}`: the module is the class, and has nothing of that name. What else of its
-    /// own a module gives in ways that are not read, such as in an object with a name, is still taken for given.
-    fn is_only_itself(&self, module: &Entity, found: &Entity, name: &str, near: usize, steps: usize) -> bool {
-        let (Entity::Space(space), Entity::Type(node)) = (module, found) else { return false };
-        let Some(Ok(Entity::Alias(whole))) = self.declared(Family::Script, &joined(space, WHOLE), near) else {
-            return false;
-        };
-        let is_it = !matches!(name, "default" | WHOLE) && !self.files[whole.file].beside.contains(name);
-        is_it && matches!(self.behind(whole, steps)[..], [(whole, _)] if whole == *node)
     }
 
     /// Where a path in a `use` begins.
