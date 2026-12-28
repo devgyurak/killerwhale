@@ -14,14 +14,14 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
-const [REWIND, WAITING] = [[1038, 782], [560, 600]];
+const [REWIND, WAITING, NEWS, WORKTREES] = [[1038, 782], [560, 600], [1760, 740], [1240, 928]];
 // A little larger than in the window, whose pictures have two pixels for each of its own.
 const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
 const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["copilot", "GitHub Copilot"]];
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
-const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
+const also = [1, 2, 3, 4, 5, 6, 7, 8].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
   { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
   { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
@@ -127,10 +127,27 @@ const systems = [
 
       <section class="waits wrap">
         <div class="beside five-seven">
+          <div><Feature name={t.newsName} /><h2>{t.newsTitle}</h2><p class="text">{t.newsText}</p></div>
+          <div class="pushes" data-pushed={t.newsAlt}>
+            <img class="on-light" src="/repo/shots/news.png" alt={t.newsAlt} width={NEWS[0]} height={NEWS[1]} style={room(NEWS)} loading="lazy" />
+            <img class="on-dark" src="/repo/shots/news-dark.png" alt={t.newsAlt} width={NEWS[0]} height={NEWS[1]} style={room(NEWS)} loading="lazy" />
+          </div>
+        </div>
+        <div class="beside five-seven">
           <div><Feature name={t.waitName} /><h2>{t.waitTitle}</h2><p class="text">{t.waitText}</p></div>
           <div>
             <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
             <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
+          </div>
+        </div>
+      </section>
+
+      <section class="everyone wrap">
+        <div class="beside five-seven">
+          <div><Feature name={t.allName} commands={["kw changes --all", "kw classes --all"]} /><h2>{t.allTitle}</h2><p class="text">{t.allText}</p></div>
+          <div class="pushes" data-pushed={t.allAlt}>
+            <img class="on-light" src="/repo/shots/worktrees.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
+            <img class="on-dark" src="/repo/shots/worktrees-dark.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
           </div>
         </div>
       </section>

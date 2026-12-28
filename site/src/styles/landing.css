@@ -131,7 +131,7 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .beside img { height: auto; border: 1px solid var(--line); border-radius: 10px; }
 /* This one has an edge of its own. */
 .rising .beside img { display: block; border: 0; }
-.waits { padding-block: calc(var(--space) - 60px) 0; } .waits + .real { padding-block: var(--space); }
+.waits { display: grid; gap: var(--space); padding-block: calc(var(--space) - 60px) 0; } .everyone { padding-top: var(--space); } .everyone + .real { padding-block: var(--space); }
 .sorts + .real { padding-top: var(--space); }
 .film { padding-bottom: var(--space); scroll-margin-top: 40px; }
 
