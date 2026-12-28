@@ -131,6 +131,25 @@ fn given_class_with_too_many_types_above_it_when_it_leaves_its_file_empty_then_t
     assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
 }
 
+#[test]
+fn given_class_that_leaves_a_file_with_an_error_when_another_one_of_its_name_stays_there_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let of = |name: &str| world.path(&dir).join(name);
+    let bill = "namespace bill { class Order { int total; int Pay( { } } }\n";
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Order {{ }} class Keep {{ }} }}\n{bill}")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Keep {{ }} }}\n{bill}")).unwrap();
+    std::fs::write(of("shop.cs"), "namespace shop { class Order { int total; } }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: all.cs"), "{changes}");
+}
+
 /// The other one has as many types above it, but its file only gets an empty line.
 #[test]
 fn given_class_that_has_changed_when_another_one_of_its_name_was_not_read_completely_then_that_one_is_not_named() {
