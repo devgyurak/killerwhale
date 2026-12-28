@@ -39,6 +39,19 @@ pub(crate) struct Import {
     pub is_for_others: bool,
     /// Holds in all files of the project.
     pub is_global: bool,
+    /// Made with `require`, for which a package can have other files.
+    pub is_required: bool,
+    /// Brings only this type: `import struct Shop.Order` of Swift.
+    pub only: Option<String>,
+    /// See [`Reader::block`].
+    pub block: usize,
+}
+
+impl Import {
+    /// Does it bring what has this name in the module, or only another one?
+    pub fn brings(&self, name: &str) -> bool {
+        self.only.as_deref().is_none_or(|only| only == name)
+    }
 }
 
 /// Another name for types.
@@ -99,6 +112,14 @@ pub(crate) enum Super {
     Either,
     /// The same, and named in the body of the type, which sees what is in the type.
     Within,
+    /// The same, for what only the class itself gets, not its objects. Names are not looked for in there.
+    Beside,
+}
+
+impl Super {
+    pub fn is_within(self) -> bool {
+        matches!(self, Self::Within | Self::Beside)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +135,8 @@ pub(crate) struct ReadType {
     pub outline: u64,
     /// Is it written in several parts on purpose?
     pub is_partial: bool,
+    /// See [`Reader::block`].
+    pub block: usize,
     bytes: Range<usize>,
     /// Text of members and of types inside.
     covered: Vec<Range<usize>>,
@@ -164,6 +187,10 @@ pub(crate) struct Source {
     pub default: Option<String>,
     /// `export { Order }`: also what the file itself has from an import.
     pub exported: HashSet<String>,
+    /// Its own names that `export` gives to others. None when the file has no `export`, or none is needed there.
+    pub given: Option<HashSet<String>>,
+    /// What is known to stand beside `module.exports` itself, such as `module.exports.Order = Order`.
+    pub beside: HashSet<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
     pub is_given_up: bool,
@@ -246,6 +273,8 @@ pub(crate) const MOST_SUPERS: usize = 200;
 pub(crate) struct Reader<'s> {
     pub text: &'s str,
     pub source: Source,
+    /// Which part of the file is read. PHP can declare one namespace several times, each with imports of its own.
+    pub block: usize,
     depth: usize,
 }
 
@@ -272,11 +301,13 @@ impl<'s> Reader<'s> {
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
             default: None,
             exported: HashSet::new(),
+            given: None,
+            beside: HashSet::new(),
             has_errors: false,
             is_given_up: false,
             covered: Vec::new(),
         };
-        Self { text, source, depth: 0 }
+        Self { text, source, block: 0, depth: 0 }
     }
 
     /// For whatever can have itself inside, so that the stack does not run out.
@@ -428,6 +459,7 @@ impl<'s> Reader<'s> {
             place: self.place(span),
             outline: 0,
             is_partial: false,
+            block: self.block,
             bytes: self.range(span),
             covered: Vec::new(),
         });
@@ -490,6 +522,9 @@ impl<'s> Reader<'s> {
             is_passed_on: true,
             is_for_others: false,
             is_global: false,
+            is_required: false,
+            only: None,
+            block: self.block,
         });
     }
 

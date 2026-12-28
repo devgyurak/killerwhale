@@ -4,6 +4,9 @@ use tree_sitter::Node;
 use super::{has, visibility};
 use crate::source::{Alias, At, Bound, Item, Reach, ReadMember, Reader, Super, child, children, has_token, joined};
 
+/// What a single thing of a module can be, in an import.
+const ONE_OF: &[&str] = &["typealias", "struct", "class", "enum", "protocol", "let", "var", "func"];
+
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
     // An extension can stand above the type that it belongs to.
@@ -11,14 +14,17 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
         children(root).into_iter().partition(|node| is_extension(reader, *node));
     for node in others.into_iter().chain(extensions) {
         if node.kind() == "import_declaration" {
-            // `import class Shop.Order` also takes it from `Shop`.
-            let name = child(node, "identifier").and_then(|name| children(name).into_iter().next());
-            let Some(module) = name.map(|name| reader.owned(name)) else { continue };
+            // `import class Shop.Order` takes only that from `Shop`.
+            let mut path = child(node, "identifier").map(children).unwrap_or_default().into_iter();
+            let Some(module) = path.next().map(|name| reader.owned(name)) else { continue };
+            let is_one = ONE_OF.iter().any(|kind| has_token(node, kind));
+            let only = path.next().filter(|_| is_one).map(|name| reader.owned(name));
             let marks = child(node, "modifiers").map(|marks| reader.written(marks)).unwrap_or_default();
             if marks.contains("@testable") {
                 reader.source.testable.insert(module.clone());
             }
             reader.import(&at, Bound::Wildcard, Some(module), vec![]);
+            reader.source.imports.last_mut().into_iter().for_each(|import| import.only.clone_from(&only));
         } else {
             declaration(reader, &at, None, node);
         }

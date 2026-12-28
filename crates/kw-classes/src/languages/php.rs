@@ -11,6 +11,7 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
             item(reader, &at, node);
             continue;
         }
+        reader.block += 1;
         let name = node.child_by_field_name("name").map(|name| reader.split(name, '\\').join("/"));
         let inner = At { space: name.unwrap_or_default(), outer: None };
         match node.child_by_field_name("body") {
@@ -18,6 +19,7 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
                 for node in children(body) {
                     item(reader, &inner, node);
                 }
+                reader.block += 1;
             }
             // Holds until the next one.
             None => at = inner,

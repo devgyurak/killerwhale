@@ -371,10 +371,7 @@ fn given_older_javascript_when_a_function_has_a_prototype_then_it_is_a_class() {
         "Public static Method of()",
     ];
     assert_eq!(members(order), expected);
-    assert_eq!(
-        relations(&map),
-        [("a/Order", RelationKind::Extends, "a/Base"), ("a/Order", RelationKind::Extends, "a/Loud")]
-    );
+    assert_eq!(relations(&map), [("a/Order", RelationKind::Extends, "a/Base")]);
     assert_eq!(class(&map, "Order.Line").kind, ClassKind::Class);
     assert_eq!(members(class(&map, "a.js")), ["Public Method format()"]);
 }
@@ -539,7 +536,7 @@ fn given_typescript_when_a_file_is_built_beside_it_then_the_class_keeps_its_name
 
     // Then
     let ids: Vec<_> = map.classes.iter().filter(|it| it.kind == ClassKind::Class).map(|it| it.id.as_str()).collect();
-    assert_eq!(ids, ["order/Order", "order/Order@order.js"]);
+    assert_eq!(ids, ["order/Order@order.js", "order/Order"]);
 }
 
 #[test]
