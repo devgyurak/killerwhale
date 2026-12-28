@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::Agent;
-use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
@@ -497,23 +497,27 @@ impl Sessions {
 
     /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
     /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
-    /// condition it is our own Enter, which does not count as typing.
+    /// condition it is our own Enter, which does not count as typing, and never answers a question.
     fn type_in(
         &self,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         bytes: &[u8],
-        only_if: Option<LineCheck<'_>>,
+        only_if: Option<(&AgentId, LineCheck<'_>)>,
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft.
-        let is_answer = self.agents.is_asking(id);
+        let is_answer = match only_if {
+            // Another one can be in the background of the same terminal, and ask something there.
+            Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
+            None => self.agents.is_asking(id),
+        };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         // The terminal may have been restarted, and the line of the new one is another.
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if only_if.is_some_and(|allows| !allows(live, &draft)) {
+        if only_if.is_some_and(|(_, allows)| is_answer || !allows(live, &draft)) {
             return Ok(false);
         }
         match only_if {
@@ -991,11 +995,21 @@ impl TerminalInput {
         self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
     }
 
-    /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
+    /// Grows with every piece of output.
+    pub fn output_count(&self) -> u64 {
+        self.terminal.output_count()
+    }
+
+    /// Presses Enter, unless the agent asks something, somebody has typed something since that count, or something else is on the input line than
     /// `line` allows. Tells whether it did. It does not count as typing. The program has it when this returns.
-    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, TerminalError> {
+    pub fn submit_untouched(
+        &self,
+        agent: &AgentId,
+        count: u64,
+        line: impl Fn(&Draft) -> bool,
+    ) -> Result<bool, TerminalError> {
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched))
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some((agent, &is_untouched)))
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

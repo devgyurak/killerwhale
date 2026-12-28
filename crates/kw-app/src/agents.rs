@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
-    read_title, recognize, runs_once,
+    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
+    recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -1137,7 +1137,7 @@ impl Agents {
 
     /// Does the agent in this terminal wait for an answer?
     pub fn is_asking(&self, session: &SessionId) -> bool {
-        self.table().in_session(session).is_some_and(|agent| matches!(agent.status.activity, Activity::NeedsYou(_)))
+        self.table().in_session(session).is_some_and(|agent| agent.is_asking())
     }
 
     pub fn titled(&self, session: &SessionId, title: &str) {
