@@ -868,6 +868,16 @@ class LanguageLint(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("docs/a.md:2", problems[0])
 
+    def test_given_korean_translation_when_checking_then_only_the_known_ones_may_have_hangul(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
+            for name in ("README.ko.md", "CONTRIBUTING.ko.md", "README.md", "docs/a.ko.md", "docs/README.ko.md"):
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_text(HANGUL, encoding="utf-8")
+            problems = lint_language.check(root)
+        self.assertEqual([p.split(":")[0] for p in problems], ["README.md", "docs/README.ko.md", "docs/a.ko.md"])
+
     def test_given_marker_or_frontmatter_description_when_linting_then_it_is_allowed(self) -> None:
         source = f'---\nname: a\ndescription: use on "{HANGUL}"\n---\npath {HANGUL} <!-- lang-ok -->\n'
         self.assertEqual(lint_language.lint_source(source, "a.md"), [])
@@ -979,6 +989,15 @@ class DocMarkers(unittest.TestCase):
             subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
             problems = doc_sync.verify_markers(doc_sync.all_docs()) + doc_sync.verify_links(doc_sync.all_docs())
         self.assertEqual(problems, ["docs/a.md:1: sync target is outside of the repository → a.rs"])
+
+    def test_given_documents_for_users_when_verifying_then_broken_links_in_translations_are_found(self) -> None:
+        names = ["CONTRIBUTING.ko.md", "CONTRIBUTING.md", "README.ko.md", "README.md"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):
+            subprocess.run(["git", "init", "-q", tmp], check=True, env=NO_GIT_SETTINGS)
+            for name in names:
+                (Path(tmp) / name).write_text("[gone](gone.md)\n", encoding="utf-8")
+            problems = doc_sync.verify_links(doc_sync.all_docs())
+        self.assertEqual(problems, [f"{name}: broken link → gone.md" for name in names])
 
     def test_given_text_and_number_constants_when_verifying_then_only_numbers_may_have_separators(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(doc_sync, "ROOT", Path(tmp)):

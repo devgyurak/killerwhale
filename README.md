@@ -24,6 +24,10 @@
 </p>
 
 <p align="center">
+  English · <a href="README.ko.md">한국어</a> <!-- lang-ok -->
+</p>
+
+<p align="center">
   <a href="assets/readme/film.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/film.jpg" />

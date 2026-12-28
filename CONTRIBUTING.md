@@ -1,5 +1,7 @@
 # Contributing
 
+English · [한국어](CONTRIBUTING.ko.md) <!-- lang-ok -->
+
 Issues are welcome. Pull requests from outside are not accepted: only the maintainer, [@devgyurak](https://github.com/devgyurak), opens them.
 
 ## Issues
