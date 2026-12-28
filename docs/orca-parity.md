@@ -112,12 +112,18 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Folders dropped into the explorer are copied under a name of their own first, and links in them are counted for the user | Nobody takes half a copy for a whole one, and nothing is missing without a word |
 | Closed tabs come back from one list for the whole window, 30 at most | The last one closed is the one meant, whichever worktree it was in |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
+| `schema.prisma` has no colors. Orca gives it those of GraphQL | The grammar of GraphQL cannot read a model of Prisma, so only a few words would have a color |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |
 | Animated pictures stand still in a preview, and pictures in a drawing are left out | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
 | Mermaid diagrams are drawn by a library in Rust, in a process of its own, and not by Mermaid in a browser | There is no browser here. Some details of a diagram look different, and tags in its words are left out |
 | A preview has no formulas, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
+| The name of a language in Markdown counts as `rust`, `Rust`, `RUST`, and as it is usually written, such as `GraphQL`; Orca takes any mix of capitals | The library looks for the exact name, so each spelling is made known by itself. Nobody writes `rUsT` |
+| A script without an ending has the colors of the program in its first line also in the review and with a name such as `.xinitrc`, but only from when it is opened; Orca looks at it only in the editor, and again after each key | The review shows what is saved, so its colors do not flicker. Somebody who begins a new script opens it again |
+| `<style lang="scss">` and `lang="less"` in Svelte and Astro have the colors of CSS, and so have files in SCSS; Orca has colors of their own for both | The library for colors has no grammar for them |
+| A block of code of more than 32 KB has no colors in the preview of Markdown. Orca colors it, and only does not remember the result | The library colors a block while the window draws, so a long one would hold the window up |
+| Scripts in Svelte and Astro are read as TypeScript, also with `lang="js"`; Orca reads those as JavaScript, and in Astro also a `<script>` without `lang` | JavaScript is part of TypeScript, so only text that is no JavaScript looks different |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |
@@ -193,6 +199,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
+| Changes of all worktrees in one view, by file and by class | User decision. `kw changes --all`, `kw classes --all`, and "Worktrees" in the title bar | done |
 | Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
@@ -201,6 +208,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
+| Encrypted backup of the settings in a git repository | User decision. "Back up or restore the settings…", and `kw settings`. [Backup of the settings](design/backup.md) | done; the keychain of Linux not tried live |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
 
 ## Moving the pinned commit

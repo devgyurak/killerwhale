@@ -50,6 +50,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
+- **See all agents' work at once.** One view lays the changes of all worktrees over each other, by file or by class, and says who has changed what.
 - **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
 - **Know what to merge first.** killerwhale tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
 
@@ -185,7 +186,7 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 
 Start with a class diagram that shows which classes, members, and relations are new or gone. Then read the lines, and leave notes that go back to the agent.
 
-The diagram reads Java, Kotlin, C#, TypeScript, Python, C++, Rust, and Go.
+The diagram reads Java, Kotlin, C#, TypeScript, JavaScript, Python, C++, Rust, Go, Swift, PHP, and Ruby.
 
 </td>
 <td width="55%">
@@ -298,6 +299,7 @@ kw merge-order                            # what to merge first
 kw check set "cargo test"                 # how this project is tested
 kw check run fix-login                    # runs it, whatever the agent says
 kw rewind                                 # the files before and after each turn of an agent
+kw settings backup                        # the settings, encrypted, to a git repository of yours
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 
@@ -323,12 +325,13 @@ The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change
 
 Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for four things:
+By itself, killerwhale uses the network for four things, and for a fifth one when you turn it on:
 
 - the list of its own releases on GitHub, about once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for
+- backups of your settings, encrypted with a password that only you know, to a git repository that you choose
 
 Pictures from the web in a Markdown file are loaded only when you click "Load" or turn them on in the settings.
 

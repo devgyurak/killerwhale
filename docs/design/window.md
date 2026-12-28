@@ -61,7 +61,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### The screen
 
-- "Settings…" has every setting in seven parts: look, terminals, agents, files and changes, notifications, network, and keyboard shortcuts. It opens with Cmd+, (Ctrl+, on Linux), from the list of commands, and from the menu beside "Agent". <!-- sync: crates/kw-gui/src/settings.rs::Part -->
+- "Settings…" has every setting in eight parts: look, terminals, agents, files and changes, notifications, network, [backup](backup.md), and keyboard shortcuts. It opens with Cmd+, (Ctrl+, on Linux), from the list of commands, and from the menu beside "Agent". <!-- sync: crates/kw-gui/src/settings.rs::Part -->
 - It writes nothing but the entry that was changed, and shows a change made in the file as soon as the daemon has read it. A setting that is missing on the screen fails a test. <!-- sync: crates/kw-gui/src/settings.rs::LINES -->
 - The search finds settings by their words and by their names in the file, commands by name, and shortcuts by keys. Parts without a hit are pale.
 - Nothing is chosen when it opens, except by "Keyboard shortcuts…", which begins with the first of these. The arrows go up and down and change a value, and Enter switches or chooses. Whether agents go on after a limit is "Ask me" until the user has said it, and "No" comes before "Yes", because that spends usage. Tab goes down as well, also out of a field of the look. In the row of a command the arrows to the sides choose one of its shortcuts, one more, or the usual ones, and Backspace takes away those that wait for keys. <!-- sync: crates/kw-gui/src/shortcuts.rs::Piece --> "As in Ghostty", typed as a theme or a color, takes away the one that was chosen at once. <!-- sync: crates/kw-gui/src/look.rs::PLAIN --> Everything on the screen can be done so; the file has a command of its own, "Open the file with the settings".
@@ -106,7 +106,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Title bar
 
-- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; four in one frame for the views that open in a tab, agents, classes, merges, and [all worktrees](overlay.md), which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
 

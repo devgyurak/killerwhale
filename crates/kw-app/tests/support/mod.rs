@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -18,7 +18,7 @@ use kw_core::project::Millis;
 use kw_core::session::GridSize;
 
 #[derive(Default)]
-pub struct MemoryStore(Mutex<HashMap<(String, String), String>>);
+pub struct MemoryStore(Mutex<HashMap<(String, String), String>>, pub AtomicBool);
 
 impl Store for MemoryStore {
     fn load(&self, kind: &str) -> Result<Vec<(String, String)>, StoreError> {
@@ -27,6 +27,9 @@ impl Store for MemoryStore {
     }
 
     fn commit(&self, changes: &[Change]) -> Result<(), StoreError> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(StoreError::Unavailable("the disk is full".into()));
+        }
         let mut all = self.0.lock().unwrap();
         for change in changes {
             match change {

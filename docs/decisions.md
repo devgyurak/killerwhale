@@ -81,7 +81,10 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The window asks about it once for each project that is added there: right after the first one, and later in a line above the terminals, which is in nobody's way (#44). The command the files of the project tell is only a suggestion, and none is made when they tell more than one. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
-| Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Class diagram | Relations of declarations only, for twelve languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Changes of all worktrees: conflicts | Looked for by the tab itself, also while the watch is on, because the watch does not say which changes it has looked at. Only when several have changed the same file, and once for each state of the changes |
+| Changes of all worktrees: main worktree | Counts like the others, because agents work there, too. It has no changes, and is not shown, while nobody does |
+| Class diagram: JavaScript, Swift, PHP, and Ruby | All four are in, although `kw` grows by 7.9 MB, from 37.6 to 45.5 MB. Swift is about half of that, Ruby and PHP a quarter each, and JavaScript has 0.4 MB. Leaving Swift out would be the way to win most of it back |
 
 ## Files and editor
 
@@ -92,7 +95,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |
 | Unsaved text | Kept by the daemon in the document of the window, as Orca does in its session. A deletion of the worktree, or taking its project off the list, has to be confirmed with `--lose unsaved-files`, and an archive keeps it. A worktree that somebody else removed stays in the list as missing while it has unsaved text, also when another one is in its place by now; giving the text up touches nothing there |
 | Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
-| Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
+| Languages with colors | 30 that `gpui-component` has a grammar for and that are common. The seven added in 0.1.2 (Svelte, Astro, GraphQL, Protocol Buffers, CMake, Lua, diffs) make the program 383 KB larger, 83.6 MB in all, so none was left out. Scala, Elixir, and Zig can follow when somebody asks, while Vue and Dart would need a grammar from elsewhere |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
 | Mermaid diagrams | `mermaid-rs-renderer` (MIT), which adds about 4 MB to the program. `merman` keeps closer to Mermaid, but adds 20 to 26 MB. Mermaid itself needs a browser |
@@ -108,6 +111,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
+| Changes of all worktrees in the title bar | A fourth view "Worktrees" beside agents, classes, and merges, because it is about the whole project, too. The names of all four give way to their signs in a window below 990 points instead of 900 |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
@@ -163,6 +167,17 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
+
+## Backup of the settings
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Another password | It counts from the next backup on, and older ones in the branch stay readable with the old one. Taking them away needs a forced push, which could lose the backup of another computer. The dialog says so |
+| Message of the commit | Always "Back up the settings of killerwhale [skip ci]", from "killerwhale" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
+| Who made a backup and when | Inside of what is encrypted. The time of the commit can still be seen, because git needs one |
+| Weak passwords | Refused below three of four points of `zxcvbn`, instead of asking for capitals and digits, which people satisfy with passwords that are easy to guess |
+| Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |
+| Dates of backups | In UTC, because `kw` and the daemon do not know the time zone without another library |
 
 ## Ideas from other tools
 

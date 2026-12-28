@@ -224,11 +224,22 @@ pub struct MemberChange {
     pub before: Option<Member>,
 }
 
+/// What a class was before a change. By this it is known again in the changes of another worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub id: String,
+    pub space: String,
+    /// The first of its places.
+    pub place: Option<Place>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassChange {
     /// As it is now, or as it was when it is gone. Its members are in `members`.
     pub class: Class,
     pub change: Change,
+    /// None for a new one.
+    pub origin: Option<Origin>,
     /// The package or module it was in before.
     pub moved_from: Option<String>,
     pub members: Vec<MemberChange>,
@@ -249,6 +260,30 @@ pub struct ClassChanges {
     pub relations: Vec<RelationChange>,
     /// Of the changed classes.
     pub unresolved: Vec<Unresolved>,
+    /// Classes that are not among these and have the name of a changed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namesakes: Vec<Namesake>,
+}
+
+/// Where another class of the same name is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Namesake {
+    pub name: String,
+    pub space: String,
+    pub path: PathBuf,
+}
+
+fn namesakes<'a>(classes: impl IntoIterator<Item = &'a ClassChange>, names: &HashSet<String>) -> Vec<Namesake> {
+    let named = classes.into_iter().filter(|class| names.contains(&class.class.name));
+    let namesake = |class: &ClassChange| {
+        let (name, space) = (class.class.name.clone(), class.class.space.clone());
+        class.class.places.first().map(|place| Namesake { name, space, path: place.path.clone() })
+    };
+    named.filter_map(namesake).collect()
+}
+
+fn names_of_changed(classes: &[ClassChange]) -> HashSet<String> {
+    classes.iter().filter(|class| class.change != Change::Same).map(|class| class.class.name.clone()).collect()
 }
 
 /// What to see of the classes of a worktree.
@@ -311,6 +346,8 @@ impl ClassChanges {
         self.relations.extend(other.relations.iter().filter(|it| !drawn.contains(&ends(it))).cloned());
         let missing: Vec<_> = other.unresolved.iter().filter(|it| !self.unresolved.contains(it)).cloned().collect();
         self.unresolved.extend(missing);
+        let missing: Vec<_> = other.namesakes.iter().filter(|it| !self.namesakes.contains(it)).cloned().collect();
+        self.namesakes.extend(missing);
     }
 
     /// Drops what is too much, neighbours first, and tells how many classes that were.
@@ -321,7 +358,8 @@ impl ClassChanges {
         }
         // Stable, so the rest keeps its order.
         self.classes.sort_by_key(|class| class.change == Change::Same);
-        self.classes.truncate(most);
+        let hidden = self.classes.split_off(most);
+        self.namesakes.extend(namesakes(&hidden, &names_of_changed(&self.classes)));
         let kept: HashSet<_> = self.classes.iter().map(|class| class.class.id.as_str()).collect();
         let is_kept = |id: &String| kept.contains(id.as_str());
         self.relations.retain(|it| is_kept(&it.relation.from) && is_kept(&it.relation.to));
@@ -376,10 +414,15 @@ fn compare_class(before: &Class, after: &Class) -> ClassChange {
     ClassChange {
         class: without_members(after),
         change: if is_same { Change::Same } else { Change::Changed },
+        origin: Some(origin(before)),
         moved_from,
         members,
         has_other_outline,
     }
+}
+
+fn origin(class: &Class) -> Origin {
+    Origin { id: class.id.clone(), space: class.space.clone(), place: class.places.first().cloned() }
 }
 
 fn all_of(class: &Class, change: Change) -> ClassChange {
@@ -387,30 +430,95 @@ fn all_of(class: &Class, change: Change) -> ClassChange {
     ClassChange {
         class: without_members(class),
         change,
+        origin: (change != Change::Added).then(|| origin(class)),
         moved_from: None,
         members: members.map(|member| MemberChange { member: member.clone(), change, before: None }).collect(),
         has_other_outline: false,
     }
 }
 
-/// Classes that are gone from one place and appeared in another under the same name. The values are the ids before.
+/// The id of a class that has twins in other files, such as `Order@lib/order.rb`, without the file.
+fn told_apart(class: &Class) -> Option<&str> {
+    class.places.iter().find_map(|place| class.id.strip_suffix(place.path.to_str()?)?.strip_suffix('@'))
+}
+
+/// Classes of `many` that have a twin there and had none in `few`.
+fn without_twins<'a>(few: &[&'a Class], many: &[&'a Class]) -> Vec<(&'a str, &'a str)> {
+    // A class of several files has only the first of them in its id.
+    let has = |class: &Class, other: &Class| {
+        other.places.first().is_some_and(|first| class.places.iter().any(|place| place.path == first.path))
+    };
+    let is_beside = |a: &Class, b: &Class| a.places.iter().any(|a| b.places.iter().any(|b| a.path == b.path));
+    let mut twins: HashMap<_, Vec<_>> = HashMap::new();
+    for class in many {
+        if let Some(id) = told_apart(class) {
+            twins.entry(id).or_default().push(*class);
+        }
+    }
+    let pairs = few.iter().filter_map(|one| {
+        let twins = twins.get(one.id.as_str())?;
+        // Extensions come after what they extend, and one file can have those of several classes.
+        let is_first = |twin: &&&Class| has(one, twin) && has(twin, one);
+        let is_known = |twin: &&&Class| has(one, twin) || has(twin, one);
+        let first = twins.iter().find(is_first).or_else(|| twins.iter().find(is_known));
+        let twin = first.or_else(|| twins.iter().find(|twin| is_beside(one, twin)))?;
+        Some((one.id.as_str(), twin.id.as_str()))
+    });
+    pairs.collect()
+}
+
+/// Classes of `few` whose id another one has in `many`, where they have a name with their file: `order.d.ts` takes the name
+/// of the class in `order.js`.
+fn displaced<'a>(few: &'a ClassMap, many: &'a ClassMap) -> Vec<(&'a str, &'a str)> {
+    let known: HashMap<_, _> = few.classes.iter().map(|class| (class.id.as_str(), class)).collect();
+    let taken: HashMap<_, _> = many.classes.iter().map(|class| (class.id.as_str(), class)).collect();
+    let is_beside = |a: &Class, b: &Class| a.places.iter().any(|a| b.places.iter().any(|b| a.path == b.path));
+    let first = |class: &Class| class.places.first().map(|place| place.path.clone());
+    let is_first = |a: &Class, b: &Class| first(a).is_some() && first(a) == first(b);
+    let pairs = many.classes.iter().filter_map(|class| {
+        let id = told_apart(class)?;
+        let (own, other) = (known.get(id)?, taken.get(id)?);
+        // Both can be extended in one file, so where each begins tells more.
+        let is_it = is_first(own, class) && !is_first(own, other) || is_beside(own, class) && !is_beside(own, other);
+        is_it.then_some((own.id.as_str(), class.id.as_str()))
+    });
+    pairs.collect()
+}
+
+/// Classes that are gone from one place and appeared in another under the same name, and those that got or lost a twin in
+/// another file. The values are the ids before.
 fn moves<'a>(before: &'a ClassMap, after: &'a ClassMap) -> HashMap<&'a str, &'a str> {
     let ids = |map: &'a ClassMap| map.classes.iter().map(|class| class.id.as_str()).collect::<HashSet<_>>();
     let (old, new) = (ids(before), ids(after));
-    let only = |map: &'a ClassMap, other: &HashSet<&str>| {
+    let only = |map: &'a ClassMap, other: &HashSet<&str>| -> Vec<&'a Class> {
+        map.classes.iter().filter(|class| !other.contains(class.id.as_str())).collect()
+    };
+    let (mut gone, mut came) = (only(before, &new), only(after, &old));
+    let mut moved: HashMap<_, _> = without_twins(&gone, &came).into_iter().map(|(old, new)| (new, old)).collect();
+    moved.extend(without_twins(&came, &gone));
+    for (id, twin) in displaced(before, after) {
+        // Nothing has an empty id, so the one that has the name now is new.
+        moved.extend([(twin, id), (id, "")]);
+    }
+    moved.extend(displaced(after, before));
+    let known: HashSet<_> = moved.values().copied().collect();
+    gone.retain(|class| !known.contains(class.id.as_str()));
+    came.retain(|class| !moved.contains_key(class.id.as_str()));
+    let by_name = |classes: Vec<&'a Class>| {
         let mut by_name: HashMap<_, Vec<&str>> = HashMap::new();
-        for class in map.classes.iter().filter(|class| !other.contains(class.id.as_str())) {
+        for class in classes {
             by_name.entry((class.name.as_str(), class.kind == ClassKind::File)).or_default().push(&class.id);
         }
         by_name
     };
-    let (gone, came) = (only(before, &new), only(after, &old));
-    came.into_iter()
-        .filter_map(|(name, came)| match (&came[..], gone.get(&name).map(Vec::as_slice)) {
+    let gone = by_name(gone);
+    moved.extend(by_name(came).into_iter().filter_map(|(name, came)| {
+        match (&came[..], gone.get(&name).map(Vec::as_slice)) {
             ([came], Some([gone])) => Some((*came, *gone)),
             _ => None,
-        })
-        .collect()
+        }
+    }));
+    moved
 }
 
 /// `Uses` next to another relation of the same two classes says nothing more.
@@ -428,8 +536,14 @@ pub fn without_repetition(relations: Vec<Relation>) -> Vec<Relation> {
         .collect()
 }
 
-fn compare_relations(before: &ClassMap, after: &ClassMap, moved: &HashMap<&str, &str>) -> Vec<RelationChange> {
-    let now: HashMap<_, _> = moved.iter().map(|(new, old)| (*old, *new)).collect();
+fn compare_relations(
+    before: &ClassMap,
+    after: &ClassMap,
+    moved: &HashMap<&str, &str>,
+    replaced: &HashMap<&str, String>,
+) -> Vec<RelationChange> {
+    let mut now: HashMap<_, _> = moved.iter().map(|(new, old)| (*old, *new)).collect();
+    now.extend(replaced.iter().map(|(old, new)| (*old, new.as_str())));
     let renamed = |id: &str| now.get(id).map_or_else(|| id.to_owned(), |id| (*id).to_owned());
     let mut old: HashMap<_, _> = before
         .relations
@@ -470,10 +584,19 @@ pub fn compare(before: &ClassMap, after: &ClassMap) -> ClassChanges {
             },
         ));
     }
-    let gone = before.classes.iter().filter(|class| !paired.contains(class.id.as_str()));
-    classes.extend(gone.map(|class| all_of(class, Change::Removed)));
+    // Another class may have the id of one that is gone.
+    let now: HashSet<_> = after.classes.iter().map(|class| class.id.as_str()).collect();
+    let mut replaced = HashMap::new();
+    for class in before.classes.iter().filter(|class| !paired.contains(class.id.as_str())) {
+        let mut gone = all_of(class, Change::Removed);
+        if let Some(place) = class.places.first().filter(|_| now.contains(class.id.as_str())) {
+            gone.class.id = format!("{}@{}", class.id, place.path.display());
+            replaced.insert(class.id.as_str(), gone.class.id.clone());
+        }
+        classes.push(gone);
+    }
 
-    let mut relations = compare_relations(before, after, &moved);
+    let mut relations = compare_relations(before, after, &moved, &replaced);
     let changed: BTreeSet<String> = classes
         .iter()
         .filter(|class| class.change != Change::Same)
@@ -482,15 +605,16 @@ pub fn compare(before: &ClassMap, after: &ClassMap) -> ClassChanges {
         .collect();
     relations.retain(|it| changed.contains(&it.relation.from) || changed.contains(&it.relation.to));
     let shown: HashSet<_> = relations.iter().flat_map(|it| [&it.relation.from, &it.relation.to]).collect();
-    classes.retain(|class| {
+    let (mut classes, others): (Vec<_>, Vec<_>) = classes.into_iter().partition(|class| {
         // A file next to a change says nothing.
         changed.contains(&class.class.id) || shown.contains(&class.class.id) && class.class.kind != ClassKind::File
     });
+    let namesakes = namesakes(&others, &names_of_changed(&classes));
     for class in classes.iter_mut().filter(|class| class.change == Change::Same) {
         class.members.clear();
     }
     let unresolved = after.unresolved.iter().filter(|it| changed.contains(&it.class)).cloned().collect();
-    ClassChanges { classes, relations, unresolved }
+    ClassChanges { classes, relations, unresolved, namesakes }
 }
 
 /// These classes with their members, and the ones one relation away without.
@@ -514,6 +638,7 @@ pub fn around(map: &ClassMap, focus: &HashSet<String>) -> ClassChanges {
             .map(|relation| RelationChange { relation: relation.clone(), change: Change::Same })
             .collect(),
         unresolved: map.unresolved.iter().filter(|it| focus.contains(&it.class)).cloned().collect(),
+        namesakes: Vec::new(),
     }
 }
 
@@ -727,6 +852,74 @@ mod tests {
         // Then
         assert_eq!(seen(&changes), [("Order", Change::Same), ("Line", Change::Changed)]);
         assert_eq!((changes.classes[0].members.len(), changes.relations.len()), (0, 1));
+    }
+
+    #[rstest]
+    #[case::one_was_added(false)]
+    #[case::one_was_removed(true)]
+    fn given_class_that_gets_or_loses_a_twin_in_another_file_when_comparing_then_it_is_the_same_class(
+        #[case] is_reversed: bool,
+    ) {
+        // Given
+        let order = |id: &str, path: &str, name: &str| {
+            let place = Place { path: path.into(), first: 1, last: 3 };
+            let of = class("Order", vec![member(name, "int", 1)]);
+            Class { id: id.into(), places: vec![place], ..of }
+        };
+        let cart = || class("Cart", vec![]);
+        let one = map(
+            vec![order("Order", "lib/order.rb", "a"), cart()],
+            vec![relation("Cart", RelationKind::Extends, "Order")],
+        );
+        let two = map(
+            vec![order("Order@lib/order.rb", "lib/order.rb", "a"), order("Order@test/a.rb", "test/a.rb", "b"), cart()],
+            vec![relation("Cart", RelationKind::Extends, "Order@lib/order.rb")],
+        );
+        let maps = [one, two];
+
+        // When
+        let changes = compare(&maps[usize::from(is_reversed)], &maps[usize::from(!is_reversed)]);
+
+        // Then
+        let expected = [Change::Added, Change::Removed][usize::from(is_reversed)];
+        assert_eq!(seen(&changes), [("Order@test/a.rb", expected)]);
+        assert!(changes.relations.is_empty(), "{:?}", changes.relations);
+    }
+
+    #[test]
+    fn given_class_that_gets_a_twin_and_a_first_file_when_comparing_then_it_is_the_same_class() {
+        // Given
+        let order = |id: &str, paths: &[&str]| {
+            let places = paths.iter().map(|path| Place { path: path.into(), first: 1, last: 3 }).collect();
+            Class { id: id.into(), places, ..class("Order", vec![member("r", "int", 1)]) }
+        };
+        let before = map(vec![order("Order", &["order.rb"])], vec![]);
+        let after =
+            map(vec![order("Order@a/x.rb", &["a/x.rb", "order.rb"]), order("Order@b/x.rb", &["b/x.rb"])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Order@b/x.rb", Change::Added)]);
+    }
+
+    #[test]
+    fn given_new_twin_that_is_extended_in_the_same_file_when_comparing_then_the_old_one_is_still_the_same() {
+        // Given
+        let order = |id: &str, paths: &[&str]| {
+            let places = paths.iter().map(|path| Place { path: path.into(), first: 1, last: 3 }).collect();
+            Class { id: id.into(), places, ..class("Order", vec![member("r", "int", 1)]) }
+        };
+        let before = map(vec![order("Order", &["z/order.swift", "more.swift"])], vec![]);
+        let new = order("Order@a/order.swift", &["a/order.swift", "more.swift"]);
+        let after = map(vec![new, order("Order@z/order.swift", &["z/order.swift", "more.swift"])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Order@a/order.swift", Change::Added)]);
     }
 
     #[test]

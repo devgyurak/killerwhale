@@ -250,6 +250,7 @@ impl Shell {
             }
             Some(Content::Agents) => div().size_full().child(self.agents(cx)),
             Some(Content::Merges) => div().size_full().child(self.merges_view(cx)),
+            Some(Content::Overlay) => div().size_full().child(self.overlay.clone()),
             Some(Content::Review(scope)) => div().size_full().children(self.review_of(&scope, cx)),
             Some(Content::File(file)) => {
                 let workspace = self.store.read(cx).selected().map(|workspace| workspace.id.clone());
@@ -389,6 +390,7 @@ impl Shell {
         let (label, state) = match content {
             Content::Agents => ("Agents".to_owned(), None),
             Content::Merges => ("Merge order".to_owned(), None),
+            Content::Overlay => ("All worktrees".to_owned(), None),
             Content::Review(scope) => (name_of(scope), None),
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
@@ -558,7 +560,7 @@ impl Shell {
         let session = match content {
             Some(Content::Terminal(session)) => session,
             Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
-            Some(Content::Agents | Content::Merges | Content::Review(_)) => {
+            Some(Content::Agents | Content::Merges | Content::Overlay | Content::Review(_)) => {
                 let Some(workspace) = store.ui.selected.clone() else { return };
                 self.end_page(&workspace, tab, cx);
                 self.focus_tab(window, cx);

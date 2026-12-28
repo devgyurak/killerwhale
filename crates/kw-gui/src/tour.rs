@@ -69,12 +69,13 @@ impl Stop {
             Self::More => &["This menu opens terminals, and leads to all commands and shortcuts."],
             Self::Views if !has_git => &[
                 "Agents shows who works on what, and who started whom.",
-                "Classes and Merges are about changes, and need a git repository.",
+                "Classes, Merges, and Worktrees are about changes, and need a git repository.",
             ],
             Self::Views => &[
                 "Agents shows who works on what, and who started whom.",
                 "Classes draws the classes that were changed.",
                 "Merges tells in which order to merge the worktrees, and where they conflict.",
+                "Worktrees lays the changes of all of them over each other.",
             ],
             Self::Panel if !has_git => &["This button shows the files, and a search in them."],
             Self::Panel => &[

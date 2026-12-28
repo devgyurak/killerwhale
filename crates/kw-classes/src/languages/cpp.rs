@@ -334,7 +334,7 @@ fn function(reader: &mut Reader<'_>, at: &At, span: Node<'_>, node: Node<'_>, hi
             reader.add_member(None, span, member);
         } else {
             let owner = Mention { path, amount: Amount::One, is_direct: true };
-            reader.add_detached(at, span, (owner, None), hidden.to_vec(), vec![(span, member)]);
+            reader.add_detached(at, span, (owner, vec![]), hidden.to_vec(), vec![(span, member)], &[]);
         }
     }
 }

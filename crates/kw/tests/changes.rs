@@ -74,6 +74,64 @@ fn given_changes_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_thos
 }
 
 #[test]
+fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_then_its_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    std::fs::write(world.path(&dir).join("order.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[rstest]
+#[case::deleted("notes.txt", "Nothing".to_owned())]
+#[case::moved("renamed.swift", "class Order { let total: Int }".to_owned())]
+#[case::deleted_beside_more_than_are_shown("many.swift", (0..301).map(|at| format!("class C{at} {{}}\n")).collect())]
+fn given_class_with_too_many_types_above_it_when_its_file_is_gone_then_the_file_is_named(
+    #[case] later: &str,
+    #[case] text: String,
+) {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(world.path(&dir).join(later), text).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
+fn given_class_with_too_many_types_above_it_when_it_leaves_its_file_empty_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(world.path(&dir).join("renamed.swift"), "class Order { let total: Int }").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given
     let (world, id, dir) = world_with_worktree();

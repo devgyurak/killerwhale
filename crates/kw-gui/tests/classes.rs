@@ -52,7 +52,7 @@ fn class(name: &str, kind: ClassKind, change: Change, members: Vec<MemberChange>
         outside: vec![],
         outline: 1,
     };
-    ClassChange { class, change, moved_from: None, members, has_other_outline: false }
+    ClassChange { class, change, origin: None, moved_from: None, members, has_other_outline: false }
 }
 
 fn relation(from: &str, kind: RelationKind, to: &str, amount: Option<Amount>, change: Change) -> RelationChange {
@@ -95,7 +95,10 @@ fn report() -> ClassReport {
     ];
     let unresolved =
         vec![Unresolved { class: "shop.order/Order".into(), name: "Money".into(), doubt: Doubt::Ambiguous }];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved }, ..ClassReport::default() }
+    ClassReport {
+        changes: ClassChanges { classes, relations, unresolved, ..ClassChanges::default() },
+        ..ClassReport::default()
+    }
 }
 
 /// More classes than a window has room for, in both directions.
@@ -118,7 +121,7 @@ fn nearby() -> ClassReport {
         class("Customer", ClassKind::Class, Change::Same, vec![]),
     ];
     let relations = vec![relation("Customer", RelationKind::Extends, "BaseEntity", None, Change::Same)];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+    ClassReport { changes: ClassChanges { classes, relations, ..ClassChanges::default() }, ..ClassReport::default() }
 }
 
 fn text(first: &str) -> Content {
@@ -209,7 +212,7 @@ fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is
     desk.opened("se_1");
 
     // When
-    click(&mut desk, 1001.0, 17.0);
+    click(&mut desk, 911.0, 17.0);
 
     // Then
     desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));

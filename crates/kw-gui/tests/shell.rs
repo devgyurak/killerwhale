@@ -1591,7 +1591,7 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
 }
 
 /// Middles of what stands on the right of the title bar.
-const MORE: (f32, f32) = (848.0, 17.0);
+const MORE: (f32, f32) = (758.0, 17.0);
 const PANEL: (f32, f32) = (1156.0, 17.0);
 
 /// Chooses the nth entry of the menu beside the button for agents.
@@ -2109,6 +2109,9 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     desk.asked("the tests", |request| *request == Request::SetCheck(tests_of_shop("cargo test")));
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
     assert_eq!((done, steps(&desk).are_over, before), (FirstSteps { done: 2, are_over: false }, true, false));
+    // It begins once the answers of the daemon are there.
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the tour", |cx| shell.read_with(cx, |shell, cx| shell.tour_words(cx).is_some()));
     assert_eq!(stop(&desk), Some("Your projects and agents"));
 }
 
@@ -2362,7 +2365,7 @@ fn given_tour_when_clicking_then_only_its_buttons_do_something(#[case] x: f32, #
 
     // When
     // First on the button for an agent, below the tour.
-    desk.click(MouseButton::Left, 800.0, 17.0);
+    desk.click(MouseButton::Left, 710.0, 17.0);
     desk.click(MouseButton::Left, x, 450.0);
 
     // Then

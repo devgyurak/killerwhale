@@ -2146,6 +2146,8 @@ fn given_attached_command_when_it_is_told_to_end_then_the_terminal_around_it_is_
     let world = World::new();
     let id = world.id("app", &["terminal", "create", "--", "sh", "-c", script]);
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
+    // A program that keeps it would never hear that this test has ended.
+    rustix::io::fcntl_setfd(&outer, rustix::io::FdFlags::CLOEXEC).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();

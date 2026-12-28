@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_app::ports::{GitError, NewPull, PullError, PullRequests};
+use kw_app::ports::{Audience, GitError, NewPull, PullError, PullRequests};
+use kw_core::backup::Readers;
 use kw_core::environment::is_for_git;
 use kw_core::forge::Forge;
 use kw_core::path::CanonicalPath;
@@ -152,6 +153,22 @@ fn repo(forge: &Forge) -> String {
 
 fn arguments(args: &[&OsStr]) -> Vec<OsString> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+impl Audience for GitHub {
+    fn readers(&self, address: &str) -> Readers {
+        let Some(forge) = Forge::read(address).filter(Forge::is_github) else { return Readers::Unknown };
+        let (host, path) = (format!("--hostname={}", forge.host), format!("repos/{}/{}", forge.owner, forge.repo));
+        let args = ["api", "--method=GET", &host, &path, "--jq", ".visibility"];
+        let answer = self.call(Path::new("/"), arguments(&args.map(OsStr::new)), None, LIST_TIMEOUT);
+        match answer.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()).as_deref() {
+            Ok("public") => Readers::Everybody,
+            Ok("internal") => Readers::Company,
+            Ok("private") => Readers::Invited,
+            // Without `gh`, or without an account that may see it.
+            _ => Readers::Unknown,
+        }
+    }
 }
 
 impl PullRequests for GitHub {

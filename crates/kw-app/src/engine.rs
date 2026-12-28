@@ -1,5 +1,6 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+mod backup;
 mod checks;
 mod comebacks;
 mod conflicts;
@@ -33,6 +34,7 @@ use crate::api::{
     State, WorkPlace,
 };
 use crate::awake::{Wakefulness, is_at_work};
+use crate::backup::Backups;
 use crate::changes::Changes;
 use crate::checks::Checks;
 use crate::chronicle::Chronicler;
@@ -78,6 +80,7 @@ pub struct Parts {
     pub teams: Teams,
     pub window: Arc<Window>,
     pub preferences: Preferences,
+    pub backups: Backups,
     pub hook_word: Word,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
@@ -105,6 +108,7 @@ pub struct Engine {
     teams: Teams,
     window: Arc<Window>,
     preferences: Preferences,
+    backups: Backups,
     hook_word: Word,
     awake: Wakefulness,
     files: Arc<dyn Files>,
@@ -114,7 +118,7 @@ pub struct Engine {
     radar: Radar,
     checks: Checks,
     rewinds: Rewinds,
-    comebacks: Comebacks,
+    comebacks: Arc<Comebacks>,
     ledger: Ledger,
     chronicler: Chronicler,
     programs: Arc<dyn AgentPrograms>,
@@ -179,6 +183,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -206,6 +211,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -215,7 +221,7 @@ impl Engine {
             radar,
             checks,
             rewinds,
-            comebacks,
+            comebacks: Arc::new(comebacks),
             ledger,
             chronicler,
             programs,
@@ -334,16 +340,18 @@ impl Engine {
         })
     }
 
-    /// Waits until no worktree is being created, removed or committed from, but not forever.
+    /// Waits until no worktree is being created, removed or committed from and no settings are on their way, but not
+    /// forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         let is_busy = || match self.workspaces.try_lock() {
             Ok(workspaces) => workspaces.is_creating() || self.working_trees.is_busy(),
             Err(e) => matches!(e, TryLockError::WouldBlock) || self.working_trees.is_busy(),
         };
-        while is_busy() && Instant::now() < until {
+        while (is_busy() || self.backups.is_busy()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.backups.end();
     }
 
     pub fn sessions(&self) -> &Arc<Sessions> {
@@ -375,6 +383,7 @@ impl Engine {
             checks: self.checks.cards(),
             plans: self.checks.plans(),
             settings: self.preferences.view(),
+            backup: self.backups.view(&self.preferences),
             news: self.chronicler.news(),
         }
     }
@@ -1067,6 +1076,7 @@ impl Engine {
                 Reply::Done
             }
             Request::FindConflicts { project } => Reply::Conflicts(self.find_conflicts(&project)?),
+            Request::DefaultBranch { project } => Reply::DefaultBranch(self.field(&project)?.base),
             Request::OrderMerges { project } => {
                 Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
             }
@@ -1273,6 +1283,13 @@ impl Engine {
                 self.change_settings(caller, &from, &to)?;
                 Reply::Settings(Box::new(self.preferences.view()))
             }
+            Request::BackUpSettings(_)
+            | Request::StopBackups { .. }
+            | Request::ListBackups { .. }
+            | Request::RestoreSettings { .. }
+            | Request::UndoRestore
+            | Request::AskReaders { .. }
+            | Request::ListOrigins => self.answer_backup(caller, request)?,
             Request::ListRuns => Reply::Runs(self.teams.runs()),
             Request::ShowRun { run } => {
                 Reply::RunDetails(Box::new(self.teams.details(&self.teams.run_of(caller.session.as_ref(), run)?)?))

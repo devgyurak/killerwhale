@@ -9,18 +9,18 @@ use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
-use kw_core::keys::Shortcut;
 use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
 use kw_core::ui::StartsWith;
 
 use crate::assets::{CHECK, icon};
+use crate::backups;
 use crate::commands::{Command, PLACES};
 use crate::dialogs::{Field, Modal};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::Shell;
-use crate::shortcuts::{Piece, Recording, Slot};
+use crate::shortcuts::{Edit, Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
@@ -41,11 +41,20 @@ pub(crate) enum Part {
     Editor,
     Notifications,
     Network,
+    Backup,
     Shortcuts,
 }
 
-const PARTS: [Part; 7] =
-    [Part::Look, Part::Terminals, Part::Agents, Part::Editor, Part::Notifications, Part::Network, Part::Shortcuts];
+const PARTS: [Part; 8] = [
+    Part::Look,
+    Part::Terminals,
+    Part::Agents,
+    Part::Editor,
+    Part::Notifications,
+    Part::Network,
+    Part::Backup,
+    Part::Shortcuts,
+];
 
 impl Part {
     fn name(self) -> &'static str {
@@ -56,6 +65,7 @@ impl Part {
             Self::Editor => "Files and changes",
             Self::Notifications => "Notifications",
             Self::Network => "Network",
+            Self::Backup => "Backup",
             Self::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -163,6 +173,8 @@ impl Line {
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
     Line(&'static Line),
+    /// Not a setting: opens a dialog of its own.
+    Backup,
     /// The shortcuts of a command.
     Keys(&'static Command),
 }
@@ -171,6 +183,7 @@ impl Row {
     fn part(self) -> Part {
         match self {
             Self::Line(line) => line.part,
+            Self::Backup => Part::Backup,
             Self::Keys(_) => Part::Shortcuts,
         }
     }
@@ -179,6 +192,7 @@ impl Row {
     fn group(self) -> (Part, Option<&'static str>) {
         match self {
             Self::Line(line) => (line.part, None),
+            Self::Backup => (Part::Backup, None),
             Self::Keys(command) => (Part::Shortcuts, Some(command.place.name())),
         }
     }
@@ -186,6 +200,7 @@ impl Row {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Line(line) => line.id,
+            Self::Backup => "backup",
             Self::Keys(command) => command.id,
         }
     }
@@ -193,6 +208,16 @@ impl Row {
     pub(crate) fn is_of(self, id: &str) -> bool {
         matches!(self, Self::Keys(command) if command.id == id)
     }
+}
+
+const BACKUP: [&str; 2] = [
+    "Encrypted backup of all settings",
+    "In a git repository of yours. Brings them to another computer, or back to this one.",
+];
+
+fn finds_backup(text: &str) -> bool {
+    let all = [BACKUP[0], BACKUP[1], "restore password encryption sync"].join(" ").to_lowercase();
+    text.split_whitespace().all(|word| all.contains(&word.to_lowercase()))
 }
 
 /// Whose name, place in the file, or explanation has all these words.
@@ -232,10 +257,8 @@ pub(crate) struct SettingsForm {
     pub(crate) is_on_row: bool,
     /// In the row of a command.
     pub(crate) piece: Piece,
-    /// What the user has just pressed for the chosen shortcut. It takes its place.
-    pub(crate) pressed: Option<Shortcut>,
-    /// What stood in that place before. It comes back when the change is refused.
-    pub(crate) replaced: Option<Shortcut>,
+    /// A shortcut that the file has yet to take.
+    pub(crate) edit: Option<Edit>,
     scroll: ScrollHandle,
     /// Of a shortcut.
     pub(crate) recording: Option<Recording>,
@@ -296,8 +319,7 @@ impl Shell {
             at: 0,
             is_on_row: false,
             piece: Piece::Row,
-            pressed: None,
-            replaced: None,
+            edit: None,
             scroll: ScrollHandle::new(),
             recording: None,
             error: None,
@@ -338,7 +360,8 @@ impl Shell {
         let Some(form) = self.settings_form() else { return Vec::new() };
         let text = form.query.input.read(cx).value();
         let commands = self.found_keys(&text);
-        found_lines(&text).into_iter().map(Row::Line).chain(commands.into_iter().map(Row::Keys)).collect()
+        let backup = finds_backup(&text).then_some(Row::Backup);
+        found_lines(&text).into_iter().map(Row::Line).chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
     }
 
     fn go_to_part(&mut self, part: Part, cx: &mut Context<Self>) {
@@ -429,6 +452,7 @@ impl Shell {
         match self.chosen_setting(cx) {
             Some(Row::Keys(command)) => self.accept_piece(command.id, window, cx),
             Some(Row::Line(line)) => self.next_value(line, window, cx),
+            Some(Row::Backup) => self.show_backups(window, cx),
             None => {}
         }
     }
@@ -476,7 +500,7 @@ impl Shell {
                 self.step_piece(command.id, step, cx);
                 return true;
             }
-            None => return false,
+            Some(Row::Backup) | None => return false,
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
@@ -529,6 +553,7 @@ impl Shell {
             let is_chosen = has_choice && at == form.at;
             lines.push(match row {
                 Row::Line(line) => self.setting_line(line, is_chosen, form, cx).into_any_element(),
+                Row::Backup => self.backup_line(is_chosen, cx).into_any_element(),
                 Row::Keys(command) => self.keys_row(command, is_chosen, form, cx).into_any_element(),
             });
         }
@@ -581,6 +606,7 @@ impl Shell {
                 Control::Ground => "\u{2190} \u{2192}: another one, Enter: type a color, or \"as in Ghostty\"",
                 Control::Theme => "\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"",
             },
+            Some(Row::Backup) => "Enter: back up or restore",
             None => "\u{2191} \u{2193}: a setting, or type what you look for",
         };
         let hint = div().flex_1().min_w_0().truncate().text_size(theme::SMALL).text_color(palette.faint).child(hint);
@@ -731,6 +757,31 @@ impl Shell {
             .child(content)
     }
 
+    fn backup_line(&self, is_chosen: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = Palette::get(cx);
+        let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
+        let (state, trouble) = backups::state_of(&self.store.read(cx).state.backup);
+        let trouble = trouble.map(|why| small(why).text_color(palette.danger));
+        let text = div().flex().flex_col().flex_1().min_w_0().child(BACKUP[0]).child(small(BACKUP[1].to_owned()));
+        let open = self.button("open-backups", "Back up or restore\u{2026}", false, cx).bg(palette.panel);
+        div()
+            .id("backup")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(dp(12.0))
+            .px(dp(8.0))
+            .py(dp(6.0))
+            .rounded(theme::ROUND)
+            .when(is_chosen, |row| row.bg(palette.selected))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, _, window, cx| shell.pick_setting(Row::Backup, window, cx)),
+            )
+            .child(text.child(small(state)).children(trouble))
+            .child(open.on_click(cx.listener(|shell, _, window, cx| shell.show_backups(window, cx))))
+    }
+
     /// The name of a setting and what it is about, with room for a control at its right.
     fn named(line: &'static Line, palette: Palette) -> Div {
         let about =
@@ -741,7 +792,7 @@ impl Shell {
 }
 
 /// A sign and a word, so that nobody has to tell colors apart.
-fn switch(is_on: bool, palette: Palette) -> Div {
+pub(crate) fn switch(is_on: bool, palette: Palette) -> Div {
     let square = div()
         .size(dp(16.0))
         .flex()

@@ -548,17 +548,22 @@ fn given_shortcut_that_was_pressed_wrong_when_pressing_it_anew_at_once_then_the_
     assert_eq!(written(&desk), format!("[keys]|split_right = {expected}"));
 }
 
-#[test]
+#[rstest]
+#[case::new_one(&["cmd-alt-z"])]
+#[case::one_that_it_has_already(&["cmd-alt-x"])]
+#[case::two_after_each_other(&["cmd-alt-z", "enter", "cmd-alt-w"])]
 #[cfg(target_os = "macos")]
-fn given_shortcut_that_the_file_does_not_take_when_pressing_another_one_then_it_replaces_the_same_one() {
+fn given_shortcut_that_the_file_does_not_take_when_pressing_another_one_then_it_replaces_the_same_one(
+    #[case] refused_keys: &[&'static str],
+) {
     // Given
     let mut chosen_before = Settings::default();
     chosen_before.keys.insert("split_right".to_owned(), vec!["cmd+d".to_owned(), "cmd+alt+x".to_owned()]);
     let mut desk = with_screen(chosen(chosen_before, busy()));
     desk.write("split_right");
     let go = refuses_when_let_go(&desk);
-    ["down", "right", "enter", "cmd-alt-z"].iter().for_each(|key| real_key(&mut desk, key));
-    go.send(()).unwrap();
+    ["down", "right", "enter"].iter().chain(refused_keys).for_each(|key| real_key(&mut desk, key));
+    (0..2).for_each(|_| go.send(()).unwrap());
     desk.pass(1_000);
     desk.answers(|_| None);
     let refused = written(&desk);
@@ -569,6 +574,28 @@ fn given_shortcut_that_the_file_does_not_take_when_pressing_another_one_then_it_
     // Then
     assert_eq!(refused, "[keys]|split_right = [\"cmd+d\", \"cmd+alt+x\"]");
     assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+alt+y\", \"cmd+alt+x\"]");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_shortcut_that_took_the_place_of_another_when_the_file_has_that_one_again_later_then_it_is_not_chosen() {
+    // Given
+    let with = |keys: &[&str]| {
+        let mut settings = Settings::default();
+        settings.keys.insert("split_right".to_owned(), keys.iter().map(|key| (*key).to_owned()).collect());
+        chosen(settings, busy())
+    };
+    let mut desk = with_screen(with(&["cmd+d", "cmd+alt+x"]));
+    desk.write("split_right");
+    ["down", "right", "enter", "cmd-alt-y"].iter().for_each(|key| real_key(&mut desk, key));
+    desk.pass(1_000);
+
+    // When
+    desk.learns(with(&["cmd+d", "cmd+alt+x"]));
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+d\", \"cmd+alt+x\"]");
 }
 
 #[test]
