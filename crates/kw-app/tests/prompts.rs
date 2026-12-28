@@ -247,6 +247,29 @@ fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submi
     assert_eq!(s.typed(), expected);
 }
 
+#[rstest]
+#[case::still_wanted(usize::MAX, true, format!("{TYPED}\r"))]
+#[case::not_wanted_any_more(2, false, TYPED.to_owned())]
+fn given_program_that_has_not_read_the_text_yet_when_submitting_it_then_the_user_can_still_say_no(
+    #[case] wanted: usize,
+    #[case] is_sent: bool,
+    #[case] expected: String,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let refused = s.terminals.refuse_input.clone();
+    s.after_typing(move || refused.store(2, Ordering::SeqCst));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert_eq!((sent.is_ok(), &s.typed()[..expected.len()]), (is_sent, expected.as_str()));
+    assert_eq!(s.typed().contains('\r'), is_sent);
+}
+
 /// Looks at what was typed when it is let go.
 struct Permit<'a>(&'a Setup, &'a Mutex<Vec<String>>);
 

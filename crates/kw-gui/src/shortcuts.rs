@@ -235,6 +235,7 @@ impl Shell {
         let keys = Keys::of(store.settings.keys.clone());
         let row_at = |shell: &Self, cx: &App| shell.setting_rows(cx).get(shell.settings_form()?.at).map(|row| row.id());
         let chosen = row_at(self, cx);
+        self.keep_piece(&keys, cx);
         self.keys = keys;
         if row_at(self, cx) != chosen {
             let at = self.setting_rows(cx).iter().position(|row| Some(row.id()) == chosen);
@@ -247,6 +248,19 @@ impl Shell {
         self.keys.are_bound = true;
         // macOS shows the keys in the menus, as they were when these were made.
         cx.set_menus(menus(switches));
+    }
+
+    /// The shortcut that the arrows have chosen stays the chosen one, also when the file has it in another place now.
+    fn keep_piece(&mut self, new: &Keys, cx: &App) {
+        let Some(form) = self.settings_form() else { return };
+        let Piece::Keys(Slot::One(nth)) = form.piece else { return };
+        let Some(Row::Keys(command)) = self.setting_rows(cx).into_iter().nth(form.at) else { return };
+        let was = self.keys.of_command(command.id).get(nth);
+        let at = new.of_command(command.id).iter().position(|own| Some(own) == was);
+        if let Some(form) = self.settings_form_mut() {
+            // Without it only the place for one more is left, because the row would stand for all of them.
+            form.piece = Piece::Keys(at.map_or(Slot::New, Slot::One));
+        }
     }
 
     pub(crate) fn found_keys(&self, text: &str) -> Vec<&'static Command> {

@@ -139,7 +139,8 @@ impl Store {
             return;
         }
         // Until the daemon has answered, nobody knows whether the kind is still on.
-        if !self.settings.notifications.has(key.1) {
+        let is_sent_as_off = self.sent_settings.as_ref().is_some_and(|(_, to)| !to.notifications.has(key.1));
+        if is_sent_as_off || !self.settings.notifications.has(key.1) {
             self.told.held.insert(key, news);
             return;
         }
@@ -155,8 +156,10 @@ impl Store {
 
     /// A kind that is turned off and on again counts only for what comes then. What the file says decides, because a change
     /// that cannot be saved is none.
-    pub(crate) fn drop_unwanted_news(&mut self) {
-        let wanted = &self.settled.notifications;
+    pub(crate) fn drop_unwanted_news(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.settled.notifications;
+        // One that is already sent may still wait until the user has allowed notifications in macOS.
+        self.take_back(|(_, kind), _| !wanted.has(*kind), cx);
         self.told.pending.retain(|(_, kind), _| wanted.has(*kind));
         self.told.held.retain(|(_, kind), _| wanted.has(*kind));
     }

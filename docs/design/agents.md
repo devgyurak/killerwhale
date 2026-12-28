@@ -140,6 +140,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
 - Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
+- Enter does not wait behind text that the program has not read yet. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 
 ### Agents that may be asking something
 

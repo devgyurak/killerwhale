@@ -12,7 +12,8 @@ use kw_core::id::{AgentId, SessionId};
 use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
-use crate::sessions::{Sessions, TerminalInput};
+use crate::ports::TerminalError;
+use crate::sessions::{Sessions, TerminalInput, terminal_failure};
 
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
@@ -180,22 +181,29 @@ impl Prompts {
         sessions.wait(PASTE_PAUSE);
         let typed = |failure| Unsent { failure, typed: true };
         let conflict = |message: &str| typed(Failure::new(FailureKind::Conflict, message));
-        let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
-        if !now.is_same_run(&input) {
-            return Err(conflict("the terminal was restarted"));
-        }
-        // Enter would begin a turn that nobody has asked for.
-        if manner == Manner::Working && agent.status.activity != Activity::Working {
-            return Err(conflict("the agent has finished meanwhile"));
-        }
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.
         let is_ours = |line: &Draft| !manner.needs_free_line() || line.len() == own.len();
-        let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
-        if !input.submit_untouched(untouched, is_ours).map_err(typed)? {
-            return Err(conflict("somebody is typing there, too"));
-        }
-        drop(permit);
+        let until = Instant::now() + PATIENCE;
+        let agent = loop {
+            let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
+            if !now.is_same_run(&input) {
+                return Err(conflict("the terminal was restarted"));
+            }
+            // Enter would begin a turn that nobody has asked for.
+            if manner == Manner::Working && agent.status.activity != Activity::Working {
+                return Err(conflict("the agent has finished meanwhile"));
+            }
+            let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
+            match input.submit_untouched(untouched, is_ours) {
+                Ok(true) => break agent,
+                Ok(false) => return Err(conflict("somebody is typing there, too")),
+                // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
+                Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
+                Err(e) => return Err(typed(terminal_failure(e))),
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        };
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
         let may_be_lost = agent.status.activity != Activity::Working && !pasted(text).trim_start().starts_with('/');
@@ -210,7 +218,7 @@ impl Prompts {
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
             && let Some(_permit) = wanted()
         {
-            input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(typed)?;
+            input.submit_untouched(untouched, |line| line.len() == Some(0)).map_err(|e| typed(terminal_failure(e)))?;
         }
         Ok(())
     }

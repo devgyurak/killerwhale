@@ -489,6 +489,32 @@ fn given_shortcut_that_waits_for_keys_when_the_file_has_others_meanwhile_then_no
     assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+alt+x\", \"cmd+d\"]");
 }
 
+#[rstest]
+#[case::moved(["cmd+alt+x", "cmd+d"], r#""cmd+alt+x""#)]
+#[case::gone(["cmd+alt+x", "cmd+alt+y"], r#"["cmd+alt+x", "cmd+alt+y"]"#)]
+#[cfg(target_os = "macos")]
+fn given_shortcut_that_the_arrows_have_chosen_when_the_file_has_others_then_only_that_one_can_be_taken_away(
+    #[case] later: [&str; 2],
+    #[case] expected: &str,
+) {
+    // Given
+    let with = |keys: [&str; 2]| {
+        let mut settings = Settings::default();
+        settings.keys.insert("split_right".to_owned(), keys.map(str::to_owned).to_vec());
+        chosen(settings, busy())
+    };
+    let mut desk = with_screen(with(["cmd+d", "cmd+alt+x"]));
+    desk.write("split_right");
+    keys(&mut desk, &["down", "right"]);
+
+    // When
+    desk.learns(with(later));
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), format!("[keys]|split_right = {expected}"));
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
@@ -709,6 +735,59 @@ fn given_kind_that_is_turned_on_right_after_it_happened_when_time_goes_on_then_i
 }
 
 #[test]
+fn given_kind_that_is_turned_off_and_on_again_when_only_the_first_is_not_saved_yet_then_nothing_is_told() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), before));
+    let heard = listen(&mut desk);
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    desk.answers(move |request| {
+        // Nothing is ever sent: it goes on when the other end is gone, and the answer is as usual.
+        matches!(request, Request::ChangeSettings { .. }).then(|| wait.lock().unwrap().recv());
+        None
+    });
+    let off = only("done", false).notifications;
+    let on = Settings::default().notifications;
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_settings(|settings| settings.notifications = off, cx);
+        store.change_settings(|settings| settings.notifications = on, cx);
+    });
+
+    // When
+    desk.learns(chosen(Settings::default(), later));
+    desk.pass(2_000);
+    let early = heard.borrow().len();
+    drop(go);
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((early, heard.borrow().len()), (0, 0));
+}
+
+#[test]
+fn given_notification_that_was_sent_when_its_kind_is_turned_off_in_the_file_then_it_is_taken_back() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), before));
+    let [heard, gone] = listen_to_all(&mut desk);
+    desk.learns(chosen(Settings::default(), later.clone()));
+    desk.pass(2_000);
+
+    // When
+    desk.learns(chosen(only("done", false), later));
+    desk.settle();
+
+    // Then
+    assert_eq!(*gone.borrow(), *heard.borrow());
+    assert_eq!(heard.borrow().len(), 1);
+}
+
+#[test]
 fn given_open_permission_when_the_agent_also_asks_something_then_both_are_told_and_each_goes_when_it_is_answered() {
     // Given
     let before = busy();
@@ -781,6 +860,29 @@ fn given_kind_that_cannot_be_turned_off_when_the_daemon_says_so_then_what_has_ha
     let off = only("done", false).notifications;
     desk.store.update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.notifications = off, cx));
     desk.pass(passes);
+    let early = heard.borrow().len();
+
+    // When
+    go.send(()).unwrap();
+    desk.pass(2_000);
+
+    // Then
+    assert_eq!((early, heard.borrow().len()), (0, 1));
+}
+
+#[test]
+fn given_kind_that_cannot_be_turned_off_when_something_happens_before_the_daemon_says_so_then_it_is_told() {
+    // Given
+    let before = busy();
+    let mut later = before.clone();
+    comes_to(&mut later, json!({"done": "completed"}));
+    let mut desk = desk(selected("ws_2"), chosen(Settings::default(), before));
+    let heard = listen(&mut desk);
+    let go = refuses_when_let_go(&desk);
+    let off = only("done", false).notifications;
+    desk.store.update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.notifications = off, cx));
+    desk.learns(chosen(Settings::default(), later));
+    desk.pass(2_000);
     let early = heard.borrow().len();
 
     // When

@@ -161,6 +161,34 @@ fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_
     assert!(terminal.text().unwrap().contains("ready"));
 }
 
+#[test]
+fn given_program_that_reads_when_pressing_a_key_then_it_has_it() {
+    // Given
+    let (terminal, _notices) =
+        start("stty raw -echo; echo ready; dd bs=1 count=1 2>/dev/null; echo ' read'; sleep 600");
+    shows(&*terminal, "ready");
+
+    // When
+    terminal.press(b'k').unwrap();
+
+    // Then
+    shows(&*terminal, "k read");
+}
+
+#[test]
+fn given_program_that_has_not_read_what_came_before_when_pressing_a_key_then_it_is_refused_and_does_not_wait() {
+    // Given
+    let (terminal, _notices) = start("stty raw -echo; echo ready; sleep 600");
+    shows(&*terminal, "ready");
+    terminal.write(&vec![b'x'; 1 << 20]).unwrap();
+
+    // When
+    let pressed = terminal.press(b'\r');
+
+    // Then
+    assert!(matches!(pressed, Err(TerminalError::InputFull)));
+}
+
 fn quoted(script: &str) -> String {
     format!("'{}'", script.replace('\'', r"'\''"))
 }
