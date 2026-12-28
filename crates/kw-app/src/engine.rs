@@ -650,7 +650,7 @@ impl Engine {
                 let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
                 let text = self.brief(&id)?;
                 if let Err(unsent) = self.prompts.send(&self.sessions, &agent, &text, manner(unsure)) {
-                    let is_typed = unsent.typed;
+                    let is_typed = unsent.is_typed();
                     let failure = Failure::from(unsent);
                     self.teams.change(|board, now| {
                         if is_typed {

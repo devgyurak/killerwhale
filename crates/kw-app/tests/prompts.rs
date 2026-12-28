@@ -4,8 +4,8 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
@@ -195,6 +195,24 @@ fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_wh
 }
 
 #[test]
+fn given_agent_that_can_lose_an_enter_when_the_second_one_finds_the_terminal_full_then_the_prompt_counts_as_sent() {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let (refused, typed) = (s.terminals.refuse_input.clone(), s.terminals.typed.clone());
+    let watcher = std::thread::spawn(move || {
+        support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
+        refused.store(1, Ordering::SeqCst);
+    });
+
+    // When
+    let sent = s.send(false);
+    watcher.join().unwrap();
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
 fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_not_repeated() {
     // Given
     let s = setup("codex", Some("SessionStart"));
@@ -225,6 +243,74 @@ fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submi
     // Then
     assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
     assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
+}
+
+#[rstest]
+#[case::before_it_is_typed(0, "")]
+#[case::before_it_is_submitted(1, TYPED)]
+fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submitted(
+    #[case] wanted: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert!(sent.is_err());
+    assert_eq!(s.typed(), expected);
+}
+
+#[rstest]
+#[case::still_wanted(usize::MAX, true, format!("{TYPED}\r"))]
+#[case::not_wanted_any_more(2, false, TYPED.to_owned())]
+fn given_program_that_has_not_read_the_text_yet_when_submitting_it_then_the_user_can_still_say_no(
+    #[case] wanted: usize,
+    #[case] is_sent: bool,
+    #[case] expected: String,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let refused = s.terminals.refuse_input.clone();
+    s.after_typing(move || refused.store(2, Ordering::SeqCst));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert_eq!((sent.is_ok(), &s.typed()[..expected.len()]), (is_sent, expected.as_str()));
+    assert_eq!(s.typed().contains('\r'), is_sent);
+}
+
+/// Looks at what was typed when it is let go.
+struct Permit<'a>(&'a Setup, &'a Mutex<Vec<String>>);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().push(self.0.typed());
+    }
+}
+
+#[test]
+fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_until_each_part_was_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let seen = Mutex::new(Vec::new());
+
+    // When
+    let sent =
+        Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, || Some(Permit(&s, &seen)));
+
+    // Then
+    assert!(sent.is_ok());
+    let submitted = format!("{TYPED}\r");
+    assert_eq!(seen.lock().unwrap()[..2], [TYPED.to_owned(), submitted]);
 }
 
 /// The new program may be anything, also a shell.

@@ -589,6 +589,10 @@ pub enum TerminalError {
 pub trait Terminal: Send + Sync {
     fn attach(&self) -> Result<Attachment, TerminalError>;
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError>;
+    /// Gives the program a key before this returns, or fails with `InputFull` while it has not taken what came before. What
+    /// `write` takes may wait, and cannot be taken back when the user says no meanwhile. A short text that the system holds
+    /// for the program counts as taken: nobody is told when it has read that.
+    fn press(&self, key: u8) -> Result<(), TerminalError>;
     fn resize(&self, size: GridSize) -> Result<(), TerminalError>;
     /// Screen and scrollback as plain text.
     fn text(&self) -> Result<String, TerminalError>;

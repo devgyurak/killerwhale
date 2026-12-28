@@ -413,6 +413,22 @@ impl Terminal for PtyTerminal {
         self.0.input.push(bytes.to_vec())
     }
 
+    fn press(&self, key: u8) -> Result<(), TerminalError> {
+        // Nobody can put anything into the queue meanwhile, and what is counted as pending has not been written to its end.
+        let queue = lock(&self.0.input.queue);
+        if queue.is_none() || self.0.ended.load(Ordering::Acquire) {
+            return Err(TerminalError::Ended);
+        }
+        if self.0.input.pending.load(Ordering::Acquire) > 0 {
+            return Err(TerminalError::InputFull);
+        }
+        match rustix::io::write(&self.0.master, &[key]) {
+            Ok(1) => Ok(()),
+            Ok(_) | Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => Err(TerminalError::InputFull),
+            Err(_) => Err(TerminalError::Ended),
+        }
+    }
+
     fn resize(&self, size: GridSize) -> Result<(), TerminalError> {
         *lock(&self.0.size) = size.clamped();
         self.0.post(Request::Resize)

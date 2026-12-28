@@ -221,6 +221,7 @@ code = [
     "crates/kw-gui/src/welcome.rs",
     "crates/kw-gui/src/news.rs",
     "crates/kw-gui/src/notices.rs",
+    "crates/kw-gui/src/notifier.rs",
     "crates/kw-gui/src/versions.rs",
     "crates/kw-gui/src/glance.rs",
     "crates/kw-gui/src/household.rs",
