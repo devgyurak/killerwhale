@@ -319,6 +319,7 @@ pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) 
     if letters(&path) > LONGEST {
         return;
     }
+    reader.source.beside.insert(name.clone());
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
@@ -727,8 +728,6 @@ impl File {
 
     fn value(&self, reader: &mut Reader<'_>, span: Node<'_>, targets: &[Path], value: Node<'_>) {
         let mut others = Vec::new();
-        let exported = targets.iter().filter_map(|target| exported_name(target));
-        reader.source.beside.extend(exported);
         let is_exported = targets.iter().any(|target| exported_name(target).is_some());
         let own = plain_name(targets).filter(|own| is_exported && self.local(reader, own).is_none());
         if let Some(own) = own {
@@ -813,6 +812,7 @@ impl File {
                 if name == WHOLE && part.is_none() {
                     everything(reader, &self.at, module.clone());
                 }
+                reader.source.beside.insert(name.clone());
                 bind(reader, &self.at, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
             }
             return;
@@ -846,6 +846,7 @@ impl File {
             }
             _ => return,
         }
+        reader.source.beside.insert(called.clone());
         for name in others.into_iter().filter(|name| *name != called) {
             alias(reader, &self.at, name, vec![called.clone()]);
         }

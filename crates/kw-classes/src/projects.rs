@@ -47,41 +47,68 @@ const MOST_FILES: usize = 50;
 /// Files of a package for `import`, and those for `require`. Both have all of them, their own ones first.
 type Files = [Vec<String>; 2];
 
+/// Conditions inside of conditions in `"exports"`.
+const DEEPEST: usize = 5;
+
 /// Makes the list for each of them, with whether it is for `require`.
 fn for_each_form<T>(list: impl FnMut(bool) -> T) -> [T; 2] {
     [false, true].map(list)
 }
 
-/// The files behind `"exports"` of a `package.json`, for whoever names only the package. Under every condition, those of
-/// Node first. Says whether nobody may have it in this form: that is so when the first condition that fits leads to `null`.
-fn entries<'a>(given: &'a serde_json::Value, depth: usize, is_required: bool, all: &mut Vec<&'a str>) -> bool {
+/// What Node takes of `"exports"` in this form. None when no condition fits, and nothing inside when nobody may have it.
+fn chosen(given: &serde_json::Value, depth: usize, is_required: bool) -> Option<Option<&str>> {
+    let within = |own| chosen(own, depth + 1, is_required);
+    match given {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(file) => Some(Some(file)),
+        _ if depth >= DEEPEST => None,
+        serde_json::Value::Array(all) => {
+            let mut all = all.iter().filter_map(within);
+            let first = all.next()?;
+            first.map(Some).or_else(|| all.flatten().next().map(Some)).or(Some(None))
+        }
+        serde_json::Value::Object(all) => match all.get(".") {
+            Some(own) => within(own),
+            None => {
+                let fits = |kind: &str| {
+                    kind == "node" || kind == "default" || kind == if is_required { "require" } else { "import" }
+                };
+                // The first one that is written there counts.
+                all.iter().filter(|(kind, _)| fits(kind)).find_map(|(_, own)| within(own))
+            }
+        },
+        _ => None,
+    }
+}
+
+/// The one that Node takes, and then all others: what fits may still have to be built. None when nobody may have it.
+fn candidates(given: &serde_json::Value, is_required: bool) -> Option<Vec<&str>> {
+    let first = chosen(given, 0, is_required).unwrap_or(Some(""))?;
+    let mut all: Vec<_> = Some(first).filter(|first| !first.is_empty()).into_iter().collect();
+    entries(given, 0, is_required, &mut all);
+    Some(all)
+}
+
+/// The files behind `"exports"` of a `package.json` or one part of it, under every condition.
+fn entries<'a>(given: &'a serde_json::Value, depth: usize, is_required: bool, all: &mut Vec<&'a str>) {
     all.extend(given.as_str());
-    if depth >= 5 || all.len() >= MOST_FILES || given.is_null() {
-        return given.is_null();
+    if depth >= DEEPEST || all.len() >= MOST_FILES {
+        return;
     }
     for own in given.as_array().into_iter().flatten() {
         entries(own, depth + 1, is_required, all);
     }
-    let Some(given) = given.as_object() else { return false };
+    let Some(given) = given.as_object() else { return };
     if let Some(own) = given.get(".") {
         return entries(own, depth + 1, is_required, all);
     }
-    let (own, other) = if is_required { ("require", "import") } else { ("import", "require") };
-    let before = all.len();
-    for kind in [own, "node", "default"] {
-        let is_forbidden = given.get(kind).is_some_and(|own| entries(own, depth + 1, is_required, all));
-        if is_forbidden && all.len() == before {
-            return true;
-        }
-    }
-    // Of these none fits, but what does may still have to be built. The others begin with a dot where they are parts, and no
-    // conditions.
-    let usual = [own, "node", "default", other];
+    let usual =
+        if is_required { ["require", "node", "default", "import"] } else { ["import", "node", "default", "require"] };
+    // The others begin with a dot where they are parts, and no conditions.
     let others = given.iter().filter(|(kind, _)| !usual.contains(&kind.as_str()) && !kind.starts_with('.'));
-    for own in given.get(other).into_iter().chain(others.map(|(_, own)| own)) {
+    for own in usual.iter().filter_map(|kind| given.get(*kind)).chain(others.map(|(_, own)| own)) {
         entries(own, depth + 1, is_required, all);
     }
-    false
 }
 
 /// What a package says about one of its parts.
@@ -110,11 +137,7 @@ fn parts(given: &serde_json::Value, folder: &str) -> Vec<Part> {
         // `"./lib/": "./src/"` is an older way to write `"./lib/*": "./src/*"`.
         let of_folder = |path: &str| if path.ends_with('/') { format!("{path}*") } else { plain(path).to_owned() };
         let files = for_each_form(|is_required| {
-            let mut all = Vec::new();
-            if entries(files, 1, is_required, &mut all) {
-                return None;
-            }
-            let all = all.into_iter().filter(|file| file.len() <= LONGEST_PATH);
+            let all = candidates(files, is_required)?.into_iter().filter(|file| file.len() <= LONGEST_PATH);
             Some(all.filter_map(|file| relative(folder, &of_folder(file))).take(MOST_FILES).collect())
         });
         let own = if key == "." { "" } else { key.strip_prefix("./")? };
@@ -187,7 +210,7 @@ impl Projects {
                     let mut files = Vec::new();
                     if let Some(given) = json.get("exports") {
                         // Whether it is forbidden stands among the parts.
-                        entries(given, 0, is_required, &mut files);
+                        files = candidates(given, is_required).unwrap_or_default();
                     }
                     files.extend(json.get("main").and_then(|main| main.as_str()));
                     let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);

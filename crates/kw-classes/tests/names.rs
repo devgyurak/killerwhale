@@ -269,9 +269,29 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"node\": {\"require\": null, \"import\": \"./order.mjs\"}}}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop/order');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
     &["bag/Bag Extends shop/order/Order"]
 )]
+#[case::package_whose_condition_for_the_other_form_does_not_count(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"node\": {\"import\": \"./order.mjs\"}, \"default\": null}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop';\nclass Bag extends Order {}")],
+    &["bag/Bag Extends shop/order/Order"]
+)]
+#[case::package_whose_first_condition_that_fits_counts(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"default\": \"./new.mjs\", \"require\": \"./old.js\"}}"), ("shop/new.mjs", "export class Order {}"), ("shop/old.js", "exports.Order = class Order {};"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/new/Order"]
+)]
 #[case::package_that_keeps_itself_from_one_form(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"require\": null, \"import\": \"./order.mjs\"}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop';\nclass Bag extends Order {}")],
     &["bag/Bag Extends shop/order/Order"]
+)]
+#[case::beside_the_class_that_a_module_is_with_a_value_that_nobody_knows(
+    &[("api.js", "class Child {}\nconst makeChild = () => class Real {};\nmodule.exports = class Api {};\nmodule.exports.Child = makeChild();"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
+    &[]
+)]
+#[case::beside_the_class_that_a_module_is_in_an_object(
+    &[("api.js", "module.exports = class Api {};\nObject.assign(module.exports, { Child: class Child {} });"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
+    &["cart/Cart Extends api/Child"]
+)]
+#[case::beside_the_class_that_a_module_is_with_a_name_of_its_own(
+    &[("api.js", "module.exports = class Api {};\nconst Own = module.exports.Child = class {};"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
+    &["cart/Cart Extends api/Own"]
 )]
 #[case::beside_the_class_that_a_module_is_but_only_for_itself(
     &[("api.js", "class Child {}\nmodule.exports = class Api { static Child = class Real {} };"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],

@@ -189,7 +189,7 @@ pub(crate) struct Source {
     pub exported: HashSet<String>,
     /// Its own names that `export` gives to others. None when the file has no `export`, or none is needed there.
     pub given: Option<HashSet<String>>,
-    /// What stands beside `module.exports` itself, such as `module.exports.Order = Order`.
+    /// What is known to stand beside `module.exports` itself, such as `module.exports.Order = Order`.
     pub beside: HashSet<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
