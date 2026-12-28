@@ -149,22 +149,23 @@ impl Comebacks {
         if !self.is_on() {
             return;
         }
-        let is_refused = Cell::new(false);
+        let is_held = Cell::new(false);
         let obstacle = Cell::new(None);
         let permit = || {
             if let Err(failure) = look() {
                 obstacle.set(Some(failure.message));
+                is_held.set(true);
                 return None;
             }
             // After a no and another yes the line has to be looked at once more.
             let permit = self.permit().filter(|_| self.inner().noes == noes);
-            is_refused.set(permit.is_none());
+            is_held.set(permit.is_none());
             permit
         };
         match send(id, &permit) {
             // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
-            // It is tried again also when the program was too slow, once its line is empty.
-            Err(unsent) if unsent.text != Text::Typed || is_refused.get() => {
+            // It is tried again also when a list was open or the program was too slow, once its line is empty.
+            Err(unsent) if unsent.text != Text::Typed || is_held.get() => {
                 let why = obstacle.take().unwrap_or(unsent.failure.message);
                 self.settle(id, since, |wait| wait.comeback.trouble = Some(why));
             }
@@ -352,12 +353,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::before_the_text(&[false], Text::NotTyped, 1)]
-    #[case::before_enter(&[true, false], Text::Typed, 0)]
-    fn given_agent_that_opens_a_list_when_telling_it_to_go_on_then_nothing_more_is_typed(
+    #[case::before_the_text(&[false], Text::NotTyped)]
+    #[case::before_enter(&[true, false], Text::Typed)]
+    fn given_agent_that_opens_a_list_when_telling_it_to_go_on_then_nothing_more_is_typed_and_it_is_tried_again(
         #[case] looks: &[bool],
         #[case] text: Text,
-        #[case] expected: usize,
     ) {
         // Given
         let (comebacks, agents, due) = due(&["ag_1"]);
@@ -374,9 +374,9 @@ mod tests {
 
         // Then
         assert_eq!(permits.into_inner().unwrap(), looks);
-        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), expected);
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), 1);
         let trouble = comebacks.all().into_iter().find_map(|next| next.trouble);
-        assert_eq!(trouble.is_some_and(|why| why == "it asks something"), expected == 1);
+        assert_eq!(trouble.as_deref(), Some("it asks something"));
     }
 
     #[rstest]
