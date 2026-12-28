@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 
-use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
+use gpui::MouseButton;
+#[cfg(target_os = "macos")]
+use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
@@ -45,6 +47,7 @@ fn keys(desk: &mut Desk, keys: &[&'static str]) {
 }
 
 /// A key as the system sends it. An Enter from [`keys`] also writes a line break into the search field.
+#[cfg(target_os = "macos")]
 fn real_key(desk: &mut Desk, key: &'static str) {
     let keystroke = Keystroke { key_char: None, ..Keystroke::parse(key).unwrap() };
     let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
@@ -523,20 +526,48 @@ fn given_shortcut_that_the_arrows_have_chosen_when_the_file_has_others_then_only
     assert_eq!(written(&desk), format!("[keys]|split_right = {expected}"));
 }
 
-#[test]
+#[rstest]
+#[case::new_one("cmd-alt-z", "[\"cmd+alt+y\", \"cmd+alt+x\"]")]
+#[case::one_that_it_has_already("cmd-alt-x", "\"cmd+alt+y\"")]
 #[cfg(target_os = "macos")]
-fn given_shortcut_that_was_pressed_wrong_when_pressing_it_anew_at_once_then_the_wrong_one_does_not_stay() {
+fn given_shortcut_that_was_pressed_wrong_when_pressing_it_anew_at_once_then_the_wrong_one_does_not_stay(
+    #[case] wrong: &'static str,
+    #[case] expected: &str,
+) {
     // Given
     let mut chosen_before = Settings::default();
     chosen_before.keys.insert("split_right".to_owned(), vec!["cmd+d".to_owned(), "cmd+alt+x".to_owned()]);
     let mut desk = with_screen(chosen(chosen_before, busy()));
     desk.write("split_right");
-    ["down", "right", "enter", "cmd-alt-z"].iter().for_each(|key| real_key(&mut desk, key));
+    ["down", "right", "enter", wrong].iter().for_each(|key| real_key(&mut desk, key));
 
     // When
     ["enter", "cmd-alt-y"].iter().for_each(|key| real_key(&mut desk, key));
 
     // Then
+    assert_eq!(written(&desk), format!("[keys]|split_right = {expected}"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn given_shortcut_that_the_file_does_not_take_when_pressing_another_one_then_it_replaces_the_same_one() {
+    // Given
+    let mut chosen_before = Settings::default();
+    chosen_before.keys.insert("split_right".to_owned(), vec!["cmd+d".to_owned(), "cmd+alt+x".to_owned()]);
+    let mut desk = with_screen(chosen(chosen_before, busy()));
+    desk.write("split_right");
+    let go = refuses_when_let_go(&desk);
+    ["down", "right", "enter", "cmd-alt-z"].iter().for_each(|key| real_key(&mut desk, key));
+    go.send(()).unwrap();
+    desk.pass(1_000);
+    desk.answers(|_| None);
+    let refused = written(&desk);
+
+    // When
+    ["enter", "cmd-alt-y"].iter().for_each(|key| real_key(&mut desk, key));
+
+    // Then
+    assert_eq!(refused, "[keys]|split_right = [\"cmd+d\", \"cmd+alt+x\"]");
     assert_eq!(written(&desk), "[keys]|split_right = [\"cmd+alt+y\", \"cmd+alt+x\"]");
 }
 
