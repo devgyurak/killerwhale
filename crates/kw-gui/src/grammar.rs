@@ -2,8 +2,8 @@
 //!
 //! After each sign, tree-sitter asks the scanner of a language what is open, such as parts of YAML inside of each other, and
 //! has room for 1024 bytes. Four scanners write more than that, or something that they cannot read again, and end the whole
-//! program. Here they write into more room, and when that is of no use, tree-sitter hears that nothing is open. The rest of
-//! such a text may get wrong colors.
+//! program. Here they write into more room, and when that is of no use, tree-sitter hears that nothing is open, and a new
+//! scanner goes on. The rest of such a text may get wrong colors.
 
 #![allow(unsafe_code, reason = "the scanners are written in C")]
 
@@ -18,10 +18,55 @@ const MOST: usize = 1024;
 /// The scanners look at [`MOST`] themselves before each part, and are wrong by a few bytes.
 const ROOM: usize = 4 * MOST;
 
+type Create = unsafe extern "C" fn() -> *mut c_void;
+type Destroy = unsafe extern "C" fn(*mut c_void);
+/// With the text at its place and what may come next.
+type Scan = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> bool;
 type Serialize = unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_uint;
+type Deserialize = unsafe extern "C" fn(*mut c_void, *const c_char, c_uint);
 
-/// `TSLanguage` of tree-sitter for its versions 14 and 15, which every compiled language has. Only `serialize` is used, and
-/// the rest is there so that all of it stands in its place.
+/// What a language does with its scanner.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Calls {
+    create: Option<Create>,
+    destroy: Option<Destroy>,
+    scan: Option<Scan>,
+    serialize: Option<Serialize>,
+    deserialize: Option<Deserialize>,
+}
+
+/// The same, when nothing is missing.
+#[derive(Clone, Copy)]
+struct Original {
+    create: Create,
+    destroy: Destroy,
+    scan: Scan,
+    serialize: Serialize,
+    deserialize: Deserialize,
+}
+
+impl Calls {
+    fn all(self) -> Option<Original> {
+        Some(Original {
+            create: self.create?,
+            destroy: self.destroy?,
+            scan: self.scan?,
+            serialize: self.serialize?,
+            deserialize: self.deserialize?,
+        })
+    }
+}
+
+/// Tree-sitter has this in place of the scanner itself, which can then be made anew.
+struct Held {
+    scanner: *mut c_void,
+    /// It has more open than anybody was told. The one of Bash keeps that even when it is told that nothing is.
+    is_overfull: bool,
+}
+
+/// `TSLanguage` of tree-sitter for its versions 14 and 15, which every compiled language has. Only `calls` is used, and the
+/// rest is there so that all of it stands in its place.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Grammar {
@@ -31,10 +76,9 @@ struct Grammar {
     tables: [*const c_void; 13],
     lexers: [*const c_void; 2],
     keyword: u16,
-    /// Of the scanner: its states and signs, and how it is made, ended, and asked for the next sign.
-    scanner: [*const c_void; 5],
-    serialize: Option<Serialize>,
-    deserialize: *const c_void,
+    /// States and signs of the scanner.
+    scanner: [*const c_void; 2],
+    calls: Calls,
     primary_states: *const c_void,
 }
 
@@ -52,23 +96,31 @@ unsafe impl Sync for Whole {}
 
 struct Guard {
     name: &'static str,
-    serialize: Serialize,
-    original: OnceLock<Serialize>,
+    calls: Calls,
+    original: OnceLock<Original>,
     /// Can the scanner read this again?
     is_readable: fn(&[u8]) -> bool,
     whole: OnceLock<Whole>,
 }
 
-const fn guard(name: &'static str, serialize: Serialize, is_readable: fn(&[u8]) -> bool) -> Guard {
-    Guard { name, serialize, original: OnceLock::new(), is_readable, whole: OnceLock::new() }
+const fn guard<const AT: usize>(name: &'static str, is_readable: fn(&[u8]) -> bool) -> Guard {
+    let calls = Calls {
+        create: Some(create::<AT>),
+        destroy: Some(destroy::<AT>),
+        scan: Some(scan::<AT>),
+        serialize: Some(serialize::<AT>),
+        deserialize: Some(deserialize::<AT>),
+    };
+    Guard { name, calls, original: OnceLock::new(), is_readable, whole: OnceLock::new() }
 }
 
 static GUARDS: [Guard; 4] = [
-    guard("yaml", serialize::<0>, |_| true),
-    guard("bash", serialize::<1>, |_| true),
-    guard("ruby", serialize::<2>, is_readable_ruby),
+    guard::<0>("yaml", |_| true),
+    // It has always something to say, unless that would be too much.
+    guard::<1>("bash", |state| !state.is_empty()),
+    guard::<2>("ruby", is_readable_ruby),
     // It ends the program when there is no more room for one string in another, before it writes anything.
-    guard("kotlin", serialize::<3>, |state| state.len() + 2 < MOST),
+    guard::<3>("kotlin", |state| state.len() + 2 < MOST),
 ];
 
 /// Ruby writes only the last byte of the length of a word, and finds out afterwards that it does not fit.
@@ -84,30 +136,84 @@ fn is_readable_ruby(state: &[u8]) -> bool {
     state.is_empty() || words() == Some(true)
 }
 
-/// Stands in for the function of the scanner with this number.
+/// These stand in for the functions of the scanner with this number. Null when the scanner cannot be made, as with those of
+/// the languages themselves.
 ///
 /// # Safety
 ///
-/// Tree-sitter calls it with the scanner that the language itself has made, and with room for [`MOST`] bytes.
-unsafe extern "C" fn serialize<const AT: usize>(scanner: *mut c_void, out: *mut c_char) -> c_uint {
+/// Tree-sitter calls all of them for a language of [`guarded`], one at a time for each scanner.
+unsafe extern "C" fn create<const AT: usize>() -> *mut c_void {
+    let Some(original) = GUARDS[AT].original.get() else { return std::ptr::null_mut() };
+    // SAFETY: It asks for nothing.
+    let scanner = unsafe { (original.create)() };
+    Box::into_raw(Box::new(Held { scanner, is_overfull: false })).cast()
+}
+
+/// # Safety
+///
+/// `held` comes from [`create`] with the same number, and nobody uses it afterwards.
+unsafe extern "C" fn destroy<const AT: usize>(held: *mut c_void) {
+    let Some(original) = GUARDS[AT].original.get() else { return };
+    if held.is_null() {
+        return;
+    }
+    // SAFETY: `create` has made it, and this is its only end.
+    let held = unsafe { Box::from_raw(held.cast::<Held>()) };
+    // SAFETY: The scanner is from the same language, and has not ended yet.
+    unsafe { (original.destroy)(held.scanner) };
+}
+
+/// # Safety
+///
+/// `held` comes from [`create`] with the same number. The others are what the scanner itself would get.
+unsafe extern "C" fn scan<const AT: usize>(held: *mut c_void, text: *mut c_void, next: *const c_void) -> bool {
+    let Some(original) = GUARDS[AT].original.get() else { return false };
+    // SAFETY: `create` has made it, and nobody else has it now.
+    let Some(held) = (unsafe { held.cast::<Held>().as_mut() }) else { return false };
+    // SAFETY: Everything is what tree-sitter has for this scanner.
+    unsafe { (original.scan)(held.scanner, text, next) }
+}
+
+/// # Safety
+///
+/// `held` comes from [`create`] with the same number, and `out` has room for [`MOST`] bytes.
+unsafe extern "C" fn serialize<const AT: usize>(held: *mut c_void, out: *mut c_char) -> c_uint {
     let guard = &GUARDS[AT];
     let Some(original) = guard.original.get() else { return 0 };
+    // SAFETY: `create` has made it, and nobody else has it now.
+    let Some(held) = (unsafe { held.cast::<Held>().as_mut() }) else { return 0 };
     let mut room = MaybeUninit::<[u64; ROOM / 8]>::uninit();
     // SAFETY: It is the function that belongs to this scanner. None of the four writes more than a few bytes after `MOST` in
     // the versions that `Cargo.lock` names.
-    let length = unsafe { original(scanner, room.as_mut_ptr().cast()) };
+    let length = unsafe { (original.serialize)(held.scanner, room.as_mut_ptr().cast()) };
     let size = length as usize;
-    if size > MOST {
-        return 0;
-    }
     // SAFETY: The scanner has written that many bytes at the beginning, and any bytes are valid.
-    let state = unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), size) };
-    if !(guard.is_readable)(state) {
+    let state = (size <= MOST).then(|| unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), size) });
+    let Some(state) = state.filter(|state| (guard.is_readable)(state)) else {
+        held.is_overfull = true;
         return 0;
-    }
+    };
     // SAFETY: `out` has room for `MOST` bytes, and is not the room of this function.
     unsafe { std::ptr::copy_nonoverlapping(state.as_ptr(), out.cast(), size) };
     length
+}
+
+/// # Safety
+///
+/// `held` comes from [`create`] with the same number, and `state` has that many bytes from [`serialize`].
+unsafe extern "C" fn deserialize<const AT: usize>(held: *mut c_void, state: *const c_char, length: c_uint) {
+    let Some(original) = GUARDS[AT].original.get() else { return };
+    // SAFETY: `create` has made it, and nobody else has it now.
+    let Some(held) = (unsafe { held.cast::<Held>().as_mut() }) else { return };
+    if std::mem::take(&mut held.is_overfull) {
+        // SAFETY: The old one is from this language and ends here, and the new one takes its place.
+        held.scanner = unsafe {
+            (original.destroy)(held.scanner);
+            (original.create)()
+        };
+    }
+    // SAFETY: The bytes are from a scanner of the same language, which could read them again.
+    unsafe { (original.deserialize)(held.scanner, state, length) };
 }
 
 /// Languages that must not be used as they are.
@@ -126,9 +232,10 @@ pub(crate) fn guarded(name: &str, language: &Language) -> Option<Language> {
     if !guard.whole.get().is_some_and(|whole| std::ptr::eq(raw.cast(), whole)) {
         // SAFETY: A language of version 14 or 15 begins with these fields.
         let grammar = unsafe { *raw.cast::<Grammar>() };
-        let original = *guard.original.get_or_init(|| grammar.serialize.unwrap_or(guard.serialize));
+        let own = grammar.calls.all()?;
+        let original = guard.original.get_or_init(|| own);
         // Another library for the same language has another scanner.
-        if grammar.serialize.is_none_or(|own| !std::ptr::fn_addr_eq(own, original)) {
+        if !std::ptr::fn_addr_eq(own.serialize, original.serialize) {
             return None;
         }
         guard.whole.get_or_init(|| {
@@ -138,7 +245,7 @@ pub(crate) fn guarded(name: &str, language: &Language) -> Option<Language> {
             } else {
                 [0; 7]
             };
-            Whole { grammar: Grammar { serialize: Some(guard.serialize), ..grammar }, more }
+            Whole { grammar: Grammar { calls: guard.calls, ..grammar }, more }
         });
     }
     let whole = std::ptr::from_ref(guard.whole.get()?);
@@ -171,6 +278,42 @@ mod tests {
 
         // Then
         assert_eq!(is_readable, expected);
+    }
+
+    /// As many texts as that of Bash can have open: none of them has begun, and all end with `A`.
+    fn open_in_bash(count: u8) -> Vec<u8> {
+        [&[0, 0, 0, count][..], &[0, 0, 0, 1, 0, 0, 0, b'A'].repeat(usize::from(count))].concat()
+    }
+
+    /// What the scanner of Bash tells after it has read each of these states.
+    fn told_by_bash(states: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        crate::syntax::prepare();
+        // SAFETY: `prepare` has read the language, and everything is called as tree-sitter does, by one thread.
+        unsafe {
+            let held = create::<1>();
+            let told = states.iter().map(|state| {
+                deserialize::<1>(held, state.as_ptr().cast(), c_uint::try_from(state.len()).unwrap());
+                let mut out = vec![0_u8; MOST];
+                let length = serialize::<1>(held, out.as_mut_ptr().cast());
+                out.truncate(length as usize);
+                out
+            });
+            let told = told.collect();
+            destroy::<1>(held);
+            told
+        }
+    }
+
+    #[test]
+    fn given_scanner_with_too_much_open_when_it_is_told_that_nothing_is_then_it_begins_anew() {
+        // Given
+        let states = [open_in_bash(2), open_in_bash(200), Vec::new()];
+
+        // When
+        let told = told_by_bash(&states);
+
+        // Then
+        assert_eq!(told, [open_in_bash(2), Vec::new(), open_in_bash(0)]);
     }
 
     #[rstest]
