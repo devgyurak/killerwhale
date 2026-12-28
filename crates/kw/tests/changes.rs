@@ -136,7 +136,7 @@ fn given_class_that_leaves_a_file_with_an_error_when_another_one_of_its_name_sta
     // Given
     let (world, _, dir) = world_with_worktree();
     let of = |name: &str| world.path(&dir).join(name);
-    let bill = "namespace bill { class Order { int total; int Pay( { } }\n";
+    let bill = "namespace bill { class Order { int total; int Pay( { } } }\n";
     std::fs::write(of("all.cs"), format!("namespace shop {{ class Order {{ }} class Keep {{ }} }}\n{bill}")).unwrap();
     git(&world, &dir, &["add", "."]);
     git(&world, &dir, &["commit", "-qm", "order"]);
