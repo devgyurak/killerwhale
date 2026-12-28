@@ -225,9 +225,13 @@ fn find(question: &Question) -> Result<ClassAnswer> {
             let changes = compare(&old, &map);
             let is_changed = |class: &&ClassChange| class.change != Change::Same;
             let names: HashSet<_> = changes.classes.iter().filter(is_changed).map(|it| it.class.name.clone()).collect();
-            // A class can have moved away from a file that is still there.
-            let old = old.classes.into_iter().filter(|class| names.contains(&class.name));
-            before_it.extend(old.flat_map(|class| class.places).map(|place| place.path));
+            // A class can have moved away from a file that is still there. One that the file still has is another one of that
+            // name, or shown with it.
+            let now = map.classes.iter().flat_map(|class| class.places.iter().map(|place| (&class.name, &place.path)));
+            let now: HashSet<_> = now.collect();
+            let old = old.classes.iter().filter(|class| names.contains(&class.name));
+            let left = old.flat_map(|class| class.places.iter().map(|place| (&class.name, &place.path)));
+            before_it.extend(left.filter(|left| !now.contains(left)).map(|(_, path)| path.clone()));
             changes
         }
     };

@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use kw_core::comeback::{GO_ON, shows_choice};
+use kw_core::comeback::{GO_ON, shows_choice, stopped_since};
 use kw_core::id::AgentId;
 use kw_core::project::Millis;
 
 use super::Engine;
 use crate::api::{Failure, FailureKind};
+use crate::comebacks::Due;
 use crate::prompts::Manner;
 
 /// Where agents ask something, counted from the end.
@@ -24,12 +25,12 @@ impl Engine {
     pub fn follow_comebacks(self: &Arc<Self>) {
         let agents = self.sessions.agents();
         let follow = || self.comebacks.follow(&agents.all(), &agents.limits(), agents.now());
-        for id in self.announcing_comebacks(follow) {
-            let Some(under_way) = self.comebacks.begin(&id) else { continue };
+        for due in self.announcing_comebacks(follow) {
+            let Some(under_way) = self.comebacks.begin(&due) else { continue };
             let engine = self.clone();
             let tell = move || {
                 let _under_way = under_way;
-                engine.announcing_comebacks(|| engine.tell_to_go_on(&id));
+                engine.announcing_comebacks(|| engine.tell_to_go_on(&due));
             };
             // When the system has no thread for it, it is still due at the next look.
             drop(std::thread::Builder::new().spawn(tell));
@@ -46,14 +47,15 @@ impl Engine {
         result
     }
 
-    fn tell_to_go_on(&self, id: &AgentId) {
+    fn tell_to_go_on(&self, due: &Due) {
         let send = |id: &AgentId, permit: &dyn Fn() -> Option<_>| {
-            self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, permit)
+            self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Seen, permit)
         };
-        self.comebacks.tell(id, || self.may_go_on(id), send);
+        self.comebacks.tell(due, || self.stopped_now(&due.agent), send);
     }
 
-    fn may_go_on(&self, id: &AgentId) -> Result<(), Failure> {
+    /// Since when a limit has stopped it, if its screen asks nothing.
+    fn stopped_now(&self, id: &AgentId) -> Result<Option<Millis>, Failure> {
         let agent = self.sessions.agents().get(id)?;
         let session = agent.session.ok_or_else(|| Failure::new(FailureKind::Conflict, "it is in no terminal"))?;
         let text = self.sessions.text(&session)?;
@@ -61,6 +63,7 @@ impl Engine {
         if last.iter().any(|line| shows_choice(line)) {
             return Err(Failure::new(FailureKind::Conflict, "it asks something in its terminal"));
         }
-        Ok(())
+        // At last, because the screen can take long.
+        Ok(stopped_since(&self.sessions.agents().get(id)?))
     }
 }

@@ -923,6 +923,13 @@ impl<'f> Linker<'f> {
             }
             None => Entity::Space(String::new()),
         };
+        // `import Order from './order.cjs'` takes what `module.exports` is, whatever that has as its `default`.
+        if let (Entity::Space(space), [first, rest @ ..]) = (&at, path)
+            && (family == Family::Script && !import.is_required && first == "default")
+            && let Some(whole) = self.declared(family, &joined(space, WHOLE), index)
+        {
+            (at, path) = (whole?, rest);
+        }
         for name in path {
             at = self.inside(family, &at, name, index, steps + 1)?;
         }
