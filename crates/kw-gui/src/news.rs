@@ -64,7 +64,7 @@ pub(crate) struct Told {
     shown: HashMap<Key, Millis>,
     /// What the user is told unless it is over in a moment.
     pending: Waiting,
-    /// Those whose moment is over while their kind is being turned on or off. That may still fail.
+    /// Those whose moment is over while their kind is being turned off. That may still fail.
     held: Waiting,
 }
 
@@ -127,9 +127,8 @@ impl Store {
         let Some(before) = self.told.waiting.replace(now.clone()) else { return };
         let is_new = |(key, news): &(Key, News)| before.get(key).is_none_or(|old| old.since != news.since);
         for (key, news) in now.into_iter().filter(is_new) {
-            // One that is turned on in the meantime counts only for what comes then.
-            let is_wanted = [&self.settings, &self.settled].iter().any(|all| all.notifications.has(key.1));
-            if is_watched || !is_wanted {
+            // One that is being turned on counts only for what comes once that is saved.
+            if is_watched || !self.settled.notifications.has(key.1) {
                 continue;
             }
             self.told.pending.insert(key.clone(), news.clone());
@@ -147,16 +146,12 @@ impl Store {
         if self.told.pending.get(&key) != Some(&news) {
             return;
         }
-        let chosen = [&self.settings, &self.settled].map(|all| all.notifications.has(key.1));
-        // Until the daemon has answered, nobody knows whether a kind is on that is being turned on or off.
-        if chosen[0] != chosen[1] {
+        // Until the daemon has answered, nobody knows whether the kind is still on.
+        if !self.settings.notifications.has(key.1) {
             self.told.held.insert(key, news);
             return;
         }
         self.told.pending.remove(&key);
-        if !chosen[0] {
-            return;
-        }
         let still_waits = self.told.waiting.as_ref().and_then(|all| all.get(&key)) == Some(&news);
         if self.told.is_watched || !still_waits {
             return;

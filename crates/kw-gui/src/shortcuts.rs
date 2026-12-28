@@ -400,8 +400,8 @@ impl Shell {
 
     fn reset_keys(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let Some(keyed) = self.keys.keyed(id) else { return };
-        // Another command may have taken them meanwhile.
-        let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual));
+        // Another command may have taken them meanwhile. One that yields goes without them then, as from the beginning.
+        let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual)).filter(|_| !keyed.yields);
         let usual = keyed.usual.clone();
         if let Some(form) = self.settings_form_mut() {
             form.piece = Piece::Row;

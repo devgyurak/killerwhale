@@ -235,8 +235,15 @@ impl Status {
         let done = self.requested.iter().position(|requested| requested.is_same(call));
         done.map(|at| self.requested.remove(at));
         let requested = &self.requested;
-        self.asked
-            .retain(|asked| !asked.call.is_same(call) || requested.iter().any(|other| other.is_same(&asked.call)));
+        // When it is known which one is done, one that names nothing is another one, and stays open. It may look so for
+        // longer than it is, but never the other way around.
+        let is_known = |asked: &Asked| !asked.call.is_vague() && !call.is_vague() && asked.call.is_same(call);
+        let has_known = self.asked.iter().any(is_known);
+        self.asked.retain(|asked| {
+            !asked.call.is_same(call)
+                || (has_known && asked.call.is_vague())
+                || requested.iter().any(|other| other.is_same(&asked.call))
+        });
         self.asked.is_empty()
     }
 
@@ -952,6 +959,22 @@ mod tests {
         // Then
         assert!(has_changed);
         assert_eq!(status.needs(), [(Need::Permission, 3), (Need::Question, 4)]);
+    }
+
+    #[test]
+    fn given_question_without_a_name_beside_a_permission_when_that_tool_is_done_then_the_question_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &call("", "1", "x"), Source::Hook, 3);
+        status.apply(QUESTION, Source::Hook, 4);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "1", "x"), Source::Hook, 5);
+        let left = status.needs();
+        status.apply_call(Signal::Working, &call("", "2", "y"), Source::Hook, 6);
+
+        // Then
+        assert_eq!((left, status.needs()), (vec![(Need::Question, 4)], vec![]));
     }
 
     #[test]

@@ -255,6 +255,24 @@ fn given_command_when_using_only_the_keyboard_then_its_shortcuts_change(
     assert_eq!(written(&desk), expected);
 }
 
+/// Its usual one was free when somebody chose it for something else, in a version before it had one.
+#[test]
+#[cfg(target_os = "macos")]
+fn given_command_whose_usual_shortcut_another_one_has_when_resetting_it_then_it_goes_without() {
+    // Given
+    let mut before = Settings::default();
+    before.keys.insert("split_right".into(), vec!["cmd+,".into()]);
+    before.keys.insert("settings".into(), vec!["cmd+alt+y".into()]);
+    let mut desk = with_screen(chosen(before, busy()));
+    desk.write("cmd+alt+y");
+
+    // When
+    keys(&mut desk, &["down", "right", "right", "right", "enter"]);
+
+    // Then
+    assert_eq!(written(&desk), "[keys]|split_right = \"cmd+,\"");
+}
+
 const GROUND: [u8; 3] = [0x12, 0x34, 0x56];
 
 #[rstest]

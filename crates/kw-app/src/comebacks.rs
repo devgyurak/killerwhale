@@ -23,6 +23,8 @@ struct Wait {
 struct Inner {
     /// None while the user has not said whether they want it.
     choice: Option<bool>,
+    /// How often it was taken back.
+    noes: u64,
     waits: HashMap<AgentId, Wait>,
 }
 
@@ -50,7 +52,9 @@ impl Comebacks {
 
     pub fn set(&self, choice: Option<bool>) {
         let _telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
-        self.inner().choice = choice;
+        let mut inner = self.inner();
+        inner.choice = choice;
+        inner.noes += u64::from(choice != Some(true));
     }
 
     /// Writes the choice down with `save`. A no counts before it is written, so that nobody is told to go on in between.
@@ -114,13 +118,15 @@ impl Comebacks {
         send: impl Fn(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
     ) {
         for id in due {
+            let noes = self.inner().noes;
             // The user may have said no while another one was told.
             if !self.is_on() {
                 break;
             }
             let is_refused = Cell::new(false);
             let permit = || {
-                let permit = self.permit();
+                // After a no and another yes the line has to be looked at once more.
+                let permit = self.permit().filter(|_| self.inner().noes == noes);
                 is_refused.set(permit.is_none());
                 permit
             };
@@ -246,6 +252,26 @@ mod tests {
 
         // Then
         assert_eq!((due.len(), told.into_inner().unwrap()), (2, vec!["ag_1".to_owned()]));
+    }
+
+    #[test]
+    fn given_text_that_was_typed_when_the_user_says_no_and_yes_before_enter_then_it_is_not_submitted() {
+        // Given
+        let (comebacks, agents, due) = due(&["ag_1"]);
+        let permits = Mutex::new(Vec::new());
+
+        // When
+        comebacks.tell(&due, |_, permit| {
+            permits.lock().unwrap().push(permit().is_some());
+            comebacks.set(Some(false));
+            comebacks.set(Some(true));
+            permits.lock().unwrap().push(permit().is_some());
+            Err(unsent(true))
+        });
+
+        // Then
+        assert_eq!(permits.into_inner().unwrap(), [true, false]);
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), 1);
     }
 
     #[rstest]
