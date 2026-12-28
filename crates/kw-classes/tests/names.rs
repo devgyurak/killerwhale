@@ -1156,6 +1156,21 @@ const TARGETS: (&str, &str) = (
     "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
     &["Cart Holds Real"]
 )]
+#[case::added_to_both_types_of_the_same_name(
+    "public class Order {}",
+    "import Core\nclass Order { struct Audit { var own: Int } }\nextension Core.Order { struct Audit { var far: Int } }\nclass Cart { var a: Core.Order.Audit; var b: Order.Audit }",
+    &["Cart Holds Core/Order/Audit", "Cart Holds Order/Audit"]
+)]
+#[case::added_to_types_of_two_targets(
+    "public class Coin {}",
+    "import Core\nimport Pay\nextension Core.Coin { struct Audit { var core: Int } }\nextension Pay.Coin { struct Audit { var pay: Int } }\nclass Cart { var a: Core.Coin.Audit; var b: Pay.Coin.Audit }",
+    &["Cart Holds Core/Coin/Audit", "Cart Holds Pay/Coin/Audit"]
+)]
+#[case::added_beside_a_type_of_the_same_name(
+    "public class Order {}",
+    "import Core\nclass Order {}\nextension Core.Order { struct Audit {} }\nclass Cart { var a: Core.Order.Audit }",
+    &["Cart Holds Core/Order/Audit"]
+)]
 #[case::inherited_in_a_type_of_the_same_name(
     "public class Parent { public class Item {} }\npublic class Shop: Parent {}",
     "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
@@ -1208,6 +1223,7 @@ fn given_prototype_that_another_file_sets_when_it_is_another_one_from_outside_th
 #[rstest]
 #[case::in_a_block("if (flag) { const Line = other; } this.line = new Line();", &["cart/Cart Holds cart/Line"])]
 #[case::of_a_loop("for (const Line of other) { this.line = new Line(); }", &[])]
+#[case::of_a_loop_and_everywhere("for (var Line of other) {} this.line = new Line();", &[])]
 #[case::everywhere("if (flag) { var Line = other; } this.line = new Line();", &[])]
 #[case::caught("try { flag(); } catch (Line) { this.line = new Line(); }", &[])]
 #[case::caught_before("try { flag(); } catch ({ Line }) {} this.line = new Line();", &["cart/Cart Holds cart/Line"])]
@@ -1226,10 +1242,25 @@ fn given_name_in_a_constructor_when_a_field_is_made_then_it_counts_only_where_it
     assert_eq!(relations(&map), expected);
 }
 
+/// At the end of the runtime of Orca, with a type of the same name.
+#[test]
+fn given_class_that_is_exported_through_a_value_that_nobody_can_follow_when_it_is_imported_then_it_is_meant() {
+    // Given
+    let order = "class Order {}\ntype OrderExport = Surface<Order>\nconst OrderExport: { new (): OrderExport } = mix(Order)\nexport { OrderExport as Order }";
+    let cart = "import { Order } from './order';\nclass Cart { order: Order }";
+
+    // When
+    let map = map(&[("order.ts", order), ("cart.ts", cart)]);
+
+    // Then
+    assert_eq!(relations(&map), ["cart/Cart Holds order/Order"]);
+}
+
 #[rstest]
 #[case::another_class("module.exports = { Base: Actual };", &["cart/Cart Extends base/Actual"])]
 #[case::given_alone("exports.Base = Actual;", &["cart/Cart Extends base/Actual"])]
 #[case::its_own("module.exports = { Base, Actual };", &["cart/Cart Extends base/Base"])]
+#[case::not_known("const Other = mix(Actual); module.exports = { Base: Other };", &[])]
 fn given_class_with_the_name_of_an_export_when_it_is_required_then_what_is_exported_is_meant(
     #[case] exports: &str,
     #[case] expected: &[&str],

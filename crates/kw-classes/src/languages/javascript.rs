@@ -487,11 +487,13 @@ fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
         }
         // `for (const line of lines)`
         if let ("for_in_statement", Some(name)) = (node.kind(), node.child_by_field_name("left"))
-            && node.child_by_field_name("kind").is_some()
+            && let Some(kind) = reader.field(node, "kind")
         {
             let mut names = HashSet::new();
             bound(reader, name, &mut names);
-            locals.push((node.byte_range(), names));
+            // `var` counts everywhere.
+            let reach = if kind == "var" { constructor } else { node };
+            locals.push((reach.byte_range(), names));
         }
         if let ("catch_clause", Some(name)) = (node.kind(), node.child_by_field_name("parameter")) {
             let mut names = HashSet::new();

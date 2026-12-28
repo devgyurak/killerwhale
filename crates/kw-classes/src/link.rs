@@ -257,7 +257,8 @@ fn settled<'f>(files: &[&'f File], projects: &Projects) -> Vec<Cow<'f, Source>> 
     settled
 }
 
-/// What `extension Core.Order` declares is in `Order`, when `Core` is a target of Swift and no type.
+/// What `extension Core.Order` declares is in `Order`, when `Core` is a target of Swift and no type. The target stays in the
+/// name where it tells two of them apart, such as when the extending target has an `Order` as well.
 fn leave_out_targets(files: &mut [Cow<'_, Source>], projects: &Projects) {
     let is_swift = |file: &Source| file.language == Language::Swift;
     let home = |file: &Source| projects.home(Family::Swift, &file.path).filter(|_| is_swift(file));
@@ -269,12 +270,31 @@ fn leave_out_targets(files: &mut [Cow<'_, Source>], projects: &Projects) {
             targets.remove(&class.name);
         }
     }
+    // Which targets each name of a type stands for in each target. None is the target itself.
+    let mut meant: HashMap<(&str, String), HashSet<Option<String>>> = HashMap::new();
+    for (file, home) in files.iter().zip(&homes) {
+        let Some(home) = home else { continue };
+        for class in file.types.iter().filter(|class| class.outer.is_none()) {
+            let (target, name) = match class.space.split_once('/') {
+                Some((first, rest)) if targets.contains(first) => (Some(first).filter(|first| first != home), rest),
+                _ if class.space.is_empty() => (None, class.name.as_str()),
+                _ => continue,
+            };
+            let name = name.split('/').next().unwrap_or(name).to_owned();
+            meant.entry((home, name)).or_default().insert(target.map(str::to_owned));
+        }
+    }
+    let has_several = |home: &str, rest: &str| {
+        let name = rest.split('/').next().unwrap_or(rest).to_owned();
+        meant.get(&(home, name)).is_some_and(|targets| targets.len() > 1)
+    };
     for (file, home) in files.iter_mut().zip(&homes).filter(|(_, home)| home.is_some()) {
         let own = |space: &str| {
             let (first, rest) = space.split_once('/')?;
             let is_seen = home.as_deref() == Some(first)
                 || file.imports.iter().any(|import| import.module.as_deref() == Some(first));
-            (is_seen && targets.contains(first)).then(|| rest.to_owned())
+            let is_told_apart = home.as_deref() != Some(first) && has_several(home.as_deref()?, rest);
+            (is_seen && targets.contains(first) && !is_told_apart).then(|| rest.to_owned())
         };
         let types: Vec<_> = file.types.iter().map(|class| own(&class.space)).collect();
         let aliases: Vec<_> = file.aliases.iter().map(|alias| own(&alias.space)).collect();
@@ -712,7 +732,12 @@ impl<'f> Linker<'f> {
             if self.types.contains_key(&key)
                 && let Some(alias) = self.aliases.get(&key).into_iter().flatten().find(is_other)
             {
-                return Some(Ok(Entity::Alias(*alias)));
+                if !self.behind(*alias, steps + 1).is_empty() {
+                    return Some(Ok(Entity::Alias(*alias)));
+                }
+                // `const Mixed = mix(Order); export { Mixed as Order }` is still about its own one. Without types nobody
+                // knows.
+                return if self.is_typed(file) { None } else { Some(Err(Miss::Unknown)) };
             }
             if self.is_typed(file) && self.has_own(file, &joined(space, name)) {
                 return None;
