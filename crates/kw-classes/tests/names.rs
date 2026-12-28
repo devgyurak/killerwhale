@@ -293,6 +293,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"types\": \"./index.d.ts\", \"exports\": null}"), ("shop/index.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
     &["i/I Extends shop/Base"]
 )]
+#[case::package_with_types_for_each_form_when_importing(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"require\": {\"types\": \"./old.d.ts\"}, \"import\": {\"types\": \"./new.d.ts\"}}}"), ("shop/old.d.ts", "export declare class Base {}"), ("shop/new.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/new/Base"]
+)]
+#[case::package_with_types_for_each_form_when_requiring(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"require\": {\"types\": \"./old.d.ts\"}, \"import\": {\"types\": \"./new.d.ts\"}}}"), ("shop/old.d.ts", "export declare class Base {}"), ("shop/new.d.ts", "export declare class Base {}"), ("i.ts", "import shop = require('shop');\nexport class I extends shop.Base {}")],
+    &["i/I Extends shop/old/Base"]
+)]
+#[case::package_with_types_for_the_browser(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"browser\": {\"types\": \"./old.d.ts\"}, \"default\": {\"types\": \"./new.d.ts\"}}}"), ("shop/old.d.ts", "export declare class Base {}"), ("shop/new.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/new/Base"]
+)]
+#[case::package_with_types_only_for_the_other_form(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"import\": null, \"require\": {\"types\": \"./old.d.ts\"}}}"), ("shop/old.d.ts", "export declare class Base {}"), ("shop/new.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &[]
+)]
+#[case::package_with_types_in_a_list(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": [{\"types\": \"./new.d.ts\", \"default\": null}]}"), ("shop/old.d.ts", "export declare class Base {}"), ("shop/new.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/new/Base"]
+)]
 #[case::package_that_gives_no_parts_but_a_file(
     &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"./old.js\", \"exports\": null}"), ("shop/old.js", "exports.Order = class Order {};"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}")],
     &["cart/Cart Extends shop/old/Order"]
@@ -303,6 +323,10 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
 )]
 #[case::beside_the_class_that_a_module_is_with_a_value_that_nobody_knows(
     &[("api.js", "class Child {}\nconst makeChild = () => class Real {};\nmodule.exports = class Api {};\nmodule.exports.Child = makeChild();"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
+    &[]
+)]
+#[case::beside_the_class_that_a_module_is_with_a_function_that_is_no_class(
+    &[("api.js", "class Child {}\nmodule.exports = class Api {};\nmodule.exports.Child = function () { return new Child(); };"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
     &[]
 )]
 #[case::beside_the_class_that_a_module_is_in_an_object(

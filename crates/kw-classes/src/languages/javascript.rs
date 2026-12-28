@@ -846,7 +846,10 @@ impl File {
             }
             _ => return,
         }
-        reader.source.beside.insert(called.clone());
+        // Any other function says nothing about a class of that name.
+        if value.kind() == "class" || self.classes.contains(std::slice::from_ref(&called)) {
+            reader.source.beside.insert(called.clone());
+        }
         for name in others.into_iter().filter(|name| *name != called) {
             alias(reader, &self.at, name, vec![called.clone()]);
         }
