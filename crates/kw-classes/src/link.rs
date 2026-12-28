@@ -681,10 +681,18 @@ impl<'f> Linker<'f> {
                     if inherits { self.inherited(family, *node, name, near, steps + 1) } else { Err(Miss::Outside) }
                 })
             }
-            Entity::Alias(alias) => match &self.behind(*alias, steps + 1)[..] {
-                [(node, _)] => self.inside(family, &Entity::Type(*node), name, near, steps + 1),
-                _ => Err(Miss::Outside),
-            },
+            Entity::Alias(alias) => {
+                let found = match &self.behind(*alias, steps + 1)[..] {
+                    [(node, _)] => self.inside(family, &Entity::Type(*node), name, near, steps + 1),
+                    _ => Err(Miss::Outside),
+                };
+                let own = &self.files[alias.file].aliases[alias.at];
+                // `module.exports.Line` stands beside `module.exports = Order`.
+                if found.is_err() && own.name == WHOLE {
+                    return self.inside(family, &Entity::Space(own.space.clone()), name, near, steps + 1);
+                }
+                found
+            }
             Entity::Space(space) => {
                 let id = joined(space, name);
                 if family == Family::Script

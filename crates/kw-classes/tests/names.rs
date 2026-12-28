@@ -265,6 +265,14 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./*.js\", \"./own/*\": null}}"), ("shop/own/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/own/order';\nclass Cart extends Order {}")],
     &[]
 )]
+#[case::part_that_a_package_keeps_from_one_form(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"require\": null, \"import\": \"./order.mjs\"}}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop/order');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
+    &["bag/Bag Extends shop/order/Order"]
+)]
+#[case::beside_the_class_that_a_module_is(
+    &[("api.js", "module.exports = class Api {};\nmodule.exports.Child = class Child {};"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}\nclass Bag extends api {}")],
+    &["cart/Bag Extends api/Api", "cart/Cart Extends api/Child"]
+)]
 #[case::part_that_a_package_says_nothing_about(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": \"./src/index.ts\"}}"), ("shop/src/order.ts", ORDER_TS), ("cart.ts", "import { Order } from 'shop/src/order';\nclass Cart { order: Order }")],
     &["cart/Cart Holds shop/src/order/Order"]
@@ -768,6 +776,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Core\"), .target(name: \"App\", dependencies: [\"Core\"], path: \"./App/\")])"), ("Core/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "class Cart { let order: Order }"), ("App/Bag.swift", "import Core\nclass Bag { let order: Order }")],
     &["Bag Holds Order"]
 )]
+#[case::target_whose_name_is_put_together(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\" + \"Kit\"), .target(name: \"App\")])"), ("Sources/CoreKit/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "import CoreKit\nclass Cart { let order: Order }")],
+    &["Cart Holds Order"]
+)]
 #[case::files_outside_of_all_targets(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\"), .target(name: \"App\")])"), ("Sources/Scratch/Item.swift", "class Item {}"), ("Tools/Cart.swift", "class Cart { let item: Item }")],
     &["Cart Holds Item"]
@@ -913,6 +925,10 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
 #[case::values_that_cannot_be_told_apart(
     &[("a.rb", "class Line; end\nclass Cart\n  def initialize\n    @line, *@rest = Line.new, 2\n  end\nend")],
     &[]
+)]
+#[case::in_the_first_of_several_included_at_once(
+    &[("a.rb", "module First\n  def a; end\n  class Line; end\nend\nmodule Last\n  def b; end\n  class Line; end\nend\nclass Order\n  include First, Last\n  def initialize\n    @line = Line.new\n  end\nend")],
+    &["Order Holds First/Line", "Order Implements First", "Order Implements Last"]
 )]
 #[case::in_an_included_module_before_the_class_above(
     &[("a.rb", "class Parent\n  class Line; end\nend\nmodule First\n  def a; end\n  class Line; end\nend\nmodule Last\n  def b; end\n  class Line; end\nend\nclass Order < Parent\n  include First\n  include Last\n  def initialize\n    @line = Line.new\n  end\nend")],

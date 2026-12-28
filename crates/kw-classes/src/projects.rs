@@ -72,6 +72,13 @@ fn entries<'a>(given: &'a serde_json::Value, depth: usize, is_required: bool, al
     all_of_them.for_each(|own| entries(own, depth + 1, is_required, all));
 }
 
+/// Is it `null` for this form? The first condition that fits counts.
+fn is_forbidden(given: &serde_json::Value, is_required: bool) -> bool {
+    let own = if is_required { "require" } else { "import" };
+    let first = [own, "node", "default"].iter().find_map(|kind| given.get(kind));
+    given.is_null() || first.is_some_and(serde_json::Value::is_null)
+}
+
 /// What a package says about one of its parts.
 #[derive(Debug, Clone)]
 struct Part {
@@ -79,8 +86,8 @@ struct Part {
     written: String,
     /// The same without what says that it is JavaScript.
     name: String,
-    /// None when nobody else can have it.
-    files: Option<Files>,
+    /// For `import` and for `require`. None when nobody else can have it like that.
+    files: [Option<Vec<String>>; 2],
 }
 
 /// The way of a file without what says that it is JavaScript.
@@ -102,7 +109,10 @@ fn parts(given: &serde_json::Value, folder: &str) -> Vec<Part> {
         });
         let own = if key == "." { "" } else { key.strip_prefix("./")? };
         let written = if own.ends_with('/') { format!("{own}*") } else { own.to_owned() };
-        Some(Part { written, name: of_folder(own), files: (!files.is_null()).then_some(all) })
+        let [imported, required] = all;
+        let files = [(imported, false), (required, true)]
+            .map(|(all, is_required)| (!is_forbidden(files, is_required)).then_some(all));
+        Some(Part { written, name: of_folder(own), files })
     });
     named.collect()
 }
@@ -262,7 +272,7 @@ impl Package {
         // `order` and `order.js` can be two parts. Where they are not, whoever writes the one gets the other.
         let exact = self.parts.iter().find(|part| part.written == written);
         if let Some(part) = exact.or_else(|| self.parts.iter().find(|part| part.name == name)) {
-            return part.files.as_ref().map(|files| files[form].clone());
+            return part.files[form].clone();
         }
         if name.is_empty() {
             return Some(Vec::new());
@@ -281,7 +291,7 @@ impl Package {
         };
         let is_short = |file: &&String| file.len() + file.matches('*').count() * between.len() <= LONGEST_PATH;
         let all =
-            files.as_ref()?[form].iter().filter(is_short).map(|file| plain(&file.replace('*', &between)).to_owned());
+            files[form].as_ref()?.iter().filter(is_short).map(|file| plain(&file.replace('*', &between)).to_owned());
         Some(all.collect())
     }
 
@@ -444,7 +454,7 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             continue;
         }
         let (mut name, mut folder, mut depth, mut end) = (None, None, 1, inside.len());
-        let (mut sources, mut excluded) = (Vec::new(), Vec::new());
+        let (mut sources, mut excluded, mut is_made_up) = (Vec::new(), Vec::new(), false);
         for (index, token) in inside.iter().enumerate() {
             match token {
                 Token::Sign('(' | '[' | '{') => depth += 1,
@@ -454,12 +464,18 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                         sources = list(inside.get(index + 1..).unwrap_or_default());
                     } else if key == "exclude" {
                         excluded = list(inside.get(index + 1..).unwrap_or_default());
-                    } else if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
-                        match key.as_str() {
-                            "name" => name = Some(value.clone()),
+                    } else if matches!(key.as_str(), "name" | "path") {
+                        let value = match inside.get(index + 1..index + 4) {
+                            // Nothing is added to it.
+                            Some([Token::Sign(':'), Token::Text(value), Token::Sign(',' | ')')]) => Some(value),
+                            _ => None,
+                        };
+                        is_made_up |= value.is_none();
+                        if key == "name" {
+                            name = value.cloned();
+                        } else {
                             // Outside of the repository there is no file of it.
-                            "path" => folder = Some(relative(package, value).unwrap_or_else(|| "..".to_owned())),
-                            _ => {}
+                            folder = value.map(|value| relative(package, value).unwrap_or_else(|| "..".to_owned()));
                         }
                     }
                 }
@@ -470,6 +486,8 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                 break;
             }
         }
+        // Files of a target in a folder that nobody can read would be taken for those of another one.
+        let name = name.filter(|_| !is_made_up);
         is_complete &= name.is_some();
         count += 1 + sources.len() + excluded.len();
         if count > MOST_PATHS {

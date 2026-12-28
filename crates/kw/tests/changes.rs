@@ -88,6 +88,24 @@ fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_t
 }
 
 #[test]
+fn given_class_with_too_many_types_above_it_when_its_file_is_deleted_then_the_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::remove_file(&file).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given
     let (world, id, dir) = world_with_worktree();

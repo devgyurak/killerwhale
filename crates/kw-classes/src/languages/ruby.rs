@@ -390,7 +390,8 @@ impl Around {
             "include" | "prepend" | "extend" => {
                 let mixed = given.into_iter().filter(|part| part.kind() != "self");
                 let how = if word == "extend" { Super::Beside } else { Super::Within };
-                let supers: Vec<_> = mixed.map(|part| (how, named(reader, part))).collect();
+                // Ruby takes in the last one first, so that the first one counts.
+                let supers: Vec<_> = mixed.rev().map(|part| (how, named(reader, part))).collect();
                 reader.source.types[own].supers.extend(supers);
             }
             "attr_reader" | "attr_writer" | "attr_accessor" => {

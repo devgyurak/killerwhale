@@ -3,7 +3,7 @@
 //! Reading takes a lot of memory for a moment, and the parsers are C code that gets whatever is in a repository. In a
 //! process of its own both end with the answer.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -232,8 +232,10 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         .filter(|class| class.change != Change::Same || !class.members.is_empty())
         .flat_map(|class| class.class.places.iter().filter_map(|place| place.path.to_str()))
         .collect();
-    report.broken = new
+    // What is missing in the old text of a file would be missing among what was removed. Each file once.
+    let broken: BTreeSet<_> = new
         .iter()
+        .chain(old)
         .flatten()
         .filter_map(|text| match text {
             Text::Source(file) if file.is_given_up() || file.has_errors() && shown.contains(file.path()) => {
@@ -242,6 +244,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
             _ => None,
         })
         .collect();
+    report.broken = broken.into_iter().collect();
     Ok(ClassAnswer::Report(Box::new(report)))
 }
 
