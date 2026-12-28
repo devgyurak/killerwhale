@@ -3,8 +3,8 @@
 //! After each sign, tree-sitter asks the scanner of a language what is open, such as parts of YAML inside of each other, and
 //! has room for 1024 bytes. Four scanners write more than that, or something that they cannot read again, and end the whole
 //! program. Here they write into more room, and when that is of no use, tree-sitter hears that nothing is open. The rest of
-//! such a text may get wrong colors. Each time that a scanner is told what is open, a new one takes its place, because that
-//! of Bash keeps what it had before.
+//! such a text may get wrong colors. Each time that the scanner of Bash is told what is open, a new one takes its place,
+//! because it keeps some of what it had before. The other three forget all of it.
 
 #![allow(unsafe_code, reason = "the scanners are written in C")]
 
@@ -99,10 +99,12 @@ struct Guard {
     original: OnceLock<Original>,
     /// Can the scanner read this again?
     is_readable: fn(&[u8]) -> bool,
+    /// Does it keep some of what was open before when it is told what is open now?
+    remembers: bool,
     whole: OnceLock<Whole>,
 }
 
-const fn guard<const AT: usize>(name: &'static str, is_readable: fn(&[u8]) -> bool) -> Guard {
+const fn guard<const AT: usize>(name: &'static str, remembers: bool, is_readable: fn(&[u8]) -> bool) -> Guard {
     let calls = Calls {
         create: Some(create::<AT>),
         destroy: Some(destroy::<AT>),
@@ -110,15 +112,15 @@ const fn guard<const AT: usize>(name: &'static str, is_readable: fn(&[u8]) -> bo
         serialize: Some(serialize::<AT>),
         deserialize: Some(deserialize::<AT>),
     };
-    Guard { name, calls, original: OnceLock::new(), is_readable, whole: OnceLock::new() }
+    Guard { name, calls, original: OnceLock::new(), is_readable, remembers, whole: OnceLock::new() }
 }
 
 static GUARDS: [Guard; 4] = [
-    guard::<0>("yaml", |_| true),
-    guard::<1>("bash", |_| true),
-    guard::<2>("ruby", is_readable_ruby),
+    guard::<0>("yaml", false, |_| true),
+    guard::<1>("bash", true, |_| true),
+    guard::<2>("ruby", false, is_readable_ruby),
     // It ends the program when there is no more room for one string in another, before it writes anything.
-    guard::<3>("kotlin", |state| state.len() + 2 < MOST),
+    guard::<3>("kotlin", false, |state| state.len() + 2 < MOST),
 ];
 
 /// Ruby writes only the last byte of the length of a word, and finds out afterwards that it does not fit.
@@ -197,14 +199,17 @@ unsafe extern "C" fn serialize<const AT: usize>(held: *mut c_void, out: *mut c_c
 ///
 /// `held` comes from [`create`] with the same number, and `state` has that many bytes from [`serialize`].
 unsafe extern "C" fn deserialize<const AT: usize>(held: *mut c_void, state: *const c_char, length: c_uint) {
-    let Some(original) = GUARDS[AT].original.get() else { return };
+    let guard = &GUARDS[AT];
+    let Some(original) = guard.original.get() else { return };
     // SAFETY: `create` has made it, and nobody else has it now.
     let Some(held) = (unsafe { held.cast::<Held>().as_mut() }) else { return };
-    // SAFETY: The old one is from this language and ends here, and the new one takes its place.
-    held.scanner = unsafe {
-        (original.destroy)(held.scanner);
-        (original.create)()
-    };
+    if guard.remembers {
+        // SAFETY: The old one is from this language and ends here, and the new one takes its place.
+        held.scanner = unsafe {
+            (original.destroy)(held.scanner);
+            (original.create)()
+        };
+    }
     // SAFETY: The bytes are from a scanner of the same language, which could read them again.
     unsafe { (original.deserialize)(held.scanner, state, length) };
 }
@@ -317,15 +322,15 @@ mod tests {
     }
 
     #[test]
-    fn given_scanner_with_too_much_open_when_asking_it_then_it_says_nothing() {
+    fn given_scanner_that_is_told_that_nothing_is_open_when_asking_it_then_it_is_like_a_new_one() {
         // Given
-        let states = [open_in_bash(200), Vec::new()];
+        let states = [open_in_bash(200), Vec::new(), open_in_bash(2), Vec::new()];
 
         // When
         let told = told_by_bash(&states);
 
         // Then
-        assert_eq!(told, [Vec::new(), open_in_bash(0)]);
+        assert_eq!(told, [Vec::new(), open_in_bash(0), open_in_bash(2), open_in_bash(0)]);
     }
 
     #[rstest]
