@@ -484,8 +484,16 @@ pub enum WatchError {
     TooMany,
     #[error("other watches hold the slots")]
     Busy,
+    #[error("this workspace is still being opened for watching")]
+    Pending,
+    #[error("too few descriptors remain for this watch")]
+    LowDescriptors,
     #[error("the file system watcher is not available: {0}")]
     Failed(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("watched paths changed while they were registered")]
+    Changed,
     #[error("no file system watcher runs here")]
     Unavailable,
 }
@@ -499,6 +507,12 @@ pub trait Watches: Send + Sync {
 pub trait Watched: Send {
     /// Waits for changed paths, relative to the root. None when the time passed with nothing.
     fn next(&mut self, timeout: Duration) -> Result<Option<Vec<PathBuf>>, WatchError>;
+    /// Wakes a waiting `next`, so a watch whose client left can be dropped promptly.
+    fn waker(&self) -> Box<dyn Fn() + Send + Sync>;
+    /// Paths that this watch left out, to be polled by the client.
+    fn dropped(&self) -> WatchPaths {
+        WatchPaths::default()
+    }
 }
 
 /// Reads the classes in the source files of a worktree. The query names the base of what it compares.

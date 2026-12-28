@@ -288,10 +288,15 @@ impl Shell {
             pictures.extend(view.picture_paths(cx));
         }
         files.sort();
-        pictures.sort();
-        pictures.dedup();
-        self.files
-            .update(cx, |files_seen, cx| files_seen.watch(Watched { workspace, root, folders, files, pictures }, cx));
+        let mut unique = Vec::with_capacity(pictures.len());
+        for picture in pictures {
+            if !unique.contains(&picture) {
+                unique.push(picture);
+            }
+        }
+        self.files.update(cx, |files_seen, cx| {
+            files_seen.watch(Watched { workspace, root, folders, files, pictures: unique }, cx)
+        });
     }
 
     /// Whether a file was deleted, and whether something in it is not saved.

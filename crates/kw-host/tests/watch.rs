@@ -1,6 +1,7 @@
 //! Watching files and folders with the real file system.
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+#![allow(unsafe_code, reason = "mmap is a system call boundary")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -56,6 +57,27 @@ fn open_fds() -> usize {
 #[cfg(target_os = "linux")]
 fn open_fds() -> usize {
     std::fs::read_dir("/proc/self/fd").unwrap().count()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn given_file_in_folder_when_the_folder_becomes_unreadable_then_a_change_is_reported() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("locked")).unwrap();
+    std::fs::write(dir.path().join("locked/a.txt"), "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["locked/a.txt"])).unwrap();
+
+    // When
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let changed = next_batch(&mut watch, "the folder permissions");
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("locked/a.txt")), "{changed:?}");
 }
 
 #[test]
@@ -138,6 +160,28 @@ fn given_watched_folder_when_an_entry_is_added_or_removed_then_both_are_reported
     // Then
     assert!(added.iter().any(|own| own.starts_with("folder")), "{added:?}");
     assert!(removed.iter().any(|own| own.starts_with("folder")), "{removed:?}");
+}
+
+#[test]
+fn given_watched_folder_with_a_good_file_when_the_folder_leads_outside_then_the_watch_ends_and_it_is_left_out() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&["folder"], &["a.txt"])).unwrap();
+
+    // When
+    std::fs::remove_dir(dir.path().join("folder")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("folder")).unwrap();
+    let ended = next_fails(&mut watch, "the escaped folder");
+    drop(watch);
+    let reopened = watches.watch(&root(dir.path()), &targets(&["folder"], &["a.txt"])).unwrap();
+
+    // Then
+    assert!(ended);
+    assert_eq!(reopened.dropped(), targets(&["folder"], &[]));
 }
 
 #[test]
@@ -231,6 +275,99 @@ fn given_watch_when_it_is_closed_then_no_descriptors_stay_open() {
 }
 
 #[test]
+fn given_absolute_link_target_through_another_path_when_folder_on_the_way_is_renamed_then_a_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let alias_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("real/deep")).unwrap();
+    std::fs::write(dir.path().join("real/deep/a.txt"), "one").unwrap();
+    let alias = alias_dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    std::os::unix::fs::symlink(alias.join("real/deep/a.txt"), dir.path().join("link.txt")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["link.txt"])).unwrap();
+
+    // When
+    std::fs::rename(dir.path().join("real/deep"), dir.path().join("real/moved")).unwrap();
+    let changed = next_batch(&mut watch, "the renamed folder");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("link.txt")), "{changed:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn given_mapped_file_when_it_is_only_read_then_no_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["a.txt"])).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let length = file.metadata().unwrap().len() as usize;
+    // SAFETY: the file stays open and the mapping covers the whole file.
+    let mapped = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            0,
+        )
+    };
+    assert_ne!(mapped, libc::MAP_FAILED);
+
+    // When
+    // SAFETY: mmap returned a valid pointer to the mapped file.
+    let byte = unsafe { *(mapped.cast::<u8>()) };
+    // SAFETY: the mapping is not used after it is unmapped.
+    unsafe { libc::munmap(mapped, length) };
+    let changed = watch.next(Duration::from_millis(300)).unwrap();
+
+    // Then
+    assert!(changed.is_none(), "{byte}");
+}
+
+#[test]
+fn given_link_to_missing_folder_when_the_folder_appears_then_the_file_is_watched() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+    std::fs::create_dir_all(dir.path().join("build")).unwrap();
+    std::os::unix::fs::symlink("../build/gen", dir.path().join("docs/gen")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["docs/gen/api.md"])).unwrap();
+
+    // When
+    std::fs::create_dir(dir.path().join("build/gen")).unwrap();
+    std::fs::write(dir.path().join("build/gen/api.md"), "one").unwrap();
+    let changed = next_batch(&mut watch, "the target folder");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("docs/gen/api.md")), "{changed:?}");
+}
+
+#[test]
+fn given_link_through_folder_above_missing_target_when_that_folder_is_renamed_then_a_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+    std::fs::create_dir_all(dir.path().join("a/build")).unwrap();
+    std::os::unix::fs::symlink("../a/build/gen", dir.path().join("docs/gen")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["docs/gen/api.md"])).unwrap();
+
+    // When
+    std::fs::rename(dir.path().join("a/build"), dir.path().join("a/moved")).unwrap();
+    let changed = next_batch(&mut watch, "the renamed folder");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("docs/gen/api.md")), "{changed:?}");
+}
+
+#[test]
 fn given_parent_traversal_when_watching_a_file_then_it_is_refused() {
     // Given
     let dir = tempfile::tempdir().unwrap();
@@ -241,7 +378,7 @@ fn given_parent_traversal_when_watching_a_file_then_it_is_refused() {
     let result = watches.watch(&root(dir.path()), &ask);
 
     // Then
-    assert!(result.is_err());
+    assert!(matches!(result, Err(WatchError::Invalid(_))));
 }
 
 #[test]
@@ -277,7 +414,69 @@ fn given_link_to_git_metadata_when_watching_then_it_is_refused() {
     let file = watches.watch(&root, &WatchPaths { folders: Vec::new(), files: vec!["git-file".into()] });
 
     // Then
-    assert!(folder.is_err() && file.is_err());
+    assert!(matches!(folder, Err(WatchError::Failed(_))));
+    assert!(matches!(file, Err(WatchError::Failed(_))));
+}
+
+#[test]
+fn given_good_file_and_folder_link_to_the_outside_when_watching_then_the_file_is_watched_and_the_folder_left_out() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&["out"], &["a.txt"])).unwrap();
+
+    // When
+    let dropped = watch.dropped();
+    std::fs::write(dir.path().join("a.txt"), "two").unwrap();
+    let changed = next_batch(&mut watch, "the good file");
+
+    // Then
+    assert_eq!(dropped, targets(&["out"], &[]));
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+}
+
+#[test]
+fn given_good_file_and_git_file_when_watching_then_the_good_file_is_watched_and_the_git_file_left_out() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::write(dir.path().join(".git/COMMIT_EDITMSG"), "message").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &[".git/COMMIT_EDITMSG", "a.txt"])).unwrap();
+
+    // When
+    let dropped = watch.dropped();
+    std::fs::write(dir.path().join("a.txt"), "two").unwrap();
+    let changed = next_batch(&mut watch, "the good file");
+
+    // Then
+    assert_eq!(dropped, targets(&[], &[".git/COMMIT_EDITMSG"]));
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+}
+
+#[test]
+fn given_only_link_into_unreadable_folder_when_the_folder_becomes_readable_then_it_is_watched() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("locked")).unwrap();
+    std::fs::write(dir.path().join("locked/a.txt"), "one").unwrap();
+    std::os::unix::fs::symlink("locked/a.txt", dir.path().join("link.txt")).unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["link.txt"])).unwrap();
+
+    // When
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let changed = next_batch(&mut watch, "the link");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("link.txt")), "{changed:?}");
 }
 
 #[test]
@@ -535,7 +734,7 @@ fn given_file_link_to_the_outside_when_watching_then_it_is_refused() {
     let result = watches.watch(&root(dir.path()), &ask);
 
     // Then
-    assert!(result.is_err());
+    assert!(matches!(result, Err(WatchError::Failed(_))));
 }
 
 #[test]
@@ -554,7 +753,222 @@ fn given_link_through_git_metadata_when_watching_then_it_is_refused() {
     let result = watches.watch(&root(dir.path()), &ask);
 
     // Then
+    assert!(matches!(result, Err(WatchError::Failed(_))));
+}
+
+#[test]
+fn given_file_below_another_file_when_the_folder_returns_then_a_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("foo"), "one").unwrap();
+    let watches = FileWatches::new();
+    let ask = WatchPaths { folders: Vec::new(), files: vec!["foo/b.txt".into()] };
+    let mut watch = watches.watch(&root(dir.path()), &ask).unwrap();
+
+    // When
+    std::fs::remove_file(dir.path().join("foo")).unwrap();
+    std::fs::create_dir(dir.path().join("foo")).unwrap();
+    std::fs::write(dir.path().join("foo/b.txt"), "two").unwrap();
+    let changed = next_batch(&mut watch, "the folder and file");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("foo/b.txt")), "{changed:?}");
+}
+
+#[test]
+fn given_unreadable_file_and_folder_when_watching_with_a_good_file_then_the_good_file_is_still_watched() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::fs::write(dir.path().join("secret.png"), "two").unwrap();
+    std::fs::create_dir(dir.path().join("locked")).unwrap();
+    std::fs::set_permissions(dir.path().join("secret.png"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let watches = FileWatches::new();
+
+    // When
+    let result = watches.watch(&root(dir.path()), &targets(&["locked"], &["a.txt", "secret.png"]));
+    std::fs::set_permissions(dir.path().join("secret.png"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut watch = result.unwrap();
+    std::fs::write(dir.path().join("a.txt"), "three").unwrap();
+    let changed = next_batch(&mut watch, "the good file");
+    std::fs::set_permissions(dir.path().join("secret.png"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let became_readable = next_batch(&mut watch, "the readable file");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+    assert!(became_readable.iter().any(|own| own == Path::new("secret.png")), "{became_readable:?}");
+}
+
+#[test]
+fn given_folder_below_another_file_when_the_folder_returns_then_a_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("foo"), "one").unwrap();
+    let watches = FileWatches::new();
+    let ask = WatchPaths { folders: vec!["foo/bar".into()], files: Vec::new() };
+    let mut watch = watches.watch(&root(dir.path()), &ask).unwrap();
+
+    // When
+    std::fs::remove_file(dir.path().join("foo")).unwrap();
+    std::fs::create_dir(dir.path().join("foo")).unwrap();
+    std::fs::create_dir(dir.path().join("foo/bar")).unwrap();
+    let changed = next_batch(&mut watch, "the folder");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("foo/bar")), "{changed:?}");
+}
+
+#[test]
+fn given_self_link_when_watching_with_a_good_file_then_the_good_file_is_still_watched() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["loop", "a.txt"])).unwrap();
+
+    // When
+    std::fs::write(dir.path().join("a.txt"), "two").unwrap();
+    let changed = next_batch(&mut watch, "the write");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+}
+
+fn wake_after(waker: Box<dyn Fn() + Send + Sync>) {
+    std::thread::sleep(Duration::from_millis(50));
+    waker();
+}
+
+#[test]
+fn given_watch_when_its_waker_is_called_then_next_ends_promptly() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["a.txt"])).unwrap();
+    let waker = watch.waker();
+    std::thread::spawn(move || wake_after(waker));
+
+    // When
+    let started = Instant::now();
+    let result = watch.next(Duration::from_secs(5));
+
+    // Then
     assert!(result.is_err());
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn given_file_inside_unreadable_folder_when_the_folder_becomes_readable_then_it_is_reported() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("locked")).unwrap();
+    std::fs::write(dir.path().join("locked/a.txt"), "one").unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let watches = FileWatches::new();
+    let ask = WatchPaths { folders: Vec::new(), files: vec!["locked/a.txt".into()] };
+    let mut watch = watches.watch(&root(dir.path()), &ask).unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // When
+    let changed = next_batch(&mut watch, "the readable file");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("locked/a.txt")), "{changed:?}");
+}
+
+#[test]
+fn given_folder_in_place_of_a_watched_file_when_watching_then_a_good_file_is_still_watched() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::fs::create_dir(dir.path().join("config")).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["config", "a.txt"])).unwrap();
+
+    // When
+    std::fs::write(dir.path().join("a.txt"), "two").unwrap();
+    let changed = next_batch(&mut watch, "the good file");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+}
+
+#[test]
+fn given_link_into_unreadable_folder_when_watching_with_a_good_file_then_both_work_when_readable() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("locked")).unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    std::fs::write(dir.path().join("locked/b.txt"), "two").unwrap();
+    std::os::unix::fs::symlink("locked/b.txt", dir.path().join("link.txt")).unwrap();
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["link.txt", "a.txt"])).unwrap();
+
+    // When
+    std::fs::write(dir.path().join("a.txt"), "three").unwrap();
+    let changed = next_batch(&mut watch, "the good file");
+    std::fs::set_permissions(dir.path().join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let became_readable = next_batch(&mut watch, "the link");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("a.txt")), "{changed:?}");
+    assert!(became_readable.iter().any(|own| own == Path::new("link.txt")), "{became_readable:?}");
+}
+
+fn descriptor_limit_behaves() -> bool {
+    if std::env::var_os("KW_WATCH_DESCRIPTOR_CHILD").is_none() {
+        return Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "given_descriptor_reserve_when_the_limit_is_low_then_it_refuses_and_ends_watches",
+                "--nocapture",
+            ])
+            .env("KW_WATCH_DESCRIPTOR_CHILD", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    }
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["a.txt"])).unwrap();
+    let fds = if cfg!(target_os = "macos") { "/dev/fd" } else { "/proc/self/fd" };
+    let open = std::fs::read_dir(fds).unwrap().count() as u64;
+    let old = getrlimit(Resource::Nofile);
+    let limit = Rlimit { current: Some(open + 10), maximum: old.maximum };
+    assert!(setrlimit(Resource::Nofile, limit).is_ok(), "could not lower the descriptor limit");
+    let ended = watch.next(Duration::from_secs(5)).is_err();
+    drop(watch);
+    let refused =
+        matches!(watches.watch(&root(dir.path()), &targets(&[], &["a.txt"])), Err(WatchError::LowDescriptors));
+    ended && refused
+}
+
+#[test]
+fn given_descriptor_reserve_when_the_limit_is_low_then_it_refuses_and_ends_watches() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+
+    // When
+    let result = descriptor_limit_behaves();
+
+    // Then
+    assert!(result);
 }
 
 #[test]
@@ -573,4 +987,21 @@ fn given_workspace_folder_when_it_is_replaced_then_the_watch_ends() {
 
     // Then
     assert!(next_fails(&mut watch, "the workspace folder change"));
+}
+
+#[test]
+fn given_watched_file_when_a_folder_above_it_is_renamed_then_a_change_is_reported() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("crates/web/src")).unwrap();
+    std::fs::write(dir.path().join("crates/web/src/login.rs"), "one").unwrap();
+    let watches = FileWatches::new();
+    let mut watch = watches.watch(&root(dir.path()), &targets(&[], &["crates/web/src/login.rs"])).unwrap();
+
+    // When
+    std::fs::rename(dir.path().join("crates/web"), dir.path().join("crates/site")).unwrap();
+    let changed = next_batch(&mut watch, "the ancestor rename");
+
+    // Then
+    assert!(changed.iter().any(|own| own == Path::new("crates/web/src/login.rs")), "{changed:?}");
 }

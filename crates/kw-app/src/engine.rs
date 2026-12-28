@@ -959,9 +959,13 @@ impl Engine {
         let paths = WatchPaths { folders, files };
         self.watches.watch(&place.root, &paths).map_err(|e| {
             let kind = match e {
-                WatchError::TooMany | WatchError::Remote => FailureKind::Invalid,
+                WatchError::Invalid(_) => FailureKind::Invalid,
+                WatchError::TooMany => FailureKind::TooMany,
                 WatchError::Busy => FailureKind::Conflict,
-                _ => FailureKind::Unavailable,
+                WatchError::Pending => FailureKind::Pending,
+                WatchError::LowDescriptors => FailureKind::Busy,
+                WatchError::Remote => FailureKind::Remote,
+                WatchError::Failed(_) | WatchError::Changed | WatchError::Unavailable => FailureKind::Unavailable,
             };
             Failure::new(kind, e.to_string())
         })

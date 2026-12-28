@@ -55,11 +55,17 @@ pub enum WatchNews {
 pub struct Watch {
     pub news: async_channel::Receiver<WatchNews>,
     close: Option<Box<dyn FnOnce() + Send>>,
+    pub dropped: WatchPaths,
 }
 
 impl Watch {
     pub fn new(news: async_channel::Receiver<WatchNews>, close: impl FnOnce() + Send + 'static) -> Self {
-        Self { news, close: Some(Box::new(close)) }
+        Self { news, close: Some(Box::new(close)), dropped: WatchPaths::default() }
+    }
+
+    pub fn with_dropped(mut self, dropped: WatchPaths) -> Self {
+        self.dropped = dropped;
+        self
     }
 }
 
@@ -161,6 +167,9 @@ fn failure(error: ClientError) -> Failure {
         ClientError::Refused(failure) => failure,
         // Asking again does not help, and nothing stands in the way that somebody could confirm.
         ClientError::Unknown(_) => Failure::new(FailureKind::Invalid, error.to_string()),
+        ClientError::Io(ref e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+            Failure::new(FailureKind::Timeout, t!("The request took too long"))
+        }
         other => Failure::new(FailureKind::Unavailable, other.to_string()),
     }
 }
@@ -276,6 +285,8 @@ impl Backend for Daemon {
         let client = self.connect(false)?;
         client.wait_at_most(LONGEST_WATCH).map_err(failure)?;
         let stream = client.watch(workspace.clone(), paths.folders.clone(), paths.files.clone()).map_err(failure)?;
+        let (dropped_folders, dropped_files) = stream.dropped();
+        let dropped = WatchPaths { folders: dropped_folders, files: dropped_files };
         let closer = stream.closer().map_err(failure)?;
         let (sender, news) = async_channel::bounded(WATCH_QUEUE);
         std::thread::spawn(move || {
@@ -291,7 +302,7 @@ impl Backend for Daemon {
                 }
             }
         });
-        Ok(Watch::new(news, move || closer.close()))
+        Ok(Watch::new(news, move || closer.close()).with_dropped(dropped))
     }
 
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure> {
@@ -387,6 +398,24 @@ mod tests {
             std::thread::yield_now();
         }
         Daemon::new(Endpoint::new(dir), program)
+    }
+
+    #[test]
+    fn given_socket_that_times_out_when_mapping_its_error_then_it_says_the_request_took_too_long() {
+        use std::io::Read as _;
+
+        // Given
+        let (_sender, mut receiver) = std::os::unix::net::UnixStream::pair().unwrap();
+        receiver.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        let mut byte = [0u8; 1];
+
+        // When
+        let error = receiver.read(&mut byte).unwrap_err();
+        let failure = failure(ClientError::Io(error));
+
+        // Then
+        assert_eq!(failure.kind, FailureKind::Timeout);
+        assert_eq!(failure.message, t!("The request took too long"));
     }
 
     #[rstest]

@@ -7,7 +7,7 @@ mod support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kw_app::api::{Caller, FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, Request, Seen};
+use kw_app::api::{Caller, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, Request, Seen};
 use kw_core::files::Search;
 use kw_core::id::WorkspaceId;
 use kw_core::text::{Document, Form};
@@ -32,14 +32,14 @@ fn desk() -> Desk {
 }
 
 fn watch_until_freed(endpoint: &Endpoint, workspace: &WorkspaceId) -> WatchStream {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(5);
     loop {
         let opened = Client::connect(endpoint, Caller { session: None, cwd: None })
             .and_then(|client| client.watch(workspace.clone(), vec![PathBuf::new()], Vec::new()));
         match opened {
             Ok(stream) => return stream,
             Err(ClientError::Refused(failure))
-                if (failure.message.contains("too many") || failure.message.contains("other watches"))
+                if matches!(failure.kind, FailureKind::Conflict | FailureKind::TooMany | FailureKind::Pending)
                     && Instant::now() < until =>
             {
                 std::thread::sleep(Duration::from_millis(30));
@@ -49,15 +49,22 @@ fn watch_until_freed(endpoint: &Endpoint, workspace: &WorkspaceId) -> WatchStrea
     }
 }
 
+fn refused_kind(result: Result<WatchStream, ClientError>) -> Option<FailureKind> {
+    match result {
+        Err(ClientError::Refused(failure)) => Some(failure.kind),
+        _ => None,
+    }
+}
+
 fn watch_folders_until_freed(endpoint: &Endpoint, workspace: &WorkspaceId, folders: Vec<PathBuf>) -> WatchStream {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(5);
     loop {
         let opened = Client::connect(endpoint, Caller { session: None, cwd: None })
             .and_then(|client| client.watch(workspace.clone(), folders.clone(), Vec::new()));
         match opened {
             Ok(stream) => return stream,
             Err(ClientError::Refused(failure))
-                if (failure.message.contains("too many") || failure.message.contains("other watches"))
+                if matches!(failure.kind, FailureKind::Conflict | FailureKind::TooMany | FailureKind::Pending)
                     && Instant::now() < until =>
             {
                 std::thread::sleep(Duration::from_millis(30));
@@ -403,6 +410,37 @@ fn given_links_to_the_data_of_git_and_to_worktrees_when_changing_files_there_the
     assert!(results.iter().all(Result::is_err), "{results:?}");
     assert!(desk.world.path("app/.worktrees/fix/packages/web/main.ts").exists());
     assert!(desk.world.path("app/.git/config").exists());
+}
+
+#[test]
+fn given_more_paths_than_the_daemon_allows_when_watching_then_the_refusal_is_too_many() {
+    // Given
+    let desk = desk();
+    (0..65).for_each(|at| {
+        std::fs::create_dir(desk.world.path("app").join(format!("many{at}"))).unwrap();
+    });
+    let folders: Vec<PathBuf> = (0..65).map(|at| PathBuf::from(format!("many{at}"))).collect();
+
+    // When
+    let refused = desk.world.client().watch(desk.id.clone(), folders, Vec::new());
+
+    // Then
+    assert_eq!(refused_kind(refused), Some(FailureKind::TooMany));
+}
+
+#[test]
+fn given_more_connections_than_the_daemon_allows_when_watching_then_the_refusal_is_a_conflict() {
+    // Given
+    let desk = desk();
+    let watches: Vec<_> =
+        (0..8).map(|_| desk.world.client().watch(desk.id.clone(), vec![PathBuf::new()], Vec::new()).unwrap()).collect();
+
+    // When
+    let refused = desk.world.client().watch(desk.id.clone(), vec![PathBuf::new()], Vec::new());
+
+    // Then
+    assert_eq!(watches.len(), 8);
+    assert_eq!(refused_kind(refused), Some(FailureKind::Conflict));
 }
 
 #[test]

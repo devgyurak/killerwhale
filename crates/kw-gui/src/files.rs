@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{AppContext as _, Context, EventEmitter, Task};
-use kw_app::api::{Failure, FailureKind, FileAnswer, FileAsk, FileState, FolderState, Reply, Request, Seen};
+use kw_app::api::{Failure, FailureKind, FileAnswer, FileAsk, FileState, FolderState, LOOK_BUSY, Reply, Request, Seen};
 use kw_app::ports::WatchPaths;
 use kw_core::explorer::{Listing, Listings};
 use kw_core::id::WorkspaceId;
@@ -16,12 +16,18 @@ use crate::trees::pause;
 
 /// How often watched paths are looked at although the watcher reports changes.
 const WATCH_SWEEP: Duration = Duration::from_secs(30);
+/// How long a watch stays open before its retry backoff starts from the beginning.
+const WATCH_STABLE: Duration = Duration::from_secs(30);
 /// Shortest pause between two looks that a watch report asks for.
 const EVENT_GAP: Duration = Duration::from_millis(50);
 /// The same while the window is in the background.
 const EVENT_GAP_BACKGROUND: Duration = Duration::from_secs(15);
 const TIMES_SLOWER: u32 = 20;
 const LONGEST_GAP: Duration = Duration::from_secs(120);
+/// How many watched slots pictures may use together with open files and folders, under the daemon's 64.
+const MOST_WATCH_SLOTS: usize = 56;
+/// Picture news never waits longer than this, whatever the focus or the last look took.
+const MOST_PICTURE_NEWS: Duration = Duration::from_secs(2);
 
 fn event_gap(took: Duration, is_window_active: bool) -> Duration {
     let least = if is_window_active { EVENT_GAP } else { EVENT_GAP_BACKGROUND };
@@ -66,6 +72,43 @@ enum Action {
     Ask { round: u64, workspace: WorkspaceId, ask: FileAsk, full: bool },
 }
 
+fn watch_slots(folders: &[PathBuf], files: &[PathBuf], pictures: &[PathBuf]) -> usize {
+    let mut dirs = BTreeSet::new();
+    let mut file_slots = BTreeSet::new();
+    for folder in folders {
+        dirs.insert(PathBuf::new());
+        let mut current = PathBuf::new();
+        for part in folder.components() {
+            current.push(part);
+            dirs.insert(current.clone());
+        }
+    }
+    for file in files.iter().chain(pictures) {
+        dirs.insert(PathBuf::new());
+        let mut current = PathBuf::new();
+        if let Some(parent) = file.parent() {
+            for part in parent.components() {
+                current.push(part);
+                dirs.insert(current.clone());
+            }
+        }
+        file_slots.insert(file.clone());
+    }
+    dirs.len() + file_slots.len()
+}
+
+/// Gives folders and open files priority, then adds pictures while the request fits under the daemon limit.
+fn select_pictures(folders: &[PathBuf], files: &[PathBuf], pictures: &[PathBuf]) -> Vec<PathBuf> {
+    let mut selected = Vec::new();
+    for picture in pictures {
+        selected.push(picture.clone());
+        if watch_slots(folders, files, &selected) > MOST_WATCH_SLOTS {
+            selected.pop();
+        }
+    }
+    selected
+}
+
 fn touched_folder(folder: &Path, pending: &BTreeSet<PathBuf>) -> bool {
     pending.iter().any(|path| path == folder || path.parent() == Some(folder))
 }
@@ -81,6 +124,8 @@ pub struct Files {
     written: HashMap<(WorkspaceId, PathBuf), u64>,
     is_window_active: bool,
     looking: Option<Task<()>>,
+    /// A wake for a requested look is already queued.
+    look_wake_pending: bool,
     wake: async_channel::Sender<Wake>,
     woken: async_channel::Receiver<Wake>,
     wait_round: u64,
@@ -92,10 +137,28 @@ pub struct Files {
     watch_active_round: u64,
     watch_task: Option<Task<()>>,
     is_watching: bool,
-    /// Grows with every change that a watch reports, and once for every new watch that opens.
+    /// Grows when pictures should be checked again, after a watch opens or after the event gap.
     watch_serial: u64,
-    /// The next watch that opens must look once more for changes made during registration.
-    needs_watch_look: bool,
+    /// How long the last look took, for spacing the news that pictures should be checked again.
+    last_took: Duration,
+    /// A watch report concerns a watched picture.
+    pictures_pending: bool,
+    /// A timer for the picture news is already running.
+    pictures_timer: bool,
+    /// Invalidates an older picture news timer.
+    pictures_gen: u64,
+    /// Pictures that fit in the watch request sent last.
+    watched_pictures: BTreeSet<PathBuf>,
+    /// Pictures in the watch request that is being opened.
+    opening_pictures: BTreeSet<PathBuf>,
+    /// The last watch was too large with pictures, so open files and folders are watched without them.
+    skip_pictures: bool,
+    /// Folders that the open watch left out, so they are looked at every couple of seconds.
+    poll_folders: Vec<PathBuf>,
+    /// Files that the open watch left out, so they are looked at every couple of seconds.
+    poll_files: Vec<PathBuf>,
+    /// A polling look is due now.
+    poll_due: bool,
     /// Paths that a watch reported since the last look.
     pending_paths: BTreeSet<PathBuf>,
     /// The next look asks about everything, not only the reported paths.
@@ -122,6 +185,7 @@ impl Files {
             written: HashMap::new(),
             is_window_active: true,
             looking: None,
+            look_wake_pending: false,
             wake,
             woken,
             wait_round: 0,
@@ -131,7 +195,16 @@ impl Files {
             watch_task: None,
             is_watching: false,
             watch_serial: 0,
-            needs_watch_look: false,
+            last_took: Duration::ZERO,
+            pictures_pending: false,
+            pictures_timer: false,
+            pictures_gen: 0,
+            watched_pictures: BTreeSet::new(),
+            opening_pictures: BTreeSet::new(),
+            skip_pictures: false,
+            poll_folders: Vec::new(),
+            poll_files: Vec::new(),
+            poll_due: false,
             pending_paths: BTreeSet::new(),
             full_look: true,
             watch_retries: 0,
@@ -152,11 +225,16 @@ impl Files {
         self.is_watching
     }
 
+    pub(crate) fn is_picture_watched(&self, relative: &Path) -> bool {
+        self.watched_pictures.contains(relative)
+    }
+
     pub fn watch(&mut self, watched: Watched, cx: &mut Context<Self>) {
         if self.watched == watched {
             return;
         }
         let old = std::mem::replace(&mut self.watched, watched);
+        self.skip_pictures = false;
         if let Some(workspace) = &self.watched.workspace {
             // A folder that is opened again shows what was there until the answer comes, and is read anew.
             let known = self.folders.entry(workspace.clone()).or_default();
@@ -169,10 +247,13 @@ impl Files {
             || old.folders != self.watched.folders
             || old.files != self.watched.files;
         if affects_files {
-            self.needs_watch_look = true;
             self.watch_round += 1;
             self.watch_retries = 0;
             self.watch_retry_gen += 1;
+            self.clear_polling();
+            self.watched_pictures.clear();
+            self.opening_pictures.clear();
+            self.looking = None;
             self.reconcile_watch(cx);
             self.restart_look(cx);
         } else {
@@ -181,7 +262,6 @@ impl Files {
     }
 
     fn restart_look(&mut self, cx: &mut Context<Self>) {
-        self.looking = None;
         self.look(cx);
     }
 
@@ -202,8 +282,14 @@ impl Files {
             cx.notify();
             return;
         };
+        let pictures = if self.skip_pictures {
+            Vec::new()
+        } else {
+            select_pictures(&self.watched.folders, &self.watched.files, &self.watched.pictures)
+        };
+        self.opening_pictures = pictures.iter().cloned().collect();
         let mut files = self.watched.files.clone();
-        files.extend(self.watched.pictures.iter().cloned());
+        files.extend(pictures);
         let paths = WatchPaths { folders: self.watched.folders.clone(), files };
         if paths.folders.is_empty() && paths.files.is_empty() {
             self.watch_retries = 0;
@@ -236,6 +322,19 @@ impl Files {
         self.watch_task = None;
         self.watch_active_round = 0;
         self.is_watching = false;
+        self.watched_pictures.clear();
+        self.opening_pictures.clear();
+        self.clear_polling();
+    }
+
+    fn clear_polling(&mut self) {
+        self.poll_folders.clear();
+        self.poll_files.clear();
+        self.poll_due = false;
+    }
+
+    fn has_poll_targets(&self) -> bool {
+        self.is_watching && (!self.poll_folders.is_empty() || !self.poll_files.is_empty())
     }
 
     fn watch_aborted(&mut self, round: u64, cx: &mut Context<Self>) {
@@ -244,7 +343,7 @@ impl Files {
         }
         if round != self.watch_round {
             self.reconcile_watch(cx);
-        } else if self.watch_retries > 0 {
+        } else {
             self.schedule_recovery(cx);
         }
     }
@@ -261,6 +360,7 @@ impl Files {
         }
         match result {
             Ok(watch) => {
+                let dropped = watch.dropped.clone();
                 let reader = cx.spawn(async move |files, cx| {
                     let watch = watch;
                     loop {
@@ -278,29 +378,63 @@ impl Files {
                 self.watch_task = Some(reader);
                 self.watch_active_round = round;
                 self.is_watching = true;
-                self.watch_retries = 0;
-                self.watch_retry_gen += 1;
-                // Pictures recheck what changed while the new watch was being registered.
-                self.watch_serial += 1;
-                cx.notify();
-                // The watches were registered after the first look. Look once more for what changed in between.
-                if std::mem::take(&mut self.needs_watch_look) {
-                    self.look(cx);
+                self.watched_pictures = self.opening_pictures.clone();
+                self.poll_folders =
+                    dropped.folders.into_iter().filter(|path| self.watched.folders.contains(path)).collect();
+                self.poll_files =
+                    dropped.files.iter().filter(|path| self.watched.files.contains(path)).cloned().collect();
+                for path in &dropped.files {
+                    self.watched_pictures.remove(path);
                 }
+                self.poll_due = false;
+                self.watch_retry_gen += 1;
+                let generation = self.watch_retry_gen;
+                cx.spawn(async move |files, cx| {
+                    cx.background_executor().timer(WATCH_STABLE).await;
+                    let _ = files.update(cx, |files, _| {
+                        if files.watch_retry_gen == generation && files.is_watching {
+                            files.watch_retries = 0;
+                        }
+                    });
+                })
+                .detach();
+                // Pictures recheck what changed while the new watch was being registered.
+                self.publish_pictures(cx);
+                // The watches were registered after the last look. Look once more for what changed in between.
+                self.look(cx);
             }
             Err(failure) => {
                 let was_watching = self.is_watching;
+                let had_pictures = !self.opening_pictures.is_empty();
                 self.stop_watching();
                 cx.notify();
                 if was_watching {
                     self.look(cx);
                 }
                 match failure.kind {
-                    FailureKind::Conflict => {
-                        // Another connection may hold the slots, or a closed one may not have been released yet.
+                    FailureKind::Conflict if had_pictures && self.watch_retries > 0 => {
+                        // Other connections may hold the shared slots; pictures make this request larger.
+                        self.skip_pictures = true;
+                        self.reconcile_watch(cx);
+                    }
+                    FailureKind::Conflict | FailureKind::Pending => {
+                        // Another connection may hold the slots, or the old watch may not have closed yet.
                         self.schedule_conflict(cx);
                     }
-                    FailureKind::Unavailable => self.schedule_recovery(cx),
+                    FailureKind::Busy if had_pictures => {
+                        // Descriptor shortage: pictures may be what pushed the request past the reserve.
+                        self.skip_pictures = true;
+                        self.reconcile_watch(cx);
+                    }
+                    FailureKind::Busy => self.schedule_recovery(cx),
+                    FailureKind::Unavailable | FailureKind::Timeout | FailureKind::NotFound => {
+                        self.schedule_recovery(cx);
+                    }
+                    FailureKind::TooMany if had_pictures => {
+                        self.skip_pictures = true;
+                        self.reconcile_watch(cx);
+                    }
+                    FailureKind::Remote | FailureKind::Invalid => self.watch_retries = 0,
                     _ => self.watch_retries = 0,
                 }
             }
@@ -337,17 +471,51 @@ impl Files {
     }
 
     fn watch_news(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.watch_serial += 1;
         let was_empty = self.pending_paths.is_empty();
         let is_all = paths.is_empty();
+        let touches_pictures =
+            is_all || self.watched.pictures.iter().any(|picture| paths.iter().any(|path| picture == path));
         if is_all {
             self.full_look = true;
         } else {
             self.pending_paths.extend(paths);
         }
+        if touches_pictures {
+            self.pictures_pending = true;
+            self.schedule_pictures(cx);
+        }
         if was_empty || is_all {
             let _ = self.wake.try_send(Wake::Event);
         }
+    }
+
+    fn schedule_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.pictures_timer {
+            return;
+        }
+        self.pictures_timer = true;
+        self.pictures_gen = self.pictures_gen.wrapping_add(1);
+        let generation = self.pictures_gen;
+        let wait = event_gap(self.last_took, self.is_window_active).min(MOST_PICTURE_NEWS);
+        cx.spawn(async move |files, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = files.update(cx, |files, cx| {
+                if files.pictures_gen == generation {
+                    files.pictures_timer = false;
+                    if files.pictures_pending {
+                        files.publish_pictures(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn publish_pictures(&mut self, cx: &mut Context<Self>) {
+        self.pictures_pending = false;
+        self.pictures_timer = false;
+        self.pictures_gen = self.pictures_gen.wrapping_add(1);
+        self.watch_serial = self.watch_serial.wrapping_add(1);
         cx.notify();
     }
 
@@ -357,6 +525,9 @@ impl Files {
         }
         self.watch_active_round = 0;
         self.is_watching = false;
+        self.watched_pictures.clear();
+        self.opening_pictures.clear();
+        self.clear_polling();
         self.wake();
         cx.notify();
         self.schedule_recovery(cx);
@@ -393,6 +564,9 @@ impl Files {
         if self.is_window_active != is_window_active {
             self.is_window_active = is_window_active;
             if is_window_active {
+                if self.pictures_pending {
+                    self.publish_pictures(cx);
+                }
                 self.look(cx);
             }
         }
@@ -408,11 +582,24 @@ impl Files {
         };
         let full = std::mem::take(&mut self.full_look);
         let pending = std::mem::take(&mut self.pending_paths);
+        let poll_due = std::mem::take(&mut self.poll_due);
         let (folders, files) = if full {
             (folders, files)
         } else {
-            let folders: Vec<_> = folders.into_iter().filter(|folder| touched_folder(folder, &pending)).collect();
-            let files: Vec<_> = files.into_iter().filter(|file| pending.contains(file)).collect();
+            let mut folders: Vec<_> = folders.into_iter().filter(|folder| touched_folder(folder, &pending)).collect();
+            let mut files: Vec<_> = files.into_iter().filter(|file| pending.contains(file)).collect();
+            if poll_due {
+                for folder in &self.poll_folders {
+                    if !folders.contains(folder) {
+                        folders.push(folder.clone());
+                    }
+                }
+                for file in &self.poll_files {
+                    if !files.contains(file) {
+                        files.push(file.clone());
+                    }
+                }
+            }
             (folders, files)
         };
         if folders.is_empty() && files.is_empty() {
@@ -436,20 +623,33 @@ impl Files {
     pub fn look(&mut self, cx: &mut Context<Self>) {
         self.full_look = true;
         if self.looking.is_some() {
-            self.wake();
+            if !self.look_wake_pending {
+                self.look_wake_pending = true;
+                self.wake();
+            }
             return;
         }
+        self.look_wake_pending = false;
         self.looking = Some(cx.spawn(async move |files, cx| {
             let mut sweep_armed: Option<u64> = None;
+            let mut poll_armed: Option<u64> = None;
+            let mut busy_streak = 0usize;
             loop {
                 let Ok(action) = files.update(cx, |files, _| files.next_action()) else { return };
-                let started = Instant::now();
-                let (full, failed) = match action {
+                let started = cx.background_executor().now();
+                let (full, failed, busy) = match action {
                     Action::Wait => {
                         sweep_armed = None;
+                        poll_armed = None;
                         let Ok(woken) = files.read_with(cx, |files, _| files.woken.clone()) else { return };
                         match woken.recv().await {
-                            Ok(Wake::Now | Wake::Timer(_)) => {
+                            Ok(Wake::Now) => {
+                                let _ = files.update(cx, |files, _| {
+                                    files.look_wake_pending = false;
+                                    files.full_look = true;
+                                });
+                            }
+                            Ok(Wake::Timer(_)) => {
                                 let _ = files.update(cx, |files, _| files.full_look = true);
                             }
                             Ok(Wake::Event) => {}
@@ -462,27 +662,47 @@ impl Files {
                         let (asked, request) = (ask.clone(), Request::Files { workspace: workspace.clone(), ask });
                         let reply = off_thread(move || backend.request(request)).recv().await;
                         let failed = !matches!(&reply, Ok(Ok(Reply::Files(_))));
+                        let busy = matches!(&reply, Ok(Err(failure))
+                            if failure.kind == FailureKind::Unavailable && failure.message == LOOK_BUSY);
+                        if busy {
+                            busy_streak += 1;
+                        } else {
+                            busy_streak = 0;
+                        }
+                        let show_busy = busy && busy_streak >= 2;
                         let Ok(()) = files.update(cx, |files, cx| {
                             match reply {
                                 Ok(Ok(Reply::Files(answer))) => files.receive(round, &workspace, asked, answer, cx),
-                                Ok(Err(failure)) => {
+                                Ok(Err(failure))
+                                    if failure.kind == FailureKind::Unavailable && failure.message == LOOK_BUSY =>
+                                {
+                                    if show_busy {
+                                        files.refused(&workspace, asked, &failure.message, cx);
+                                    }
+                                }
+                                Ok(Err(failure))
+                                    if failure.kind != FailureKind::Unavailable
+                                        && failure.kind != FailureKind::Conflict =>
+                                {
                                     files.refused(&workspace, asked, &failure.message, cx);
                                 }
+                                Ok(Err(_)) => {}
                                 // Everything stays as it was.
                                 _ => {}
                             }
                             if failed {
-                                files.full_look = true;
                                 files.pending_paths.clear();
                             }
                         }) else {
                             return;
                         };
-                        (full, failed)
+                        (full, failed, busy)
                     }
-                    Action::Skip => (false, false),
+                    Action::Skip => (false, false, false),
                 };
-                let took = started.elapsed();
+                let elapsed = cx.background_executor().now().saturating_duration_since(started);
+                let took = if busy { Duration::ZERO } else { elapsed };
+                let _ = files.update(cx, |files, _| files.last_took = took);
                 let full = full || failed;
                 if full {
                     let Ok((wait, generation, wake)) = files.update(cx, |files, _| {
@@ -492,13 +712,39 @@ impl Files {
                             pause(took, files.is_window_active)
                         } else {
                             let wait = pause(took, files.is_window_active);
-                            if files.is_watching { wait.max(WATCH_SWEEP) } else { wait }
+                            if files.is_watching && files.watch_active_round == files.watch_round {
+                                wait.max(WATCH_SWEEP)
+                            } else {
+                                wait
+                            }
                         };
                         (wait, generation, files.wake.clone())
                     }) else {
                         return;
                     };
                     sweep_armed = Some(generation);
+                    let executor = cx.background_executor().clone();
+                    let timer = executor.timer(wait);
+                    let timer_wake = wake;
+                    cx.background_spawn(async move {
+                        timer.await;
+                        let _ = timer_wake.try_send(Wake::Timer(generation));
+                    })
+                    .detach();
+                }
+                let has_poll = !failed && files.read_with(cx, |files, _| files.has_poll_targets()).unwrap_or(false);
+                if !has_poll {
+                    poll_armed = None;
+                } else if poll_armed.is_none() {
+                    let Ok((wait, generation, wake)) = files.update(cx, |files, _| {
+                        files.wait_round += 1;
+                        let generation = files.wait_round;
+                        let wait = pause(took, files.is_window_active);
+                        (wait, generation, files.wake.clone())
+                    }) else {
+                        return;
+                    };
+                    poll_armed = Some(generation);
                     let executor = cx.background_executor().clone();
                     let timer = executor.timer(wait);
                     let timer_wake = wake;
@@ -532,7 +778,10 @@ impl Files {
                 loop {
                     match woken.recv().await {
                         Ok(Wake::Now) => {
-                            let _ = files.update(cx, |files, _| files.full_look = true);
+                            let _ = files.update(cx, |files, _| {
+                                files.look_wake_pending = false;
+                                files.full_look = true;
+                            });
                             break;
                         }
                         Ok(Wake::Timer(round)) if Some(round) == sweep_armed => {
@@ -540,9 +789,16 @@ impl Files {
                             sweep_armed = None;
                             break;
                         }
+                        Ok(Wake::Timer(round)) if Some(round) == poll_armed => {
+                            let _ = files.update(cx, |files, _| files.poll_due = true);
+                            poll_armed = None;
+                            break;
+                        }
                         Ok(Wake::Timer(round)) if Some(round) == gap_armed => {
                             gap_armed = None;
-                            let go = files.update(cx, |files, _| !files.pending_paths.is_empty()).unwrap_or(false);
+                            let go = files
+                                .update(cx, |files, _| files.full_look || !files.pending_paths.is_empty())
+                                .unwrap_or(false);
                             if go {
                                 break;
                             }

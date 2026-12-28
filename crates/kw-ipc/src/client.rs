@@ -59,7 +59,11 @@ pub struct Input(Arc<Mutex<UnixStream>>);
 
 pub struct StateStream(Client);
 
-pub struct WatchStream(Client);
+pub struct WatchStream {
+    client: Client,
+    dropped_folders: Vec<PathBuf>,
+    dropped_files: Vec<PathBuf>,
+}
 
 /// Ends a watch stream from another thread.
 pub struct WatchCloser(UnixStream);
@@ -162,7 +166,9 @@ impl Client {
         // A watch stays quiet for a long time, and a timeout given to the registration must not end it.
         self.output.set_read_timeout(None)?;
         match reply {
-            Reply::Watching => Ok(WatchStream(self)),
+            Reply::Watching { dropped_folders, dropped_files } => {
+                Ok(WatchStream { client: self, dropped_folders, dropped_files })
+            }
             _ => Err(unexpected()),
         }
     }
@@ -183,19 +189,24 @@ impl StateStream {
 }
 
 impl WatchStream {
+    /// Paths of the request that the watcher left out, for the caller to poll.
+    pub fn dropped(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        (self.dropped_folders.clone(), self.dropped_files.clone())
+    }
+
     /// Waits at most this long for the next answer. For tests and callers that cannot wait forever.
     pub fn wait_at_most(&self, time: Duration) -> Result<(), ClientError> {
-        Ok(self.0.output.set_read_timeout(Some(time))?)
+        Ok(self.client.output.set_read_timeout(Some(time))?)
     }
 
     /// Ends the stream from another thread, as when the paths changed or the window closed.
     pub fn closer(&self) -> Result<WatchCloser, ClientError> {
-        Ok(WatchCloser(self.0.output.try_clone()?))
+        Ok(WatchCloser(self.client.output.try_clone()?))
     }
 
     /// Waits for changed paths relative to the workspace root. None when the connection closed.
     pub fn recv(&mut self) -> Result<Option<Vec<PathBuf>>, ClientError> {
-        match frame::read(&mut self.0.input)? {
+        match frame::read(&mut self.client.input)? {
             None => Ok(None),
             Some((Kind::Json, body)) => match frame::parse::<Side>(Some((Kind::Json, body)))?.0 {
                 StreamEvent::Watched { paths } => Ok(Some(paths)),

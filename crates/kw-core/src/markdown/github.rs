@@ -67,6 +67,8 @@ pub struct Shown {
     pub folds: Vec<Fold>,
     /// Pictures in the web that it names.
     pub web: BTreeSet<String>,
+    /// Local pictures in text order, including HTML ones.
+    pub pictures: Vec<String>,
     /// Where the names lead to in the text as it is written.
     pub places: Places,
     /// Places in the text and where they went, in this order.
@@ -254,6 +256,8 @@ struct Writer<'a> {
     folds: Vec<Fold>,
     names: HashMap<String, usize>,
     web: BTreeSet<String>,
+    pictures: Vec<(usize, String)>,
+    image_references: Vec<(usize, String)>,
     /// Addresses that stand apart from what uses them, and the names under which pictures use them.
     addresses: HashMap<String, String>,
     used: BTreeSet<String>,
@@ -296,6 +300,8 @@ impl<'a> Writer<'a> {
             folds: Vec::new(),
             names: HashMap::new(),
             web: BTreeSet::new(),
+            pictures: Vec::new(),
+            image_references: Vec::new(),
             addresses: HashMap::new(),
             used: BTreeSet::new(),
             lines: HashMap::new(),
@@ -333,6 +339,8 @@ impl<'a> Writer<'a> {
                     self.small.push(Edit { place, text: String::new() });
                 } else if is_web(&image.url) {
                     self.web.insert(image.url.clone());
+                } else {
+                    self.pictures.push((place.start, image.url.clone()));
                 }
             }
             (Node::Definition(definition), Some(place)) => {
@@ -343,6 +351,7 @@ impl<'a> Writer<'a> {
             (Node::ImageReference(image), Some(place)) => {
                 self.used.insert(image.identifier.clone());
                 self.references.push((place.start, image.identifier.clone()));
+                self.image_references.push((place.start, image.identifier.clone()));
             }
             (Node::LinkReference(link), Some(place)) => self.references.push((place.start, link.identifier.clone())),
             (Node::FootnoteReference(_) | Node::FootnoteDefinition(_), Some(place)) => self.shared.push(place),
@@ -417,8 +426,11 @@ impl<'a> Writer<'a> {
         if self.is_for_others(address) {
             return self.small.push(Edit { place, text: String::new() });
         }
-        if is_web(address) {
-            self.web.insert(address.replace("&amp;", "&"));
+        let decoded = address.replace("&amp;", "&");
+        if is_web(&decoded) {
+            self.web.insert(decoded);
+        } else {
+            self.pictures.push((place.start, decoded));
         }
         let own = attribute(attributes, "src").unwrap_or_default();
         let is_part = ["width", "height"].map(|name| attribute(attributes, name).is_some_and(|own| own.ends_with('%')));
@@ -770,6 +782,20 @@ impl<'a> Writer<'a> {
     fn write(mut self, places: Places) -> Shown {
         let used = self.used.iter().filter_map(|name| self.addresses.get(name));
         self.web.extend(used.filter(|address| is_web(address)).cloned());
+        for (at, name) in std::mem::take(&mut self.image_references) {
+            if let Some(address) = self.addresses.get(&name)
+                && !is_web(address)
+            {
+                self.pictures.push((at, address.clone()));
+            }
+        }
+        self.pictures.sort_by_key(|(at, _)| *at);
+        let mut seen = BTreeSet::new();
+        let pictures: Vec<String> = self
+            .pictures
+            .into_iter()
+            .filter_map(|(_, address)| seen.insert(address.clone()).then_some(address))
+            .collect();
         let mut edits = std::mem::take(&mut self.large);
         edits.append(&mut self.small);
         // The larger one of two at the same place holds the other one.
@@ -787,7 +813,7 @@ impl<'a> Writer<'a> {
             moves.push((at, text.len()));
         }
         text.push_str(&self.text[at..]);
-        Shown { text, folds: self.folds, web: self.web, places, moves }
+        Shown { text, folds: self.folds, web: self.web, pictures, places, moves }
     }
 }
 
@@ -810,7 +836,13 @@ pub fn show(text: &str, look: &Look) -> Result<Shown, Obstacle> {
     match attempt(|| examine(&shown.text)) {
         Some(Ok(_)) => Ok(shown),
         // What has been read is no worse than before.
-        _ => Ok(Shown { text: text.to_owned(), places: shown.places, web: shown.web, ..Shown::default() }),
+        _ => Ok(Shown {
+            text: text.to_owned(),
+            places: shown.places,
+            web: shown.web,
+            pictures: shown.pictures,
+            ..Shown::default()
+        }),
     }
 }
 
@@ -1514,5 +1546,17 @@ mod tests {
 
         // Then
         assert_eq!(own.unwrap(), Ok(true));
+    }
+
+    #[test]
+    fn given_markdown_and_html_pictures_when_showing_a_text_then_local_addresses_are_decoded_in_text_order() {
+        // Given
+        let text = "![a](a.png)\n\n<img src=\"a&amp;b.png\">\n\n![c][ref]\n\n[ref]: c.png\n";
+
+        // When
+        let own = shown(text);
+
+        // Then
+        assert_eq!(own.pictures, vec!["a.png", "a&b.png", "c.png"]);
     }
 }

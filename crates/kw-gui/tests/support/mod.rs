@@ -5,14 +5,14 @@
 pub mod desk;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, HeadlessAppContext};
-use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
+use kw_app::api::{Failure, FailureKind, FileAsk, Reply, Request, SettingsView, State};
 use kw_app::ports::WatchPaths;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
@@ -138,6 +138,19 @@ pub struct TestWatch {
     pub is_closed: Arc<AtomicBool>,
 }
 
+type LookKey = (WorkspaceId, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>);
+
+struct LookInFlight<'a> {
+    looks: &'a Mutex<HashSet<LookKey>>,
+    key: LookKey,
+}
+
+impl Drop for LookInFlight<'_> {
+    fn drop(&mut self) {
+        self.looks.lock().unwrap().remove(&self.key);
+    }
+}
+
 /// A daemon that does what the test says.
 #[derive(Default)]
 pub struct FakeDaemon {
@@ -161,6 +174,17 @@ pub struct FakeDaemon {
     pub allows_watch: AtomicBool,
     /// Refuses watches with this failure while set.
     pub watch_refusal: Mutex<Option<Failure>>,
+    /// Refuses watches that include this path with this failure.
+    pub watch_refusal_with: Mutex<Option<(std::path::PathBuf, Failure)>>,
+    /// Paths that the next watch leaves out, as the real watcher does for unsafe paths.
+    pub watch_dropped: Mutex<WatchPaths>,
+    /// Looks in flight, keyed by workspace and paths.
+    pub looks: Mutex<HashSet<LookKey>>,
+    /// Holds the next look while set, as a hung disk would.
+    pub look_gate: Mutex<Option<mpsc::Receiver<()>>>,
+    pub look_blocked: AtomicBool,
+    /// Looks refused because another one is still running.
+    pub look_conflicts: AtomicUsize,
     pub watches: Mutex<Vec<TestWatch>>,
     pub watch_log: Arc<Mutex<Vec<WatchLog>>>,
     /// Zero means no limit of open watches.
@@ -168,6 +192,7 @@ pub struct FakeDaemon {
     /// Waits before opening the next watch while set.
     pub watch_gate: Mutex<Option<mpsc::Receiver<()>>>,
     pub watch_blocked: AtomicBool,
+    pub watch_attempts: AtomicUsize,
     next_watch: AtomicUsize,
 }
 
@@ -204,6 +229,10 @@ impl FakeDaemon {
 
     pub fn print(&self, session: &str, output: Output) {
         self.opened.lock().unwrap()[&SessionId::new(session)].last().unwrap().output.send_blocking(output).unwrap();
+    }
+
+    pub fn watch_attempts(&self) -> usize {
+        self.watch_attempts.load(Ordering::SeqCst)
     }
 
     pub fn watch_targets(&self) -> Option<WatchPaths> {
@@ -247,6 +276,35 @@ impl Backend for FakeDaemon {
     fn request(&self, request: Request) -> Result<Reply, Failure> {
         self.open_requests.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request.clone());
+        let _look = match &request {
+            Request::Files { workspace, ask: FileAsk::Look { folders, files } } => {
+                let mut folder_paths: Vec<_> = folders.iter().map(|seen| seen.path.clone()).collect();
+                folder_paths.sort();
+                folder_paths.dedup();
+                let mut file_paths: Vec<_> = files.iter().map(|seen| seen.path.clone()).collect();
+                file_paths.sort();
+                file_paths.dedup();
+                let key = (workspace.clone(), folder_paths, file_paths);
+                let mut looks = self.looks.lock().unwrap();
+                if !looks.insert(key.clone()) {
+                    self.look_conflicts.fetch_add(1, Ordering::SeqCst);
+                    self.open_requests.fetch_sub(1, Ordering::SeqCst);
+                    return Err(Failure::new(FailureKind::Unavailable, kw_app::api::LOOK_BUSY));
+                }
+                drop(looks);
+                Some(LookInFlight { looks: &self.looks, key })
+            }
+            _ => None,
+        };
+        let gate = match &request {
+            Request::Files { ask: FileAsk::Look { .. }, .. } => self.look_gate.lock().unwrap().take(),
+            _ => None,
+        };
+        if let Some(gate) = gate {
+            self.look_blocked.store(true, Ordering::SeqCst);
+            let _ = gate.recv();
+            self.look_blocked.store(false, Ordering::SeqCst);
+        }
         // One that takes its time must not keep the others waiting.
         let answer = self.answer.lock().unwrap().clone();
         let answer = answer.and_then(|answer| answer(&request));
@@ -291,15 +349,22 @@ impl Backend for FakeDaemon {
     }
 
     fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure> {
+        self.watch_attempts.fetch_add(1, Ordering::SeqCst);
         if !self.allows_watch.load(Ordering::SeqCst) {
             return Err(Failure::new(FailureKind::Invalid, "the running daemon does not know this"));
         }
         if let Some(failure) = self.watch_refusal.lock().unwrap().clone() {
             return Err(failure);
         }
+        let refusal = self.watch_refusal_with.lock().unwrap().clone();
+        if let Some((path, failure)) = refusal
+            && paths.files.contains(&path)
+        {
+            return Err(failure);
+        }
         let limit = self.watch_limit.load(Ordering::SeqCst);
         if limit > 0 && self.open_watches() >= limit {
-            return Err(Failure::new(FailureKind::Conflict, "too many paths are watched"));
+            return Err(Failure::new(FailureKind::Conflict, "other watches hold the slots"));
         }
         let gate = self.watch_gate.lock().unwrap().take();
         if let Some(gate) = gate {
@@ -307,14 +372,23 @@ impl Backend for FakeDaemon {
             let _ = gate.recv();
             self.watch_blocked.store(false, Ordering::SeqCst);
         }
+        let configured = self.watch_dropped.lock().unwrap().clone();
+        let dropped = WatchPaths {
+            folders: paths.folders.iter().filter(|path| configured.folders.contains(path)).cloned().collect(),
+            files: paths.files.iter().filter(|path| configured.files.contains(path)).cloned().collect(),
+        };
+        let accepted = WatchPaths {
+            folders: paths.folders.iter().filter(|path| !dropped.folders.contains(path)).cloned().collect(),
+            files: paths.files.iter().filter(|path| !dropped.files.contains(path)).cloned().collect(),
+        };
         let id = self.next_watch.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         let (sender, news) = async_channel::bounded(16);
         let is_closed = Arc::new(AtomicBool::new(false));
-        self.watch_log.lock().unwrap().push(WatchLog::Opened(id, workspace.clone(), paths.clone()));
+        self.watch_log.lock().unwrap().push(WatchLog::Opened(id, workspace.clone(), accepted.clone()));
         self.watches.lock().unwrap().push(TestWatch {
             id,
             workspace: workspace.clone(),
-            paths: paths.clone(),
+            paths: accepted,
             sender,
             is_closed: is_closed.clone(),
         });
@@ -322,7 +396,8 @@ impl Backend for FakeDaemon {
         Ok(Watch::new(news, move || {
             is_closed.store(true, Ordering::SeqCst);
             log.lock().unwrap().push(WatchLog::Closed(id));
-        }))
+        })
+        .with_dropped(dropped))
     }
 
     fn attach(&self, session: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {

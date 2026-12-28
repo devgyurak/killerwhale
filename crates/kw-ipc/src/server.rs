@@ -20,8 +20,8 @@ use crate::{Answer, Hello, Side, UNREADABLE, Welcome};
 const UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// Sent on quiet connections, so that a client that is gone is noticed.
 const KEEPALIVE: Duration = Duration::from_secs(20);
-/// How often a quiet watch checks whether its client is still there.
-const WATCH_TICK: Duration = Duration::from_millis(250);
+/// Longest wait of an idle watch; its input thread wakes it when the client leaves.
+const WATCH_QUIET: Duration = Duration::from_secs(30);
 const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 /// A client that accepts nothing for this long is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -137,15 +137,18 @@ impl Connection {
     }
 
     fn stream_watch(mut self, mut watch: Box<dyn Watched>) -> io::Result<()> {
-        self.reply(Ok(Reply::Watching))?;
+        let dropped = watch.dropped();
+        self.reply(Ok(Reply::Watching { dropped_folders: dropped.folders, dropped_files: dropped.files }))?;
         let Self { mut input, mut output, .. } = self;
         let closed = Arc::new(AtomicBool::new(false));
         let flag = closed.clone();
+        let wake = watch.waker();
         // Shuts the socket down on every return, so the thread that reads the other direction ends too.
         let closer = input.get_ref().try_clone()?;
         std::thread::Builder::new().name("watch-input".into()).spawn(move || {
             while let Ok(Some(_)) = frame::read(&mut input) {}
             flag.store(true, Ordering::Release);
+            wake();
             let _ = input.get_ref().shutdown(std::net::Shutdown::Both);
         })?;
         let _closer = Watching { is_on: closed.clone(), socket: closer };
@@ -153,7 +156,7 @@ impl Connection {
             if closed.load(Ordering::Acquire) {
                 return Ok(());
             }
-            match watch.next(WATCH_TICK) {
+            match watch.next(WATCH_QUIET) {
                 Ok(Some(paths)) => {
                     if closed.load(Ordering::Acquire) {
                         return Ok(());

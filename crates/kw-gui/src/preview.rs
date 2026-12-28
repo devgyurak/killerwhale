@@ -19,6 +19,7 @@ use gpui_component::text::{
     FrontmatterPlugin, MarkdownExtensions, MarkdownNode, RangeHighlight, RenderedText, TextViewState, markdown_ast,
 };
 use gpui_component::tooltip::Tooltip;
+use kw_core::files::is_inside;
 use kw_core::markdown::{self, BESIDE, COLUMN, FoldHead, Heading, LETTER, Look, Obstacle, Shown, Table, is_diagram};
 use kw_core::path::one_line;
 use kw_core::seek::seek;
@@ -339,6 +340,9 @@ pub struct Preview {
     kept: Rc<Cell<Option<ListOffset>>>,
     /// Of the last frame.
     width: Rc<Cell<Pixels>>,
+    /// Local pictures of this text in order, for this folder and root.
+    known: Vec<PathBuf>,
+    known_for: Option<(PathBuf, PathBuf)>,
 }
 
 impl Preview {
@@ -366,6 +370,8 @@ impl Preview {
             waited: 0,
             kept: Rc::default(),
             width: Rc::default(),
+            known: Vec::new(),
+            known_for: None,
         }
     }
 
@@ -382,7 +388,7 @@ impl Preview {
     /// Pictures of the workspace that this preview shows, relative to its root.
     pub fn picture_paths(&self, cx: &App) -> Vec<PathBuf> {
         let weak = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
-        weak.upgrade().map(|pictures| pictures.read(cx).watch_paths()).unwrap_or_default()
+        weak.upgrade().map(|pictures| pictures.read(cx).watched_paths()).unwrap_or_default()
     }
 
     /// Opens or closes a part. False when there is none.
@@ -401,15 +407,15 @@ impl Preview {
     pub fn show(&mut self, checked: Checked, cx: &mut App) {
         let old = std::mem::replace(&mut self.shown, checked.shown).text;
         self.look = checked.look;
+        self.known_for = None;
         let text = &self.shown.text;
         if old == *text {
             return;
         }
         let pictures = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
         // Without them none were shown yet.
-        let _ = pictures.update(cx, |pictures, cx| {
+        let _ = pictures.update(cx, |pictures, _| {
             pictures.begin_anew();
-            pictures.announce(cx);
         });
         self.state.update(cx, |state, cx| {
             if self.kept.get().is_none() {
@@ -639,7 +645,30 @@ impl Preview {
         let palette = Palette::get(cx);
         let web = if has_web { Wanted::All } else { Wanted::These(self.wanted.clone()) };
         let scope = Scope { folder: folder.to_path_buf(), root: root.to_path_buf(), web };
-        let pictures = pictures(scope, &self.state, self.parts.tell.clone(), &self.files, window, cx).downgrade();
+        let place = (folder.to_path_buf(), root.to_path_buf());
+        if self.known_for.as_ref() != Some(&place) {
+            let mut known = Vec::new();
+            let mut seen = BTreeSet::new();
+            for address in &self.shown.pictures {
+                let Some(path) = pictures::picture(address, folder, root) else { continue };
+                let Ok(relative) = path.strip_prefix(root) else { continue };
+                if !is_inside(relative) {
+                    continue;
+                }
+                let relative = relative.to_path_buf();
+                if seen.insert(relative.clone()) {
+                    known.push(relative);
+                    if known.len() >= pictures::MOST_WATCHED_PICTURES {
+                        break;
+                    }
+                }
+            }
+            self.known = known;
+            self.known_for = Some(place);
+        }
+        let known = self.known.clone();
+        let pictures =
+            pictures(scope, &self.state, self.parts.tell.clone(), &self.files, known, window, cx).downgrade();
         *self.parts.look.lock().unwrap_or_else(PoisonError::into_inner) = (pictures, mono);
         let widest = dp(COLUMN).to_pixels(window.rem_size());
         let margin = ((self.width.get() - widest) / 2.0).max(dp(MARGIN).to_pixels(window.rem_size()));
