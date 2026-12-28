@@ -237,9 +237,13 @@ fn stop(child: &mut Child) {
     let _ = kill_process_group(pid, Signal::TERM);
     // Its helpers may have locks as well, and end later. Whoever is left in the group keeps its number from being given to
     // another one.
-    while Instant::now() < until {
+    loop {
         if !matches!(child.try_wait(), Ok(None)) && test_kill_process_group(pid).is_err() {
             return;
+        }
+        // The group was there right now, so its number is not somebody else's.
+        if Instant::now() >= until {
+            break;
         }
         thread::sleep(Duration::from_millis(5));
     }

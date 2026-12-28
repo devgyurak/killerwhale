@@ -297,6 +297,13 @@ impl Backups {
             (None, newest) => {
                 let keys = self.ports.keychain.keys().map_err(unavailable)?;
                 let mut why = "the password is needed";
+                if newest.is_none() && keys.len() > 1 {
+                    // One of them is from a change that has failed, and nothing there says which.
+                    return Err(Failure::new(
+                        FailureKind::NeedsPassword,
+                        "no backup is there any more; give the password again",
+                    ));
+                }
                 for key in keys {
                     match newest.map_or(Ok(()), |newest| vault.open(&key, &newest.sealed).map(drop)) {
                         Ok(()) => return Ok(key),

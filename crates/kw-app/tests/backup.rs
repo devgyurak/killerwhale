@@ -511,6 +511,27 @@ fn given_full_disk_when_moving_automatic_backups_then_they_go_on_later_where_the
 }
 
 #[test]
+fn given_password_whose_change_has_failed_when_the_backups_are_gone_then_none_is_made_with_the_one_that_was_refused() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+    desk.store.1.store(true, Ordering::Relaxed);
+    let moved = desk.back_up(&BackUp { replaces_password: true, ..automatic(OTHER) });
+    desk.store.1.store(false, Ordering::Relaxed);
+    repository.versions.lock().unwrap().clear();
+
+    // When
+    desk.edit("text_size = 90\n");
+    desk.after(1);
+    desk.after(11);
+
+    // Then
+    assert!(moved.is_err());
+    assert_eq!((repository.count(), desk.view().needs_user), (0, true));
+}
+
+#[test]
 fn given_computer_that_dies_while_backups_move_when_it_is_on_again_then_they_go_on_where_they_were() {
     // Given
     let repository = Arc::new(Repository::default());
