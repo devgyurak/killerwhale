@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::backup::{BackupView, Origin, Readers, Secret, Shelf};
 use kw_core::checkpoint::History;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::comeback::Comeback;
@@ -31,6 +32,7 @@ use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backup::BackUp;
 use crate::rewinds::Changes;
 
 /// Raised on every incompatible change of the types below or of the framing, once a version has been released.
@@ -694,6 +696,33 @@ pub enum Request {
         from: Box<Settings>,
         to: Box<Settings>,
     },
+    /// Puts the settings, encrypted, into a git repository of the user. With another repository than before that one counts
+    /// from now on.
+    BackUpSettings(BackUp),
+    /// Changes are not backed up by themselves any more. What is in the repository stays.
+    StopBackups {
+        /// Also which repository it was.
+        #[serde(default)]
+        forgets: bool,
+    },
+    /// What can be restored from a repository, or from the one that is set up.
+    ListBackups {
+        repository: Option<String>,
+        password: Secret,
+    },
+    /// Takes all settings of a backup. Those from before are kept.
+    RestoreSettings {
+        repository: Option<String>,
+        password: Secret,
+        backup: String,
+    },
+    /// Takes the settings from before the last time that others were restored.
+    UndoRestore,
+    AskReaders {
+        repository: String,
+    },
+    /// Where the projects come from, to choose one of these repositories.
+    ListOrigins,
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -758,6 +787,8 @@ pub struct State {
     pub task_costs: Vec<TaskCost>,
     #[serde(default)]
     pub settings: SettingsView,
+    #[serde(default)]
+    pub backup: BackupView,
 }
 
 /// What the user has chosen, as it counts now.
@@ -790,6 +821,10 @@ pub enum Reply {
     Session(Session),
     Installed(Vec<AgentKind>),
     Settings(Box<SettingsView>),
+    Backup(Box<BackupView>),
+    Shelf(Box<Shelf>),
+    Readers(Readers),
+    Origins(Vec<Origin>),
     Hooks(Vec<AgentHooks>),
     Ledger(Report),
     Plan {
@@ -901,6 +936,8 @@ pub enum FailureKind {
     Conflict,
     /// git, the disk or a program failed.
     Unavailable,
+    /// The key that is kept here is not enough.
+    NeedsPassword,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

@@ -164,6 +164,17 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 
+## Backup of the settings
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Another password | It counts from the next backup on, and older ones in the branch stay readable with the old one. Taking them away needs a forced push, which could lose the backup of another computer. The dialog says so |
+| Message of the commit | Always "Back up the settings of killerwhale [skip ci]", from "killerwhale" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
+| Who made a backup and when | Inside of what is encrypted. The time of the commit can still be seen, because git needs one |
+| Weak passwords | Refused below three of four points of `zxcvbn`, instead of asking for capitals and digits, which people satisfy with passwords that are easy to guess |
+| Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |
+| Dates of backups | In UTC, because `kw` and the daemon do not know the time zone without another library |
+
 ## Ideas from other tools
 
 These are no decisions, but where some of the above comes from. The layout follows Orca. These came from other tools for working with agents, which were compared on 22 December 2026 from their documentation, without running them.

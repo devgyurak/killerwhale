@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod archive;
 pub mod awake;
+pub mod backup;
 pub mod buffer;
 pub mod checkpoint;
 pub mod classes;

@@ -13,6 +13,7 @@ use kw_agents::{LoginShell, Programs, Theirs};
 use kw_app::agents::AgentPorts;
 use kw_app::api::{Caller, Reply, Request};
 use kw_app::awake::Wakefulness;
+use kw_app::backup::{BackupPorts, Backups};
 use kw_app::changes::Changes;
 use kw_app::checks::Checks;
 use kw_app::comebacks::Comebacks;
@@ -32,13 +33,14 @@ use kw_core::environment::{inherited, is_basic, is_for_git};
 use kw_core::session::SessionState;
 use kw_core::settings::FILE;
 use kw_desktop::Helper;
-use kw_git::{GitHub, SystemGit};
+use kw_git::{BackupRepository, GitHub, SystemGit};
 use kw_host::{
     DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses, missing_language,
 };
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::{SqliteStore, TextFile};
 use kw_term::PtyTerminals;
+use kw_vault::{PasswordVault, SystemKeychain};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -47,6 +49,8 @@ use crate::classes::ClassProcess;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Another program that keeps the computer awake while it runs, for tests.
 const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
+/// Another keychain than the one of the user, for tests: a file on macOS, or `none`.
+const KEYCHAIN: &str = "KILLERWHALE_KEYCHAIN";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -109,6 +113,16 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let awake = Wakefulness::new(Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
     let git = Arc::new(SystemGit::default().with_bench(home.join(BENCH)));
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
+    let backups = Backups::open(BackupPorts {
+        store: store.clone(),
+        clock: Arc::new(SystemClock),
+        vault: Arc::new(PasswordVault::default()),
+        keychain: Arc::new(SystemKeychain::new(home, std::env::var(KEYCHAIN).ok().as_deref())),
+        place: Arc::new(BackupRepository::new(SystemGit::default(), home.join("backup.git"))),
+        audience: github.clone(),
+        computer: rustix::system::uname().nodename().to_string_lossy().into_owned(),
+        system: std::env::consts::OS.to_owned(),
+    })?;
     let working_trees = WorkingTrees::new(git.clone(), github, Arc::new(ClassProcess::new(std::env::current_exe()?)));
     let radar = Radar::new(git.clone());
     let checks = Checks::open(git.clone(), store.clone());
@@ -142,6 +156,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         teams,
         window,
         preferences,
+        backups,
         hook_word,
         awake,
         files,
@@ -290,6 +305,13 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
+    let keeping = engine.clone();
+    std::thread::spawn(move || {
+        loop {
+            keeping.follow_backups();
+            std::thread::sleep(LOOK_INTERVAL);
+        }
+    });
     let (ending, place) = (engine.clone(), home.to_path_buf());
     let shutdown: Arc<dyn Fn() + Send + Sync> = Arc::new(move || end(&ending, &place));
     kw_ipc::serve(&listener, &engine, VERSION, &shutdown);
@@ -319,7 +341,9 @@ pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Err
         .args(["daemon", "run"])
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
-        .envs(inherited(std::env::vars_os(), |name| is_basic(name) || is_for_git(name) || name == AWAKE_WITH))
+        .envs(inherited(std::env::vars_os(), |name| {
+            is_basic(name) || is_for_git(name) || name == AWAKE_WITH || name == KEYCHAIN
+        }))
         .envs(missing_language().map(|language| ("LANG", language)))
         .env("KILLERWHALE_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
