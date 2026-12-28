@@ -77,6 +77,8 @@ fn chosen(given: &serde_json::Value, depth: usize, form: Form) -> Option<Option<
         serde_json::Value::Null => Some(None),
         serde_json::Value::String(file) => Some(Some(file)),
         _ if depth >= DEEPEST => None,
+        // Nobody may have what is in none of them.
+        serde_json::Value::Array(all) if all.is_empty() => Some(None),
         serde_json::Value::Array(all) => first_allowed(all.iter().filter_map(within)),
         serde_json::Value::Object(all) => match all.get(".") {
             Some(own) => within(own),
