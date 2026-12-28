@@ -276,3 +276,91 @@ fn given_small_window_when_opening_the_panel_then_it_is_inside_and_can_be_scroll
     assert!(before != after, "it was not scrolled");
     assert!(edge(&before) == edge(&after), "it goes over the edge");
 }
+
+/// Four kinds of agents work in the project, and a limit of each is nearly used up.
+fn crowded() -> Value {
+    let mut value = limits(&Used { hours: 34, week: 92, model: 96, grok: 92 });
+    let kinds = ["grok", "opencode"].iter().zip(["ag_8", "ag_9"]);
+    let more = kinds.map(|(kind, id)| {
+        let mut agent = value["agents"][0].clone();
+        (agent["id"], agent["kind"]) = (json!(id), json!(kind));
+        agent
+    });
+    let more: Vec<_> = more.collect();
+    value["agents"].as_array_mut().unwrap().extend(more);
+    let mut opencode = value["limits"][0].clone();
+    opencode["kind"] = json!("opencode");
+    value["limits"].as_array_mut().unwrap().push(opencode);
+    value
+}
+
+#[rstest]
+#[case::just_wide_enough_for_gauges(900.0)]
+#[case::smallest(640.0)]
+fn given_more_limits_than_there_is_room_for_when_clicking_beside_them_then_the_end_of_the_bar_is_as_without_them(
+    #[case] width: f32,
+) {
+    // Given
+    let mut desk = desk_of((width, 480.0), selected("ws_2"), crowded(), |_| None);
+    desk.opened("se_1");
+    // The arrow, and the switch for sleep.
+    let end = |picture: image::RgbaImage| {
+        let (width, height) = picture.dimensions();
+        image::imageops::crop_imm(&picture, width - 290, height - 48, 290, 48).to_image()
+    };
+    let crowded = end(shot(&mut desk.cx, desk.window.into(), &format!("usage-crowded-{width}")));
+
+    // When
+    desk.click(MouseButton::Left, width - 20.0, 468.0);
+
+    // Then
+    desk.asked("the switch for sleep", |request| matches!(request, Request::StayAwake { .. }));
+    desk.learns(busy());
+    assert!(crowded == end(shot(&mut desk.cx, desk.window.into(), &format!("usage-alone-{width}"))));
+}
+
+/// The limits of Grok, as from a daemon that tells of it under these names.
+fn told_as(names: &[(&str, u8)]) -> Value {
+    let mut value = busy();
+    let limits = names.iter().map(|(kind, used)| {
+        let window = json!({"minutes": 10_080, "used_percent": used, "resets_at": null});
+        json!({"kind": kind, "windows": [window], "plan": null, "updated": 1})
+    });
+    value["limits"] = json!(limits.collect::<Vec<_>>());
+    value
+}
+
+#[test]
+fn given_daemon_that_still_knows_cursor_when_opening_the_panel_then_grok_is_there_once_with_the_fullest() {
+    // Given
+    let mut desk = open(told_as(&[("grok", 95)]));
+    desk.does(ShowLimits);
+    let expected = above(&mut desk, "usage-grok");
+
+    // When
+    desk.learns(told_as(&[("grok", 5), ("cursor", 95)]));
+
+    // Then
+    assert!(above(&mut desk, "usage-grok-twice") == expected);
+}
+
+#[test]
+fn given_window_without_room_for_all_limits_when_the_last_one_is_nearly_used_up_then_it_is_told_first() {
+    // Given
+    let with_grok = |grok: u8| {
+        let mut value = crowded();
+        value["limits"][0]["windows"][0]["used_percent"] = json!(grok);
+        value["limits"][3]["windows"][0]["used_percent"] = json!(3);
+        value
+    };
+    let mut desk = desk_of((640.0, 480.0), selected("ws_2"), with_grok(20), |_| None);
+    desk.opened("se_1");
+    desk.learns(with_grok(21));
+    let calm = bar(&mut desk, "usage-crowded-calm");
+
+    // When
+    desk.learns(with_grok(95));
+
+    // Then
+    assert!(bar(&mut desk, "usage-crowded-urgent") != calm);
+}

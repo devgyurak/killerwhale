@@ -81,7 +81,7 @@ impl Shell {
         let (palette, now) = (Palette::get(cx), now());
         let store = self.store.read(cx);
         let chip = |kind: AgentKind| {
-            let limits = store.state.limits.iter().find(|limits| limits.kind == kind);
+            let limits = store.limits_of(kind);
             let next = limits.map(|limits| limits.next(now)).unwrap_or_default();
             if next.is_empty() && !store.state.untold_limits.iter().any(|untold| untold.kind == kind) {
                 return None;
@@ -102,7 +102,13 @@ impl Shell {
             let chip = div().flex().flex_none().items_center().gap(dp(7.0)).child(icon(icon_of(kind), dp(13.0), color));
             Some(chip.children(next.iter().map(short)).children(unknown))
         };
-        let chips: Vec<_> = store.kinds_here().into_iter().filter_map(chip).collect();
+        let is_urgent = |kind: &AgentKind| {
+            store.limits_of(*kind).is_some_and(|limits| limits.next(now).iter().any(LimitWindow::is_urgent))
+        };
+        let mut kinds = store.kinds_here();
+        // Those at the end are left out when there is no room.
+        kinds.sort_by_key(|kind| !is_urgent(kind));
+        let chips: Vec<_> = kinds.into_iter().filter_map(chip).collect();
         let half = if self.shows_limits { 0.0 } else { 0.5 };
         let upwards = svg().path(OPEN).size(dp(10.0)).flex_none().text_color(palette.faint);
         let upwards = upwards.with_transformation(Transformation::rotate(percentage(half)));
@@ -111,17 +117,27 @@ impl Shell {
         let base = div()
             .id("limits")
             .flex()
-            .flex_none()
+            .min_w_0()
             .items_center()
-            .gap(dp(12.0))
+            .gap(dp(8.0))
             .h(dp(20.0))
             .px(dp(6.0))
             .rounded(theme::ROUND)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
-            .children(chips)
-            .children(word)
+            .child(
+                // Those that have no room go to a line below, where nobody sees them: half a number would be a wrong one.
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .gap_x(dp(12.0))
+                    .children(chips.into_iter().map(|chip| chip.h_full()))
+                    .children(word),
+            )
             // The panel opens upwards.
             .child(upwards);
         let shell = cx.weak_entity();
@@ -133,6 +149,7 @@ impl Shell {
                 cx.notify();
             }))
             .trigger(Chips { base, is_open: false })
+            .trigger_style(StyleRefinement::default().flex().min_w_0())
             .content(move |_, window, cx| {
                 let most = window.viewport_size().height * 0.7;
                 let panel = shell.upgrade().map(|shell| shell.update(cx, |shell, cx| shell.all_limits(cx)));
@@ -147,10 +164,13 @@ impl Shell {
         let here = store.kinds_here();
         let state = &store.state;
         let known = state.limits.iter().map(|limits| limits.kind);
-        let mut kinds: Vec<_> = known.collect();
-        let unknown = state.untold_limits.iter().map(|untold| untold.kind).filter(|kind| !kinds.contains(kind));
-        let unknown: Vec<_> = unknown.collect();
-        kinds.extend(unknown);
+        let mut kinds = Vec::new();
+        for kind in known.chain(state.untold_limits.iter().map(|untold| untold.kind)) {
+            // A daemon that still knows Cursor tells of Grok twice.
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
         let (own, others): (Vec<_>, Vec<_>) = kinds.into_iter().partition(|kind| here.contains(kind));
         let heading = |text| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
         // One heading alone would say nothing.
@@ -176,9 +196,9 @@ impl Shell {
 
     fn limits_of(&self, kind: AgentKind, cx: &Context<Self>) -> AnyElement {
         let (palette, now) = (Palette::get(cx), now());
-        let state = &self.store.read(cx).state;
-        let limits = state.limits.iter().find(|limits| limits.kind == kind);
-        let untold = state.untold_limits.iter().find(|untold| untold.kind == kind);
+        let store = self.store.read(cx);
+        let limits = store.limits_of(kind);
+        let untold = store.state.untold_limits.iter().find(|untold| untold.kind == kind);
         let faint = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
         let plan = limits.and_then(|limits| limits.plan.clone());
         let name = div()

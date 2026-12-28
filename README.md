@@ -281,8 +281,6 @@ With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or 
 
 Codex runs them once you trust them with `/hooks`.
 
-`kw hooks install` writes nothing for Cursor. It is found like the others, but what it is doing is usually only known when the title of its terminal shows it.
-
 ## Command line
 
 `kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.

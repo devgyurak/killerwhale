@@ -187,7 +187,7 @@ An agent that has not told what it is doing may be asking something, so that nee
 - Without the user only agents that run are asked. The user's own question goes to every agent that is installed, and the answer stays until the next one.
 - Grok and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
 - Gemini CLI does not let other programs ask, and Pi has no plan of its own.
-- The status bar shows such an agent with a dash, and why when the mouse is over it.
+- The status bar shows such an agent with a dash when it works in the project, and the panel above it says why.
 
 ## Changing the agent
 

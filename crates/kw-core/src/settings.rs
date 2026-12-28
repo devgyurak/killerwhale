@@ -704,6 +704,18 @@ toggle-panel = []
         assert_eq!((found, is_alike(other, one)), (expected, expected));
     }
 
+    #[test]
+    fn given_first_agent_by_its_name_of_earlier_versions_when_reading_then_it_is_grok_without_a_problem() {
+        // Given
+        let text = "start_with = \"cursor\"";
+
+        // When
+        let (settings, problems) = Settings::read(text).unwrap();
+
+        // Then
+        assert_eq!((settings.starts_with, problems.len()), (Some(StartsWith::Agent(AgentKind::Grok)), 0));
+    }
+
     #[rstest]
     #[case::size("text_size = \"big\"", "line 1: text_size must be a number of percent, such as 115")]
     #[case::conflicts(

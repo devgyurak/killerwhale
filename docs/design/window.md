@@ -162,7 +162,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 - The status bar has those of the agents that work in the selected project, in any of its worktrees. When none does, it has the one that ended last there, and otherwise the one that starts in new worktrees. <!-- sync: crates/kw-gui/src/store.rs::kinds_here -->
 - Of each agent it shows the fullest limit for all models, and one for a single model only from 90% on. <!-- sync: crates/kw-core/src/limits.rs::URGENT=90 --> From there on it is red, with the time until it is empty again.
-- An agent that does not tell its limits has a dash. In a narrow window only the numbers are left.
+- An agent that does not tell its limits has a dash. In a narrow window only the numbers are left, and agents at the end are left out when there is no room for all of them. Those with a limit from 90% on come first.
 - A click opens a panel above the bar with all limits of all agents, those of the project first: the plan, how much is used, and when each limit is empty again, such as `2d 1h`, in whole hours. <!-- sync: crates/kw-core/src/limits.rs::left --> It also says why a limit is not known, and has the button that asks again.
 - "Usage limits of the agents" in the list of commands opens it, too. Escape, a click elsewhere, a dialog, and going to another place close it. <!-- sync: crates/kw-gui/src/usage.rs::usage -->
 

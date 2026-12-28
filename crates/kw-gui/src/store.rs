@@ -14,6 +14,7 @@ use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
+use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
@@ -824,6 +825,12 @@ impl Store {
     fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
         let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// The fullest when there are several, as from a daemon that still knows Cursor, which is Grok now.
+    pub fn limits_of(&self, kind: AgentKind) -> Option<&Limits> {
+        let own = self.state.limits.iter().filter(|limits| limits.kind == kind);
+        own.max_by_key(|limits| limits.current(now()).iter().map(|window| window.used_percent).max())
     }
 
     /// The kinds of agents that work in the selected project. When none does, the one that has ended last there, and

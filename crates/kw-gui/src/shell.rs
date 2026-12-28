@@ -1570,8 +1570,7 @@ impl Shell {
         let about = about.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         div()
             .id("awake")
-            .min_w_0()
-            .truncate()
+            .flex_none()
             .cursor_pointer()
             .text_color(if awake.is_held { palette.text } else { palette.faint })
             .hover(|style| style.text_color(palette.text))
