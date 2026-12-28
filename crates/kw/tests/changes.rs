@@ -74,6 +74,104 @@ fn given_changes_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_thos
 }
 
 #[test]
+fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_then_its_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    std::fs::write(world.path(&dir).join("order.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[rstest]
+#[case::deleted("notes.txt", "Nothing".to_owned())]
+#[case::moved("renamed.swift", "class Order { let total: Int }".to_owned())]
+#[case::deleted_beside_more_than_are_shown("many.swift", (0..301).map(|at| format!("class C{at} {{}}\n")).collect())]
+fn given_class_with_too_many_types_above_it_when_its_file_is_gone_then_the_file_is_named(
+    #[case] later: &str,
+    #[case] text: String,
+) {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(world.path(&dir).join(later), text).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
+fn given_class_with_too_many_types_above_it_when_it_leaves_its_file_empty_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(world.path(&dir).join("renamed.swift"), "class Order { let total: Int }").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
+fn given_class_that_leaves_a_file_with_an_error_when_another_one_of_its_name_stays_there_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let of = |name: &str| world.path(&dir).join(name);
+    let bill = "namespace bill { class Order { int total; int Pay( { } } }\n";
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Order {{ }} class Keep {{ }} }}\n{bill}")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Keep {{ }} }}\n{bill}")).unwrap();
+    std::fs::write(of("shop.cs"), "namespace shop { class Order { int total; } }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: all.cs"), "{changes}");
+}
+
+/// The other one has as many types above it, but its file only gets an empty line.
+#[test]
+fn given_class_that_has_changed_when_another_one_of_its_name_was_not_read_completely_then_that_one_is_not_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let of = |name: &str| world.path(&dir).join(name);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order {}\n").unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order { total = 0 }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("total") && !changes.contains("could not be read completely"), "{changes}");
+}
+
+#[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given
     let (world, id, dir) = world_with_worktree();

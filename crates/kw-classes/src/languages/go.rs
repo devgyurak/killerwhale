@@ -135,7 +135,7 @@ fn method(reader: &mut Reader<'_>, at: &At, node: Node<'_>) {
     // `func (s Set[T]) Add(item T)`: names in the brackets are parameters.
     let hidden = reader.mentions(of).into_iter().skip(1).filter_map(|named| named.path.first().cloned()).collect();
     let member = function(reader, node, name);
-    reader.add_detached(at, node, (owner, None), hidden, vec![(node, member)]);
+    reader.add_detached(at, node, (owner, vec![]), hidden, vec![(node, member)], &[]);
 }
 
 fn function(reader: &Reader<'_>, node: Node<'_>, name: String) -> ReadMember {

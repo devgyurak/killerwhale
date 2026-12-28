@@ -4,16 +4,20 @@ mod cpp;
 mod csharp;
 mod go;
 mod java;
+mod javascript;
 mod kotlin;
+mod php;
 mod python;
+mod ruby;
 mod rust;
+mod swift;
 mod typescript;
 
-use kw_core::classes::Visibility;
+use kw_core::classes::{Member, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use crate::Language;
-use crate::source::{Path, Reader, child, children};
+use crate::source::{Path, ReadMember, Reader, child, children};
 use crate::written::{Mention, mention, mentions};
 
 pub(crate) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
@@ -22,10 +26,14 @@ pub(crate) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
         Language::Kotlin => kotlin::read(reader, root),
         Language::CSharp => csharp::read(reader, root),
         Language::TypeScript | Language::Tsx => typescript::read(reader, root),
+        Language::JavaScript => javascript::read(reader, root),
         Language::Python => python::read(reader, root),
         Language::Cpp => cpp::read(reader, root),
         Language::Rust => rust::read(reader, root),
         Language::Go => go::read(reader, root),
+        Language::Swift => swift::read(reader, root),
+        Language::Php => php::read(reader, root),
+        Language::Ruby => ruby::read(reader, root),
     }
 }
 
@@ -90,4 +98,29 @@ fn visibility(words: &[String], usual: Visibility) -> Visibility {
 
 fn has(words: &[String], word: &str) -> bool {
     words.iter().any(|own| own == word)
+}
+
+/// A field that a constructor gives a value to. When the class names it already, this only says more about it.
+fn attribute(reader: &mut Reader<'_>, own: usize, mut field: ReadMember, seen: Visibility) {
+    let language = reader.source.language;
+    let is_apart = |known: &Member| match language {
+        // `@total` and a method `total` are two things.
+        Language::Ruby => known.is_static || !matches!(known.kind, MemberKind::Field | MemberKind::Property),
+        // `static item` belongs to the class, and `this.item` to each object.
+        Language::JavaScript => known.is_static,
+        _ => false,
+    };
+    let members = &mut reader.source.types[own].members;
+    let is_known = |known: &&mut ReadMember| known.member.name == field.member.name && !is_apart(&known.member);
+    if let Some(known) = members.iter_mut().find(is_known) {
+        if known.member.kind != MemberKind::Method {
+            known.member.of = known.member.of.take().or(field.member.of);
+            field.mentions.retain(|mention| !known.mentions.contains(mention));
+            known.mentions.append(&mut field.mentions);
+        }
+        return;
+    }
+    field.member.visibility = seen;
+    // It is part of the constructor, which is covered as a whole.
+    members.push(field);
 }

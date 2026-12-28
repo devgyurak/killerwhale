@@ -5,6 +5,7 @@
 
 mod languages;
 mod link;
+mod projects;
 mod source;
 mod written;
 
@@ -13,7 +14,8 @@ use std::time::Duration;
 
 use tree_sitter::Parser;
 
-pub use link::{Projects, link};
+pub use link::link;
+pub use projects::Projects;
 
 /// Files above this are made by tools.
 pub const LARGEST_FILE: usize = 1024 * 1024;
@@ -27,10 +29,14 @@ pub enum Language {
     CSharp,
     TypeScript,
     Tsx,
+    JavaScript,
     Python,
     Cpp,
     Rust,
     Go,
+    Swift,
+    Php,
+    Ruby,
 }
 
 /// Languages whose files name each other's classes.
@@ -43,6 +49,9 @@ pub(crate) enum Family {
     Cpp,
     Rust,
     Go,
+    Swift,
+    Php,
+    Ruby,
 }
 
 impl Language {
@@ -51,6 +60,9 @@ impl Language {
         let name = path.rsplit('/').next().unwrap_or(path);
         let (_, extension) = name.rsplit_once('.')?;
         Some(match extension {
+            // Made by a tool from other files.
+            "js" if name.ends_with(".min.js") => return None,
+            "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
             "java" => Self::Java,
             // Build scripts of Gradle declare nothing of the program.
             "kt" => Self::Kotlin,
@@ -61,6 +73,9 @@ impl Language {
             "h" | "hh" | "hpp" | "hxx" | "h++" | "cpp" | "cc" | "cxx" | "c++" | "ipp" | "inl" => Self::Cpp,
             "rs" => Self::Rust,
             "go" => Self::Go,
+            "swift" => Self::Swift,
+            "php" => Self::Php,
+            "rb" => Self::Ruby,
             _ => return None,
         })
     }
@@ -69,11 +84,14 @@ impl Language {
         match self {
             Self::Java | Self::Kotlin => Family::Jvm,
             Self::CSharp => Family::CSharp,
-            Self::TypeScript | Self::Tsx => Family::Script,
+            Self::TypeScript | Self::Tsx | Self::JavaScript => Family::Script,
             Self::Python => Family::Python,
             Self::Cpp => Family::Cpp,
             Self::Rust => Family::Rust,
             Self::Go => Family::Go,
+            Self::Swift => Family::Swift,
+            Self::Php => Family::Php,
+            Self::Ruby => Family::Ruby,
         }
     }
 
@@ -84,10 +102,14 @@ impl Language {
             Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Cpp => tree_sitter_cpp::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
+            Self::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+            Self::Ruby => tree_sitter_ruby::LANGUAGE.into(),
         }
     }
 
@@ -96,11 +118,13 @@ impl Language {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let stem = |ends: &[&str]| ends.iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
         let (stem, itself): (&str, &[&str]) = match self.family() {
-            Family::Script => (stem(&[".d.ts", ".tsx", ".ts", ".mts", ".cts"]), &["index"]),
+            Family::Script => (stem(&source::SCRIPTS), &["index"]),
             Family::Python => (stem(&[".pyi", ".py"]), &["__init__"]),
             Family::Rust => (stem(&[".rs"]), &["mod", "lib", "main"]),
             Family::Go => return folder.to_owned(),
-            Family::Jvm | Family::CSharp | Family::Cpp => return String::new(),
+            Family::Jvm | Family::CSharp | Family::Cpp | Family::Swift | Family::Php | Family::Ruby => {
+                return String::new();
+            }
         };
         if itself.contains(&stem) { folder.to_owned() } else { source::joined(folder, stem) }
     }
