@@ -224,7 +224,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         }
     };
     let mut report = ClassReport { changes, unread, ..ClassReport::default() };
-    report.hidden = report.changes.limit(MOST_CLASSES);
+    // Also those that are left out below: their number is told, too.
     let shown: HashSet<_> = report
         .changes
         .classes
@@ -244,6 +244,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         })
         .collect();
     report.broken = broken.into_iter().collect();
+    report.hidden = report.changes.limit(MOST_CLASSES);
     Ok(ClassAnswer::Report(Box::new(report)))
 }
 

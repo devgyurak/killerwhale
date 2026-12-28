@@ -820,6 +820,10 @@ impl File {
         let path = names(reader, value).map(|path| used(&path));
         // `module.exports.Order = module.exports` is for those who import it in another way.
         if path.as_ref().is_some_and(|path| path[..] == [WHOLE]) {
+            // By default they get the whole of it anyway.
+            for name in others.into_iter().filter(|name| !matches!(name.as_str(), WHOLE | "default")) {
+                alias(reader, &self.at, name, vec![WHOLE.to_owned()]);
+            }
             return;
         }
         if let Some(path) = path.filter(|path| path[0] != "this" && path[0] != WHOLE) {
@@ -846,8 +850,9 @@ impl File {
             }
             _ => return,
         }
-        // Any other function says nothing about a class of that name.
-        if value.kind() == "class" || self.classes.contains(std::slice::from_ref(&called)) {
+        // Any other function says nothing about a class of that name, and what a class calls itself is not given to others.
+        let is_class = value.kind() == "class" || self.classes.contains(std::slice::from_ref(&called));
+        if is_class && others.contains(&called) {
             reader.source.beside.insert(called.clone());
         }
         for name in others.into_iter().filter(|name| *name != called) {

@@ -341,6 +341,22 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("api.js", "class Child {}\nmodule.exports = class Api { static Child = class Real {} };"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
     &[]
 )]
+#[case::beside_the_class_that_a_module_is_by_what_it_calls_itself(
+    &[("api.js", "module.exports = class Api {};"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Api {}")],
+    &[]
+)]
+#[case::the_class_that_a_module_is_once_more_by_name(
+    &[("api.js", "class Api {}\nmodule.exports = Api;\nmodule.exports.Api = module.exports;"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Api {}"), ("bag.js", "const { Api } = require('./api');\nclass Bag extends Api {}")],
+    &["bag/Bag Extends api/Api", "cart/Cart Extends api/Api"]
+)]
+#[case::the_class_that_a_module_is_once_more_by_the_name_of_another(
+    &[("api.js", "class Api {}\nclass Own {}\nmodule.exports = Own;\nmodule.exports.Api = module.exports;"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Api {}")],
+    &["cart/Cart Extends api/Own"]
+)]
+#[case::package_that_has_no_file_for_one_form(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"import\": [], \"default\": \"./old.js\"}}"), ("shop/old.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop';\nclass Cart extends Order {}")],
+    &[]
+)]
 #[case::part_that_a_package_keeps_from_one_form(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"require\": null, \"import\": \"./order.mjs\"}}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop/order');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
     &["bag/Bag Extends shop/order/Order"]
