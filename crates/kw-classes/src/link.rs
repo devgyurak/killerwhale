@@ -688,7 +688,8 @@ impl<'f> Linker<'f> {
                 };
                 let own = &self.files[alias.file].aliases[alias.at];
                 // `module.exports.Line` stands beside `module.exports = Order`.
-                if found.is_err() && own.name == WHOLE {
+                // Another one of that name can be there for the file itself.
+                if found.is_err() && own.name == WHOLE && self.files[alias.file].beside.contains(name) {
                     return self.inside(family, &Entity::Space(own.space.clone()), name, near, steps + 1);
                 }
                 found

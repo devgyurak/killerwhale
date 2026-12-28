@@ -189,6 +189,8 @@ pub(crate) struct Source {
     pub exported: HashSet<String>,
     /// Its own names that `export` gives to others. None when the file has no `export`, or none is needed there.
     pub given: Option<HashSet<String>>,
+    /// What stands beside `module.exports` itself, such as `module.exports.Order = Order`.
+    pub beside: HashSet<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
     pub is_given_up: bool,
@@ -300,6 +302,7 @@ impl<'s> Reader<'s> {
             default: None,
             exported: HashSet::new(),
             given: None,
+            beside: HashSet::new(),
             has_errors: false,
             is_given_up: false,
             covered: Vec::new(),

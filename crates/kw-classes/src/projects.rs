@@ -48,35 +48,40 @@ const MOST_FILES: usize = 50;
 type Files = [Vec<String>; 2];
 
 /// Makes the list for each of them, with whether it is for `require`.
-fn for_each_form(list: impl FnMut(bool) -> Vec<String>) -> Files {
+fn for_each_form<T>(list: impl FnMut(bool) -> T) -> [T; 2] {
     [false, true].map(list)
 }
 
 /// The files behind `"exports"` of a `package.json`, for whoever names only the package. Under every condition, those of
-/// Node first.
-fn entries<'a>(given: &'a serde_json::Value, depth: usize, is_required: bool, all: &mut Vec<&'a str>) {
+/// Node first. Says whether nobody may have it in this form: that is so when the first condition that fits leads to `null`.
+fn entries<'a>(given: &'a serde_json::Value, depth: usize, is_required: bool, all: &mut Vec<&'a str>) -> bool {
     all.extend(given.as_str());
-    if depth >= 5 || all.len() >= MOST_FILES {
-        return;
+    if depth >= 5 || all.len() >= MOST_FILES || given.is_null() {
+        return given.is_null();
     }
-    given.as_array().into_iter().flatten().for_each(|own| entries(own, depth + 1, is_required, all));
-    let Some(given) = given.as_object() else { return };
+    for own in given.as_array().into_iter().flatten() {
+        entries(own, depth + 1, is_required, all);
+    }
+    let Some(given) = given.as_object() else { return false };
     if let Some(own) = given.get(".") {
         return entries(own, depth + 1, is_required, all);
     }
     let (own, other) = if is_required { ("require", "import") } else { ("import", "require") };
+    let before = all.len();
+    for kind in [own, "node", "default"] {
+        let is_forbidden = given.get(kind).is_some_and(|own| entries(own, depth + 1, is_required, all));
+        if is_forbidden && all.len() == before {
+            return true;
+        }
+    }
+    // Of these none fits, but what does may still have to be built. The others begin with a dot where they are parts, and no
+    // conditions.
     let usual = [own, "node", "default", other];
-    // The others begin with a dot where they are parts, and no conditions.
     let others = given.iter().filter(|(kind, _)| !usual.contains(&kind.as_str()) && !kind.starts_with('.'));
-    let all_of_them = usual.iter().filter_map(|kind| given.get(*kind)).chain(others.map(|(_, own)| own));
-    all_of_them.for_each(|own| entries(own, depth + 1, is_required, all));
-}
-
-/// Is it `null` for this form? The first condition that fits counts.
-fn is_forbidden(given: &serde_json::Value, is_required: bool) -> bool {
-    let own = if is_required { "require" } else { "import" };
-    let first = [own, "node", "default"].iter().find_map(|kind| given.get(kind));
-    given.is_null() || first.is_some_and(serde_json::Value::is_null)
+    for own in given.get(other).into_iter().chain(others.map(|(_, own)| own)) {
+        entries(own, depth + 1, is_required, all);
+    }
+    false
 }
 
 /// What a package says about one of its parts.
@@ -97,21 +102,23 @@ pub(crate) fn plain(file: &str) -> &str {
 
 /// What `"exports"` of a `package.json` gives for each part of the package.
 fn parts(given: &serde_json::Value, folder: &str) -> Vec<Part> {
-    let named = given.as_object().into_iter().flatten().take(MOST_PATHS);
-    let named = named.filter_map(|(key, files)| {
+    let is_named = |given: &&serde_json::Map<_, _>| given.keys().any(|key| key.starts_with('.'));
+    let named = given.as_object().filter(is_named).into_iter().flatten().map(|(key, files)| (key.as_str(), files));
+    // Without names it is all about the package itself.
+    let whole = given.as_object().filter(is_named).is_none().then_some((".", given));
+    let named = named.take(MOST_PATHS).chain(whole).filter_map(|(key, files)| {
         // `"./lib/": "./src/"` is an older way to write `"./lib/*": "./src/*"`.
         let of_folder = |path: &str| if path.ends_with('/') { format!("{path}*") } else { plain(path).to_owned() };
-        let all = for_each_form(|is_required| {
+        let files = for_each_form(|is_required| {
             let mut all = Vec::new();
-            entries(files, 1, is_required, &mut all);
+            if entries(files, 1, is_required, &mut all) {
+                return None;
+            }
             let all = all.into_iter().filter(|file| file.len() <= LONGEST_PATH);
-            all.filter_map(|file| relative(folder, &of_folder(file))).take(MOST_FILES).collect()
+            Some(all.filter_map(|file| relative(folder, &of_folder(file))).take(MOST_FILES).collect())
         });
         let own = if key == "." { "" } else { key.strip_prefix("./")? };
         let written = if own.ends_with('/') { format!("{own}*") } else { own.to_owned() };
-        let [imported, required] = all;
-        let files = [(imported, false), (required, true)]
-            .map(|(all, is_required)| (!is_forbidden(files, is_required)).then_some(all));
         Some(Part { written, name: of_folder(own), files })
     });
     named.collect()
@@ -178,7 +185,10 @@ impl Projects {
             "package.json" => serde_json::from_str::<serde_json::Value>(text).ok().and_then(|json| {
                 mains = for_each_form(|is_required| {
                     let mut files = Vec::new();
-                    json.get("exports").into_iter().for_each(|given| entries(given, 0, is_required, &mut files));
+                    if let Some(given) = json.get("exports") {
+                        // Whether it is forbidden stands among the parts.
+                        entries(given, 0, is_required, &mut files);
+                    }
                     files.extend(json.get("main").and_then(|main| main.as_str()));
                     let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
                     let files = files.filter_map(|file| relative(folder, plain(file)));
@@ -465,7 +475,12 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                     } else if key == "exclude" {
                         excluded = list(inside.get(index + 1..).unwrap_or_default());
                     } else if matches!(key.as_str(), "name" | "path") {
-                        let value = match inside.get(index + 1..index + 4) {
+                        let value = inside.get(index + 1..index + 4);
+                        if matches!(value, Some([Token::Sign(':'), Token::Word(nil), Token::Sign(',' | ')')]) if nil == "nil")
+                        {
+                            continue;
+                        }
+                        let value = match value {
                             // Nothing is added to it.
                             Some([Token::Sign(':'), Token::Text(value), Token::Sign(',' | ')')]) => Some(value),
                             _ => None,

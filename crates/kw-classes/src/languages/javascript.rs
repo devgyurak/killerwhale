@@ -727,6 +727,8 @@ impl File {
 
     fn value(&self, reader: &mut Reader<'_>, span: Node<'_>, targets: &[Path], value: Node<'_>) {
         let mut others = Vec::new();
+        let exported = targets.iter().filter_map(|target| exported_name(target));
+        reader.source.beside.extend(exported);
         let is_exported = targets.iter().any(|target| exported_name(target).is_some());
         let own = plain_name(targets).filter(|own| is_exported && self.local(reader, own).is_none());
         if let Some(own) = own {

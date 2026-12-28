@@ -87,8 +87,10 @@ fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_t
     assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
 }
 
-#[test]
-fn given_class_with_too_many_types_above_it_when_its_file_is_deleted_then_the_file_is_named() {
+#[rstest]
+#[case::deleted("notes.txt")]
+#[case::moved("renamed.swift")]
+fn given_class_with_too_many_types_above_it_when_its_file_is_gone_then_the_file_is_named(#[case] later: &str) {
     // Given
     let (world, _, dir) = world_with_worktree();
     let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
@@ -97,6 +99,7 @@ fn given_class_with_too_many_types_above_it_when_its_file_is_deleted_then_the_fi
     git(&world, &dir, &["add", "."]);
     git(&world, &dir, &["commit", "-qm", "order"]);
     std::fs::remove_file(&file).unwrap();
+    std::fs::write(world.path(&dir).join(later), "class Order { let total: Int }\n").unwrap();
 
     // When
     let changes = world.kw(&dir, &["classes"]);

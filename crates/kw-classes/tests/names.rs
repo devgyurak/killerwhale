@@ -265,6 +265,18 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./*\": \"./*.js\", \"./own/*\": null}}"), ("shop/own/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/own/order';\nclass Cart extends Order {}")],
     &[]
 )]
+#[case::part_that_a_package_keeps_from_one_form_deeper_inside(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"node\": {\"require\": null, \"import\": \"./order.mjs\"}}}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop/order');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
+    &["bag/Bag Extends shop/order/Order"]
+)]
+#[case::package_that_keeps_itself_from_one_form(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"require\": null, \"import\": \"./order.mjs\"}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop';\nclass Bag extends Order {}")],
+    &["bag/Bag Extends shop/order/Order"]
+)]
+#[case::beside_the_class_that_a_module_is_but_only_for_itself(
+    &[("api.js", "class Child {}\nmodule.exports = class Api { static Child = class Real {} };"), ("cart.js", "const api = require('./api');\nclass Cart extends api.Child {}")],
+    &[]
+)]
 #[case::part_that_a_package_keeps_from_one_form(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": {\"require\": null, \"import\": \"./order.mjs\"}}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop/order');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop/order';\nclass Bag extends Order {}")],
     &["bag/Bag Extends shop/order/Order"]
@@ -775,6 +787,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
 #[case::folders_that_the_manifest_names(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Core\"), .target(name: \"App\", dependencies: [\"Core\"], path: \"./App/\")])"), ("Core/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "class Cart { let order: Order }"), ("App/Bag.swift", "import Core\nclass Bag { let order: Order }")],
     &["Bag Holds Order"]
+)]
+#[case::target_with_a_path_that_is_nil(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: nil), .target(name: \"App\")])"), ("src/Core/Order.swift", ORDER_SWIFT), ("src/App/Cart.swift", "import Core\nclass Cart { let order: Order }")],
+    &["Cart Holds Order"]
 )]
 #[case::target_whose_name_is_put_together(
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\" + \"Kit\"), .target(name: \"App\")])"), ("Sources/CoreKit/Order.swift", ORDER_SWIFT), ("Sources/App/Cart.swift", "import CoreKit\nclass Cart { let order: Order }")],

@@ -232,13 +232,13 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         .filter(|class| class.change != Change::Same || !class.members.is_empty())
         .flat_map(|class| class.class.places.iter().filter_map(|place| place.path.to_str()))
         .collect();
-    // What is missing in the old text of a file would be missing among what was removed. Each file once.
-    let broken: BTreeSet<_> = new
-        .iter()
-        .chain(old)
-        .flatten()
-        .filter_map(|text| match text {
-            Text::Source(file) if file.is_given_up() || file.has_errors() && shown.contains(file.path()) => {
+    // What is missing in the old text of a file is missing in the comparison, also when its classes are elsewhere now.
+    let broken = new.iter().map(|text| (text, false)).chain(old.iter().map(|text| (text, true)));
+    let broken: BTreeSet<_> = broken
+        .filter_map(|(text, is_old)| match text.as_ref()? {
+            Text::Source(file)
+                if file.is_given_up() || file.has_errors() && (is_old || shown.contains(file.path())) =>
+            {
                 Some(file.path().to_owned())
             }
             _ => None,
