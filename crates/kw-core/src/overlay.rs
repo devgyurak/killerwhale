@@ -218,17 +218,30 @@ fn first_place(places: &[Place]) -> Option<Place> {
     places.first().cloned()
 }
 
-/// Is it the same class in two worktrees? A name alone is not enough: both may have made one of this name in different
-/// files.
-fn is_same(one: &[&ClassChange], other: &ClassChange) -> bool {
-    one.iter().any(|one| {
-        let is_in_one_file = one.class.places.iter().any(|a| other.class.places.iter().any(|b| a.path == b.path));
-        let is_new = one.change == Change::Added && other.change == Change::Added;
-        // One of them, or both, may have moved it.
-        let from = |class: &ClassChange| class.moved_from.clone().unwrap_or_else(|| class.class.space.clone());
-        let is_moved = one.moved_from.is_some() || other.moved_from.is_some();
-        is_in_one_file || one.class.id == other.class.id && !is_new || is_moved && from(one) == from(other)
-    })
+/// The surest sign that it is the same class in two worktrees.
+fn are_in_one_file(one: &ClassChange, other: &ClassChange) -> bool {
+    one.class.places.iter().any(|a| other.class.places.iter().any(|b| a.path == b.path))
+}
+
+/// One of them, or both, may have moved it.
+fn are_from_one_space(one: &ClassChange, other: &ClassChange) -> bool {
+    let from = |class: &ClassChange| class.moved_from.clone().unwrap_or_else(|| class.class.space.clone());
+    (one.moved_from.is_some() || other.moved_from.is_some()) && from(one) == from(other)
+}
+
+/// The names of classes with the files that each worktree has them in, also those that are gone there.
+type Homes<'a> = HashSet<(&'a WorkspaceId, &'a str, &'a Path)>;
+
+/// Without a file in common, the id says it only of two that were there before, and only when neither worktree has another
+/// class of that name where the other one has this.
+fn have_one_id(homes: &Homes<'_>, one: (&WorkspaceId, &ClassChange), other: (&WorkspaceId, &ClassChange)) -> bool {
+    let has_another = |workspace, there: &ClassChange| {
+        there.class.places.iter().any(|place| homes.contains(&(workspace, there.class.name.as_str(), &*place.path)))
+    };
+    one.1.class.id == other.1.class.id
+        && [one.1, other.1].iter().all(|class| class.change != Change::Added)
+        && !has_another(one.0, other.1)
+        && !has_another(other.0, one.1)
 }
 
 fn add_member(members: &mut Vec<SharedMember>, workspace: &WorkspaceId, own: &MemberChange) {
@@ -257,6 +270,12 @@ fn add_member(members: &mut Vec<SharedMember>, workspace: &WorkspaceId, own: &Me
 
 /// Classes are put together by name and file.
 pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a ClassChanges)>) -> SharedClasses {
+    let layers: Vec<_> = layers.into_iter().collect();
+    let homes = layers.iter().flat_map(|(workspace, changes)| {
+        let homes = |class: &'a ClassChange| class.class.places.iter().map(|place| (&*class.class.name, &*place.path));
+        changes.classes.iter().flat_map(homes).map(|(name, path)| (*workspace, name, path))
+    });
+    let homes: Homes<'_> = homes.collect();
     let mut named: HashMap<(&str, &str, bool), Vec<usize>> = HashMap::new();
     let mut found: Vec<Vec<(&WorkspaceId, &ClassChange)>> = Vec::new();
     let (mut ends, mut unresolved) = (Vec::new(), BTreeSet::new());
@@ -267,12 +286,16 @@ pub fn lay_classes<'a>(layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a Cl
             let spaces = [Some(of.space.as_str()), class.moved_from.as_deref()].into_iter().flatten();
             let keys: Vec<_> = spaces.map(|space| (of.name.as_str(), space, of.kind == ClassKind::File)).collect();
             let alike: Vec<_> = keys.iter().filter_map(|key| named.get(key)).flatten().copied().collect();
-            let is_it = |at: &usize| {
-                let known: Vec<_> = found[*at].iter().map(|(_, class)| *class).collect();
-                // Two of one worktree are never the same.
-                found[*at].iter().all(|(by, _)| *by != workspace) && is_same(&known, class)
+            // Two of one worktree are never the same.
+            let is_free = |at: &usize| found[*at].iter().all(|(by, _)| *by != workspace);
+            let alike: Vec<_> = alike.into_iter().filter(is_free).collect();
+            let has = |is_it: &dyn Fn(&WorkspaceId, &ClassChange) -> bool| {
+                alike.iter().copied().find(|at| found[*at].iter().any(|(by, known)| is_it(by, known)))
             };
-            let at = alike.into_iter().find(is_it).unwrap_or_else(|| {
+            let at = has(&|_, known| are_in_one_file(known, class))
+                .or_else(|| has(&|_, known| are_from_one_space(known, class)))
+                .or_else(|| has(&|by, known| have_one_id(&homes, (by, known), (workspace, class))));
+            let at = at.unwrap_or_else(|| {
                 found.push(Vec::new());
                 found.len() - 1
             });
@@ -650,6 +673,51 @@ mod tests {
 
         // Then
         assert_eq!(seen(&all), expected);
+    }
+
+    /// The types beside a file of JavaScript take the short id.
+    fn order(types: Option<u64>, script: u64) -> ClassMap {
+        let of = |id, path, text| class(id, path, vec![member("pay", "int", text)]);
+        let script = of(if types.is_some() { "Order@order.js" } else { "Order" }, "order.js", script);
+        map(types.map(|text| of("Order", "order.d.ts", text)).into_iter().chain([script]).collect(), vec![])
+    }
+
+    /// The file of each class with the worktrees that changed it.
+    fn homes(classes: &SharedClasses) -> Vec<(String, Vec<&str>)> {
+        let file = |class: &SharedClass| class.place.as_ref().unwrap().path.display().to_string();
+        let by = |class: &'_ SharedClass| class.by.iter().map(|by| by.workspace.to_string()).collect::<Vec<_>>();
+        let names = |all: Vec<String>| all.iter().map(|by| if by == "login" { "login" } else { "cart" }).collect();
+        let mut homes: Vec<_> = classes.classes.iter().map(|class| (file(class), names(by(class)))).collect();
+        homes.iter_mut().for_each(|(_, by): &mut (String, Vec<&str>)| by.sort_unstable());
+        homes.sort();
+        homes
+    }
+
+    #[rstest]
+    #[case::new_types_and_a_change((None, 1), (Some(1), 2), (None, 3), &["login"], &["cart", "login"])]
+    #[case::only_new_types((None, 1), (Some(1), 1), (None, 3), &["login"], &["cart"])]
+    #[case::types_that_are_gone((Some(1), 1), (None, 2), (Some(2), 1), &["cart", "login"], &["login"])]
+    fn given_two_files_with_a_class_of_one_name_when_laying_them_together_then_each_change_stays_in_its_file(
+        #[case] old: (Option<u64>, u64),
+        #[case] login: (Option<u64>, u64),
+        #[case] cart: (Option<u64>, u64),
+        #[case] types: &[&str],
+        #[case] script: &[&str],
+        #[values(false, true)] is_cart_first: bool,
+    ) {
+        // Given
+        let [old, login, cart] = [old, login, cart].map(|(types, script)| order(types, script));
+        let (login, cart) = (compare(&old, &login), compare(&old, &cart));
+        let (login_id, cart_id) = (id("login"), id("cart"));
+        let mut layers = [(&login_id, &login), (&cart_id, &cart)];
+        layers.rotate_left(usize::from(is_cart_first));
+
+        // When
+        let all = lay_classes(layers);
+
+        // Then
+        let expected = [("order.d.ts".to_owned(), types.to_vec()), ("order.js".to_owned(), script.to_vec())];
+        assert_eq!(homes(&all), expected);
     }
 
     #[test]

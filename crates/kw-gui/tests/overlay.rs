@@ -297,6 +297,8 @@ fn given_settings_that_cannot_be_read_when_clicking_a_worktree_of_the_list_then_
     // Then
     shot(&mut desk.cx, desk.window.into(), "overlay-opened-unreadable");
     desk.asked("the lines", is_order_of_checkout);
+    let says_classes = desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx));
+    assert!(!says_classes, "the title bar says that the diagram is shown");
 }
 
 #[test]
