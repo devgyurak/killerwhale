@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, see what changed and what needs you first.
+  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, one line says what happened and who needs you first.
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
   <a href="assets/readme/film.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/film.jpg" />
-      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, the agent in orange gets its answer, a class diagram and a note at a line follow, and then the order to merge." width="960" />
+      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, one line says what happened, the agent in orange gets its answer, and a class diagram of all worktrees, a note at a line, and the order to merge follow." width="960" />
     </picture>
   </a>
 </p>
@@ -52,6 +52,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## When you're back
 
+- **Read one line.** It says who waits for you, what failed, what conflicts, and what is done. A click opens the list, and each entry leads to its place.
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
 - **See all agents' work at once.** One view lays the changes of all worktrees over each other, by file or by class, and says who has changed what.
@@ -152,6 +153,23 @@ The window asks which agent you use most and whether it may add its hooks to the
 <tr>
 <td width="45%" valign="middle">
 
+### One line when you are back
+
+Away is when the window is closed, the screen is locked, or the window was not touched for ten minutes: no key, no click, no scrolling. The list has what needs you at the top.
+
+What you have not looked at is still there the next time, also after a restart.
+
+</td>
+<td width="55%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/news-dark.png" />
+  <img src="assets/readme/news.png" alt="The line above the window that says what happened in 42 minutes, and its list: Codex asks for permission, a check has failed, there is a new conflict, and two agents are done" width="100%" />
+</picture>
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
 ### Conflicts before the merge
 
 killerwhale tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
@@ -180,6 +198,23 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/agents-dark.png" />
   <img src="assets/readme/agents.png" alt="A tree of agents: Claude Code with the subagents it started, and Codex waiting for the user" width="100%" />
+</picture>
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### All worktrees in one view
+
+The view "Worktrees" lays the changes of all worktrees over each other, by file or by class. Each change has the name of the worktree it comes from, and files that conflict come first.
+
+A click opens the lines there, and a note goes to the agent of that worktree.
+
+</td>
+<td width="55%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/worktrees-dark.png" />
+  <img src="assets/readme/worktrees.png" alt="A class diagram with the changes of two worktrees. Both have changed the method redirect of the class Login" width="100%" />
 </picture>
 </td>
 </tr>
@@ -263,7 +298,7 @@ And also:
 - **Plan limits** in the status bar: how much the agents of a project have used of your plans. A click shows all limits, and when each starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
 - **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
-- **While you were away:** one line says who waits for you, what is done, and what failed, and a click brings you there.
+- **A backup of your settings**, encrypted, in a git repository of yours. Any computer that can reach the repository can restore it with your password.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
 ## Supported agents
@@ -296,12 +331,13 @@ kw agent start claude "Fix the login" --worktree fix-login
 kw status                                 # projects, worktrees, and terminals
 kw agent tree                             # who works for whom
 kw changes fix-login                      # what has changed
+kw changes --all                          # what all worktrees have changed, and who
 kw conflicts --all                        # which worktrees would conflict, and in which files
 kw merge-order                            # what to merge first
 kw check set "cargo test"                 # how this project is tested
 kw check run fix-login                    # runs it, whatever the agent says
 kw rewind                                 # the files before and after each turn of an agent
-kw settings backup                        # the settings, encrypted, to a git repository of yours
+kw settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 

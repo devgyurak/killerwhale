@@ -79,6 +79,10 @@ const files: File[] = [
     ],
   },
 ];
+// What several worktrees have changed comes first.
+const paths = [...new Set(files.map(({ path }) => path))];
+const sharing = (path: string) => files.filter((file) => file.path === path);
+const shared = paths.sort((one, other) => sharing(other).length - sharing(one).length || one.localeCompare(other));
 const cut = (path: string) => { const at = path.lastIndexOf("/"); return { name: path.slice(at + 1), folder: path.slice(0, at) }; };
 
 const nodes = [
@@ -107,8 +111,14 @@ const nodes = [
       <button data-view="agents" title="All agents of the project, in a tab"><Icon name="crew" size={13} /><span>Agents</span></button>
       <button data-view="classes" title="Diagram of the changed classes, in a tab"><Icon name="classes" size={13} /><span>Classes</span></button>
       <button data-view="merges" title="The worktrees in the order to merge them, with their conflicts, in a tab"><Icon name="merges" size={13} /><span>Merges</span></button>
+      <button data-view="worktrees" title="What all worktrees have changed, laid over each other, in a tab"><Icon name="overlay" size={13} /><span>Worktrees</span></button>
     </span>
     <button class="tool" data-panel aria-label="Files, search, and changes" title="Files, search, and changes" aria-pressed="false"><Icon name="panel" size={15} /></button>
+  </div>
+
+  <div class="news" data-news hidden>
+    <button data-tell><span class="mark" /><span data-sums></span></button>
+    <button class="later" data-later-on>Not now</button>
   </div>
 
   <div class="sidebar">
@@ -274,6 +284,25 @@ const nodes = [
         ))}
         <p class="none" data-none hidden>No worktree has work that origin/main does not have.</p>
       </div>
+
+      <div class="pane merges all" data-pane="worktrees" hidden>
+        <div class="head">
+          <strong>All worktrees since they left origin/main</strong>
+          <span class="watch"><button aria-pressed="true">Files</button><span class="other" data-app aria-hidden="true">Classes</span></span>
+        </div>
+        <div class="layers" data-layers>
+          {["fix-login", "checkout"].map((tree) => <button data-layer={`shop/${tree}`} aria-pressed="true"><span>{tree}</span> <small></small></button>)}
+        </div>
+        {shared.map((path) => (
+          <div class="shared" data-shared={path}>
+            <p><Icon name="files/typescript" size={13} />{path}{sharing(path).length > 1 && <span class="with" data-both>fix-login conflicts with checkout</span>}</p>
+            {sharing(path).map((file) => (
+              <button data-share={file.tree} data-path={path}><i class:list={{ "is-new": file.letter === "U" }}>{file.letter === "U" ? "+" : "~"}</i>{file.tree.slice(5)}<ins>+{file.added}</ins><del>−{file.removed}</del></button>
+            ))}
+          </div>
+        ))}
+        <p class="none" data-unshared hidden></p>
+      </div>
     </div>
 
     <div class="side" data-side hidden>
@@ -302,10 +331,9 @@ const nodes = [
   <div class="status">
     <span class="counts" data-status></span>
     <span class="gap" />
-    <span class="limits" data-app aria-hidden="true" title="How much of the plan is used">
-      <Icon name="agents/claude" size={13} />5h<i style="--used:41%"></i>41%<Icon name="agents/codex" size={13} />5h<i style="--used:12%"></i>12%
+    <span class="limits" data-app aria-hidden="true" title="How much of the plans is used">
+      <Icon name="agents/claude" size={13} /><i style="--used:41%"></i>41%<Icon name="agents/codex" size={13} /><i style="--used:12%"></i>12%<Icon name="open" size={11} />
     </span>
-    <span class="again" data-app aria-hidden="true"><Icon name="refresh" size={12} /></span>
     <button data-awake title="The computer does not fall asleep while an agent works.">Awake with agents</button>
   </div>
 
@@ -321,6 +349,14 @@ const nodes = [
       <div class="answers"><button type="button" data-cancel>Cancel</button><button class="go" data-go-start>Start</button></div>
     </div>
   </form>
+
+  <div class="over" data-told hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="news-title">
+      <h3 id="news-title">While you were away for <span data-time></span></h3>
+      <div class="events" data-events></div>
+      <div class="answers"><button data-seen>Mark all as seen</button><span class="gap" /><button data-shut-list>Close</button><button class="go" data-first>Open</button></div>
+    </div>
+  </div>
 
   <span class="only" data-only hidden></span>
   <template data-x><Icon name="close" size={11} /></template>
@@ -382,6 +418,17 @@ const nodes = [
     .views button { display: flex; align-items: center; justify-content: center; gap: 5px; width: 88px; border-radius: 4px; color: var(--dim); }
     .views button:hover { background: var(--hover); color: var(--text); }
     .views button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+
+    /* What has happened meanwhile */
+    &.has-news { grid-template-rows: 34px 41px minmax(0, 1fr) 24px; }
+    .news { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; margin: 0 6px 6px; padding-right: 12px; border-radius: 10px; background: var(--panel); }
+    .news [data-tell] { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding-left: 12px; border-radius: 10px; } .news [data-tell]:hover { background: var(--hover); }
+    .news .later { flex: none; padding: 0 9px; line-height: 21px; border: 1px solid var(--line); border-radius: 6px; } .news .later:hover { background: var(--hover); }
+    .events { display: grid; margin: 13px 0 18px; }
+    .events button { display: flex; align-items: center; gap: 10px; min-height: 31px; padding: 0 8px; border-radius: 6px; }
+    .events button:first-child, .events button:hover { background: var(--selected); }
+    .events .at { flex: none; margin-left: auto; } .events small { flex: none; min-width: 26px; font-size: 13px; text-align: right; color: var(--dim); }
+    [data-state="failed"] > .icon:first-child { width: 9px; justify-content: center; color: var(--danger); }
 
     /* Sidebar */
     .sidebar { display: flex; flex-direction: column; min-height: 0; }
@@ -525,6 +572,12 @@ const nodes = [
     .step .check, .step > div { padding-left: 28px; } .step > div { display: grid; gap: 4px; } .step .with { color: var(--danger); } .step .later { color: var(--faint); }
     .step .path { display: inline-flex; gap: 5px; align-items: center; } .step .big { font-size: 13px; color: var(--text); }
     .merges .none { color: var(--dim); }
+    .all > .head { max-width: none; } .all .other { padding: 0 8px; } .all .other:hover { color: var(--text); }
+    .layers { display: flex; gap: 6px; margin: 8px 0 14px; } .layers button { padding: 0 9px; line-height: 24px; border-radius: 6px; color: var(--dim); } .layers button:hover { background: var(--hover); }
+    .layers button[aria-pressed="true"] { background: var(--selected); color: var(--text); } .layers button[aria-pressed="false"] span { text-decoration: line-through; } .layers small { color: var(--dim); }
+    .shared { display: grid; justify-items: start; margin-bottom: 6px; } .shared p { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 21px; } .shared .with { font-size: 11px; color: var(--danger); }
+    .shared button { display: flex; align-items: center; gap: 6px; min-height: 21px; padding: 0 6px 0 19px; border-radius: 6px; } .shared button:hover { background: var(--hover); }
+    .shared i { width: 9px; font-style: normal; } .shared i.is-new { color: var(--added); } .shared :is(ins, del) { font-size: 11px; }
 
     /* Panel on the right */
     .side { flex: none; width: 300px; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); white-space: nowrap; }
@@ -541,8 +594,7 @@ const nodes = [
     /* Status bar */
     .status { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; padding: 0 8px 0 12px; font-size: 11px; color: var(--dim); white-space: nowrap; }
     .counts { display: flex; gap: 16px; } .counts button { display: flex; gap: 6px; align-items: center; } .status button:hover { color: var(--text); }
-    .limits { display: flex; align-items: center; gap: 6px; } .limits .icon { color: var(--text); } .limits .icon:not(:first-child) { margin-left: 8px; }
-    .again { display: flex; }
+    .limits { display: flex; align-items: center; gap: 6px; } .limits .icon { color: var(--text); } .limits .icon:nth-of-type(2) { margin-left: 8px; } .limits .icon:last-child { color: var(--dim); transform: rotate(180deg); }
     .limits i { width: 26px; height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--dim) var(--used), var(--line) 0); }
 
     /* Starting an agent */
@@ -572,17 +624,21 @@ const nodes = [
     .window :is(.name, .tree, .adds, .tool, .maker > [data-app]) { display: none; }
     .window .maker { height: 38px; } .window .maker button { width: 38px; padding: 0; } .window .maker button span:last-child { position: absolute; clip-path: inset(50%); }
     .window .kinds button, .window .answers button { height: 40px; } .window .over { padding-top: 24px; }
-    .window .views button { width: 42px; } .window .views { height: 38px; }
+    .window .views button { width: 31px; } .window .views { height: 38px; } .window .place strong { overflow: hidden; text-overflow: ellipsis; }
+    .window .events .at { min-width: 0; flex-shrink: 1; white-space: normal; } .window .answers { flex-wrap: wrap; } .window .answers button { flex: none; white-space: nowrap; }
+    .window [data-told] .answers { gap: 6px; } .window [data-told] .answers button { padding: 0 9px; }
     .window .projects { padding: 2px 6px 6px; } .window .project { padding: 0; } .window .agent { height: 40px; padding-left: 12px; } .window .strip { left: 48px; }
     .window .content { margin: 0 6px; }
     .window .tabs { height: 42px; } .window .tab { height: 36px; flex-shrink: 0; }
     .window .entry .spin { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .window .side { display: none; } .window .classes { margin-left: -44px; }
-    .window [data-awake], .window .again { display: none; }
+    .window [data-awake] { display: none; }
+    .window.has-news { grid-template-rows: 46px auto auto minmax(0, 1fr) 28px; } .window .news { min-height: 44px; } .window .news [data-tell] { padding-block: 6px; } .window .news .later { line-height: 34px; }
+    .window .events button { min-height: 40px; } .window .events .at { font-size: 11px; } .window :is(.shared button, .layers button) { min-height: 34px; }
     .window .ask button { min-height: 40px; }
     /* Phones zoom in on a field with smaller letters. */
     .window textarea { font-size: 16px; }
-    .window .merges { padding: 14px; } .window .watch { flex-wrap: wrap; }
+    .window .merges { padding: 14px; } .window .all .head strong { white-space: normal; } .window .watch { flex-wrap: wrap; }
   }
   @media (max-width: 400px) { .window .place > :is(span, i) { display: none; } }
   @media (max-width: 350px) { .window .place strong { display: none; } }
