@@ -220,6 +220,20 @@ code = [
 docs = ["docs/design/overlay.md"]
 
 [[rule]]
+why = "What has happened while the user was away"
+code = [
+    "crates/kw-core/src/absence.rs",
+    "crates/kw-core/src/attendance.rs",
+    "crates/kw-app/src/chronicle.rs",
+    "crates/kw-app/src/engine/news.rs",
+    "crates/kw-gui/src/absence.rs",
+    "crates/kw-gui/src/screen.rs",
+    "crates/kw-gui/tests/absence.rs",
+    "crates/kw/tests/news.rs",
+]
+docs = ["docs/design/absence.md"]
+
+[[rule]]
 why = "The window"
 code = [
     "crates/kw-gui/src/shell.rs",

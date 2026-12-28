@@ -194,6 +194,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | --- | --- | --- |
 | `libghostty` terminal | User decision | done |
 | Archive and restore of worktrees | A mistake can be undone | done |
+| Summary after an absence | The user, issue #47. Whoever comes back should not have to look through all worktrees | done |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | done |
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |

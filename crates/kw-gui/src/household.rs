@@ -89,6 +89,10 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
         }
     })
     .detach();
+    // Tests start without a screen.
+    if house.is_shown {
+        crate::screen::follow(store.clone(), cx);
+    }
     cx.on_window_closed(|cx, closed| {
         let household = cx.global_mut::<Household>();
         if !matches!(&household.window, Window::Open(window, _) if window.window_id() == closed) {

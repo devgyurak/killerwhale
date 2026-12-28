@@ -725,3 +725,59 @@ fn given_group_when_adding_projects_to_it_then_nobody_is_told_of_one_without_the
     assert!(all.is_some());
     assert_eq!(told.iter().filter(|group| group.as_deref() != Some("Work")).count(), 0);
 }
+
+/// GitHub has merged what is here.
+fn merge_there(world: &World, dir: &str) {
+    let head = git(world, dir, &["rev-parse", "HEAD"]);
+    let merged = format!(
+        r#"[{{"number":7,"title":"Fix","url":"https://github.com/acme/shop/pull/7","state":"MERGED","baseRefName":"main","headRefOid":"{head}","headRepositoryOwner":{{"login":"acme"}}}}]"#
+    );
+    world.tool("gh", &format!("#!/bin/sh\necho '{merged}'\n"));
+}
+
+fn news(world: &World) -> serde_json::Value {
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    state["news"]["events"].as_array().unwrap().iter().map(|event| event["what"].clone()).collect()
+}
+
+fn world_with_pull() -> (World, WorkspaceId, String) {
+    let (world, id, dir) = world_with_remote();
+    commit_and_push(&world, &dir);
+    create(&world, &id, "main").unwrap();
+    assert!(format!("{:?}", look(&world, &id, Look::PullRequest)).contains("state: Open"));
+    (world, id, dir)
+}
+
+#[test]
+fn given_open_pull_request_when_it_is_merged_and_its_branch_deleted_then_github_is_still_asked_and_that_is_told() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+
+    // When
+    merge_there(&world, &dir);
+    git(&world, &dir, &["push", "-q", "origin", "--delete", "fix"]);
+    let answers = [look(&world, &id, Look::PullRequest), look(&world, &id, Look::PullRequest)];
+
+    // Then
+    assert!(answers.iter().all(|answer| format!("{answer:?}").contains("state: Merged")), "{answers:?}");
+    assert_eq!(news(&world), serde_json::json!([{"pull": "merged"}]));
+}
+
+#[test]
+fn given_open_pull_request_when_the_worktree_goes_to_a_new_branch_and_back_then_nothing_has_happened_to_it() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+
+    // When
+    git(&world, &dir, &["checkout", "-q", "-b", "next"]);
+    let next = look(&world, &id, Look::PullRequest);
+    git(&world, &dir, &["checkout", "-q", "--detach"]);
+    let none = look(&world, &id, Look::PullRequest);
+    git(&world, &dir, &["checkout", "-q", "fix"]);
+    let back = look(&world, &id, Look::PullRequest);
+
+    // Then
+    assert_eq!([next, none], [PullAnswer::Unpublished, PullAnswer::Unpublished].map(Reply::PullRequest));
+    assert!(format!("{back:?}").contains("state: Open"), "{back:?}");
+    assert_eq!(news(&world), serde_json::json!([]));
+}

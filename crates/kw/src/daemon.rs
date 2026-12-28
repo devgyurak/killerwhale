@@ -16,11 +16,13 @@ use kw_app::awake::Wakefulness;
 use kw_app::backup::{BackupPorts, Backups};
 use kw_app::changes::Changes;
 use kw_app::checks::Checks;
+use kw_app::chronicle::Chronicler;
 use kw_app::comebacks::Comebacks;
 use kw_app::engine::{Engine, Parts};
 use kw_app::files::WorkFiles;
 use kw_app::hook_word::Word;
 use kw_app::ledger::Ledger;
+use kw_app::ports::Clock;
 use kw_app::radar::Radar;
 use kw_app::rewinds::Rewinds;
 use kw_app::sessions::{SessionPorts, Sessions};
@@ -128,6 +130,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let checks = Checks::open(git.clone(), store.clone());
     let comebacks = Comebacks::default();
     let ledger = Ledger::open(store.clone());
+    let chronicler = Chronicler::open(store.clone(), SystemClock.now())?;
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
     let programs = Arc::new(Programs {
@@ -168,6 +171,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         rewinds,
         comebacks,
         ledger,
+        chronicler,
         programs,
         computer,
         changes,

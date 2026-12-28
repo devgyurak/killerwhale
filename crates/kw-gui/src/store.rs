@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::attendance::Attendance;
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
@@ -83,6 +84,7 @@ pub struct Store {
     saver: mpsc::Sender<Look>,
     pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
+    pub(crate) attendance: Attendance,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     _release: Subscription,
@@ -198,6 +200,7 @@ impl Store {
             saver,
             closed: ClosedTabs::default(),
             told: Told::default(),
+            attendance: Attendance::default(),
             put_off: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
@@ -233,6 +236,7 @@ impl Store {
                 self.remember();
                 self.tell_news(cx);
                 if self.is_ready {
+                    self.tell_late_news(cx);
                     self.arrange(&projects, cx);
                 } else {
                     self.load(cx);
@@ -240,6 +244,7 @@ impl Store {
             }
             Update::Lost(why) => {
                 self.connection = Connection::Lost(why.message);
+                self.attendance.doubt();
                 // The next daemon counts from the beginning.
                 self.settings_revision = 0;
             }
@@ -278,6 +283,7 @@ impl Store {
                 self.is_ready = true;
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
+                self.attendance.resume(self.ui.last_input, now());
                 cx.notify();
             }
             Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon speaks another language"))),
@@ -361,6 +367,7 @@ impl Store {
 
     pub fn select(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         self.ui.selected = Some(workspace.clone());
+        self.open_news(workspace, cx);
         self.save(cx);
     }
 

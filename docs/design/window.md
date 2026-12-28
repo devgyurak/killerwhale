@@ -188,6 +188,10 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 - When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
 - "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->
 
+### After an absence
+
+One line tells what has happened while the user was away: [While you were away](absence.md).
+
 ### New versions
 
 - The window asks GitHub for the releases of killerwhale, and not again for a day after an answer, also over several starts. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
