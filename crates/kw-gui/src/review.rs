@@ -434,7 +434,9 @@ impl Review {
         if self.loading.len() >= MOST_AT_ONCE || !self.loading.insert(key.clone()) {
             return;
         }
-        let look = Look::Versions { path: key.1.clone(), original: file.file.original.clone(), comparison };
+        let original = file.file.original.clone();
+        let paths = [original.clone().unwrap_or_else(|| key.1.clone()), key.1.clone()];
+        let look = Look::Versions { path: key.1.clone(), original, comparison };
         let _ = self.sheet.change(section, |section| {
             section.is_stale = false;
             if matches!(section.load, Load::Waiting | Load::OnDemand(_)) {
@@ -443,9 +445,11 @@ impl Review {
         });
         let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
         let whitespace = if self.style.shows_whitespace { Whitespace::Shown } else { Whitespace::Ignored };
-        let (is_dark, path) = (self.is_dark, key.1.clone());
+        let is_dark = self.is_dark;
         let loaded = off_thread(move || match backend.request(Request::Look { workspace, look }) {
-            Ok(Reply::Versions(versions)) => load(*versions, &path, whitespace, is_dark),
+            Ok(Reply::Versions(versions)) => {
+                load(*versions, paths.each_ref().map(PathBuf::as_path), whitespace, is_dark)
+            }
             Ok(_) => Load::Failed("the daemon gave another answer".to_owned()),
             Err(failure) => Load::Failed(failure.message),
         });
