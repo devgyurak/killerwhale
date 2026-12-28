@@ -19,7 +19,7 @@ pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
     let statements = children(root);
     let whole = whole(reader, &statements);
-    let keeps_exports = keeps_exports(reader, &statements);
+    let keeps_exports = keeps_exports(reader, &statements, whole.as_ref());
     let mut file = File { at, classes: HashSet::new(), whole: whole.clone(), keeps_exports };
     let given = |reader: &Reader<'_>, node| given(reader, node)?.with(whole.as_ref());
     for call in statements.iter().filter_map(|node| given(reader, *node)) {
@@ -99,13 +99,22 @@ fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
     (is_same && !statements.iter().any(|statement| gives_within(reader, *statement))).then_some(first)
 }
 
-/// Is there no `exports = module.exports = Order`?
-fn keeps_exports(reader: &Reader<'_>, statements: &[Node<'_>]) -> bool {
-    let targets = statements.iter().flat_map(|statement| children(*statement)).flat_map(|node| {
+/// Is `exports` something else than `module.exports` in the end? Without `exports = module.exports = Order` it is.
+fn keeps_exports(reader: &Reader<'_>, statements: &[Node<'_>], whole: Option<&Path>) -> bool {
+    let mut is_whole = false;
+    for node in statements.iter().flat_map(|statement| children(*statement)) {
         let value = if node.kind() == "variable_declarator" { node.child_by_field_name("value") } else { Some(node) };
-        value.map(|value| chain(reader, value).0).unwrap_or_default()
-    });
-    !targets.into_iter().any(|target| target[..] == ["exports"])
+        let Some((targets, value)) = value.map(|value| chain(reader, value)) else { continue };
+        let is_given = targets.iter().any(|target| exported_name(target).is_some_and(|name| name == WHOLE));
+        if targets.iter().any(|target| target[..] == ["exports"]) {
+            let value = names(reader, value);
+            is_whole =
+                is_given || value.as_ref().is_some_and(|path| path[..] == ["module", "exports"] || Some(path) == whole);
+        } else if is_given {
+            is_whole = false;
+        }
+    }
+    !is_whole
 }
 
 /// Is something given to `module.exports` further in, such as in an `if`? What a function does is left out.
@@ -333,10 +342,16 @@ pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) 
     if letters(&path) > LONGEST {
         return;
     }
+    retract(reader, at, &name);
     reader.source.beside.insert(name.clone());
-    reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
+}
+
+/// What was given by this name before is no longer.
+fn retract(reader: &mut Reader<'_>, at: &At, name: &str) {
+    reader.source.beside.remove(name);
+    reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
 }
 
 /// The name that others know something by. None when this does not export it.
@@ -786,13 +801,19 @@ impl File {
             } else if let [owner @ .., name] = &target[..]
                 && let Some(own) = self.local(reader, owner)
             {
+                // `Order.Line = Line` is the same as `module.exports.Line = Line` when the module is `Order`.
+                let is_given = self.whole.as_deref() == Some(owner);
+                if is_given {
+                    retract(reader, &self.at, name);
+                }
                 if value.kind() == "class" {
                     reader.cover(None, span);
                     let inside = At { space: self.at.space.clone(), outer: Some(own) };
                     class(reader, &inside, span, value, name.clone());
+                    if is_given {
+                        alias(reader, &self.at, name.clone(), target.clone());
+                    }
                 } else {
-                    // `Order.Line = Line` is the same as `module.exports.Line = Line` when the module is `Order`.
-                    let is_given = self.whole.as_deref() == Some(owner);
                     let path = names(reader, value).map(|path| used(&path));
                     if let Some(path) = path.filter(|path| is_given && path[0] != "this" && path[0] != WHOLE) {
                         alias(reader, &self.at, name.clone(), path);
@@ -827,6 +848,7 @@ impl File {
     /// `exports.a = exports.b = value`
     fn export(&self, reader: &mut Reader<'_>, span: Node<'_>, others: Vec<String>, value: Node<'_>) {
         let Some(first) = others.first().cloned() else { return };
+        others.iter().filter(|name| *name != WHOLE).for_each(|name| retract(reader, &self.at, name));
         if let Some((module, part)) = required(reader, value) {
             for name in others {
                 if name == WHOLE && part.is_none() {
