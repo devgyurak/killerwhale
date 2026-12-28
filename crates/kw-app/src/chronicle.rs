@@ -170,4 +170,26 @@ mod tests {
         // Then
         assert_eq!(chronicler.news().events.len(), 1);
     }
+
+    #[test]
+    fn given_news_that_are_being_noted_when_the_user_has_looked_then_the_time_is_asked_only_after_that() {
+        // Given
+        let chronicler = Chronicler::open(Arc::new(Nowhere), 0).unwrap();
+        let (asked, hears) = channel();
+        let mut is_early = false;
+
+        // When
+        std::thread::scope(|scope| {
+            let _ = chronicler.follow(|_| {
+                scope.spawn(|| {
+                    let seen = LookedAt::These(Vec::new());
+                    let _ = chronicler.see(seen, || asked.send(()).map_or(0, |()| 100));
+                });
+                is_early = hears.recv_timeout(Duration::from_millis(300)).is_ok();
+            });
+        });
+
+        // Then
+        assert_eq!((is_early, hears.recv_timeout(Duration::from_secs(10)).is_ok()), (false, true));
+    }
 }
