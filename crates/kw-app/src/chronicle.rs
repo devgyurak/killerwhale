@@ -96,8 +96,12 @@ impl Chronicler {
         self.change(|chronicle| chronicle.hear(workspace, branch, answer, asked, now))
     }
 
-    pub fn see(&self, seen: LookedAt, now: Millis) -> Noted {
-        self.change(|chronicle| chronicle.see(seen, now))
+    /// `now` is asked only when nobody else notes anything: what comes before it was there when the user looked.
+    pub fn see(&self, seen: LookedAt, now: impl FnOnce() -> Millis) -> Noted {
+        self.change(|chronicle| {
+            let now = now();
+            chronicle.see(seen, now);
+        })
     }
 }
 

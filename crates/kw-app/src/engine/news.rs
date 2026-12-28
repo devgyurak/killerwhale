@@ -51,14 +51,7 @@ impl Engine {
 
     pub(super) fn see_news(&self, caller: &Caller, seen: LookedAt) -> Result<(), Failure> {
         self.check_user(caller, "say what they have looked at")?;
-        let now = self.sessions.agents().now();
-        let seen = match seen {
-            // Nobody has looked at what comes later.
-            LookedAt::Worktree { workspace, until } => LookedAt::Worktree { workspace, until: until.min(now) },
-            // Their times are those of the daemon, also from before its clock was set back.
-            these @ LookedAt::These(_) => these,
-        };
-        let noted = self.chronicler.see(seen, now);
+        let noted = self.chronicler.see(seen, || self.sessions.agents().now());
         if noted.is_new {
             self.changes.announce();
         }

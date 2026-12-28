@@ -55,9 +55,13 @@ impl Attendance {
     /// Says whether the user comes back with that.
     pub fn note(&mut self, sign: Sign, now: Millis) -> bool {
         let since = self.presence.note(sign, now);
-        // The clock was set back, and says nothing about what happens since then.
-        self.seen.retain(|_, seen| *seen <= now);
+        self.forget_later_than(now);
         self.come_home(since, now)
+    }
+
+    /// The clock was set back since then, and that says nothing about what happens from now on.
+    fn forget_later_than(&mut self, now: Millis) {
+        self.seen.retain(|_, seen| *seen <= now);
     }
 
     fn come_home(&mut self, since: Option<Millis>, now: Millis) -> bool {
@@ -122,7 +126,8 @@ impl Attendance {
     }
 
     /// What has happened in a worktree before it was opened, and was told only after that.
-    pub fn late(&self, events: &[Event]) -> Vec<LookedAt> {
+    pub fn late(&mut self, events: &[Event], now: Millis) -> Vec<LookedAt> {
+        self.forget_later_than(now);
         let has_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
         let is_late = |id: &WorkspaceId, until: Millis| {
             events.iter().any(|event| event.workspace == *id && event.at <= until && !self.known.contains(event))
@@ -218,7 +223,24 @@ mod tests {
 
         // Then
         assert_eq!(places(&user.news(&events)), ["ws_1"]);
-        assert_eq!(user.late(&events), []);
+        assert_eq!(user.late(&events, 651 * MINUTE), []);
+    }
+
+    #[test]
+    fn given_clock_that_is_set_back_while_the_user_is_away_when_news_comes_then_it_waits_for_them() {
+        // Given
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.note(Sign::Locked, 701 * MINUTE);
+        let events = [check("ws_1", 645)];
+
+        // When
+        let late = user.late(&events, 646 * MINUTE);
+
+        // Then
+        assert_eq!(late, []);
+        user.note(Sign::Unlocked, 650 * MINUTE);
+        assert_eq!(places(&user.news(&events)), ["ws_1"]);
     }
 
     #[test]
@@ -278,7 +300,7 @@ mod tests {
         // When
         let first = user.look(&own, std::slice::from_ref(&after), 32 * MINUTE);
         let both = [late.clone(), after.clone()];
-        let second = (user.late(&both), user.look(&own, &both, 33 * MINUTE));
+        let second = (user.late(&both, 33 * MINUTE), user.look(&own, &both, 33 * MINUTE));
 
         // Then
         assert_eq!((first, second), (Some(LookedAt::These(vec![after])), (vec![], None)));
@@ -416,7 +438,8 @@ mod tests {
         user.open(&own, 31 * MINUTE);
 
         // When
-        let (before, after) = (user.late(&[check("ws_1", 32), check("ws_2", 10)]), user.late(&[check("ws_1", 30)]));
+        let before = user.late(&[check("ws_1", 32), check("ws_2", 10)], 32 * MINUTE);
+        let after = user.late(&[check("ws_1", 30)], 32 * MINUTE);
 
         // Then
         assert_eq!((before, after), (vec![], vec![LookedAt::Worktree { workspace: own, until: 31 * MINUTE }]));
@@ -429,7 +452,7 @@ mod tests {
         user.look(&WorkspaceId::new("ws_1"), &events, 30 * MINUTE);
 
         // When
-        let late = user.late(&events);
+        let late = user.late(&events, 30 * MINUTE);
 
         // Then
         assert_eq!(late, []);

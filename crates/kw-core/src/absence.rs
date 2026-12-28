@@ -236,7 +236,8 @@ impl Event {
 pub enum LookedAt {
     /// They have opened a worktree. What came later stays.
     Worktree { workspace: WorkspaceId, until: Millis },
-    /// Only these, and nothing that they have not been told.
+    /// Only these, and nothing that they have not been told. Their times are those of the daemon, also from before its clock
+    /// was set back.
     These(Vec<Event>),
 }
 
@@ -568,6 +569,8 @@ impl Chronicle {
     pub fn see(&mut self, seen: LookedAt, now: Millis) {
         let events = match seen {
             LookedAt::Worktree { workspace, until } => {
+                // Nobody has looked at what comes later.
+                let until = until.min(now);
                 // From before the clock was set back. It is not later than what they have looked at.
                 let is_ahead = |event: &Event| event.at > now;
                 let (over, rest) = self

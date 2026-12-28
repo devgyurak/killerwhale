@@ -89,8 +89,8 @@ impl Store {
     }
 
     /// The daemon still has something that has happened before the user has looked there.
-    pub(crate) fn tell_late_news(&self, cx: &Context<Self>) {
-        self.attendance.late(&self.state.news.events).into_iter().for_each(|seen| self.tell_seen(seen, cx));
+    pub(crate) fn tell_late_news(&mut self, cx: &Context<Self>) {
+        self.attendance.late(&self.state.news.events, now()).into_iter().for_each(|seen| self.tell_seen(seen, cx));
     }
 
     /// When the daemon does not hear of it, it tells these again. That is no trouble for anybody who opens a worktree.
@@ -189,7 +189,10 @@ impl Shell {
         let (text, state) = self.news_told(cx)?;
         let palette = Palette::get(cx);
         let hide = Self::answer("hide-news", "Not now", cx, |shell, _, cx| {
-            shell.store.update(cx, |store, _| store.attendance.put_off());
+            shell.store.update(cx, |store, cx| {
+                store.attendance.put_off();
+                cx.notify();
+            });
             // Otherwise the line would open the list.
             cx.stop_propagation();
         });

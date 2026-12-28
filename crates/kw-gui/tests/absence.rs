@@ -421,6 +421,46 @@ fn given_long_time_without_a_network_when_the_user_comes_back_then_github_is_ask
 }
 
 #[test]
+fn given_no_network_when_the_user_does_not_want_to_be_told_then_github_is_still_asked_less_and_less() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, "no network")))
+    });
+    front(&mut desk);
+    desk.pass(5_000);
+    let told = words(&desk);
+
+    // When
+    desk.click(MouseButton::Left, 1127.0, 52.0);
+    (0..60).for_each(|_| desk.pass(60_000));
+
+    // Then
+    assert_eq!((told.is_some(), words(&desk)), (true, None));
+    let asked = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::PullRequest, .. }));
+    assert!(asked < 15, "{asked}");
+}
+
+#[test]
+fn given_pull_request_that_is_not_known_when_its_worktree_goes_then_it_is_not_told_any_more() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), refuses_checkout);
+    front(&mut desk);
+    desk.pass(60_000);
+    let before = words(&desk);
+    let mut value = with_pull();
+    value["news"] = json!({"open_pulls": []});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != "ws_3");
+
+    // When
+    desk.states.send(state(value)).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!((before.is_some(), words(&desk)), (true, None));
+}
+
+#[test]
 fn given_worktree_that_was_opened_when_the_daemon_tells_only_then_what_was_before_then_it_hears_that_it_was_seen() {
     // Given
     let mut desk = desk(left(42), busy());

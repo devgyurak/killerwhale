@@ -220,6 +220,7 @@ impl Outcomes {
         self.digests.retain(|id, _| !is_gone(id));
         self.pulls.retain(|id, _| !is_gone(id));
         self.unread.retain(|id, _| !is_gone(id));
+        self.awaited.retain(|id| !is_gone(id));
         for (id, mark) in &marks {
             if self.marks.get(id).is_some_and(|before| before != mark) && !self.soon.contains(id) {
                 self.soon.push_back(id.clone());
@@ -433,7 +434,8 @@ impl Outcomes {
         back: Option<Millis>,
         cx: &mut Context<Self>,
     ) {
-        let is_since = back == self.store.read(cx).attendance.back();
+        // Somebody who does not want to be told is still there.
+        let is_since = self.store.read(cx).attendance.back().is_none_or(|now| Some(now) == back);
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
