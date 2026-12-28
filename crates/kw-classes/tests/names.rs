@@ -768,6 +768,10 @@ const ORDER_SWIFT: &str = "public class Order {}";
     &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\", path: \"Core\"), .target(name: \"App\", dependencies: [\"Core\"], path: \"./App/\")])"), ("Core/Order.swift", ORDER_SWIFT), ("App/Cart.swift", "class Cart { let order: Order }"), ("App/Bag.swift", "import Core\nclass Bag { let order: Order }")],
     &["Bag Holds Order"]
 )]
+#[case::files_outside_of_all_targets(
+    &[("Package.swift", "let package = Package(name: \"Shop\", targets: [.target(name: \"Core\"), .target(name: \"App\")])"), ("Sources/Scratch/Item.swift", "class Item {}"), ("Tools/Cart.swift", "class Cart { let item: Item }")],
+    &["Cart Holds Item"]
+)]
 fn given_swift_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
     // Given
     let files = files.to_vec();
@@ -909,6 +913,10 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
 #[case::values_that_cannot_be_told_apart(
     &[("a.rb", "class Line; end\nclass Cart\n  def initialize\n    @line, *@rest = Line.new, 2\n  end\nend")],
     &[]
+)]
+#[case::in_an_included_module_before_the_class_above(
+    &[("a.rb", "class Parent\n  class Line; end\nend\nmodule First\n  def a; end\n  class Line; end\nend\nmodule Last\n  def b; end\n  class Line; end\nend\nclass Order < Parent\n  include First\n  include Last\n  def initialize\n    @line = Line.new\n  end\nend")],
+    &["Order Extends Parent", "Order Holds Last/Line", "Order Implements First", "Order Implements Last"]
 )]
 fn given_ruby_when_a_class_is_named_then_the_right_one_is_meant(#[case] files: Files<'_>, #[case] expected: &[&str]) {
     // Given
@@ -1070,6 +1078,26 @@ fn given_module_that_passes_on_everything_of_two_when_both_have_the_class_then_o
     assert_eq!(relations(&map), expected);
 }
 
+#[rstest]
+#[case::its_own_is_kept("class Base {}\nexport * from './a';", &["cart/Cart Extends a/Base"])]
+#[case::its_own_is_given("export class Base {}\nexport * from './a';", &["cart/Cart Extends all/Base"])]
+#[case::one_of_a_package("import { Outside } from 'orm';\nclass Base {}\nexport { Outside as Base };", &[])]
+fn given_module_with_a_class_of_the_same_name_when_it_gives_another_one_then_that_is_meant(
+    #[case] all: &str,
+    #[case] expected: &[&str],
+    #[values("js", "ts")] end: &str,
+) {
+    // Given
+    let [all_path, a_path, cart_path] = ["all", "a", "cart"].map(|name| format!("{name}.{end}"));
+    let cart = "import { Base } from './all';\nclass Cart extends Base {}";
+
+    // When
+    let map = map(&[(&all_path, all), (&a_path, "export class Base {}"), (&cart_path, cart)]);
+
+    // Then
+    assert_eq!(relations(&map), expected);
+}
+
 #[test]
 fn given_name_that_is_exported_twice_when_it_is_required_then_the_last_one_counts() {
     // Given
@@ -1160,6 +1188,26 @@ const TARGETS: (&str, &str) = (
     "public class Order {}",
     "import Core\nclass Order { struct Audit { var own: Int } }\nextension Core.Order { struct Audit { var far: Int } }\nclass Cart { var a: Core.Order.Audit; var b: Order.Audit }",
     &["Cart Holds Core/Order/Audit", "Cart Holds Order/Audit"]
+)]
+#[case::the_type_itself_beside_what_is_added(
+    "public class Order { public class Line {} }",
+    "import Core\nclass Order {}\nextension Core.Order { struct Audit {} }\nclass Cart { var o: Core.Order; var l: Core.Order.Line }\nclass Sub: Core.Order {}",
+    &["Cart Holds Order/Line", "Cart Holds Order@Sources/Core/a.swift", "Sub Extends Order@Sources/Core/a.swift"]
+)]
+#[case::protocol_that_is_added(
+    "public class Order {}",
+    "import Core\nprotocol Pays {}\nclass Order {}\nextension Core.Order: Pays { enum Kind { case one } }",
+    &["Order@Sources/Core/a.swift Implements Pays"]
+)]
+#[case::other_names_added_to_two_targets(
+    "public class Coin {}",
+    "import Core\nimport Pay\nclass Far {}\nclass Near {}\nextension Core.Coin { typealias Audit = Far }\nextension Pay.Coin { typealias Audit = Near }\nclass Cart { var b: Pay.Coin.Audit }",
+    &["Cart Holds Near"]
+)]
+#[case::other_name_of_the_own_target(
+    "public class Item {}",
+    "import Core\nclass Local {}\ntypealias Item = Local\nclass Cart { var item: Item }",
+    &["Cart Holds Local"]
 )]
 #[case::added_to_types_of_two_targets(
     "public class Coin {}",

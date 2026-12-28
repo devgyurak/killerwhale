@@ -335,7 +335,8 @@ impl Package {
             return Some((&only.name, 0));
         }
         // The manifest is a program, and can make up the names of targets.
-        (matches!(kind, "Sources" | "Tests") && file.is_some()).then_some((folder, 0))
+        let is_made_up = !self.is_complete || self.targets.is_empty();
+        (is_made_up && matches!(kind, "Sources" | "Tests") && file.is_some()).then_some((folder, 0))
     }
 }
 
