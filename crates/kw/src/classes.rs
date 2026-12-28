@@ -227,11 +227,12 @@ fn find(question: &Question) -> Result<ClassAnswer> {
             let names: HashSet<_> = changes.classes.iter().filter(is_changed).map(|it| it.class.name.clone()).collect();
             // A class can have moved away from a file that is still there. One that the file still has is another one of that
             // name, or shown with it.
-            let now = map.classes.iter().flat_map(|class| class.places.iter().map(|place| (&class.name, &place.path)));
-            let now: HashSet<_> = now.collect();
+            let of = |class: &Class| (class.name.clone(), class.space.clone());
+            let in_files = |class: &Class| class.places.iter().map(|place| (of(class), place.path.clone())).collect();
+            let now: HashSet<_> = map.classes.iter().flat_map::<Vec<_>, _>(in_files).collect();
             let old = old.classes.iter().filter(|class| names.contains(&class.name));
-            let left = old.flat_map(|class| class.places.iter().map(|place| (&class.name, &place.path)));
-            before_it.extend(left.filter(|left| !now.contains(left)).map(|(_, path)| path.clone()));
+            let left = old.flat_map::<Vec<_>, _>(in_files);
+            before_it.extend(left.filter(|left| !now.contains(left)).map(|(_, path)| path));
             changes
         }
     };
