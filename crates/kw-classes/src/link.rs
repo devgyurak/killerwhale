@@ -923,6 +923,14 @@ impl<'f> Linker<'f> {
             }
             None => Entity::Space(String::new()),
         };
+        // `const { Order } = require('./shop')` asks for the same as `shop.Order`.
+        if family == Family::Script
+            && let (Entity::Space(space), Some(name)) = (&at, path.first())
+            && !matches!(name.as_str(), "default" | WHOLE)
+            && let Some(Ok(whole @ Entity::Alias(_))) = self.declared(family, &joined(space, WHOLE), index)
+        {
+            at = whole;
+        }
         for name in path {
             at = self.inside(family, &at, name, index, steps + 1)?;
         }
@@ -1012,13 +1020,7 @@ impl<'f> Linker<'f> {
         match family {
             Family::Script => {
                 // `chart.js` can be a package, and `order.js` another part of one than `order`.
-                let form = if self.is_typed(index) {
-                    Form::Types
-                } else if is_required {
-                    Form::Require
-                } else {
-                    Form::Import
-                };
+                let form = Form { is_required, is_typed: self.is_typed(index) };
                 let written = module;
                 let plain = plain(module);
                 let module = |path: String| {

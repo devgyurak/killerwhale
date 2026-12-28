@@ -514,6 +514,10 @@ impl Review {
         cx.notify();
     }
 
+    pub fn shows_classes(&self) -> bool {
+        self.style.shows_classes
+    }
+
     pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {
         let before = self.style;
         change(&mut self.style);

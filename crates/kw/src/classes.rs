@@ -208,6 +208,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
     let (new, old) = texts.split_at(after.len());
     let map = linked(new.iter().flatten());
 
+    let mut before_it = HashSet::new();
     let changes = match &question.query {
         ClassQuery::Names => {
             let names = map.classes.into_iter().map(|class| {
@@ -220,17 +221,26 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         ClassQuery::Changes(_) => {
             let changed: HashSet<_> = files.iter().filter(|file| file.is_changed()).map(|file| &*file.path).collect();
             let same = after.iter().zip(new).filter(|((path, _), _)| !changed.contains(path));
-            compare(&linked(same.map(|(_, text)| text).chain(old).flatten()), &map)
+            let old = linked(same.map(|(_, text)| text).chain(old).flatten());
+            let changes = compare(&old, &map);
+            let is_changed = |class: &&ClassChange| class.change != Change::Same;
+            let names: HashSet<_> = changes.classes.iter().filter(is_changed).map(|it| it.class.name.clone()).collect();
+            // A class can have moved away from a file that is still there.
+            let old = old.classes.into_iter().filter(|class| names.contains(&class.name));
+            before_it.extend(old.flat_map(|class| class.places).map(|place| place.path));
+            changes
         }
     };
     let mut report = ClassReport { changes, unread, ..ClassReport::default() };
-    report.hidden = report.changes.limit(MOST_CLASSES);
+    // Also those that are left out below: their number is told, too.
     let shown: HashSet<_> = report
         .changes
         .classes
         .iter()
         .filter(|class| class.change != Change::Same || !class.members.is_empty())
-        .flat_map(|class| class.class.places.iter().filter_map(|place| place.path.to_str()))
+        .flat_map(|class| class.class.places.iter().map(|place| &place.path))
+        .chain(before_it.iter().filter(|path| files.iter().any(|file| file.is_changed() && file.path == **path)))
+        .filter_map(|path| path.to_str())
         .collect();
     // What is missing in the old text of a file would be missing among what was removed. Each file once.
     let broken: BTreeSet<_> = new
@@ -244,6 +254,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         })
         .collect();
     report.broken = broken.into_iter().collect();
+    report.hidden = report.changes.limit(MOST_CLASSES);
     Ok(ClassAnswer::Report(Box::new(report)))
 }
 

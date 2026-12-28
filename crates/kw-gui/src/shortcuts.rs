@@ -204,6 +204,30 @@ pub(crate) enum Piece {
     Reset,
 }
 
+/// What the user has pressed for one of the shortcuts of a command, until the file has taken or refused it.
+pub(crate) struct Edit {
+    id: &'static str,
+    /// It takes the place of the chosen one as soon as it is shown.
+    new: Option<Shortcut>,
+    /// What the command had before each of the changes, and which of these was chosen. It is so again when one is refused.
+    before: Vec<(Vec<Shortcut>, usize)>,
+    /// What was chosen by that. When something else is by now, the user has gone on.
+    piece: Piece,
+}
+
+impl Edit {
+    /// Which one of these is chosen now? `was` is the one that was until now.
+    fn place(&mut self, own: &[Shortcut], was: Option<&Shortcut>) -> Option<usize> {
+        let place = |of: Option<&Shortcut>| own.iter().position(|own| Some(own) == of);
+        if let Some(at) = place(self.new.take().as_ref()) {
+            return Some(at);
+        }
+        let before = self.before.iter().rev().find(|(before, _)| before == own).map(|(_, nth)| *nth);
+        let replaced = || self.before.last().and_then(|(before, nth)| place(before.get(*nth)));
+        before.or_else(|| place(was)).or_else(replaced)
+    }
+}
+
 pub(crate) struct Recording {
     pub(crate) id: &'static str,
     slot: Slot,
@@ -230,7 +254,9 @@ impl Shell {
     /// Binds the keys again when the user has chosen others, here or in the file.
     pub(crate) fn follow_keys(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
+        let is_settled = store.sent_settings.is_none();
         if self.keys.are_bound && store.settings.keys == self.keys.chosen {
+            self.forget_edit(is_settled);
             return;
         }
         let switches = commands::Switches::of(store);
@@ -238,6 +264,7 @@ impl Shell {
         let row_at = |shell: &Self, cx: &App| shell.setting_rows(cx).get(shell.settings_form()?.at).map(|row| row.id());
         let chosen = row_at(self, cx);
         self.keep_piece(&keys, cx);
+        self.forget_edit(is_settled);
         self.keys = keys;
         if row_at(self, cx) != chosen {
             let at = self.setting_rows(cx).iter().position(|row| Some(row.id()) == chosen);
@@ -252,19 +279,30 @@ impl Shell {
         cx.set_menus(menus(switches));
     }
 
+    /// What comes after that is no answer to the change any more.
+    fn forget_edit(&mut self, is_settled: bool) {
+        if let Some(form) = self.settings_form_mut().filter(|_| is_settled) {
+            form.edit = None;
+        }
+    }
+
     /// The shortcut that the arrows have chosen stays the chosen one, also when the file has it in another place now. When
     /// the user has pressed another one for it, that is chosen, and the one before when the file does not take it.
     fn keep_piece(&mut self, new: &Keys, cx: &App) {
-        let pressed = self.settings_form_mut().and_then(|form| form.pressed.take());
+        let edit = self.settings_form_mut().and_then(|form| form.edit.take());
         let Some(form) = self.settings_form() else { return };
         let Piece::Keys(Slot::One(nth)) = form.piece else { return };
         let Some(Row::Keys(command)) = self.setting_rows(cx).into_iter().nth(form.at) else { return };
-        let was = pressed.as_ref().or_else(|| self.keys.of_command(command.id).get(nth));
-        let place = |of: Option<&Shortcut>| new.of_command(command.id).iter().position(|own| Some(own) == of);
-        let at = place(was).or_else(|| place(form.replaced.as_ref()));
+        let (own, chosen) = (new.of_command(command.id), form.piece);
+        let was = self.keys.of_command(command.id).get(nth);
+        let mut edit = edit.filter(|edit| edit.id == command.id && edit.piece == chosen);
+        let place = || own.iter().position(|own| Some(own) == was);
+        let at = edit.as_mut().map_or_else(place, |edit| edit.place(own, was));
+        // Without it only the place for one more is left, because the row would stand for all of them.
+        let piece = Piece::Keys(at.map_or(Slot::New, Slot::One));
         if let Some(form) = self.settings_form_mut() {
-            // Without it only the place for one more is left, because the row would stand for all of them.
-            form.piece = Piece::Keys(at.map_or(Slot::New, Slot::One));
+            form.piece = piece;
+            form.edit = edit.map(|edit| Edit { piece, ..edit });
         }
     }
 
@@ -334,9 +372,11 @@ impl Shell {
                 None => {
                     let mut own = self.keys.of_command(id).to_vec();
                     if let (Slot::One(nth), Some(form)) = (slot, self.settings_form_mut()) {
-                        form.replaced = own.get(nth).cloned();
-                        // The same one again changes nothing.
-                        form.pressed = Some(new.clone()).filter(|new| form.replaced.as_ref() != Some(new));
+                        let piece = form.piece;
+                        let last = form.edit.take().filter(|edit| edit.id == id && edit.piece == piece);
+                        let mut before = last.map(|edit| edit.before).unwrap_or_default();
+                        before.push((own.clone(), nth));
+                        form.edit = Some(Edit { id, new: Some(new.clone()), before, piece });
                     }
                     match slot {
                         Slot::All => own = vec![new],

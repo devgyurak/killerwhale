@@ -829,6 +829,8 @@ impl Shell {
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
             shell.keep_style(cx);
+            // The title bar says what is in front.
+            cx.notify();
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -972,6 +974,17 @@ impl Shell {
     pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
         let content = self.store.read(cx).layout()?.current()?.content.clone();
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
+    }
+
+    /// Are changes in front, and as a class diagram? The settings do not tell: a refused change of them stays in the view.
+    pub fn shows_classes(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        let (Some(Content::Review(scope)), Some(workspace)) = (front, store.selected()) else { return false };
+        let is_it = |open: &&OpenReview| open.workspace == workspace.id && open.scope == *scope;
+        let open = self.reviews.iter().find(is_it);
+        // One that is not made yet begins with the settings.
+        open.map_or(store.settings.review.shows_classes, |open| open.view.read(cx).shows_classes())
     }
 
     pub fn overlay(&self) -> &Entity<Overlay> {

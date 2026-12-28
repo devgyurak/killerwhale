@@ -18,8 +18,9 @@ use crate::written::Mention;
 pub(super) fn read(reader: &mut Reader<'_>, root: Node<'_>) {
     let at = reader.top();
     let statements = children(root);
-    let mut file = File { at, classes: HashSet::new() };
     let whole = whole(reader, &statements);
+    let keeps_exports = keeps_exports(reader, &statements);
+    let mut file = File { at, classes: HashSet::new(), whole: whole.clone(), keeps_exports };
     let given = |reader: &Reader<'_>, node| given(reader, node)?.with(whole.as_ref());
     for call in statements.iter().filter_map(|node| given(reader, *node)) {
         file.classes.extend(call.owner());
@@ -38,6 +39,10 @@ struct File {
     at: At,
     /// Functions that have a prototype, with the object that they are in.
     classes: HashSet<Path>,
+    /// What the file gives as `module.exports`.
+    whole: Option<Path>,
+    /// `exports` is still what it was, and no longer the module when `module.exports` is something else.
+    keeps_exports: bool,
 }
 
 /// What a statement outside of all functions does to something else.
@@ -92,6 +97,15 @@ fn whole(reader: &Reader<'_>, statements: &[Node<'_>]) -> Option<Path> {
     let is_short = first.len() <= DEEPEST && letters(&first) <= LONGEST;
     let is_same = is_short && found.iter().all(|path| path.as_ref() == Some(&first));
     (is_same && !statements.iter().any(|statement| gives_within(reader, *statement))).then_some(first)
+}
+
+/// Is there no `exports = module.exports = Order`?
+fn keeps_exports(reader: &Reader<'_>, statements: &[Node<'_>]) -> bool {
+    let targets = statements.iter().flat_map(|statement| children(*statement)).flat_map(|node| {
+        let value = if node.kind() == "variable_declarator" { node.child_by_field_name("value") } else { Some(node) };
+        value.map(|value| chain(reader, value).0).unwrap_or_default()
+    });
+    !targets.into_iter().any(|target| target[..] == ["exports"])
 }
 
 /// Is something given to `module.exports` further in, such as in an `if`? What a function does is left out.
@@ -777,6 +791,12 @@ impl File {
                     let inside = At { space: self.at.space.clone(), outer: Some(own) };
                     class(reader, &inside, span, value, name.clone());
                 } else {
+                    // `Order.Line = Line` is the same as `module.exports.Line = Line` when the module is `Order`.
+                    let is_given = self.whole.as_deref() == Some(owner);
+                    let path = names(reader, value).map(|path| used(&path));
+                    if let Some(path) = path.filter(|path| is_given && path[0] != "this" && path[0] != WHOLE) {
+                        alias(reader, &self.at, name.clone(), path);
+                    }
                     let mut member = valued(reader, span, name.clone(), Some(value));
                     member.member.is_static = true;
                     self.give(reader, span, owner.to_vec(), vec![], vec![(span, member)]);
@@ -817,9 +837,14 @@ impl File {
             }
             return;
         }
-        let path = names(reader, value).map(|path| used(&path));
+        let written = names(reader, value);
+        let is_old = self.keeps_exports && written.as_ref().is_some_and(|path| path[..] == ["exports"]);
+        let path = written.map(|path| used(&path));
         // `module.exports.Order = module.exports` is for those who import it in another way.
         if path.as_ref().is_some_and(|path| path[..] == [WHOLE]) {
+            for name in others.into_iter().filter(|name| name != WHOLE && !is_old) {
+                alias(reader, &self.at, name, vec![WHOLE.to_owned()]);
+            }
             return;
         }
         if let Some(path) = path.filter(|path| path[0] != "this" && path[0] != WHOLE) {
@@ -846,7 +871,11 @@ impl File {
             }
             _ => return,
         }
-        reader.source.beside.insert(called.clone());
+        // Any other function says nothing about a class of that name, and what a class calls itself is not given to others.
+        let is_class = value.kind() == "class" || self.classes.contains(std::slice::from_ref(&called));
+        if is_class && others.contains(&called) {
+            reader.source.beside.insert(called.clone());
+        }
         for name in others.into_iter().filter(|name| *name != called) {
             alias(reader, &self.at, name, vec![called.clone()]);
         }

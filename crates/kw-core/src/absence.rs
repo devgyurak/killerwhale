@@ -576,7 +576,9 @@ impl Chronicle {
                 over
             }
             LookedAt::These(events) => {
-                let is_among = |event: &Event| events.iter().any(|one| one.is_like(event) && event.at <= one.at);
+                let is_told =
+                    |one: &Event, event: &Event| one.is_like(event) && event.at <= one.at && one.counts_for(event, now);
+                let is_among = |event: &Event| events.iter().any(|one| is_told(one, event));
                 let (over, rest): (Vec<_>, _) = self.events.drain(..).partition(is_among);
                 self.events = rest;
                 events.into_iter().chain(over).collect()
@@ -1021,6 +1023,22 @@ mod tests {
 
         // Then
         assert_eq!(chronicle.events(), [done_at(200)]);
+    }
+
+    #[test]
+    fn given_news_from_before_the_clock_was_set_back_when_only_those_were_looked_at_then_newer_ones_stay() {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        let at = |now, done| Scene { agents: vec![agent("a", "ws_1", DONE, done)], at: Some(now), ..scene() };
+        chronicle.follow(&at(700, 700).now());
+        chronicle.follow(&at(140, 130).now());
+
+        // When
+        chronicle.see(LookedAt::These(vec![done_at(700)]), 140);
+        chronicle.follow(&at(141, 130).now());
+
+        // Then
+        assert_eq!(chronicle.events(), [done_at(130)]);
     }
 
     #[test]

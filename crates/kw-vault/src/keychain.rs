@@ -51,7 +51,6 @@ fn read_one(all: &Written) -> Result<Key, String> {
 enum Which {
     None,
     Usual,
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "keychains are files on macOS only"))]
     File(std::path::PathBuf),
 }
 

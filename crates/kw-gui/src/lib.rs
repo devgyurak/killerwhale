@@ -31,6 +31,7 @@ pub mod finder;
 mod forms;
 pub mod ghostty;
 pub mod glance;
+mod grammar;
 pub mod graph;
 mod ground;
 mod handover;

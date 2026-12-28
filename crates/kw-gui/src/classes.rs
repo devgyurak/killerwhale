@@ -427,7 +427,7 @@ mod tests {
             outside: vec![],
             outline: 1,
         };
-        ClassChange { class, change, moved_from: None, members, has_other_outline: false }
+        ClassChange { class, change, origin: None, moved_from: None, members, has_other_outline: false }
     }
 
     #[test]
