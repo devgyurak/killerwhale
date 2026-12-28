@@ -34,13 +34,24 @@ impl TextFile {
         self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts the file back that a daemon has moved away before it died.
+    /// Puts the file back that a daemon has moved away before it died. When the new one is there already, the old one goes aside:
+    /// it must not come back once somebody deletes the file.
     fn recover(&self) {
         let behind_link = || Some(self.path.parent()?.join(std::fs::read_link(&self.path).ok()?));
         let target = behind_link().unwrap_or_else(|| self.path.clone());
-        if is_missing(&target) && !is_missing(&beside(&target, "before")) {
-            // It is still there, and the next one tries again.
-            let _ = put_back(&beside(&target, "before"), &target);
+        let old = beside(&target, "before");
+        if is_missing(&old) {
+            return;
+        }
+        if is_empty(&target) {
+            // Only a place that was taken for one. When it stays, so does the old one.
+            let _ = std::fs::remove_file(&target);
+        }
+        // It is still there when this fails, and the next one tries again.
+        if is_missing(&target) {
+            let _ = put_back(&old, &target);
+        } else if let Ok(aside) = aside(&target) {
+            let _ = std::fs::rename(&old, aside);
         }
     }
 
@@ -168,19 +179,25 @@ fn give_back(old: &Path, target: &Path) -> Result<(), Unwritten> {
 
 /// Unlike a rename, this never replaces what is there. False when something is.
 fn put_back(from: &Path, to: &Path) -> std::io::Result<bool> {
-    if std::fs::hard_link(from, to).is_err() {
-        // This disk may have no hard links.
-        let mode = std::fs::metadata(from)?.permissions().mode() & 0o777;
-        let mut file = match std::fs::File::options().write(true).create_new(true).mode(mode).open(to) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        let written = std::fs::read(from).and_then(|text| file.write_all(&text)).and_then(|()| file.sync_all());
-        // Half of it is worse than none.
-        written.inspect_err(|_| drop(std::fs::remove_file(to)))?;
+    if std::fs::hard_link(from, to).is_ok() {
+        return std::fs::remove_file(from).map(|()| true);
     }
-    std::fs::remove_file(from).map(|()| true)
+    put_without_links(from, to)
+}
+
+/// The same for a disk that has no hard links. An empty file takes the place first, and is replaced as a whole, so nobody ever
+/// finds half of the text.
+fn put_without_links(from: &Path, to: &Path) -> std::io::Result<bool> {
+    match std::fs::File::options().write(true).create_new(true).open(to) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    if !is_empty(to) {
+        return Ok(false);
+    }
+    std::fs::rename(from, to).inspect_err(|_| drop(std::fs::remove_file(to)))?;
+    Ok(true)
 }
 
 /// Deletes the file, but not what an editor has put in its place since somebody looked.
@@ -191,6 +208,10 @@ fn take_away(path: &Path, before: &str) -> Result<(), Unwritten> {
         return std::fs::remove_file(&aside).map_err(failed);
     }
     give_back(&aside, path)
+}
+
+fn is_empty(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
 fn is_missing(path: &Path) -> bool {
@@ -323,6 +344,60 @@ mod tests {
         // Then
         assert_eq!(found, Ok(Some("the settings".into())));
         assert_eq!(std::fs::read_to_string(dir.path().join("settings.toml")).unwrap(), "the settings");
+    }
+
+    #[test]
+    fn given_daemon_that_died_after_the_new_file_was_there_when_that_is_deleted_then_the_old_one_does_not_come_back() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let file = TextFile::new(dir.path().join("settings.toml"));
+        std::fs::write(&file.path, "new").unwrap();
+        std::fs::write(dir.path().join(".settings.toml.killerwhale-before"), "old").unwrap();
+
+        // When
+        let first = file.read();
+        let gone = file.write(Some("new"), None);
+
+        // Then
+        assert_eq!((first, gone, file.read()), (Ok(Some("new".into())), Ok(()), Ok(None)));
+        let aside = dir.path().join(".settings.toml.killerwhale-old-1");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "old");
+    }
+
+    #[test]
+    fn given_daemon_that_died_when_it_had_only_taken_the_place_when_reading_the_file_then_the_old_one_is_back() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let file = TextFile::new(dir.path().join("settings.toml"));
+        std::fs::write(&file.path, "").unwrap();
+        std::fs::write(dir.path().join(".settings.toml.killerwhale-before"), "old").unwrap();
+
+        // When
+        let found = file.read();
+
+        // Then
+        assert_eq!(found, Ok(Some("old".into())));
+    }
+
+    #[rstest]
+    #[case::free(None, true, "new")]
+    #[case::taken(Some("saved by an editor"), false, "saved by an editor")]
+    fn given_disk_without_hard_links_when_putting_a_text_back_then_nothing_is_replaced(
+        #[case] there: Option<&str>,
+        #[case] expected: bool,
+        #[case] text: &str,
+    ) {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let (new, target) = (dir.path().join("new"), dir.path().join("settings.toml"));
+        std::fs::write(&new, "new").unwrap();
+        there.iter().for_each(|text| std::fs::write(&target, text).unwrap());
+
+        // When
+        let is_put = put_without_links(&new, &target).unwrap();
+
+        // Then
+        assert_eq!((is_put, std::fs::read_to_string(&target).unwrap().as_str()), (expected, text));
     }
 
     #[test]
