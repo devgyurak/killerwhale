@@ -95,7 +95,10 @@ impl Quiet {
         }
         quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
         let begun = Self;
-        let done = tcsetattr(&stdin, OptionalActions::Flush, &quiet);
+        // What was typed before is no password. The terminal may show nothing just now, and `Flush` would wait for that, while
+        // no signal could end this program.
+        let done =
+            tcflush(&stdin, QueueSelector::IFlush).and_then(|()| tcsetattr(&stdin, OptionalActions::Now, &quiet));
         drop(before);
         done?;
         Ok(begun)

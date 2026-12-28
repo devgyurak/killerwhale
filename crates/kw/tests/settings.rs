@@ -152,6 +152,8 @@ fn given_new_user_when_they_leave_hooks_off_then_the_ones_they_added_themselves_
 /// What `kw status` prints where somebody reads its errors in a terminal.
 fn read_in_a_terminal(world: &World) -> String {
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
+    // A program that keeps it would never hear that this test has ended.
+    rustix::io::fcntl_setfd(&outer, rustix::io::FdFlags::CLOEXEC).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();

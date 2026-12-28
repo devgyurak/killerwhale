@@ -24,6 +24,8 @@ const MINE: &str = "# mine\ntext_size = 115\nfrom_the_future = 7\n";
 /// The side of the window, and that of the program.
 fn terminal() -> (File, File) {
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
+    // A program that keeps it would never hear that this test has ended.
+    rustix::io::fcntl_setfd(&outer, rustix::io::FdFlags::CLOEXEC).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();
@@ -79,6 +81,29 @@ fn world(settings: &str) -> World {
     std::fs::write(world.path("kw/settings.toml"), settings).unwrap();
     world.git("", &["init", "-q", "--bare", "settings.git"]);
     world
+}
+
+/// As after Ctrl+S.
+#[test]
+fn given_terminal_that_shows_nothing_just_now_when_it_is_asked_for_a_password_then_that_does_not_wait() {
+    // Given
+    let world = world(MINE);
+    let (outer, mut inner) = terminal();
+    inner.write_all(b"nobody reads this").unwrap();
+    let repository = world.path("settings.git").display().to_string();
+    let mut command = world.command(&world.path(""), &["settings", "backup", "--to", &repository]);
+    command.stdin(inner.try_clone().unwrap()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+
+    // When
+    let mut child = command.spawn().unwrap();
+    let echoes = || rustix::termios::tcgetattr(&inner).unwrap().local_modes.contains(rustix::termios::LocalModes::ECHO);
+    world.until("nothing is shown that is typed", || !echoes());
+    rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM).unwrap();
+    let is_done = child.wait().unwrap().success();
+
+    // Then
+    assert_eq!((is_done, echoes()), (false, true));
+    drop(outer);
 }
 
 #[test]
