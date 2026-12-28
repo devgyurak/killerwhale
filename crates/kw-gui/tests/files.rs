@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use gpui::{App, Entity, MouseButton, Window};
+use gpui::{App, ClipboardItem, Entity, MouseButton, Window};
 use kw_app::api::{
     Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Look, Reply, Request, Seen,
 };
@@ -422,6 +422,52 @@ fn given_file_that_can_only_be_read_when_somebody_makes_text_of_it_then_that_is_
     assert_eq!(shown, ("# Theirs\n".to_owned(), false));
     assert_eq!((on_disk(&disk, "README.md").as_deref(), saves(&desk)), (Some("# Theirs\n"), 0));
     assert!(is_dirty(&desk, &view), "it can be edited now");
+}
+
+/// More parts inside of each other than the library for YAML can read. It would end the whole program.
+fn too_deep() -> String {
+    "? ".repeat(2_000)
+}
+
+#[rstest]
+#[case::yaml("deep.yaml", "", "")]
+#[case::yaml_in_markdown("deep.md", "```yaml\n", "\n```\n")]
+fn given_open_file_when_others_write_more_than_can_be_read_then_it_is_shown_and_undoing_does_no_harm(
+    #[case] path: &str,
+    #[case] before: &str,
+    #[case] after: &str,
+) {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put(path, "a: 1\n");
+    let view = open(&mut desk, path);
+    let deep = format!("{before}{}{after}", too_deep());
+
+    // When
+    others_write(&mut desk, &disk, path, &deep);
+    desk.pass(1_000);
+    let shown = text(&desk, &view);
+    others_write(&mut desk, &disk, path, "a: 2\n");
+    desk.press("cmd-z", "ctrl-z");
+
+    // Then
+    assert_eq!((shown, text(&desk, &view)), (deep.clone(), deep));
+}
+
+#[test]
+fn given_open_file_when_pasting_more_than_can_be_read_then_it_is_there() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put("deep.yaml", "a: 1\n");
+    let view = open(&mut desk, "deep.yaml");
+    desk.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(too_deep())));
+
+    // When
+    desk.press("cmd-v", "ctrl-v");
+    desk.settle();
+
+    // Then
+    assert_eq!(text(&desk, &view), format!("{}a: 1\n", too_deep()));
 }
 
 #[test]

@@ -2108,6 +2108,9 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     desk.asked("the tests", |request| *request == Request::SetCheck(tests_of_shop("cargo test")));
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
     assert_eq!((done, steps(&desk).are_over, before), (FirstSteps { done: 2, are_over: false }, true, false));
+    // It begins once the answers of the daemon are there.
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the tour", |cx| shell.read_with(cx, |shell, cx| shell.tour_words(cx).is_some()));
     assert_eq!(stop(&desk), Some("Your projects and agents"));
 }
 

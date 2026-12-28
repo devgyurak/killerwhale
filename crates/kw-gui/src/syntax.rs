@@ -161,6 +161,16 @@ fn apart(injections: &str) -> String {
     })
 }
 
+/// Texts in these languages can end the program, see [`is_too_deep`], and inside of others nobody looks at them before.
+const LEFT_PLAIN: &str = "(?i)^(ya?ml|bash|sh|shell|zsh|ruby|rb|kotlin|kt[sm]?|markdown|mdx?)$";
+
+/// Without the rules that find such a language: a template that is named `yaml`, and a text between two lines in PHP.
+fn without_deep_ones(injections: &str) -> String {
+    let named = "@injection.language)";
+    let harmless = format!("@injection.language\n  (#not-match? @injection.language \"{LEFT_PLAIN}\"))");
+    injections.replace(r#"(#match? @_name "^ya?ml$")"#, r#"(#eq? @_name "")"#).replace(named, &harmless)
+}
+
 /// Makes the library ready. Before that, GraphQL has no colors.
 pub fn prepare() {
     static ONCE: Once = Once::new();
@@ -172,6 +182,12 @@ pub fn prepare() {
                 // In Lua they take the color of every function away. The others have none.
                 language.locals = "".into();
                 language.injections = apart(&language.injections).into();
+                known.register(name, &language);
+            }
+        }
+        for name in ["javascript", "typescript", "tsx", "php"] {
+            if let Some(mut language) = known.language(name) {
+                language.injections = without_deep_ones(&language.injections).into();
                 known.register(name, &language);
             }
         }
@@ -247,7 +263,7 @@ const MOST_PIECES: usize = 500;
 
 /// The libraries for some languages end the whole program when more is open at once than fits into 1024 letters. These texts
 /// are left plain, and so are a few that would have been fine.
-fn is_too_deep(language: &str, text: &str) -> bool {
+pub(crate) fn is_too_deep(language: &str, text: &str) -> bool {
     match language {
         "yaml" => is_deep_yaml(text),
         "kotlin" => text.matches("${").nth(MOST_PIECES).is_some(),
@@ -258,54 +274,56 @@ fn is_too_deep(language: &str, text: &str) -> bool {
     }
 }
 
-/// Is there one among the blocks of code, or in the YAML at the beginning?
+/// Whether [`is_too_deep`] looks at texts in this language at all.
+pub(crate) fn can_be_too_deep(language: &str) -> bool {
+    matches!(language, "yaml" | "kotlin" | "bash" | "ruby" | "markdown")
+}
+
+/// Whether one of its blocks of code, or the YAML at its beginning, is too deep. Where the blocks are is left to the library, so
+/// all of the text is looked at when it names such a language.
 fn has_deep_block(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let names = |names: &[&str]| names.iter().any(|name| lower.contains(name));
+    // The lines around the YAML at the beginning.
+    let has_head = text.trim_start().starts_with(['-', '*', '_']);
+    (has_head || names(&["yaml", "yml"])) && is_too_deep("yaml", text)
+        || names(&["kotlin", "kt"]) && is_too_deep("kotlin", text)
+        || ["bash", "ruby"].iter().any(|language| blocks_in(language, text).any(|code| is_too_deep(language, &code)))
+}
+
+/// Blocks of code in this language. In others, such as C++, `<<` means something else.
+fn blocks_in<'a>(language: &'a str, text: &'a str) -> impl Iterator<Item = String> + 'a {
     prepare();
     let mut lines = text.lines();
-    // What ends the block, its language, and its text.
-    let mut open: Option<(&str, String, String)> = None;
-    if text.starts_with("---") {
-        lines.next();
-        open = Some(("---", "yaml".to_owned(), String::new()));
-    }
-    for line in lines {
-        // A block can stand in a list or in a quote.
-        let is_before = |letter: char| " \t>-+*.)".contains(letter) || letter.is_ascii_digit();
+    // A block can stand in a list or in a quote.
+    let is_before = |letter: char| " \t>-+*.)".contains(letter) || letter.is_ascii_digit();
+    let fence = move |line: &'a str| {
         let own = line.trim_start_matches(is_before);
-        if let Some((end, language, code)) = &mut open {
-            let is_end = if *end == "---" {
-                line.trim_end() == "---"
-            } else {
-                own.trim_end().strip_prefix(*end).is_some_and(|rest| rest.chars().all(|letter| end.starts_with(letter)))
-            };
-            if !is_end {
-                code.push_str(line);
-                code.push('\n');
-                continue;
-            }
-            if is_too_deep(language, code) {
-                return true;
-            }
-            open = None;
-            continue;
-        }
-        let Some(sign) = own.chars().next().filter(|sign| matches!(sign, '`' | '~')) else { continue };
-        let (end, name) = own.split_at(own.find(|letter| letter != sign).unwrap_or(own.len()));
-        let name =
-            name.trim_start().split(|letter: char| letter.is_whitespace() || letter == ',' || letter == '{').next();
-        let language = LanguageRegistry::singleton().language(name.unwrap_or_default());
-        if end.len() >= 3 {
-            open = Some((end, language.map(|known| known.name.to_string()).unwrap_or_default(), String::new()));
-        }
-    }
-    open.is_some_and(|(_, language, code)| is_too_deep(&language, &code))
+        let sign = own.chars().next().filter(|sign| matches!(sign, '`' | '~'))?;
+        let (fence, name) = own.split_at(own.find(|letter| letter != sign).unwrap_or(own.len()));
+        (fence.len() >= 3).then_some((fence, name.trim()))
+    };
+    let is_own = move |name: &str| {
+        let name = name.trim_start_matches(['{', '.', ' ']);
+        let name = name.split(|letter: char| letter.is_whitespace() || ",{}".contains(letter)).next();
+        let known = LanguageRegistry::singleton().language(name.unwrap_or_default());
+        known.is_some_and(|known| known.name == language)
+    };
+    std::iter::from_fn(move || {
+        let (end, _) = lines.by_ref().filter_map(fence).find(|(_, name)| is_own(name))?;
+        // Until a line with nothing but its end, also when others seem to begin before.
+        let is_code =
+            |line: &&'a str| !fence(line).is_some_and(|(fence, name)| name.is_empty() && fence.starts_with(end));
+        Some(lines.by_ref().take_while(is_code).flat_map(|line| [line, "\n"]).collect())
+    })
 }
 
 /// Each part begins with one of a few signs, and further to the right than the one around it.
 fn is_deep_yaml(text: &str) -> bool {
     let is_blank = |byte: &u8| byte.is_ascii_whitespace();
     text.as_bytes().split(|byte| *byte == b'\n').any(|line| {
-        let indent = line.iter().take_while(|byte| is_blank(byte)).count();
+        // In Markdown it can stand in a quote.
+        let indent = line.iter().take_while(|byte| is_blank(byte) || **byte == b'>').count();
         let is_sign = |at: &usize| matches!(line[*at], b'-' | b'?' | b':') && line.get(at + 1).is_none_or(is_blank);
         indent > DEEPEST_YAML || (indent..line.len()).filter(is_sign).nth(DEEPEST_YAML).is_some()
     })
@@ -327,7 +345,7 @@ fn has_many_open_texts(text: &str, may_have_blanks: bool) -> bool {
             let word = after.trim_start_matches(['-', '~']).trim_start_matches(blanks);
             let word = word.trim_start_matches(['"', '\'', '`', '\\']);
             let word = &word[..word
-                .find(|letter: char| letter.is_whitespace() || "\"'`;|&),.".contains(letter))
+                .find(|letter: char| letter.is_whitespace() || "\"'`;|&),.<>".contains(letter))
                 .unwrap_or(word.len())];
             if after.len() == next.len() && (may_have_blanks || !word.is_empty()) {
                 open.push(word);
@@ -431,8 +449,9 @@ fn inks_within(longest: Duration, text: &str, path: &Path, is_dark: bool) -> Vec
 
 /// Longer blocks stay plain in the preview. It colors them while it draws, and nothing else happens in the window meanwhile.
 const LONGEST_BLOCK: usize = 32 * 1024;
-/// So does one that takes longer, as one made to be slow does. Others are read in a few milliseconds.
-const LONGEST_READING: Duration = Duration::from_millis(250);
+/// So does one that takes longer, as one made to be slow does. Others are read in a few milliseconds. The tests have more time,
+/// because many of them run at once.
+const LONGEST_READING: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 250 });
 
 type BlockColors = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
 
@@ -608,6 +627,18 @@ mod tests {
         assert_eq!((plain.len(), next.is_empty()), (0, false));
     }
 
+    #[test]
+    fn given_page_in_a_text_of_php_when_coloring_then_it_has_colors() {
+        // Given
+        let text = "<?php\n$a = <<<HTML\n<b>one</b>\nHTML;\n";
+
+        // When
+        let inks = inks(text, Path::new("a.php"), true);
+
+        // Then
+        assert!(inks.iter().any(|ink| &text[ink.start as usize..ink.end as usize] == "b"), "{inks:?}");
+    }
+
     #[rstest]
     #[case::texts_in_one_line("a.sh", "(<<A ".repeat(300), None)]
     #[case::texts_that_begin_in_each_other("a.sh", format!("{}{}", "$(cat << 'A'\n".repeat(300), "A\n)\n".repeat(300)), None)]
@@ -619,6 +650,18 @@ mod tests {
     #[case::parts_in_one_line("a.yaml", "? ".repeat(1_000), None)]
     #[case::parts_that_begin_further_to_the_right("a.yaml", (0..600).map(|at| format!("{}?\n", " ".repeat(at))).collect(), None)]
     #[case::yaml_in_markdown("a.md", format!("```yaml\n{}\n```\n", "? ".repeat(1_000)), None)]
+    #[case::yaml_in_a_quote("a.md", (0..600).fold("> ```yaml\n".into(), |all: String, at| format!("{all}> {}?\n", " ".repeat(at))), None)]
+    #[case::yaml_after_a_name_in_braces("a.md", format!("```{{yaml}}\n{}\n```\n", "? ".repeat(1_000)), None)]
+    #[case::yaml_after_a_fence_in_a_remark("a.md", format!("<!--\n```\n-->\n\n```yaml\n{}\n```\n", "? ".repeat(1_000)), None)]
+    #[case::shell_after_a_line_like_a_fence("a.md", format!("``` a`b\n\n```sh\n{}\n```\n", "(<<A ".repeat(300)), None)]
+    #[case::shell_after_shell("a.md", format!("```sh\nls\n```\n\n```sh\n{}\n```\n", "(<<A ".repeat(300)), None)]
+    #[case::yaml_in_javascript("a.js", format!("const a = yaml`{}`;\n", "? ".repeat(1_000)), Some("javascript"))]
+    #[case::yaml_in_typescript("a.ts", format!("const a = yml`{}`;\n", "? ".repeat(1_000)), Some("typescript"))]
+    #[case::yaml_in_tsx("a.tsx", format!("const a = yaml`{}`;\n", "? ".repeat(1_000)), Some("tsx"))]
+    #[case::yaml_in_php("a.php", format!("<?php\n$a = <<<YAML\n{}\nYAML;\n", "? ".repeat(1_000)), Some("php"))]
+    #[case::yaml_in_php_with_quotes("a.php", format!("<?php\n$a = <<<'Yml'\n{}\nYml;\n", "? ".repeat(1_000)), Some("php"))]
+    #[case::shell_in_php("a.php", format!("<?php\n$a = <<<'bash'\n{}\nbash;\n", "(<<A ".repeat(300)), Some("php"))]
+    #[case::many_texts_that_go_into_files("a.sh", "cat <<EOF>a\n  one\nEOF\n".repeat(300), Some("bash"))]
     #[case::usual_parts("a.yaml", "- a:\n    - b: [1, 2]\n".repeat(200), Some("yaml"))]
     fn given_text_when_more_is_open_at_once_than_its_library_can_take_then_it_stays_plain(
         #[case] path: &str,
