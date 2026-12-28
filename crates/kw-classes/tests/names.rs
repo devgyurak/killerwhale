@@ -377,6 +377,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("api.js", "class Api {}\nclass Old {}\nApi.Child = Old;\nApi.Child = class {};\nmodule.exports = Api;"), ("cart.js", "const { Child } = require('./api');\nclass Cart extends Child {}")],
     &["cart/Cart Extends api/Api/Child"]
 )]
+#[case::a_class_with_decorators_as_a_compiler_writes_it(
+    &[("api.js", "let Own = class Own {};\nexports.Kid = Own;\nexports.Kid = Own = __decorate([dec], Own);"), ("cart.js", "const { Kid } = require('./api');\nclass Cart extends Kid {}")],
+    &["cart/Cart Extends api/Own"]
+)]
+#[case::a_class_that_something_is_done_to_afterwards(
+    &[("api.js", "class Child {}\nclass Real {}\nmodule.exports = {};\nmodule.exports.Child = Real;\nmodule.exports.Child = wrap(Real);"), ("cart.js", "const { Child } = require('./api');\nclass Cart extends Child {}")],
+    &["cart/Cart Extends api/Real"]
+)]
+#[case::a_class_of_the_module_that_something_is_done_to_afterwards(
+    &[("api.js", "class Api {}\nclass Own {}\nmodule.exports = Api;\nApi.Child = Own;\nApi.Child = wrap(Own);"), ("cart.js", "const { Child } = require('./api');\nclass Cart extends Child {}")],
+    &["cart/Cart Extends api/Own"]
+)]
+#[case::a_class_of_the_same_name_in_place_of_another(
+    &[("api.js", "class Old {}\nexports.Child = Old;\nexports.Child = class Child {};"), ("cart.js", "const { Child } = require('./api');\nclass Cart extends Child {}")],
+    &["cart/Cart Extends api/Child"]
+)]
+#[case::the_module_that_is_what_exports_is(
+    &[("api.js", "class Api {}\nclass Child {}\nexports = Api;\nmodule.exports = exports;\nexports.Child = exports;"), ("cart.js", "const { Child } = require('./api');\nclass Cart extends Child {}")],
+    &[]
+)]
 #[case::a_class_given_by_its_own_name_by_way_of_another(
     &[("api.js", "class Api {}\nconst out = module.exports = Api;\nout.Api = Api;"), ("cart.js", "const { Api } = require('./api');\nclass Cart extends Api {}"), ("bag.js", "import { Api } from './api.js';\nclass Bag extends Api {}")],
     &["bag/Bag Extends api/Api", "cart/Cart Extends api/Api"]

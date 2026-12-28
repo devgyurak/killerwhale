@@ -111,7 +111,7 @@ fn keeps_exports(reader: &Reader<'_>, statements: &[Node<'_>], whole: Option<&Pa
             is_whole =
                 is_given || value.as_ref().is_some_and(|path| path[..] == ["module", "exports"] || Some(path) == whole);
         } else if is_given {
-            is_whole = false;
+            is_whole = names(reader, value).is_some_and(|path| path[..] == ["exports"]);
         }
     }
     !is_whole
@@ -348,7 +348,8 @@ pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) 
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
 }
 
-/// What was given by this name before is no longer.
+/// What was given by this name before is no longer. Not for a value that nobody can tell: `exports.Own = wrap(Own)` is
+/// mostly still the same class, and compilers write that for a class with decorators.
 fn retract(reader: &mut Reader<'_>, at: &At, name: &str) {
     reader.source.beside.remove(name);
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
@@ -803,9 +804,6 @@ impl File {
             {
                 // `Order.Line = Line` is the same as `module.exports.Line = Line` when the module is `Order`.
                 let is_given = self.whole.as_deref() == Some(owner);
-                if is_given {
-                    retract(reader, &self.at, name);
-                }
                 if value.kind() == "class" {
                     reader.cover(None, span);
                     let inside = At { space: self.at.space.clone(), outer: Some(own) };
@@ -848,7 +846,6 @@ impl File {
     /// `exports.a = exports.b = value`
     fn export(&self, reader: &mut Reader<'_>, span: Node<'_>, others: Vec<String>, value: Node<'_>) {
         let Some(first) = others.first().cloned() else { return };
-        others.iter().filter(|name| *name != WHOLE).for_each(|name| retract(reader, &self.at, name));
         if let Some((module, part)) = required(reader, value) {
             for name in others {
                 if name == WHOLE && part.is_none() {
@@ -896,6 +893,7 @@ impl File {
         // Any other function says nothing about a class of that name, and what a class calls itself is not given to others.
         let is_class = value.kind() == "class" || self.classes.contains(std::slice::from_ref(&called));
         if is_class && others.contains(&called) {
+            retract(reader, &self.at, &called);
             reader.source.beside.insert(called.clone());
         }
         for name in others.into_iter().filter(|name| *name != called) {
