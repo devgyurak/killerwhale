@@ -2,8 +2,9 @@
 //!
 //! After each sign, tree-sitter asks the scanner of a language what is open, such as parts of YAML inside of each other, and
 //! has room for 1024 bytes. Four scanners write more than that, or something that they cannot read again, and end the whole
-//! program. Here they write into more room, and when that is of no use, tree-sitter hears that nothing is open, and a new
-//! scanner goes on. The rest of such a text may get wrong colors.
+//! program. Here they write into more room, and when that is of no use, tree-sitter hears that nothing is open. The rest of
+//! such a text may get wrong colors. Each time that a scanner is told what is open, a new one takes its place, because that
+//! of Bash keeps what it had before.
 
 #![allow(unsafe_code, reason = "the scanners are written in C")]
 
@@ -61,8 +62,6 @@ impl Calls {
 /// Tree-sitter has this in place of the scanner itself, which can then be made anew.
 struct Held {
     scanner: *mut c_void,
-    /// It has more open than anybody was told. The one of Bash keeps that even when it is told that nothing is.
-    is_overfull: bool,
 }
 
 /// `TSLanguage` of tree-sitter for its versions 14 and 15, which every compiled language has. Only `calls` is used, and the
@@ -116,8 +115,7 @@ const fn guard<const AT: usize>(name: &'static str, is_readable: fn(&[u8]) -> bo
 
 static GUARDS: [Guard; 4] = [
     guard::<0>("yaml", |_| true),
-    // It has always something to say, unless that would be too much.
-    guard::<1>("bash", |state| !state.is_empty()),
+    guard::<1>("bash", |_| true),
     guard::<2>("ruby", is_readable_ruby),
     // It ends the program when there is no more room for one string in another, before it writes anything.
     guard::<3>("kotlin", |state| state.len() + 2 < MOST),
@@ -146,7 +144,7 @@ unsafe extern "C" fn create<const AT: usize>() -> *mut c_void {
     let Some(original) = GUARDS[AT].original.get() else { return std::ptr::null_mut() };
     // SAFETY: It asks for nothing.
     let scanner = unsafe { (original.create)() };
-    Box::into_raw(Box::new(Held { scanner, is_overfull: false })).cast()
+    Box::into_raw(Box::new(Held { scanner })).cast()
 }
 
 /// # Safety
@@ -189,10 +187,7 @@ unsafe extern "C" fn serialize<const AT: usize>(held: *mut c_void, out: *mut c_c
     let size = length as usize;
     // SAFETY: The scanner has written that many bytes at the beginning, and any bytes are valid.
     let state = (size <= MOST).then(|| unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), size) });
-    let Some(state) = state.filter(|state| (guard.is_readable)(state)) else {
-        held.is_overfull = true;
-        return 0;
-    };
+    let Some(state) = state.filter(|state| (guard.is_readable)(state)) else { return 0 };
     // SAFETY: `out` has room for `MOST` bytes, and is not the room of this function.
     unsafe { std::ptr::copy_nonoverlapping(state.as_ptr(), out.cast(), size) };
     length
@@ -205,13 +200,11 @@ unsafe extern "C" fn deserialize<const AT: usize>(held: *mut c_void, state: *con
     let Some(original) = GUARDS[AT].original.get() else { return };
     // SAFETY: `create` has made it, and nobody else has it now.
     let Some(held) = (unsafe { held.cast::<Held>().as_mut() }) else { return };
-    if std::mem::take(&mut held.is_overfull) {
-        // SAFETY: The old one is from this language and ends here, and the new one takes its place.
-        held.scanner = unsafe {
-            (original.destroy)(held.scanner);
-            (original.create)()
-        };
-    }
+    // SAFETY: The old one is from this language and ends here, and the new one takes its place.
+    held.scanner = unsafe {
+        (original.destroy)(held.scanner);
+        (original.create)()
+    };
     // SAFETY: The bytes are from a scanner of the same language, which could read them again.
     unsafe { (original.deserialize)(held.scanner, state, length) };
 }
@@ -304,16 +297,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn given_scanner_with_too_much_open_when_it_is_told_that_nothing_is_then_it_begins_anew() {
+    #[rstest]
+    #[case::nothing_after_too_much(&[200, 0], &[0, 0])]
+    #[case::nothing_after_another_state(&[200, 2, 0], &[0, 2, 0])]
+    #[case::less_than_before(&[5, 2], &[5, 2])]
+    fn given_scanner_that_had_more_open_when_it_is_told_what_is_open_then_it_has_only_that(
+        #[case] counts: &[u8],
+        #[case] expected: &[u8],
+    ) {
         // Given
-        let states = [open_in_bash(2), open_in_bash(200), Vec::new()];
+        let states: Vec<_> = counts.iter().map(|count| open_in_bash(*count)).collect();
 
         // When
         let told = told_by_bash(&states);
 
         // Then
-        assert_eq!(told, [open_in_bash(2), Vec::new(), open_in_bash(0)]);
+        let told: Vec<_> = told.iter().map(|state| state.get(3).copied().unwrap_or_default()).collect();
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn given_scanner_with_too_much_open_when_asking_it_then_it_says_nothing() {
+        // Given
+        let states = [open_in_bash(200), Vec::new()];
+
+        // When
+        let told = told_by_bash(&states);
+
+        // Then
+        assert_eq!(told, [Vec::new(), open_in_bash(0)]);
     }
 
     #[rstest]
