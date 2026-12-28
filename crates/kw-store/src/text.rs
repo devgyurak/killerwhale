@@ -43,39 +43,22 @@ impl TextFile {
         // Only one daemon runs for a folder, and it changes one file at a time.
         let name = target.file_name().unwrap_or_default().to_string_lossy();
         let temporary = target.with_file_name(format!(".{name}.killerwhale-new"));
-        // Left behind by one that died.
-        let _ = std::fs::remove_file(&temporary);
+        // Left behind by one that died, which may have been when an editor's text was in it.
+        if !is_missing(&temporary) {
+            std::fs::rename(&temporary, aside(&target)?).map_err(failed)?;
+        }
         let write = || {
             let mut file = std::fs::File::options().write(true).create_new(true).mode(mode).open(&temporary)?;
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             file.write_all(new.as_bytes())?;
             file.sync_all()
         };
-        let result = write().map_err(failed).and_then(|()| {
-            if self.read().map_err(failed)?.as_deref() != before {
-                return Err(Unwritten::Changed);
-            }
-            put(&temporary, &target, before, new)
+        let ready = write().map_err(failed).and_then(|()| {
+            if self.read().map_err(failed)?.as_deref() == before { Ok(()) } else { Err(Unwritten::Changed) }
         });
         // What matters is that it was not put in place.
-        result.inspect_err(|_| drop(std::fs::remove_file(&temporary)))
-    }
-
-    /// Deletes the file, but not what an editor has put in its place since somebody looked.
-    fn take_away(&self, before: &str) -> Result<(), Unwritten> {
-        let aside = aside(&self.path)?;
-        std::fs::rename(&self.path, &aside).map_err(failed)?;
-        if read(&aside).is_ok_and(|now| now.as_deref() == Some(before)) {
-            return std::fs::remove_file(&aside).map_err(failed);
-        }
-        // Unlike a rename, this never replaces one that is newer still.
-        match std::fs::hard_link(&aside, &self.path) {
-            Ok(()) => std::fs::remove_file(&aside).map_err(failed)?,
-            // This disk has no hard links.
-            Err(_) if is_missing(&self.path) => std::fs::rename(&aside, &self.path).map_err(failed)?,
-            Err(_) => return Err(is_in(&aside)),
-        }
-        Err(Unwritten::Changed)
+        ready.inspect_err(|_| drop(std::fs::remove_file(&temporary)))?;
+        put(&temporary, &target, before, new)
     }
 }
 
@@ -91,8 +74,14 @@ fn is_in(aside: &Path) -> Unwritten {
     failed(format!("{why} {}", aside.display()))
 }
 
-/// Puts the new text in place, but not over what an editor has saved since somebody looked.
+/// Puts the new text in place, but not over what an editor has saved since somebody looked. Of the temporary file only the
+/// new text is deleted, and never what an editor had.
 fn put(temporary: &Path, target: &Path, before: Option<&str>, new: &str) -> Result<(), Unwritten> {
+    let drop_new = |result: Unwritten| {
+        // It is written again the next time.
+        let _ = std::fs::remove_file(temporary);
+        Err(result)
+    };
     let swap = || renameat_with(CWD, temporary, CWD, target, RenameFlags::EXCHANGE);
     let has = |path: &Path, text: &str| read(path).is_ok_and(|now| now.as_deref() == Some(text));
     let is_put = match before {
@@ -100,26 +89,56 @@ fn put(temporary: &Path, target: &Path, before: Option<&str>, new: &str) -> Resu
         Some(_) => swap(),
     };
     match (is_put, before) {
-        // This disk can do neither.
+        // This disk can do neither, such as one in the network.
         (Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP | Errno::OPNOTSUPP), _) => {
-            return std::fs::rename(temporary, target).map_err(failed);
+            return put_in_steps(temporary, target, before).or_else(drop_new);
         }
-        (Err(Errno::EXIST | Errno::NOENT), _) => return Err(Unwritten::Changed),
-        (Err(e), _) => return Err(failed(e)),
+        (Err(Errno::EXIST | Errno::NOENT), _) => return drop_new(Unwritten::Changed),
+        (Err(e), _) => return drop_new(failed(e)),
         (Ok(()), None) => return Ok(()),
         // What was there is of no use any more.
         (Ok(()), Some(before)) if has(temporary, before) => return std::fs::remove_file(temporary).map_err(failed),
         (Ok(()), Some(_)) => {}
     }
-    swap().map_err(failed)?;
-    if has(temporary, new) {
-        return Err(Unwritten::Changed);
+    // The temporary file is theirs now.
+    if swap().is_ok() {
+        if has(temporary, new) {
+            return drop_new(Unwritten::Changed);
+        }
+        // They have saved once more meanwhile. The newest one stays in place, and when it is gone again, both are kept.
+        let _ = swap();
     }
-    // They have saved once more meanwhile. The newest one stays in place.
-    swap().map_err(failed)?;
     let aside = aside(target)?;
     std::fs::rename(temporary, &aside).map_err(failed)?;
     Err(is_in(&aside))
+}
+
+/// The same without a swap. For a moment there is no file at all.
+fn put_in_steps(temporary: &Path, target: &Path, before: Option<&str>) -> Result<(), Unwritten> {
+    if let Some(before) = before {
+        take_away(target, before)?;
+    }
+    if put_back(temporary, target).map_err(failed)? { Ok(()) } else { Err(Unwritten::Changed) }
+}
+
+/// Unlike a rename, this never replaces what is there. False when something is.
+fn put_back(from: &Path, to: &Path) -> std::io::Result<bool> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => std::fs::remove_file(from).map(|()| true),
+        // This disk has no hard links.
+        Err(_) if is_missing(to) => std::fs::rename(from, to).map(|()| true),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Deletes the file, but not what an editor has put in its place since somebody looked.
+fn take_away(path: &Path, before: &str) -> Result<(), Unwritten> {
+    let aside = aside(path)?;
+    std::fs::rename(path, &aside).map_err(failed)?;
+    if read(&aside).is_ok_and(|now| now.as_deref() == Some(before)) {
+        return std::fs::remove_file(&aside).map_err(failed);
+    }
+    if put_back(&aside, path).map_err(failed)? { Err(Unwritten::Changed) } else { Err(is_in(&aside)) }
 }
 
 fn is_missing(path: &Path) -> bool {
@@ -148,7 +167,7 @@ impl SettingsFile for TextFile {
                 if mode & 0o200 == 0 {
                     return Err(failed(READ_ONLY));
                 }
-                self.take_away(before)
+                take_away(&self.path, before)
             }
             new => self.replace(before, new.unwrap_or_default()),
         }
@@ -175,6 +194,8 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     #[test]
@@ -185,7 +206,7 @@ mod tests {
         std::fs::write(&file.path, "saved by an editor").unwrap();
 
         // When
-        let gone = file.take_away("what was there at the last look");
+        let gone = take_away(&file.path, "what was there at the last look");
 
         // Then
         assert_eq!((gone, file.read()), (Err(Unwritten::Changed), Ok(Some("saved by an editor".into()))));
@@ -209,6 +230,45 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "saved by an editor");
     }
 
+    #[rstest]
+    #[case::saved_meanwhile(Some("what was there at the last look"), Err(Unwritten::Changed), "saved by an editor")]
+    #[case::made_meanwhile(None, Err(Unwritten::Changed), "saved by an editor")]
+    #[case::as_it_was(Some("saved by an editor"), Ok(()), "new")]
+    fn given_disk_that_cannot_swap_files_when_a_text_is_put_there_then_nothing_of_an_editor_is_lost(
+        #[case] before: Option<&str>,
+        #[case] expected: Result<(), Unwritten>,
+        #[case] text: &str,
+    ) {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let (new, target) = (dir.path().join("new"), dir.path().join("settings.toml"));
+        std::fs::write(&new, "new").unwrap();
+        std::fs::write(&target, "saved by an editor").unwrap();
+
+        // When
+        let result = put_in_steps(&new, &target, before);
+
+        // Then
+        assert_eq!((result, std::fs::read_to_string(&target).unwrap().as_str()), (expected, text));
+    }
+
+    #[test]
+    fn given_text_of_an_editor_in_the_temporary_file_of_a_daemon_that_died_when_writing_then_it_is_kept() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let file = TextFile::new(dir.path().join("settings.toml"));
+        std::fs::write(&file.path, "old").unwrap();
+        std::fs::write(dir.path().join(".settings.toml.killerwhale-new"), "all that somebody has").unwrap();
+
+        // When
+        let written = file.write(Some("old"), Some("new"));
+
+        // Then
+        assert_eq!((written, file.read()), (Ok(()), Ok(Some("new".into()))));
+        let left = dir.path().join(".settings.toml.killerwhale-old-1");
+        assert_eq!(std::fs::read_to_string(left).unwrap(), "all that somebody has");
+    }
+
     #[test]
     fn given_text_left_from_two_editors_at_once_when_the_file_goes_later_then_it_is_still_there() {
         // Given
@@ -219,7 +279,7 @@ mod tests {
         std::fs::write(&file.path, "newer").unwrap();
 
         // When
-        let gone = file.take_away("newer");
+        let gone = take_away(&file.path, "newer");
 
         // Then
         assert_eq!((gone, file.read()), (Ok(()), Ok(None)));

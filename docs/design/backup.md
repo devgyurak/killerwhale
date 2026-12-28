@@ -12,7 +12,7 @@ In short:
 - The dialog offers the `origin` of each project, recommends a private repository, and says who else can read the one that was typed. Only for GitHub, and with the user's `gh`, can it know that. <!-- sync: crates/kw-core/src/backup.rs::Readers -->
 - It also says that a branch in a shared repository is seen by everybody there, and may start their CI.
 - Restoring begins with a list: date, computer, and what would change here. Nothing changes before one of them is chosen.
-- An editor that saves at the same moment is not overwritten: the files are swapped in one step, and swapped back when it was not the one that was looked at. <!-- sync: crates/kw-store/src/text.rs::put -->
+- An editor that saves at the same moment is not overwritten: the files are swapped in one step, and swapped back when it was not the one that was looked at. On a disk that cannot swap, such as one in the network, the old file is moved aside and looked at first, so for a moment there is none. <!-- sync: crates/kw-store/src/text.rs::put -->
 - What was in `settings.toml` before is kept, the last ten times, so restoring can be undone. <!-- sync: crates/kw-app/src/backup.rs::MOST_COPIES=10 -->
 - In the terminal of an agent `kw` refuses to back up, list, restore, or stop it: whoever restores settings can turn anything on. That keeps an agent from doing it by mistake, not a program that wants to get around it. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
 
@@ -23,7 +23,7 @@ In short:
 - When it fails, it is tried again after a minute, then after twice as long each time, up to an hour. <!-- sync: crates/kw-app/src/backup.rs::RETRY=60_000 -->
 - The settings say why it failed. A line above the terminals says it, too, unless only the network is missing.
 - The key is in the keychain of the system, never the password, and neither is ever in a file of ours. Without a keychain only "Back up now" works. <!-- sync: crates/kw-vault/src/keychain.rs::SystemKeychain -->
-- While backups move to another repository or get another password, the keychain has the old key and the new one. One is left once that is done, so a computer that dies meanwhile goes on with the backups that it had. Both stay when the repository did not answer, because the backup may have arrived.
+- While backups move to another repository or get another password, the keychain has the old key and the new one. One is left once that is done, so a computer that dies meanwhile goes on with the backups that it had. Both stay when a backup fails, because it may have arrived, and until the user gives a password the next time: backups by themselves read the keychain and never write to it.
 - A daemon that ends waits for a backup as it does for a worktree, up to eight seconds. Then its git is asked to end, which takes its locks away, and ended by force after two seconds. The backup comes after the next start. <!-- sync: crates/kw-app/src/backup.rs::LAST_WORDS -->
 - The system is never made to ask for its own password while nobody has asked for a backup. A locked keychain is an error that is shown.
 

@@ -15,7 +15,7 @@ use kw_app::ports::GitError;
 use kw_core::environment::is_for_git;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
 /// Reads. Long enough for the first status of a large repository.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -235,16 +235,22 @@ fn stop(child: &mut Child) {
     let until = Instant::now() + GOODBYE;
     // The group may already be gone.
     let _ = kill_process_group(pid, Signal::TERM);
-    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+    // Its helpers may have locks as well, and end later. Whoever is left in the group keeps its number from being given to
+    // another one.
+    while Instant::now() < until {
+        if !matches!(child.try_wait(), Ok(None)) && test_kill_process_group(pid).is_err() {
+            return;
+        }
         thread::sleep(Duration::from_millis(5));
     }
-    // Whoever is left in the group keeps its number from being given to another one.
     let _ = kill_process_group(pid, Signal::KILL);
     let _ = child.wait();
 }
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     #[test]
@@ -271,11 +277,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn given_command_with_a_lock_when_nobody_waits_for_it_any_more_then_it_can_take_the_lock_away() {
+    #[rstest]
+    #[case::itself("trap 'rm lock; exit 1' TERM; touch lock; echo > ready; while :; do sleep 0.01; done")]
+    #[case::helper(
+        "(trap 'sleep 0.3; rm lock; exit 1' TERM; touch lock; echo > ready; while :; do sleep 0.01; done) & wait"
+    )]
+    fn given_command_with_a_lock_when_nobody_waits_for_it_any_more_then_it_can_take_the_lock_away(
+        #[case] script: &str,
+    ) {
         // Given
         let folder = tempfile::tempdir().unwrap();
-        let script = "trap 'rm lock; exit 1' TERM; touch lock; echo > ready; while :; do sleep 0.01; done";
         let is_ended = AtomicBool::new(false);
 
         // When

@@ -168,6 +168,20 @@ fn is_closed_soon(mut stream: std::net::TcpStream) -> bool {
     std::io::copy(&mut stream, &mut std::io::sink()).is_ok()
 }
 
+/// Whoever asks this server first. Not for ever, because the daemon may have refused before it asks.
+fn asked_soon(server: &std::net::TcpListener) -> std::net::TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok((asked, _)) = server.accept() {
+            asked.set_nonblocking(false).unwrap();
+            return asked;
+        }
+        assert!(std::time::Instant::now() < until, "nobody has asked the server");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn given_server_that_does_not_answer_when_the_daemon_stops_then_git_ends_with_it() {
     // Given
@@ -181,7 +195,7 @@ fn given_server_that_does_not_answer_when_the_daemon_stops_then_git_ends_with_it
     let ask = BackUp { repository: Some(repository), password, ..BackUp::default() };
     // Its answer is lost with the daemon.
     std::thread::spawn(move || drop(client.request(&Request::BackUpSettings(ask))));
-    let (asked, _) = server.accept().unwrap();
+    let asked = asked_soon(&server);
 
     // When
     world.kw("", &["daemon", "stop"]);

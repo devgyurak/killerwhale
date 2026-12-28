@@ -487,25 +487,27 @@ fn given_server_that_refuses_when_turning_automatic_backups_on_then_no_key_stays
 }
 
 #[rstest]
-#[case::to_another_repository("git@example.com:me/other.git", true)]
-#[case::only_with_another_password(REPOSITORY, false)]
-fn given_full_disk_when_moving_automatic_backups_then_the_key_still_opens_those_where_they_go(
-    #[case] repository: &str,
-    #[case] is_old_key: bool,
-) {
+#[case::to_another_repository("git@example.com:me/other.git")]
+#[case::only_with_another_password(REPOSITORY)]
+fn given_full_disk_when_moving_automatic_backups_then_they_go_on_later_where_they_were(#[case] repository: &str) {
     // Given
     let desk = computer("desk", &Arc::default(), MINE);
     desk.back_up(&automatic(PASSWORD)).unwrap();
-    let before = desk.keys.keys();
+    let before = desk.keys.keys().unwrap();
     desk.store.1.store(true, Ordering::Relaxed);
-
-    // When
     let ask = BackUp { repository: Some(repository.into()), replaces_password: true, ..automatic(OTHER) };
     let moved = desk.back_up(&ask);
+    desk.store.1.store(false, Ordering::Relaxed);
+
+    // When
+    desk.edit("text_size = 90\n");
+    desk.after(1);
+    desk.after(11);
 
     // Then
     assert!(moved.is_err());
-    assert_eq!((desk.keys.keys() == before, desk.view().repository), (is_old_key, Some(REPOSITORY.into())));
+    assert_eq!((desk.view().trouble, desk.view().repository), (None, Some(REPOSITORY.into())));
+    assert!(desk.keys.keys().unwrap().contains(&before[0]));
 }
 
 #[test]
@@ -526,7 +528,7 @@ fn given_computer_that_dies_while_backups_move_when_it_is_on_again_then_they_go_
 
     // Then
     assert!(died);
-    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (2, None, 1));
+    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (2, None, 2));
 }
 
 #[test]
@@ -546,7 +548,7 @@ fn given_new_password_that_arrives_without_an_answer_when_time_goes_on_then_the_
 
     // Then
     assert!(moved.is_err());
-    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (3, None, 1));
+    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (3, None, 2));
 }
 
 #[rstest]

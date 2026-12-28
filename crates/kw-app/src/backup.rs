@@ -227,23 +227,19 @@ impl Backups {
         let pushed = self.push(&repository, ask, key.clone(), &text, versions);
         let pushed = pushed
             .and_then(|used| if is_automatic { self.keep_key(ask, &used, &old_keys).map(|()| used) } else { Ok(used) });
-        let used = pushed.inspect_err(|failure| {
-            // Without an answer nobody knows whether the backup has arrived, and then one of them opens the newest one.
-            let is_unclear = was_automatic && failure.message == PlaceError::Offline.to_string();
-            if is_automatic && !is_unclear {
-                self.take_keys_back(&old_keys);
+        // Often nobody knows whether the backup has arrived all the same. The next one takes whichever key opens the newest.
+        let forget = || {
+            if is_automatic && !was_automatic {
+                // The backup has failed already, and that is what the user is told. A key that stays opens nothing here.
+                let _ = self.ports.keychain.forget();
             }
-        })?;
-        let is_elsewhere = before.is_none_or(|plan| plan.repository != repository);
+        };
+        let used = pushed.inspect_err(|_| forget())?;
         let last = Some(self.ports.clock.now());
         let kept = self.set_plan(Some(Plan { repository, is_automatic, last, mark: Some(mark(&text)) }));
-        if kept.is_err() && is_automatic && (is_elsewhere || !was_automatic) {
-            // The automatic ones go on as before, and need the key for that.
-            self.take_keys_back(&old_keys);
-        }
-        kept?;
+        kept.inspect_err(|_| forget())?;
         if is_automatic {
-            // One that stays opens nothing that it did not open before, and goes with the next backup.
+            // One that stays opens nothing that it did not open before, and goes with the next one for which the user gives a password.
             let _ = self.keep_key(ask, &used, &[]);
         }
         if !is_automatic && was_automatic {
@@ -264,17 +260,14 @@ impl Backups {
         let all: Vec<_> = std::iter::once(key).chain(old.iter().filter(|old| *old != key)).cloned().collect();
         match self.ports.keychain.keys() {
             Ok(kept) if kept == all => return Ok(()),
-            // To write there the system may ask for its password, and without one of ours nobody may be there.
+            // To write there the system may ask for its password, and without one of ours nobody may be there. The key was
+            // found there, so there is nothing to write.
+            Ok(kept) if ask.password.is_none() && kept.contains(key) => return Ok(()),
             Err(why) if ask.password.is_none() => return Err(unavailable(why)),
             _ => {}
         }
         let failed = |why| unavailable(format!("without a keychain nothing is backed up by itself: {why}"));
         self.ports.keychain.keep(&all).map_err(failed)
-    }
-
-    fn take_keys_back(&self, old: &[Key]) {
-        // The backup has failed already, and that is what the user is told. A key that stays opens nothing here.
-        let _ = if old.is_empty() { self.ports.keychain.forget() } else { self.ports.keychain.keep(old) };
     }
 
     /// The key that also opens the newest backup, so that one password opens all of them.
