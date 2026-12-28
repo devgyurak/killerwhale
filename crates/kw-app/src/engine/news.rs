@@ -1,6 +1,6 @@
 //! What has happened while the user did not look.
 
-use kw_core::absence::{Event, LookedAt, Now};
+use kw_core::absence::{LookedAt, Now};
 use kw_core::agent::{Activity, Agent};
 use kw_core::forge::Forge;
 use kw_core::project::Workspace;
@@ -51,13 +51,12 @@ impl Engine {
 
     pub(super) fn see_news(&self, caller: &Caller, seen: LookedAt) -> Result<(), Failure> {
         self.check_user(caller, "say what they have looked at")?;
-        // Nobody has looked at what comes later.
         let now = self.sessions.agents().now();
         let seen = match seen {
+            // Nobody has looked at what comes later.
             LookedAt::Worktree { workspace, until } => LookedAt::Worktree { workspace, until: until.min(now) },
-            LookedAt::These(events) => {
-                LookedAt::These(events.into_iter().map(|event| Event { at: event.at.min(now), ..event }).collect())
-            }
+            // Their times are those of the daemon, also from before its clock was set back.
+            these @ LookedAt::These(_) => these,
         };
         let noted = self.chronicler.see(seen, now);
         if noted.is_new {

@@ -157,7 +157,8 @@ impl Shell {
     fn news_rows(&self, cx: &App) -> Vec<Row> {
         let store = self.store.read(cx);
         let outcomes = self.outcomes.read(cx);
-        let unknown = store.attendance.unheard(&store.state.news.open_pulls).into_iter();
+        let pulls = outcomes.pulls_to_hear_of(store);
+        let unknown = store.attendance.unheard(&pulls).into_iter();
         let unknown = unknown.filter(|id| outcomes.trouble_with(id).is_some()).cloned().map(Row::Unknown);
         store.unseen_news().into_iter().map(Row::Event).chain(unknown).collect()
     }

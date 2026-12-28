@@ -365,7 +365,9 @@ fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it
         ("ws_3".to_owned(), vec!["shop / fix-login".into(), "notes / main".into()])
     );
     // So that the next window does not tell it again.
-    assert_eq!(seen(&desk), ["ws_3", "Codex asks for permission"]);
+    let mut seen = seen(&desk);
+    seen.sort();
+    assert_eq!(seen, ["Codex asks for permission", "ws_3"]);
 }
 
 #[rstest]
@@ -469,6 +471,24 @@ fn given_answer_from_before_the_return_that_says_closed_when_the_project_is_fold
 
     // Then
     assert_eq!(desk.daemon.count(is_about_pull), 1);
+}
+
+#[test]
+fn given_answer_from_before_the_return_when_the_next_question_fails_then_the_line_says_that_it_is_not_known() {
+    // Given
+    let ui = Ui { collapsed: [kw_core::id::ProjectId::new("pr_1")].into(), ..left(42) };
+    let mut desk = desk_with(ui, with_pull(), refuses_checkout);
+    front(&mut desk);
+
+    // When
+    let mut value = with_pull();
+    value["news"] = json!({"open_pulls": []});
+    desk.states.send(state(value)).unwrap();
+    desk.settle();
+    desk.pass(60_000);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("Away for 42 minutes \u{b7} 1 pull request not known"));
 }
 
 #[test]

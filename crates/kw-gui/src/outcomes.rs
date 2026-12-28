@@ -187,7 +187,8 @@ impl Outcomes {
         projects.filter(is_open).flat_map(own).collect()
     }
 
-    fn pulls_to_hear_of(&self, store: &Store) -> Vec<WorkspaceId> {
+    /// Also those of which the daemon has heard, but with an answer from before the user came back.
+    pub(crate) fn pulls_to_hear_of(&self, store: &Store) -> Vec<WorkspaceId> {
         let open = &store.state.news.open_pulls;
         open.iter().chain(self.awaited.iter().filter(|id| !open.contains(id))).cloned().collect()
     }

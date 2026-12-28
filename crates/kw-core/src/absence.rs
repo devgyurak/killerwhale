@@ -566,23 +566,21 @@ impl Chronicle {
     }
 
     pub fn see(&mut self, seen: LookedAt, now: Millis) {
-        // From before the clock was set back. It is not later than what they have looked at.
-        let is_ahead = |event: &Event| event.at > now;
         let events = match seen {
             LookedAt::Worktree { workspace, until } => {
+                // From before the clock was set back. It is not later than what they have looked at.
+                let is_ahead = |event: &Event| event.at > now;
                 let (over, rest) = self
                     .events
                     .drain(..)
                     .partition(|event| event.workspace == workspace && (event.at <= until || is_ahead(event)));
                 self.events = rest;
                 let seen = self.seen.entry(workspace).or_default();
-                *seen = until.max(*seen);
+                *seen = if *seen > now { until } else { until.max(*seen) };
                 over
             }
             LookedAt::These(events) => {
-                let is_among = |event: &Event| {
-                    events.iter().any(|one| one.is_like(event) && (event.at <= one.at || is_ahead(event)))
-                };
+                let is_among = |event: &Event| events.iter().any(|one| one.is_like(event) && event.at <= one.at);
                 let (over, rest): (Vec<_>, _) = self.events.drain(..).partition(is_among);
                 self.events = rest;
                 events.into_iter().chain(over).collect()
@@ -998,7 +996,7 @@ mod tests {
 
     #[rstest]
     #[case::worktree(opened("ws_1", 120))]
-    #[case::one_by_one(LookedAt::These(vec![Event { at: 120, ..done_at(700) }]))]
+    #[case::one_by_one(LookedAt::These(vec![done_at(700)]))]
     fn given_news_from_before_the_clock_was_set_back_when_the_user_looks_at_it_then_it_is_gone(#[case] seen: LookedAt) {
         // Given
         let mut chronicle = Chronicle::begin(50);
@@ -1012,6 +1010,36 @@ mod tests {
 
         // Then
         assert_eq!((before, chronicle.events()), (vec![done_at(700)], vec![]));
+    }
+
+    #[test]
+    fn given_newer_news_and_a_clock_that_is_set_back_when_the_older_one_is_looked_at_then_the_newer_one_stays() {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        let at = |now: Millis| Scene { agents: vec![agent("a", "ws_1", DONE, 200)], at: Some(now), ..scene() };
+        chronicle.follow(&at(200).now());
+
+        // When
+        chronicle.see(LookedAt::These(vec![done_at(100)]), 150);
+
+        // Then
+        assert_eq!(chronicle.events(), [done_at(200)]);
+    }
+
+    #[test]
+    fn given_worktree_opened_before_and_after_the_clock_was_set_back_when_a_result_from_before_comes_late_then_it_is_known()
+     {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        chronicle.see(opened("ws_1", 700), 700);
+        chronicle.see(opened("ws_1", 120), 120);
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 115)], at: Some(121), ..scene() };
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events(), []);
     }
 
     #[test]
