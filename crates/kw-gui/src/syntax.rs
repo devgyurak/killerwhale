@@ -220,7 +220,7 @@ pub fn language(path: &Path) -> Option<&'static str> {
         (_, "json" | "jsonc") => "json",
         (_, "toml") => "toml",
         (_, "yaml" | "yml") => "yaml",
-        (_, "md" | "markdown") => "markdown",
+        (_, "md" | "mdx" | "markdown") => "markdown",
         _ => return None,
     })
 }
@@ -533,12 +533,13 @@ mod tests {
     fn given_code_in_markdown_when_coloring_then_the_name_of_its_language_counts_in_any_spelling(
         #[case] name: &str,
         #[case] word: &str,
+        #[values("a.md", "a.mdx")] path: &str,
     ) {
         // Given
         let text = format!("Text\n\n```{name}\n{word} \n```\n\n```nothing\n{word} \n```\n");
 
         // When
-        let inks = inks(&text, Path::new("a.md"), true);
+        let inks = inks(&text, Path::new(path), true);
 
         // Then
         let color = |at: usize| inks.iter().rfind(|ink| ink.start as usize <= at).map(|ink| ink.color);
