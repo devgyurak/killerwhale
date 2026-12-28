@@ -131,6 +131,27 @@ fn given_class_with_too_many_types_above_it_when_it_leaves_its_file_empty_then_t
     assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
 }
 
+/// The other one has as many types above it, but its file only gets an empty line.
+#[test]
+fn given_class_that_has_changed_when_another_one_of_its_name_was_not_read_completely_then_that_one_is_not_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let of = |name: &str| world.path(&dir).join(name);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order {}\n").unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order { total = 0 }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("total") && !changes.contains("could not be read completely"), "{changes}");
+}
+
 #[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given

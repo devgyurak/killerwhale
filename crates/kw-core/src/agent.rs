@@ -62,6 +62,10 @@ impl Agent {
         self.ended_at.is_none()
     }
 
+    pub fn is_asking(&self) -> bool {
+        matches!(self.status.activity, Activity::NeedsYou(_))
+    }
+
     /// Waiting for the user, or finished with something they have not looked at.
     pub fn wants_attention(&self) -> bool {
         self.is_alive() && (matches!(self.status.activity, Activity::NeedsYou(_)) || self.status.is_unseen())

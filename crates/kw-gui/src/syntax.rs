@@ -569,6 +569,27 @@ mod tests {
     }
 
     #[rstest]
+    #[case::yaml_in_javascript("a.js", "const a = yaml`key: 12`;\n", "key")]
+    #[case::yaml_in_typescript("a.ts", "const a = yml`key: 12`;\n", "key")]
+    #[case::yaml_in_tsx("a.tsx", "const a = yaml`key: 12`;\n", "key")]
+    #[case::yaml_in_php("a.php", "<?php\n$a = <<<YAML\nkey: 12\nYAML;\n", "key")]
+    #[case::shell_in_php("a.php", "<?php\n$a = <<<'bash'\nif true; then ls; fi\nbash;\n", "then")]
+    fn given_text_in_another_language_when_coloring_then_its_words_have_colors_of_their_own(
+        #[case] path: &str,
+        #[case] text: &str,
+        #[case] word: &str,
+    ) {
+        // Given
+        let at = u32::try_from(text.find(word).unwrap()).unwrap();
+
+        // When
+        let inks = inks(text, Path::new(path), true);
+
+        // Then
+        assert!(inks.iter().any(|ink| (ink.start, ink.end) == (at, at + u32::try_from(word.len()).unwrap())));
+    }
+
+    #[rstest]
     #[case::parts_in_one_line("a.yaml", "? ".repeat(1_000))]
     #[case::parts_that_begin_further_to_the_right("a.yaml", (0..600).map(|at| format!("{}?\n", " ".repeat(at))).collect())]
     #[case::yaml_in_a_quote("a.md", (0..600).fold("> ```yaml\n".into(), |all: String, at| format!("{all}> {}?\n", " ".repeat(at))))]

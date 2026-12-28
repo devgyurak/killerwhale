@@ -600,6 +600,33 @@ fn given_shortcut_that_took_the_place_of_another_when_the_file_has_that_one_agai
 
 #[test]
 #[cfg(target_os = "macos")]
+fn given_saved_shortcut_when_the_file_gets_the_old_one_back_while_another_change_is_saved_then_the_new_one_stays_chosen()
+ {
+    // Given
+    let with = |keys: &[&str]| {
+        let mut settings = Settings::default();
+        settings.keys.insert("split_right".to_owned(), keys.iter().map(|key| (*key).to_owned()).collect());
+        chosen(settings, busy())
+    };
+    let mut desk = with_screen(with(&["cmd+d", "cmd+alt+x"]));
+    desk.write("split_right");
+    let go = saves_when_let_go(&desk);
+    ["down", "right", "enter", "cmd-alt-y"].iter().for_each(|key| real_key(&mut desk, key));
+    desk.store
+        .update(&mut desk.cx, |store, cx| store.change_settings(|settings| settings.notifications.done = false, cx));
+    go.send(()).unwrap();
+    has_in_the_file(&mut desk, "split_right", "cmd+alt+y");
+
+    // When
+    desk.learns(with(&["cmd+d", "cmd+alt+y", "cmd+alt+x"]));
+    keys(&mut desk, &["enter", "backspace"]);
+
+    // Then
+    assert_eq!(written(&desk), "[notifications]|done = false||[keys]|split_right = [\"cmd+d\", \"cmd+alt+x\"]");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn given_command_that_the_search_finds_by_its_keys_when_taking_them_away_then_no_other_one_is_chosen() {
     // Given
     let mut desk = with_screen(chosen(Settings::default(), busy()));
@@ -912,6 +939,39 @@ fn given_only_questions_are_told_when_one_comes_while_a_permission_is_open_then_
 
     // Then
     assert_eq!(*heard.borrow(), ["ag_1?"]);
+}
+
+/// Waits until the first shortcut of the command is this one in the file.
+#[cfg(target_os = "macos")]
+fn has_in_the_file(desk: &mut Desk, command: &str, key: &str) {
+    let store = desk.store.clone();
+    support::wait_for(&mut desk.cx, "the shortcut in the file", |cx| {
+        store.read_with(cx, |store, _| {
+            store
+                .state
+                .settings
+                .settings
+                .keys
+                .get(command)
+                .is_some_and(|keys| keys.first().is_some_and(|own| own == key))
+        })
+    });
+    desk.cx.run_until_parked();
+}
+
+/// The daemon takes the changes one by one, each when it is let go.
+#[cfg(target_os = "macos")]
+fn saves_when_let_go(desk: &Desk) -> mpsc::Sender<()> {
+    let (go, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    desk.answers(move |request| {
+        if matches!(request, Request::ChangeSettings { .. }) {
+            // It ends with the test at the latest.
+            let _ = wait.lock().unwrap().recv();
+        }
+        None
+    });
+    go
 }
 
 /// The answer to a change of the settings is a failure, and comes when this is let go.
