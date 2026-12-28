@@ -18,7 +18,7 @@
 
 | 브랜치 | 무엇인가 | 어떻게 들어가는가 |
 | --- | --- | --- |
-| `release/v<version>` | 작업 중인 버전. 예: `release/v0.1.1` | 메인테이너의 풀 리퀘스트 |
+| `release/v<version>` | 작업 중인 버전. 예: `release/v0.1.2` | 메인테이너의 풀 리퀘스트 |
 | `develop` | 마지막으로 완성된 버전 | `release/v<version>`에서 보내는 풀 리퀘스트 |
 | `main` | 릴리스된 것 | 릴리스할 때 `develop`에서 보내는 풀 리퀘스트 |
 
