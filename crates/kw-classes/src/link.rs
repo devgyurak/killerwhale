@@ -923,14 +923,6 @@ impl<'f> Linker<'f> {
             }
             None => Entity::Space(String::new()),
         };
-        // `const { Order } = require('./shop')` asks for the same as `shop.Order`.
-        if family == Family::Script
-            && let (Entity::Space(space), Some(name)) = (&at, path.first())
-            && !matches!(name.as_str(), "default" | WHOLE)
-            && let Some(Ok(whole @ Entity::Alias(_))) = self.declared(family, &joined(space, WHOLE), index)
-        {
-            at = whole;
-        }
         for name in path {
             at = self.inside(family, &at, name, index, steps + 1)?;
         }

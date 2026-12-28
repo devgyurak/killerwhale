@@ -260,7 +260,7 @@ pub struct ClassChanges {
     pub relations: Vec<RelationChange>,
     /// Of the changed classes.
     pub unresolved: Vec<Unresolved>,
-    /// Classes that are not among these and have the name of a changed one.
+    /// Classes that are not among these and have the name of one that is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub namesakes: Vec<Namesake>,
 }
@@ -282,8 +282,8 @@ fn namesakes<'a>(classes: impl IntoIterator<Item = &'a ClassChange>, names: &Has
     named.filter_map(namesake).collect()
 }
 
-fn names_of_changed(classes: &[ClassChange]) -> HashSet<String> {
-    classes.iter().filter(|class| class.change != Change::Same).map(|class| class.class.name.clone()).collect()
+fn names_of(classes: &[ClassChange]) -> HashSet<String> {
+    classes.iter().map(|class| class.class.name.clone()).collect()
 }
 
 /// What to see of the classes of a worktree.
@@ -359,7 +359,7 @@ impl ClassChanges {
         // Stable, so the rest keeps its order.
         self.classes.sort_by_key(|class| class.change == Change::Same);
         let hidden = self.classes.split_off(most);
-        self.namesakes.extend(namesakes(&hidden, &names_of_changed(&self.classes)));
+        self.namesakes.extend(namesakes(&hidden, &names_of(&self.classes)));
         let kept: HashSet<_> = self.classes.iter().map(|class| class.class.id.as_str()).collect();
         let is_kept = |id: &String| kept.contains(id.as_str());
         self.relations.retain(|it| is_kept(&it.relation.from) && is_kept(&it.relation.to));
@@ -609,7 +609,7 @@ pub fn compare(before: &ClassMap, after: &ClassMap) -> ClassChanges {
         // A file next to a change says nothing.
         changed.contains(&class.class.id) || shown.contains(&class.class.id) && class.class.kind != ClassKind::File
     });
-    let namesakes = namesakes(&others, &names_of_changed(&classes));
+    let namesakes = namesakes(&others, &names_of(&classes));
     for class in classes.iter_mut().filter(|class| class.change == Change::Same) {
         class.members.clear();
     }

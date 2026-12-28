@@ -859,6 +859,31 @@ mod tests {
         assert_eq!(homes(&all), [("order.d.ts".to_owned(), vec!["cart"]), ("order.js".to_owned(), vec!["login"])]);
     }
 
+    #[rstest]
+    fn given_new_types_next_to_a_change_when_a_worktree_from_before_them_changed_the_script_then_they_have_their_own_box(
+        #[values(false, true)] is_cart_first: bool,
+    ) {
+        // Given
+        let with_bill = |text| {
+            let mut all = order(Some(1), 1);
+            all.classes.push(class("Bill", "bill.ts", vec![member("sum", "int", text)]));
+            all.relations.push(uses("Bill", "Order"));
+            all
+        };
+        let login = compare(&order(None, 1), &order(None, 2));
+        let cart = compare(&with_bill(1), &with_bill(2));
+        let (login_id, cart_id) = (id("login"), id("cart"));
+        let mut layers = [(&login_id, &login), (&cart_id, &cart)];
+        layers.rotate_left(usize::from(is_cart_first));
+
+        // When
+        let all = lay_classes(layers);
+
+        // Then
+        let expected = [("bill.ts", vec!["cart"]), ("order.d.ts", vec![]), ("order.js", vec!["login"])];
+        assert_eq!(homes(&all), expected.map(|(file, by)| (file.to_owned(), by)));
+    }
+
     #[test]
     fn given_class_next_to_the_change_of_one_worktree_when_another_changed_it_then_it_is_a_change_of_that_one() {
         // Given
