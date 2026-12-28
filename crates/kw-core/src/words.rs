@@ -4,10 +4,11 @@
 //! in English. Only the window chooses another language: `kw`, the daemon, the logs, and what agents read stay English,
 //! because agents and scripts read them.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{LazyLock, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +148,13 @@ const KOREAN: &str = include_str!("../locales/ko.json");
 /// For the whole program, because texts are also made outside of the thread of the window.
 static NOW: AtomicU8 = AtomicU8::new(Language::English as u8);
 
+thread_local! {
+    /// What the window of this thread has. A program has one window thread, but tests have many beside each other.
+    static HERE: Cell<Option<Language>> = const { Cell::new(None) };
+    /// Texts that go before those of every language.
+    static TRIED: Cell<Option<&'static Words>> = const { Cell::new(None) };
+}
+
 fn read(language: Language, json: &str) -> Words {
     // A test reads them all.
     Words::read(language, json).unwrap_or_default()
@@ -163,22 +171,23 @@ fn words(language: Language) -> &'static Words {
 
 /// The language that the window has now.
 pub fn language() -> Language {
-    let now = NOW.load(Ordering::Relaxed);
-    Language::ALL.into_iter().find(|language| *language as u8 == now).unwrap_or_default()
+    let of_all = || {
+        let now = NOW.load(Ordering::Relaxed);
+        Language::ALL.into_iter().find(|language| *language as u8 == now).unwrap_or_default()
+    };
+    HERE.get().unwrap_or_else(of_all)
 }
 
 /// Only the window calls this.
 pub fn speak(language: Language) {
+    HERE.set(Some(language));
     NOW.store(language as u8, Ordering::Relaxed);
 }
-
-/// Texts that go before those of every language.
-static TRIED: OnceLock<Words> = OnceLock::new();
 
 /// Only for the tests of the window, which look at it with longer texts than any language has.
 #[doc(hidden)]
 pub fn try_out(words: Words) {
-    TRIED.get_or_init(|| words);
+    TRIED.set(Some(Box::leak(Box::new(words))));
 }
 
 /// The first of the files that has a text.

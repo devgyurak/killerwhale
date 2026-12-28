@@ -22,10 +22,11 @@ pub fn of_system(tags: &[String], cx: &mut App) {
 /// Everything is drawn anew when the user has chosen another language.
 pub(crate) fn follow(chosen: Option<Language>, cx: &mut App) {
     let wanted = chosen.unwrap_or(cx.default_global::<Spoken>().of_system);
-    if wanted == language() {
+    let before = language();
+    speak(wanted);
+    if wanted == before {
         return;
     }
-    speak(wanted);
     // The library has texts of its own, such as those in the menu of a field.
     gpui_component::set_locale(wanted.code());
     cx.update_global::<Spoken, _>(|_, _| ());
