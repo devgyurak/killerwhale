@@ -286,7 +286,6 @@ pub fn run(home: &Path) -> Result<(), Box<dyn Error>> {
     let telling = engine.clone();
     std::thread::spawn(move || {
         loop {
-            // A terminal whose program does not read takes up to half a minute.
             telling.follow_comebacks();
             std::thread::sleep(LOOK_INTERVAL);
         }

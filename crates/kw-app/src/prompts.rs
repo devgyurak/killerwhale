@@ -231,16 +231,19 @@ impl Prompts {
         while is_silent() && Instant::now() < until {
             std::thread::sleep(LOOK_AGAIN);
         }
+        let until = Instant::now() + PATIENCE;
         // On an empty input line another Enter does nothing.
-        if is_silent()
+        while is_silent()
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
-            && let Some(_permit) = wanted()
+            && let Some(permit) = wanted()
         {
             match input.submit_untouched(untouched, |line| line.len() == Some(0)) {
-                // The first one is on its way, and only the second one is not.
-                Ok(_) | Err(TerminalError::InputFull) => {}
+                // The program has not read since, so it has not lost the first one either.
+                Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
+                Ok(_) | Err(TerminalError::InputFull) => break,
                 Err(e) => return Err(typed(terminal_failure(e))),
             }
+            std::thread::sleep(LOOK_AGAIN);
         }
         Ok(())
     }
