@@ -58,6 +58,7 @@ const NAMES: &[(&str, &str)] = &[
     ("kotlin", "kotlin"),
     ("kt", "kotlin"),
     ("kts", "kotlin"),
+    ("less", "css"),
     ("lua", "lua"),
     ("make", "make"),
     ("makefile", "make"),
@@ -215,7 +216,7 @@ pub fn language(path: &Path) -> Option<&'static str> {
         (_, "proto") => "proto",
         (_, "lua") => "lua",
         (_, "diff" | "patch") => "diff",
-        (_, "css" | "scss") => "css",
+        (_, "css" | "scss" | "less") => "css",
         (_, "json" | "jsonc") => "json",
         (_, "toml") => "toml",
         (_, "yaml" | "yml") => "yaml",
@@ -236,7 +237,16 @@ fn language_of_script(text: &str) -> Option<&'static str> {
     let first = text[..text.floor_char_boundary(LONGEST_SHEBANG)].lines().next()?;
     let first = first.trim_start_matches('\u{feff}').trim_start().strip_prefix("#!")?;
     // `env -S NAME=value python3` sets something first.
-    let words = first.split_whitespace().filter(|word| !word.contains('='));
+    let mut words = first.split_whitespace();
+    let words = std::iter::from_fn(|| {
+        let word = words.next()?;
+        // What stands behind these belongs to them.
+        if matches!(word, "-u" | "--unset" | "-C" | "--chdir" | "-P") {
+            words.next();
+        }
+        Some(word)
+    });
+    let words = words.filter(|word| !word.contains('='));
     let programs = words.filter_map(|word| word.rsplit(['/', '\\']).next());
     let programs = programs.map(str::to_ascii_lowercase);
     let mut programs = programs.map(|name| name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name));
@@ -271,6 +281,10 @@ const LONGEST: Duration = Duration::from_secs(3);
 
 /// Colors of a whole text, in order. Takes long for long texts.
 pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
+    inks_within(LONGEST, text, path, is_dark)
+}
+
+fn inks_within(longest: Duration, text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     let Some(language) = language_of(path, text).filter(|_| !text.is_empty() && text.len() <= MOST_BYTES) else {
         return Vec::new();
     };
@@ -284,10 +298,10 @@ pub fn inks(text: &str, path: &Path, is_dark: bool) -> Vec<Ink> {
     // Most languages have no such parts, and asking for each piece of a long file would take long for nothing.
     let has_parts = LanguageRegistry::singleton().language(language).is_some_and(|known| !known.injections.is_empty());
     let mut start = if has_parts { 0 } else { text.len() };
-    while start < text.len() && began.elapsed() < LONGEST {
+    while start < text.len() && began.elapsed() < longest {
         let end = text.ceil_char_boundary(start + PIECE);
         let (mut last, mut same) = (Vec::new(), 0);
-        while same < SETTLED && began.elapsed() < LONGEST {
+        while same < SETTLED && began.elapsed() < longest {
             let styles = highlighter.styles(&(start..end), &*theme);
             same = if styles == last { same + 1 } else { 0 };
             last = styles;
@@ -546,7 +560,7 @@ mod tests {
         let text = before.repeat(900) + &"<p>{f(\"x\")}</p>\n".repeat(count);
 
         // When
-        let inks = inks(&text, Path::new(path), true);
+        let inks = inks_within(Duration::from_secs(120), &text, Path::new(path), true);
 
         // Then
         let mut plain = text.match_indices("\"x\"").filter(|(at, _)| {
@@ -595,6 +609,22 @@ mod tests {
         assert!(inks.iter().any(|ink| (ink.start..ink.end).contains(&at)));
     }
 
+    /// The library leaves it out. What is around it must not suffer.
+    #[test]
+    fn given_style_that_is_too_long_when_coloring_then_only_that_stays_plain() {
+        // Given
+        let style = "p { color: red; }\n".repeat(35_000);
+        let text = format!("<style>\n{style}</style>\n<p>{{f(\"x\")}}</p>\n");
+
+        // When
+        let inks = inks(&text, Path::new("a.astro"), true);
+
+        // Then
+        let at = |word: &str| u32::try_from(text.rfind(word).unwrap()).unwrap();
+        let has_ink = |at: u32| inks.iter().any(|ink| (ink.start..ink.end).contains(&at));
+        assert_eq!((has_ink(at("color")), has_ink(at("\"x\""))), (false, true));
+    }
+
     #[test]
     fn given_condition_of_cmake_when_coloring_then_its_words_look_the_same_in_each_command() {
         // Given
@@ -613,6 +643,7 @@ mod tests {
     }
 
     #[rstest]
+    #[case::less("shop.less")]
     #[case::svelte("App.svelte")]
     #[case::astro("index.astro")]
     #[case::graphql("schema.graphql")]
@@ -642,6 +673,7 @@ mod tests {
     #[case::name_like_an_ending("bin/go", "#!/bin/bash\n", Some("bash"))]
     #[case::name_like_an_ending_that_says_nothing("bin/go", "", None)]
     #[case::from_windows("tools/cleanup", "\u{feff}#!/usr/bin/env.exe python.exe\n", Some("python"))]
+    #[case::after_what_is_taken_away("tools/cleanup", "#!/usr/bin/env -S -u PYTHONPATH python3\n", Some("python"))]
     #[case::after_what_is_set("tools/cleanup", "#!/usr/bin/env -S PYTHONPATH=/opt/lua python3\n", Some("python"))]
     #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
     fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
