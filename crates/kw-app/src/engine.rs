@@ -732,9 +732,9 @@ impl Engine {
 
     /// Runs something that asks for the owners of agents. One it was not told is asked for again the next time, and has
     /// the last known one until then.
-    fn with_owners(&self, run: impl FnOnce(Owner<'_>)) {
+    fn with_owners<T>(&self, run: impl FnOnce(Owner<'_>) -> T) -> T {
         let is_unsure = Cell::new(false);
-        run(&|dir| {
+        let done = run(&|dir| {
             let owner = self.sure_owner_of(dir).ok().flatten();
             is_unsure.set(is_unsure.get() || owner.is_none());
             owner.map(|owner| owner.map(|w| w.id))
@@ -742,6 +742,7 @@ impl Engine {
         if is_unsure.get() {
             self.assign();
         }
+        done
     }
 
     /// Looks for new and ended agents.
@@ -1226,9 +1227,10 @@ impl Engine {
             }
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();
-                self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
+                let reported =
+                    self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
                 // The next turn may begin before anybody looks again.
-                self.follow_news();
+                self.follow_news_of(reported.as_ref());
                 Reply::Done
             }
             Request::ReportStatusLine { status } => {

@@ -202,6 +202,11 @@ pub struct Event {
 }
 
 impl Event {
+    /// One that is later than now is from before the clock was set back, and says nothing about what happens since then.
+    fn counts_for(&self, other: &Self, now: Millis) -> bool {
+        self.at <= now || other.at > now
+    }
+
     /// Is it about the same thing? The newer one says how that is now. An agent stays the same in another worktree.
     fn is_like(&self, other: &Self) -> bool {
         let is_anywhere = matches!(self.subject, Subject::Agent(_) | Subject::Decision(_));
@@ -224,7 +229,8 @@ impl Event {
 pub enum LookedAt {
     /// They have opened a worktree. What came later stays.
     Worktree { workspace: WorkspaceId, until: Millis },
-    /// Only these, and nothing that they have not been told.
+    /// Only these, and nothing that they have not been told. Their times are those of the daemon, also from before its clock
+    /// was set back.
     These(Vec<Event>),
 }
 
@@ -290,6 +296,9 @@ impl PullMark {
 struct Branches {
     /// The one that GitHub was asked about the last time.
     current: String,
+    /// When that was.
+    #[serde(default)]
+    asked: Millis,
     /// None when there was no pull request.
     pulls: BTreeMap<String, Option<PullMark>>,
 }
@@ -297,6 +306,7 @@ struct Branches {
 /// What the daemon knows right now.
 #[derive(Debug, Clone, Copy)]
 pub struct Now<'a> {
+    pub at: Millis,
     pub workspaces: &'a [Workspace],
     pub agents: &'a [Agent],
     pub teams: &'a Overview,
@@ -421,17 +431,19 @@ impl Chronicle {
         self.pull(workspace, branch).is_some()
     }
 
-    fn put(&mut self, event: Event) {
+    fn put(&mut self, event: Event, now: Millis) {
         // Two threads may have looked at almost the same time.
-        let is_told =
-            |old: &Event| old.is_like(&event) && (event.at < old.at || (event.at, event.what) == (old.at, old.what));
-        let is_known = |old: &Event| old.is_like(&event) && event.at <= old.at;
+        let is_told = |old: &Event| {
+            let is_older = event.at < old.at && old.counts_for(&event, now);
+            old.is_like(&event) && (is_older || (event.at, event.what) == (old.at, old.what))
+        };
+        let is_known = |old: &Event| old.is_like(&event) && event.at <= old.at && old.counts_for(&event, now);
         if event.at <= self.began || self.events.iter().any(is_told) || self.known.iter().any(is_known) {
             return;
         }
         if self.seen.get(&event.workspace).is_some_and(|seen| event.at <= *seen) {
             // An agent can go to another worktree later, which has not been opened.
-            return self.know(event);
+            return self.know(event, now);
         }
         match self.events.iter_mut().find(|old| old.is_like(&event)) {
             Some(old) => *old = event,
@@ -439,8 +451,9 @@ impl Chronicle {
         }
     }
 
-    fn know(&mut self, event: Event) {
-        if self.known.iter().any(|known| known.is_like(&event) && event.at <= known.at) {
+    fn know(&mut self, event: Event, now: Millis) {
+        let is_known = |known: &Event| known.is_like(&event) && event.at <= known.at && known.counts_for(&event, now);
+        if self.known.iter().any(is_known) {
             return;
         }
         self.known.retain(|known| !known.is_like(&event));
@@ -449,6 +462,10 @@ impl Chronicle {
     }
 
     pub fn follow(&mut self, now: &Now<'_>) {
+        // From before the clock was set back. All that happens until it is that late again would be no news.
+        self.began = self.began.min(now.at);
+        // What was looked at until then is among what is known.
+        self.seen.retain(|_, seen| *seen <= now.at);
         let is_known = |id: &WorkspaceId| now.workspaces.iter().any(|workspace| workspace.id == *id);
         self.seen.retain(|id, _| is_known(id));
         self.pulls.retain(|id, _| is_known(id));
@@ -465,7 +482,7 @@ impl Chronicle {
         let events: Vec<_> = now.agents().chain(now.decisions()).chain(now.checks()).collect();
         for event in events.into_iter().filter(|event| is_known(&event.workspace)) {
             // Also when its run is forgotten, after which nobody knows that it was a worker.
-            if now.is_for_another(&event) { self.know(event) } else { self.put(event) }
+            if now.is_for_another(&event) { self.know(event, now.at) } else { self.put(event, now.at) }
         }
         self.follow_conflicts(now);
     }
@@ -498,18 +515,24 @@ impl Chronicle {
             }
             // Told once, for the first of the two.
             let subject = Subject::Conflict(clash.other.clone());
-            self.put(Event { workspace: clash.one.clone(), subject, what: What::Conflict, at: clash.since });
+            self.put(Event { workspace: clash.one.clone(), subject, what: What::Conflict, at: clash.since }, now.at);
         }
     }
 
-    /// GitHub has answered about a branch.
-    pub fn hear(&mut self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) {
+    /// GitHub has answered about a branch. An answer to an older question than the last one counts no more: two windows can
+    /// ask at the same time.
+    pub fn hear(&mut self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, asked: Millis, now: Millis) {
         let mark = match answer {
             PullAnswer::Found(pull) => Some(PullMark::of(pull)),
             PullAnswer::None | PullAnswer::Unpublished => None,
             PullAnswer::Elsewhere => return,
         };
         let branches = self.pulls.entry(workspace.clone()).or_default();
+        // One from the future is from before the clock was set back.
+        if asked < branches.asked && branches.asked <= now {
+            return;
+        }
+        branches.asked = asked;
         branch.clone_into(&mut branches.current);
         if *answer == PullAnswer::Unpublished {
             // GitHub was not asked, so what is known stays.
@@ -532,27 +555,34 @@ impl Chronicle {
         };
         if let Some((number, news)) = news {
             let (subject, what) = (Subject::Pull(number), What::Pull(news));
-            self.put(Event { workspace: workspace.clone(), subject, what, at: now });
+            self.put(Event { workspace: workspace.clone(), subject, what, at: now }, now);
         }
     }
 
-    pub fn see(&mut self, seen: LookedAt) {
+    pub fn see(&mut self, seen: LookedAt, now: Millis) {
         let events = match seen {
             LookedAt::Worktree { workspace, until } => {
-                let (over, rest) =
-                    self.events.drain(..).partition(|event| event.workspace == workspace && event.at <= until);
+                // Nobody has looked at what comes later.
+                let until = until.min(now);
+                // From before the clock was set back. It is not later than what they have looked at.
+                let is_ahead = |event: &Event| event.at > now;
+                let (over, rest) = self
+                    .events
+                    .drain(..)
+                    .partition(|event| event.workspace == workspace && (event.at <= until || is_ahead(event)));
                 self.events = rest;
                 let seen = self.seen.entry(workspace).or_default();
-                *seen = until.max(*seen);
+                *seen = if *seen > now { until } else { until.max(*seen) };
                 over
             }
             LookedAt::These(events) => {
                 let is_among = |event: &Event| events.iter().any(|one| one.is_like(event) && event.at <= one.at);
-                self.events.retain(|event| !is_among(event));
-                events
+                let (over, rest): (Vec<_>, _) = self.events.drain(..).partition(is_among);
+                self.events = rest;
+                events.into_iter().chain(over).collect()
             }
         };
-        events.into_iter().for_each(|event| self.know(event));
+        events.into_iter().for_each(|event| self.know(event, now));
     }
 }
 
@@ -672,6 +702,8 @@ mod tests {
         teams: Overview,
         cards: Vec<Card>,
         findings: Vec<Findings>,
+        /// None is later than all that happens.
+        at: Option<Millis>,
     }
 
     fn scene() -> Scene {
@@ -737,6 +769,7 @@ mod tests {
     impl Scene {
         fn now(&self) -> Now<'_> {
             Now {
+                at: self.at.unwrap_or(Millis::MAX),
                 workspaces: &self.workspaces,
                 agents: &self.agents,
                 teams: &self.teams,
@@ -752,6 +785,11 @@ mod tests {
 
     fn texts(chronicle: &Chronicle) -> Vec<String> {
         told(chronicle).into_iter().map(|(_, text)| text).collect()
+    }
+
+    fn done_at(at: Millis) -> Event {
+        let subject = Subject::Agent(crate::id::AgentId::new("a"));
+        Event { workspace: WorkspaceId::new("ws_1"), subject, what: What::Done(AgentKind::Claude), at }
     }
 
     fn opened(workspace: &str, until: Millis) -> LookedAt {
@@ -816,7 +854,7 @@ mod tests {
         chronicle.follow(&scene.now());
 
         // When
-        chronicle.see(opened("ws_1", 30));
+        chronicle.see(opened("ws_1", 30), Millis::MAX);
         chronicle.follow(&scene.now());
         let after_a_look = told(&chronicle);
         scene.agents[0] = agent("a", "ws_1", ASKS, 40);
@@ -845,10 +883,10 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
-        chronicle.see(opened("ws_1", 30));
+        chronicle.see(opened("ws_1", 30), Millis::MAX);
 
         // When
-        chronicle.see(opened("ws_1", 15));
+        chronicle.see(opened("ws_1", 15), Millis::MAX);
         chronicle.follow(&scene.now());
 
         // Then
@@ -868,7 +906,7 @@ mod tests {
         chronicle.follow(&scene.now());
 
         // When
-        chronicle.see(LookedAt::These(listed));
+        chronicle.see(LookedAt::These(listed), Millis::MAX);
         chronicle.follow(&scene.now());
 
         // Then
@@ -884,7 +922,7 @@ mod tests {
         let mut scene = Scene { agents: vec![agent("a", "ws_1", DONE, 20)], ..scene() };
         let rounds = [scene.now()];
         rounds.iter().take(usize::from(was_told)).for_each(|now| chronicle.follow(now));
-        chronicle.see(opened("ws_1", 30));
+        chronicle.see(opened("ws_1", 30), Millis::MAX);
         chronicle.follow(&scene.now());
 
         // When
@@ -926,10 +964,94 @@ mod tests {
 
         // When
         chronicle.follow(&later.now());
-        chronicle.put(earlier.now().agents().next().unwrap());
+        chronicle.put(earlier.now().agents().next().unwrap(), 40);
 
         // Then
         assert_eq!(texts(&chronicle), ["Claude Code asks you something"]);
+    }
+
+    #[test]
+    fn given_clock_that_is_set_back_when_an_agent_is_done_again_then_it_is_told_and_what_was_seen_is_not() {
+        // Given
+        let mut chronicle = Chronicle::begin(500);
+        let at = |since: Millis, now: Millis| Scene {
+            agents: vec![agent("a", "ws_1", DONE, since)],
+            at: Some(now),
+            ..scene()
+        };
+        chronicle.follow(&at(600, 600).now());
+        chronicle.see(opened("ws_1", 700), 700);
+        chronicle.follow(&at(600, 100).now());
+        let seen_before = texts(&chronicle);
+
+        // When
+        chronicle.follow(&at(110, 120).now());
+
+        // Then
+        assert_eq!((seen_before, texts(&chronicle).len()), (vec![], 1));
+    }
+
+    #[rstest]
+    #[case::worktree(opened("ws_1", 120))]
+    #[case::one_by_one(LookedAt::These(vec![done_at(700)]))]
+    fn given_news_from_before_the_clock_was_set_back_when_the_user_looks_at_it_then_it_is_gone(#[case] seen: LookedAt) {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        let at = |now: Millis| Scene { agents: vec![agent("a", "ws_1", DONE, 700)], at: Some(now), ..scene() };
+        chronicle.follow(&at(700).now());
+        let before = chronicle.events();
+
+        // When
+        chronicle.see(seen, 120);
+        chronicle.follow(&at(121).now());
+
+        // Then
+        assert_eq!((before, chronicle.events()), (vec![done_at(700)], vec![]));
+    }
+
+    #[test]
+    fn given_newer_news_and_a_clock_that_is_set_back_when_the_older_one_is_looked_at_then_the_newer_one_stays() {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        let at = |now: Millis| Scene { agents: vec![agent("a", "ws_1", DONE, 200)], at: Some(now), ..scene() };
+        chronicle.follow(&at(200).now());
+
+        // When
+        chronicle.see(LookedAt::These(vec![done_at(100)]), 150);
+
+        // Then
+        assert_eq!(chronicle.events(), [done_at(200)]);
+    }
+
+    #[test]
+    fn given_worktree_opened_before_and_after_the_clock_was_set_back_when_a_result_from_before_comes_late_then_it_is_known()
+     {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        chronicle.see(opened("ws_1", 700), 700);
+        chronicle.see(opened("ws_1", 120), 120);
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 115)], at: Some(121), ..scene() };
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(chronicle.events(), []);
+    }
+
+    #[test]
+    fn given_worktree_that_was_opened_when_the_clock_is_set_back_and_an_agent_is_done_before_the_next_look_then_it_is_told()
+     {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        chronicle.see(opened("ws_1", 700), 700);
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 110)], at: Some(120), ..scene() };
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), ["Claude Code is done"]);
     }
 
     #[rstest]
@@ -983,7 +1105,7 @@ mod tests {
         let findings = vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)];
         let before = Scene { agents: vec![agent("a", "ws_3", DONE, 20)], findings, ..scene() };
         chronicle.follow(&before.now());
-        chronicle.hear(&WorkspaceId::new("ws_2"), "fix", &pull(PullState::Open, None, Checks::None), 30);
+        chronicle.hear(&WorkspaceId::new("ws_2"), "fix", &pull(PullState::Open, None, Checks::None), 30, 30);
 
         // When
         let mut again: Chronicle = serde_json::from_str(&serde_json::to_string(&chronicle).unwrap()).unwrap();
@@ -1006,7 +1128,7 @@ mod tests {
         let mut chronicle = Chronicle::begin(10);
         let mut scene = Scene { findings: vec![findings(&[("ws_1", Some("ws_2"))], &[], 20)], ..scene() };
         chronicle.follow(&scene.now());
-        chronicle.see(LookedAt::These(chronicle.events()));
+        chronicle.see(LookedAt::These(chronicle.events()), Millis::MAX);
 
         // When
         scene.findings = vec![findings(found, &[], 50)];
@@ -1055,13 +1177,29 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let own = WorkspaceId::new("ws_1");
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::Passed), 20);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::Passed), 20, 20);
 
         // When
-        answers.iter().for_each(|answer| chronicle.hear(&own, "fix", answer, 30));
+        answers.iter().for_each(|answer| chronicle.hear(&own, "fix", answer, 30, 30));
 
         // Then
         assert_eq!(texts(&chronicle), expected);
+    }
+
+    #[test]
+    fn given_two_questions_at_the_same_time_when_the_older_answer_comes_last_then_it_changes_nothing() {
+        // Given
+        let (mut chronicle, own) = (Chronicle::begin(0), WorkspaceId::new("ws_1"));
+        let [open, merged] = [PullState::Open, PullState::Merged].map(|state| pull(state, None, Checks::None));
+        chronicle.hear(&own, "fix", &open, 10, 10);
+        chronicle.hear(&own, "fix", &merged, 21, 22);
+
+        // When
+        chronicle.hear(&own, "fix", &open, 20, 23);
+
+        // Then
+        assert_eq!(texts(&chronicle), ["Pull request merged"]);
+        assert_eq!(chronicle.open_pulls(), []);
     }
 
     #[test]
@@ -1069,15 +1207,15 @@ mod tests {
         // Given
         let mut chronicle = Chronicle::begin(10);
         let own = WorkspaceId::new("ws_1");
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 20);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 20, 20);
 
         // When
-        chronicle.hear(&own, "next", &PullAnswer::Unpublished, 30);
+        chronicle.hear(&own, "next", &PullAnswer::Unpublished, 30, 30);
         let on_the_other = (texts(&chronicle), chronicle.open_pulls());
-        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 40);
+        chronicle.hear(&own, "fix", &pull(PullState::Open, None, Checks::None), 40, 40);
         let back = (texts(&chronicle), chronicle.open_pulls());
-        chronicle.hear(&own, "next", &PullAnswer::None, 50);
-        chronicle.hear(&own, "fix", &pull(PullState::Merged, None, Checks::None), 60);
+        chronicle.hear(&own, "next", &PullAnswer::None, 50, 50);
+        chronicle.hear(&own, "fix", &pull(PullState::Merged, None, Checks::None), 60, 60);
 
         // Then
         assert_eq!(on_the_other, (vec![], vec![]));

@@ -68,9 +68,9 @@ impl Store {
         }
         if sign == Sign::Input
             && let Some(selected) = self.ui.selected.clone()
-            && self.attendance.look(&selected, &self.state.news.events, now)
+            && let Some(seen) = self.attendance.look(&selected, &self.state.news.events, now)
         {
-            self.tell_seen(LookedAt::Worktree { workspace: selected, until: now }, cx);
+            self.tell_seen(seen, cx);
         }
         let (last, saved) = (self.attendance.last_input(), self.ui.last_input);
         let is_old = last.is_some_and(|last| last.saturating_sub(saved.unwrap_or(0)) >= EXACT);
@@ -84,15 +84,13 @@ impl Store {
     pub(crate) fn open_news(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let now = now();
         self.attendance.open(workspace, now);
-        // A daemon of an earlier version has none, and does not know the question.
-        if self.state.news.events.iter().any(|event| event.workspace == *workspace) {
-            self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
-        }
+        // Also without any news here: some may be on their way, and the window may be closed before they arrive.
+        self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
     }
 
     /// The daemon still has something that has happened before the user has looked there.
-    pub(crate) fn tell_late_news(&self, cx: &Context<Self>) {
-        self.attendance.late(&self.state.news.events).into_iter().for_each(|seen| self.tell_seen(seen, cx));
+    pub(crate) fn tell_late_news(&mut self, cx: &Context<Self>) {
+        self.attendance.late(&self.state.news.events, now()).into_iter().for_each(|seen| self.tell_seen(seen, cx));
     }
 
     /// When the daemon does not hear of it, it tells these again. That is no trouble for anybody who opens a worktree.
@@ -159,7 +157,8 @@ impl Shell {
     fn news_rows(&self, cx: &App) -> Vec<Row> {
         let store = self.store.read(cx);
         let outcomes = self.outcomes.read(cx);
-        let unknown = store.attendance.unheard(&store.state.news.open_pulls).into_iter();
+        let pulls = outcomes.pulls_to_hear_of(store);
+        let unknown = store.attendance.unheard(&pulls).into_iter();
         let unknown = unknown.filter(|id| outcomes.trouble_with(id).is_some()).cloned().map(Row::Unknown);
         store.unseen_news().into_iter().map(Row::Event).chain(unknown).collect()
     }
@@ -190,7 +189,10 @@ impl Shell {
         let (text, state) = self.news_told(cx)?;
         let palette = Palette::get(cx);
         let hide = Self::answer("hide-news", t!("Not now"), cx, |shell, _, cx| {
-            shell.store.update(cx, |store, _| store.attendance.put_off());
+            shell.store.update(cx, |store, cx| {
+                store.attendance.put_off();
+                cx.notify();
+            });
             // Otherwise the line would open the list.
             cx.stop_propagation();
         });
@@ -266,7 +268,7 @@ impl Shell {
                 (state_of(event.what.group()), text, Some(event.at))
             }
             Row::Unknown(workspace) => {
-                let why = self.outcomes.read(cx).trouble_with(workspace).map(one_line).unwrap_or_default();
+                let why = self.outcomes.read(cx).trouble_with(workspace).as_deref().map(one_line).unwrap_or_default();
                 (NodeState::Unknown, t!("Pull request not known: {why}", why = why), None)
             }
         }

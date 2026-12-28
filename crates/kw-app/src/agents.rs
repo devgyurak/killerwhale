@@ -480,21 +480,29 @@ impl Agents {
         found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no such agent: {id}")))
     }
 
-    /// An event from a hook of the agent whose process is `pid`.
-    pub fn report(&self, kind: AgentKind, pid: u32, event: &Value, places: Places<'_>, owner: Owner<'_>) {
+    /// An event from a hook of the agent whose process is `pid`. Gives the agent as it was right after that, because its next
+    /// event may come at once.
+    pub fn report(
+        &self,
+        kind: AgentKind,
+        pid: u32,
+        event: &Value,
+        places: Places<'_>,
+        owner: Owner<'_>,
+    ) -> Option<Agent> {
         let _turn = self.arrivals.turn(pid);
         self.forget_reused(pid);
         let is_known = self.is_known(pid);
         // Which of the processes speaks does not matter once that is settled.
         if (!is_known || self.is_open(pid)) && !self.look_up(kind, pid, event, places, owner) && !is_known {
-            return;
+            return None;
         }
         let now = self.ports.clock.now();
         let mut table = self.table();
-        let Some(agent) = table.by_pid(pid) else { return };
+        let agent = table.by_pid(pid)?;
         // The agent's own kind: some run the hooks of others as well.
         let origin = Origin { conversation: agent.conversation.as_deref(), crew: Some(&agent.crew) };
-        let Some(report) = read_hook(agent.kind, event, origin) else { return };
+        let report = read_hook(agent.kind, event, origin)?;
         let mut changed = false;
         let moved = report.conversation.is_some() && agent.conversation != report.conversation;
         if moved {
@@ -521,11 +529,13 @@ impl Agents {
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
         }
         let update = record(agent).filter(|_| moved);
+        let now_known = agent.clone();
         self.save(update);
         drop(table);
         if changed {
             self.changes.announce();
         }
+        Some(now_known)
     }
 
     /// Conversations that agents have left since the last time somebody asked.

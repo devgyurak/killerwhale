@@ -285,6 +285,8 @@ pub(crate) struct SettingsForm {
     pub(crate) piece: Piece,
     /// What the user has just pressed for the chosen shortcut. It takes its place.
     pub(crate) pressed: Option<Shortcut>,
+    /// What stood in that place before. It comes back when the change is refused.
+    pub(crate) replaced: Option<Shortcut>,
     scroll: ScrollHandle,
     /// Of a shortcut.
     pub(crate) recording: Option<Recording>,
@@ -347,6 +349,7 @@ impl Shell {
             is_on_row: false,
             piece: Piece::Row,
             pressed: None,
+            replaced: None,
             scroll: ScrollHandle::new(),
             recording: None,
             error: None,

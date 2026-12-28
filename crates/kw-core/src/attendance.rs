@@ -55,7 +55,13 @@ impl Attendance {
     /// Says whether the user comes back with that.
     pub fn note(&mut self, sign: Sign, now: Millis) -> bool {
         let since = self.presence.note(sign, now);
+        self.forget_later_than(now);
         self.come_home(since, now)
+    }
+
+    /// The clock was set back since then, and that says nothing about what happens from now on.
+    fn forget_later_than(&mut self, now: Millis) {
+        self.seen.retain(|_, seen| *seen <= now);
     }
 
     fn come_home(&mut self, since: Option<Millis>, now: Millis) -> bool {
@@ -69,31 +75,29 @@ impl Attendance {
         self.home.as_ref().map(|home| home.back.saturating_sub(home.since))
     }
 
+    /// When the user came back, as long as they want to be told.
+    pub fn back(&self) -> Option<Millis> {
+        self.home.as_ref().map(|home| home.back)
+    }
+
     fn is_unseen(&self, event: &Event) -> bool {
         self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !self.known.contains(event)
     }
 
-    /// The user does something with a worktree before them. Says whether the daemon has to hear of it.
-    pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
+    /// The user does something with a worktree before them. Gives what the daemon has to hear of: only what is there, because
+    /// something from the absence may be told only later.
+    pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> Option<LookedAt> {
         // An answered question, and a check that has passed since then, are no news any more.
-        let had = self.kept.len();
         self.kept.retain(|event| events.contains(event));
         self.known.retain(|event| events.contains(event));
-        let has_changed = self.keep(workspace, events, until) || self.kept.len() != had;
-        has_changed && !self.kept.iter().any(|event| event.workspace == *workspace)
-    }
-
-    /// Says whether there is something new.
-    fn keep(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
-        let is_own = |event: &&Event| event.workspace == *workspace && event.at <= until && self.is_unseen(event);
-        let new: Vec<_> = events.iter().filter(is_own).cloned().collect();
-        if new.is_empty() {
-            return false;
-        }
-        let home = self.home.as_ref();
-        self.kept.extend(new.into_iter().filter(|event| home.is_some_and(|home| home.is_about(event))));
-        self.seen.insert(workspace.clone(), until);
-        true
+        let is_new = |event: &&Event| {
+            let is_own = event.workspace == *workspace && event.at <= until;
+            is_own && self.is_unseen(event) && !self.kept.contains(event)
+        };
+        let is_told = |event: &Event| self.home.as_ref().is_some_and(|home| home.is_about(event));
+        let (kept, over): (Vec<_>, Vec<_>) = events.iter().filter(is_new).cloned().partition(is_told);
+        self.kept.extend(kept);
+        self.know(over)
     }
 
     /// The user has opened a worktree.
@@ -122,7 +126,8 @@ impl Attendance {
     }
 
     /// What has happened in a worktree before it was opened, and was told only after that.
-    pub fn late(&self, events: &[Event]) -> Vec<LookedAt> {
+    pub fn late(&mut self, events: &[Event], now: Millis) -> Vec<LookedAt> {
+        self.forget_later_than(now);
         let has_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
         let is_late = |id: &WorkspaceId, until: Millis| {
             events.iter().any(|event| event.workspace == *id && event.at <= until && !self.known.contains(event))
@@ -205,6 +210,40 @@ mod tests {
     }
 
     #[test]
+    fn given_worktree_that_was_opened_when_the_clock_is_set_back_then_what_happens_there_is_told() {
+        // Given
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.note(Sign::Input, 640 * MINUTE);
+        user.note(Sign::Locked, 641 * MINUTE);
+        let events = [check("ws_1", 645)];
+
+        // When
+        user.note(Sign::Unlocked, 650 * MINUTE);
+
+        // Then
+        assert_eq!(places(&user.news(&events)), ["ws_1"]);
+        assert_eq!(user.late(&events, 651 * MINUTE), []);
+    }
+
+    #[test]
+    fn given_clock_that_is_set_back_while_the_user_is_away_when_news_comes_then_it_waits_for_them() {
+        // Given
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.note(Sign::Locked, 701 * MINUTE);
+        let events = [check("ws_1", 645)];
+
+        // When
+        let late = user.late(&events, 646 * MINUTE);
+
+        // Then
+        assert_eq!(late, []);
+        user.note(Sign::Unlocked, 650 * MINUTE);
+        assert_eq!(places(&user.news(&events)), ["ws_1"]);
+    }
+
+    #[test]
     fn given_news_of_an_absence_when_the_user_comes_back_then_what_came_later_is_not_among_it() {
         // Given
         let user = back();
@@ -230,7 +269,7 @@ mod tests {
         let after = user.news(&events);
 
         // Then
-        assert!(!is_told);
+        assert_eq!(is_told, None);
         assert_eq!((places(&before), places(&after)), (vec!["ws_2", "ws_1"], vec!["ws_2"]));
     }
 
@@ -247,7 +286,25 @@ mod tests {
         let after_a_new_daemon = user.look(&own, &events, 34 * MINUTE);
 
         // Then
-        assert_eq!((first, again, after_a_new_daemon), (true, false, true));
+        let told = Some(LookedAt::These(events.to_vec()));
+        assert_eq!((first, again, after_a_new_daemon), (told.clone(), None, told));
+    }
+
+    #[test]
+    fn given_worktree_that_was_open_all_the_time_when_its_news_comes_after_a_key_then_it_is_still_told() {
+        // Given
+        let mut user = back();
+        let own = WorkspaceId::new("ws_1");
+        let (late, after) = (event("ws_1", Subject::Agent(AgentId::new("ag_1")), DONE, 10), check("ws_1", 31));
+
+        // When
+        let first = user.look(&own, std::slice::from_ref(&after), 32 * MINUTE);
+        let both = [late.clone(), after.clone()];
+        let second = (user.late(&both, 33 * MINUTE), user.look(&own, &both, 33 * MINUTE));
+
+        // Then
+        assert_eq!((first, second), (Some(LookedAt::These(vec![after])), (vec![], None)));
+        assert_eq!(user.news(&both), [late]);
     }
 
     #[test]
@@ -313,13 +370,13 @@ mod tests {
         let passed = event("ws_1", Subject::Check, What::CheckPassed, 35);
         let events = [passed.clone(), done.clone()];
         let while_one_is_kept = (user.look(&own, &events, 36 * MINUTE), user.news(&events));
-        let events = [passed];
+        let events = [passed.clone()];
         let without_it = (user.look(&own, &events, 37 * MINUTE), user.news(&events));
 
         // Then
-        assert!(!is_told);
-        assert_eq!(while_one_is_kept, (false, vec![done]));
-        assert_eq!(without_it, (true, vec![]));
+        assert_eq!(is_told, None);
+        assert_eq!(while_one_is_kept, (Some(LookedAt::These(vec![passed])), vec![done]));
+        assert_eq!(without_it, (None, vec![]));
     }
 
     #[test]
@@ -381,7 +438,8 @@ mod tests {
         user.open(&own, 31 * MINUTE);
 
         // When
-        let (before, after) = (user.late(&[check("ws_1", 32), check("ws_2", 10)]), user.late(&[check("ws_1", 30)]));
+        let before = user.late(&[check("ws_1", 32), check("ws_2", 10)], 32 * MINUTE);
+        let after = user.late(&[check("ws_1", 30)], 32 * MINUTE);
 
         // Then
         assert_eq!((before, after), (vec![], vec![LookedAt::Worktree { workspace: own, until: 31 * MINUTE }]));
@@ -394,7 +452,7 @@ mod tests {
         user.look(&WorkspaceId::new("ws_1"), &events, 30 * MINUTE);
 
         // When
-        let late = user.late(&events);
+        let late = user.late(&events, 30 * MINUTE);
 
         // Then
         assert_eq!(late, []);

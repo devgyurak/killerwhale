@@ -162,6 +162,9 @@ impl Comebacks {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Condvar;
+    use std::time::Duration;
+
     use rstest::rstest;
     use serde_json::json;
 
@@ -250,13 +253,17 @@ mod tests {
         // Given
         let (comebacks, _, due) = due(&["ag_1", "ag_2"]);
         let told = Mutex::new(Vec::new());
+        let (no, is_said) = std::sync::mpsc::channel();
+        let is_said = Mutex::new(is_said);
 
         // When
         comebacks.tell(&due, |id, permit| {
-            let permit = permit().ok_or_else(|| unsent(Text::NotTyped))?;
+            // The second one gets its turn only after the no.
+            (*id == due[1]).then(|| is_said.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap());
+            drop(permit().ok_or_else(|| unsent(Text::NotTyped))?);
             told.lock().unwrap().push(id.to_string());
-            drop(permit);
             comebacks.set(Some(false));
+            no.send(()).unwrap();
             Ok(())
         });
 
@@ -268,13 +275,16 @@ mod tests {
     fn given_two_that_can_go_on_when_the_program_of_one_does_not_read_then_the_other_is_told_meanwhile() {
         // Given
         let (comebacks, _, due) = due(&["ag_1", "ag_2"]);
-        let both = std::sync::Barrier::new(2);
+        let under_way = (Mutex::new(0), Condvar::new());
 
         // When
         comebacks.tell(&due, |_, _| {
+            *under_way.0.lock().unwrap() += 1;
+            under_way.1.notify_all();
             // Neither of them ends before the other one is under way.
-            both.wait();
-            Ok(())
+            let count = under_way.0.lock().unwrap();
+            let waited = under_way.1.wait_timeout_while(count, Duration::from_secs(10), |count| *count < 2).unwrap().1;
+            (!waited.timed_out()).then_some(()).ok_or_else(|| unsent(Text::NotTyped))
         });
 
         // Then

@@ -74,19 +74,100 @@ impl Chronicler {
         Ok(())
     }
 
-    pub fn follow(&self, now: &Now<'_>) -> Noted {
-        self.change(|chronicle| chronicle.follow(now))
+    /// `look` finds out what there is now, and gives it on. Nobody else notes anything meanwhile: what was found before the
+    /// last change would take out what that has brought.
+    pub fn follow(&self, look: impl FnOnce(&mut dyn FnMut(&Now<'_>))) -> Noted {
+        self.change(|chronicle| look(&mut |now| chronicle.follow(now)))
     }
 
     pub fn knows_pull(&self, workspace: &WorkspaceId, branch: &str) -> bool {
         self.inner().now.knows_pull(workspace, branch)
     }
 
-    pub fn hear(&self, workspace: &WorkspaceId, branch: &str, answer: &PullAnswer, now: Millis) -> Noted {
-        self.change(|chronicle| chronicle.hear(workspace, branch, answer, now))
+    /// `asked` is when the question began.
+    pub fn hear(
+        &self,
+        workspace: &WorkspaceId,
+        branch: &str,
+        answer: &PullAnswer,
+        asked: Millis,
+        now: Millis,
+    ) -> Noted {
+        self.change(|chronicle| chronicle.hear(workspace, branch, answer, asked, now))
     }
 
-    pub fn see(&self, seen: LookedAt) -> Noted {
-        self.change(|chronicle| chronicle.see(seen))
+    /// `now` is asked only when nobody else notes anything: what comes before it was there when the user looked.
+    pub fn see(&self, seen: LookedAt, now: impl FnOnce() -> Millis) -> Noted {
+        self.change(|chronicle| {
+            let now = now();
+            chronicle.see(seen, now);
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "helpers of tests")]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use kw_core::orchestration::Overview;
+    use kw_core::project::Workspace;
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Nowhere;
+
+    impl Store for Nowhere {
+        fn load(&self, _: &str) -> Result<Vec<(String, String)>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn commit(&self, _: &[Change]) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+
+    fn note(note: &mut dyn FnMut(&Now<'_>), workspaces: &[Workspace], agents: &[kw_core::agent::Agent]) {
+        note(&Now { at: 100, workspaces, agents, teams: &Overview::default(), cards: &[], findings: &[] });
+    }
+
+    #[test]
+    fn given_worktree_that_somebody_has_not_seen_yet_when_its_agent_is_done_meanwhile_then_that_stays() {
+        // Given
+        let chronicler = Chronicler::open(Arc::new(Nowhere), 0).unwrap();
+        let workspace: Workspace = serde_json::from_value(json!({
+            "id": "ws_1", "project": "prj_1", "name": "a", "path": "/w/a", "branch": "a", "head": null,
+            "is_main": false, "locked": false, "present": true, "created_by_us": true, "base_ref": null,
+            "port_base": null, "pinned": false, "note": "", "created_at": 0,
+        }))
+        .unwrap();
+        let mut status = kw_core::agent::Status::found(50);
+        status.activity = kw_core::agent::Activity::Done(kw_core::agent::Outcome::Completed);
+        let agent = serde_json::from_value(json!({
+            "id": "ag_1", "kind": "claude", "session": "se_1", "workspace": "ws_1", "cwd": "/w/a/packages/web",
+            "conversation": null, "pid": null, "status": status, "started_at": 0, "ended_at": null,
+        }))
+        .unwrap();
+        let (workspaces, agents) = ([workspace], [agent]);
+        let (told, hears) = channel();
+
+        // When
+        std::thread::scope(|scope| {
+            let _ = chronicler.follow(|tell| {
+                scope.spawn(|| {
+                    let _ = chronicler.follow(|tell| note(tell, &workspaces, &agents));
+                    told.send(()).unwrap();
+                });
+                // The other one waits for this one. If it did not, it would be done by then.
+                hears.recv_timeout(Duration::from_millis(300)).unwrap_err();
+                note(tell, &[], &[]);
+            });
+        });
+
+        // Then
+        assert_eq!(chronicler.news().events.len(), 1);
     }
 }
