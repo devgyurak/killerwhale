@@ -93,7 +93,8 @@ unsafe extern "C" fn serialize<const AT: usize>(scanner: *mut c_void, out: *mut 
     let guard = &GUARDS[AT];
     let Some(original) = guard.original.get() else { return 0 };
     let mut room = MaybeUninit::<[u64; ROOM / 8]>::uninit();
-    // SAFETY: It is the function that belongs to this scanner. None of the four writes more than a few bytes after `MOST`.
+    // SAFETY: It is the function that belongs to this scanner. None of the four writes more than a few bytes after `MOST` in
+    // the versions that `Cargo.lock` names.
     let length = unsafe { original(scanner, room.as_mut_ptr().cast()) };
     let size = length as usize;
     if size > MOST {
