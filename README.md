@@ -337,7 +337,7 @@ kw merge-order                            # what to merge first
 kw check set "cargo test"                 # how this project is tested
 kw check run fix-login                    # runs it, whatever the agent says
 kw rewind                                 # the files before and after each turn of an agent
-kw settings backup                        # the settings, encrypted, to a git repository of yours
+kw settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
 kw worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 

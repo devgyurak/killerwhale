@@ -339,7 +339,7 @@ kw merge-order                            # 무엇부터 머지할지
 kw check set "cargo test"                 # 이 프로젝트를 테스트하는 명령을 정합니다
 kw check run fix-login                    # 에이전트가 뭐라고 하든 직접 돌립니다
 kw rewind                                 # 에이전트의 턴마다 그 전후의 파일
-kw settings backup                        # 설정을 암호화해 내 git 저장소에 백업합니다
+kw settings backup --to <repository>      # 설정을 암호화해 내 git 저장소에 백업합니다
 kw worktree rm fix-login                  # 실행 중인 것이 없으면 보관합니다
 ```
 

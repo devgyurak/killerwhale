@@ -137,7 +137,7 @@ let absence: { from: number; to: number } | undefined;
 /** Since when the two worktrees conflict, until that is looked at. */
 let clashedAt = 0;
 let hasSeenClash = false;
-/** Questions that were looked at, by when they were asked. */
+/** News of agents that was looked at, by when it began. */
 const looked = new Set<number>();
 /** The worktrees that are not laid over the others. */
 const hiddenLayers = new Set<string>();
@@ -318,8 +318,9 @@ function news(): News[] {
 const signOf = (state: News["state"]) => (state === "failed" ? one<HTMLTemplateElement>("[data-x]").content.firstElementChild!.cloneNode(true) : make("span", "mark"));
 /** Looked at, so there is nothing new about it any more. */
 function look(agent?: Agent) {
-  if (agent?.state === "done") agent.state = "idle";
-  if (agent?.state === "needs") looked.add(agent.since);
+  if (!agent) return;
+  if (agent.state === "done" || agent.state === "needs") looked.add(agent.since);
+  if (agent.state === "done") agent.state = "idle";
 }
 function seeClash() {
   if (clashedAt) [clashedAt, hasSeenClash] = [0, true];
@@ -479,7 +480,8 @@ function front(tab: string) {
   if (!tree.tabs.includes(tab)) tree.tabs.splice(tree.tabs.indexOf(tree.front) + 1, 0, tab);
   tree.front = tab;
   look(agentOf(tab));
-  // The news of it is at this worktree.
+  // Whoever opens a worktree has seen all news of it, also of agents behind the tab in front.
+  news().filter((event) => event.tree === chosen).forEach(({ at }) => looked.add(at));
   if (chosen === "shop/fix-login") seeClash();
   draw();
 }
