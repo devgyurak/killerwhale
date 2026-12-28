@@ -228,6 +228,10 @@ impl Outcomes {
         let is_return = back.is_some() && back != self.back;
         if is_return {
             self.asked_since.clear();
+            if self.fails > 0 {
+                // The network may be back as well. The next failure is a first one again.
+                (self.fails, self.rests_until) = (0, None);
+            }
         }
         self.back = back;
         let is_other = self.selected != selected || is_return || (has_unheard && !self.has_unheard);
@@ -318,9 +322,9 @@ impl Outcomes {
                     Next::End => return,
                 };
                 let request = Request::Look { workspace: workspace.clone(), look: Look::PullRequest };
-                let Ok(reply) = outcomes.update(cx, |outcomes, cx| {
+                let Ok((reply, back)) = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = true;
-                    outcomes.store.read(cx).request(request, cx)
+                    (outcomes.store.read(cx).request(request, cx), outcomes.back)
                 }) else {
                     return;
                 };
@@ -331,7 +335,7 @@ impl Outcomes {
                 };
                 let is_heard = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = false;
-                    outcomes.receive(workspace, answer, cx);
+                    outcomes.receive(workspace, answer, back, cx);
                 });
                 if is_heard.is_err() {
                     return;
@@ -408,18 +412,30 @@ impl Outcomes {
         }
     }
 
-    fn receive(&mut self, workspace: WorkspaceId, answer: Result<PullAnswer, String>, cx: &mut Context<Self>) {
+    /// `back` is the return after which it was asked.
+    fn receive(
+        &mut self,
+        workspace: WorkspaceId,
+        answer: Result<PullAnswer, String>,
+        back: Option<Millis>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_since = back == self.store.read(cx).attendance.back();
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
-        self.asked_since.insert(workspace.clone());
+        if is_since {
+            self.asked_since.insert(workspace.clone());
+        }
         let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked, refused: None });
         known.asked = asked;
         let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
         let has_changed = had != known.refused;
         let rest = match answer {
             Ok(answer) => {
-                self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
+                if is_since {
+                    self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
+                }
                 let was_asked = matches!(answer, PullAnswer::None | PullAnswer::Found(_));
                 known.answer = Some(answer);
                 if was_asked {

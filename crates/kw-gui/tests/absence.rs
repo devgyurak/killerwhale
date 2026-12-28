@@ -279,7 +279,7 @@ fn given_two_pull_requests_when_github_has_refused_only_one_so_far_then_the_othe
 
     // When
     front(&mut desk);
-    desk.pass(70_000);
+    desk.pass(5_000);
 
     // Then
     let shell = desk.shell();
@@ -366,6 +366,52 @@ fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it
     );
     // So that the next window does not tell it again.
     assert_eq!(seen(&desk), ["Codex asks for permission"]);
+}
+
+#[test]
+fn given_question_from_before_the_return_when_its_answer_comes_after_it_then_github_is_asked_once_more() {
+    // Given
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let mut desk = desk_with(left(42), with_pull(), move |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        // Only the first one waits: after that nobody holds the other end.
+        is_about_pull(request).then(|| held.lock().unwrap().recv());
+        is_about_any.then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+    });
+    front(&mut desk);
+    desk.pass(5_000);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the question", |_| daemon.count(is_about_pull) == 1);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+    drop(release);
+    desk.pass(30_000);
+
+    // Then
+    assert_eq!(desk.daemon.count(is_about_pull), 2);
+}
+
+#[test]
+fn given_long_time_without_a_network_when_the_user_comes_back_then_github_is_asked_at_once() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, "no network")))
+    });
+    front(&mut desk);
+    (0..40).for_each(|_| desk.pass(60_000));
+    let before = desk.daemon.count(is_about_pull);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+    desk.pass(5_000);
+
+    // Then
+    assert!(desk.daemon.count(is_about_pull) > before);
 }
 
 #[test]

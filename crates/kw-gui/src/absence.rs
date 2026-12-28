@@ -68,9 +68,9 @@ impl Store {
         }
         if sign == Sign::Input
             && let Some(selected) = self.ui.selected.clone()
-            && self.attendance.look(&selected, &self.state.news.events, now)
+            && let Some(seen) = self.attendance.look(&selected, &self.state.news.events, now)
         {
-            self.tell_seen(LookedAt::Worktree { workspace: selected, until: now }, cx);
+            self.tell_seen(seen, cx);
         }
         let (last, saved) = (self.attendance.last_input(), self.ui.last_input);
         let is_old = last.is_some_and(|last| last.saturating_sub(saved.unwrap_or(0)) >= EXACT);

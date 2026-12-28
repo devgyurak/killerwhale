@@ -78,27 +78,20 @@ impl Attendance {
         self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !self.known.contains(event)
     }
 
-    /// The user does something with a worktree before them. Says whether the daemon has to hear of it.
-    pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
+    /// The user does something with a worktree before them. Gives what the daemon has to hear of: only what is there, because
+    /// something from the absence may be told only later.
+    pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> Option<LookedAt> {
         // An answered question, and a check that has passed since then, are no news any more.
-        let had = self.kept.len();
         self.kept.retain(|event| events.contains(event));
         self.known.retain(|event| events.contains(event));
-        let has_changed = self.keep(workspace, events, until) || self.kept.len() != had;
-        has_changed && !self.kept.iter().any(|event| event.workspace == *workspace)
-    }
-
-    /// Says whether there is something new.
-    fn keep(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> bool {
-        let is_own = |event: &&Event| event.workspace == *workspace && event.at <= until && self.is_unseen(event);
-        let new: Vec<_> = events.iter().filter(is_own).cloned().collect();
-        if new.is_empty() {
-            return false;
-        }
-        let home = self.home.as_ref();
-        self.kept.extend(new.into_iter().filter(|event| home.is_some_and(|home| home.is_about(event))));
-        self.seen.insert(workspace.clone(), until);
-        true
+        let is_new = |event: &&Event| {
+            let is_own = event.workspace == *workspace && event.at <= until;
+            is_own && self.is_unseen(event) && !self.kept.contains(event)
+        };
+        let is_told = |event: &Event| self.home.as_ref().is_some_and(|home| home.is_about(event));
+        let (kept, over): (Vec<_>, Vec<_>) = events.iter().filter(is_new).cloned().partition(is_told);
+        self.kept.extend(kept);
+        self.know(over)
     }
 
     /// The user has opened a worktree.
@@ -235,7 +228,7 @@ mod tests {
         let after = user.news(&events);
 
         // Then
-        assert!(!is_told);
+        assert_eq!(is_told, None);
         assert_eq!((places(&before), places(&after)), (vec!["ws_2", "ws_1"], vec!["ws_2"]));
     }
 
@@ -252,7 +245,25 @@ mod tests {
         let after_a_new_daemon = user.look(&own, &events, 34 * MINUTE);
 
         // Then
-        assert_eq!((first, again, after_a_new_daemon), (true, false, true));
+        let told = Some(LookedAt::These(events.to_vec()));
+        assert_eq!((first, again, after_a_new_daemon), (told.clone(), None, told));
+    }
+
+    #[test]
+    fn given_worktree_that_was_open_all_the_time_when_its_news_comes_after_a_key_then_it_is_still_told() {
+        // Given
+        let mut user = back();
+        let own = WorkspaceId::new("ws_1");
+        let (late, after) = (event("ws_1", Subject::Agent(AgentId::new("ag_1")), DONE, 10), check("ws_1", 31));
+
+        // When
+        let first = user.look(&own, std::slice::from_ref(&after), 32 * MINUTE);
+        let both = [late.clone(), after.clone()];
+        let second = (user.late(&both), user.look(&own, &both, 33 * MINUTE));
+
+        // Then
+        assert_eq!((first, second), (Some(LookedAt::These(vec![after])), (vec![], None)));
+        assert_eq!(user.news(&both), [late]);
     }
 
     #[test]
@@ -318,13 +329,13 @@ mod tests {
         let passed = event("ws_1", Subject::Check, What::CheckPassed, 35);
         let events = [passed.clone(), done.clone()];
         let while_one_is_kept = (user.look(&own, &events, 36 * MINUTE), user.news(&events));
-        let events = [passed];
+        let events = [passed.clone()];
         let without_it = (user.look(&own, &events, 37 * MINUTE), user.news(&events));
 
         // Then
-        assert!(!is_told);
-        assert_eq!(while_one_is_kept, (false, vec![done]));
-        assert_eq!(without_it, (true, vec![]));
+        assert_eq!(is_told, None);
+        assert_eq!(while_one_is_kept, (Some(LookedAt::These(vec![passed])), vec![done]));
+        assert_eq!(without_it, (None, vec![]));
     }
 
     #[test]

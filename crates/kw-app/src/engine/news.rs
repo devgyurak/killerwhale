@@ -11,12 +11,15 @@ use crate::api::{Caller, Failure};
 impl Engine {
     /// Notes what has happened since the last time.
     pub(super) fn follow_news(&self) {
-        let view = self.view();
-        let (agents, teams) = (self.sessions.agents().all(), self.teams.overview());
-        let (cards, findings) = (self.checks.cards(), self.radar.findings());
-        let now =
-            Now { workspaces: &view.workspaces, agents: &agents, teams: &teams, cards: &cards, findings: &findings };
-        if self.chronicler.follow(&now).is_new {
+        let noted = self.chronicler.follow(|note| {
+            let view = self.view();
+            let (agents, teams) = (self.sessions.agents().all(), self.teams.overview());
+            let (cards, findings) = (self.checks.cards(), self.radar.findings());
+            let at = self.sessions.agents().now();
+            let workspaces = &view.workspaces;
+            note(&Now { at, workspaces, agents: &agents, teams: &teams, cards: &cards, findings: &findings });
+        });
+        if noted.is_new {
             self.changes.announce();
         }
     }
@@ -45,7 +48,7 @@ impl Engine {
                 LookedAt::These(events.into_iter().map(|event| Event { at: event.at.min(now), ..event }).collect())
             }
         };
-        let noted = self.chronicler.see(seen);
+        let noted = self.chronicler.see(seen, now);
         if noted.is_new {
             self.changes.announce();
         }
