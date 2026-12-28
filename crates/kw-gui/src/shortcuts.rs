@@ -501,7 +501,7 @@ impl Shell {
             button.text_color(palette.faint).hover(|style| style.bg(palette.hover).text_color(palette.text)).child(text)
         };
         let listens = || {
-            div().text_color(palette.dim).child(match slot {
+            div().min_w_0().text_color(palette.dim).child(match slot {
                 Some(Slot::New) => t!("Press the keys\u{2026} Esc cancels"),
                 _ => t!("Press the keys\u{2026} Esc cancels, Backspace takes them away"),
             })
@@ -538,6 +538,8 @@ impl Shell {
         let is_changed = self.keys.chosen.contains_key(id);
         let reset = small(("keys-reset", 0), t!("Reset")).border_1().border_color(edge(Piece::Reset));
         let reset = reset.on_click(cx.listener(move |shell, _, _, cx| shell.reset_keys(id, cx)));
+        let pieces = div().flex().items_center().gap(dp(6.0)).min_w_0().when(is_changed, |row| row.child(reset));
+        let pieces = pieces.children(keys).child(add);
         div()
             .id(id)
             .flex()
@@ -557,12 +559,14 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    // What has no room beside the name goes below it.
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(dp(6.0))
-                    .child(div().flex_1().min_w_0().truncate().child(command.shown()))
-                    .when(is_changed, |row| row.child(reset))
-                    .children(keys)
-                    .child(add),
+                    // As high as the keys, so that it stays where it is when they are not beside it.
+                    .child(div().flex_1().min_w(dp(200.0)).py(dp(2.0)).truncate().child(command.shown()))
+                    .child(pieces),
             )
             .children(Self::problem(form.error.as_deref().filter(|_| is_chosen), palette))
     }

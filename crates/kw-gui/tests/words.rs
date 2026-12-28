@@ -11,8 +11,8 @@ use kw_core::agent::AgentKind;
 use kw_core::backup::BackupView;
 use kw_core::words::Language;
 use kw_gui::shell::{
-    HandOver, NewWorktree, RemoveWorktree, SetCheck, ShowBackups, ShowHooks, ShowPermissions, ShowSettings, ShowTurns,
-    StartAgent,
+    HandOver, NewWorktree, RemoveWorktree, SetCheck, ShowBackups, ShowHooks, ShowKeys, ShowPermissions, ShowSettings,
+    ShowTurns, StartAgent,
 };
 use kw_gui::store::now;
 use kw_gui::words::of_system;
@@ -184,4 +184,27 @@ fn given_views_with_much_longer_names_when_drawing_the_title_bar_then_they_do_no
 
     // Then
     assert!(beside_long_names == usual);
+}
+
+/// The begin of the name of the only command that the settings have found.
+fn name_of_command(desk: &mut Desk, name: &str) -> RgbaImage {
+    let picture = picture(desk, name);
+    image::imageops::crop_imm(&picture, 391 * POINT, 252 * POINT, 100 * POINT, 24 * POINT).to_image()
+}
+
+#[test]
+fn given_texts_that_are_much_longer_when_a_command_waits_for_keys_then_its_name_can_still_be_read() {
+    // Given
+    lengthen();
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.does(ShowKeys);
+    desk.write("side_panel");
+    let before = name_of_command(&mut desk, "long-keys");
+
+    // When
+    desk.press("enter", "enter");
+    let waiting = name_of_command(&mut desk, "long-keys-listening");
+
+    // Then
+    assert!(waiting == before);
 }
