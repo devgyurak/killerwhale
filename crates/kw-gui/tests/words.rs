@@ -14,15 +14,24 @@ use kw_gui::shell::{
     HandOver, NewWorktree, RemoveWorktree, SetCheck, ShowBackups, ShowHooks, ShowPermissions, ShowSettings, ShowTurns,
     StartAgent,
 };
+use kw_gui::store::now;
 use kw_gui::words::of_system;
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk, desk_of, desk_with_globals, facts, selected};
 use support::{lengthen, shot};
 
 fn picture(desk: &mut Desk, name: &str) -> RgbaImage {
     desk.settle();
     shot(&mut desk.cx, desk.window.into(), name)
+}
+
+/// Agents that have been at it for so long that nothing about the time changes between two pictures.
+fn long_busy() -> Value {
+    let mut busy = busy();
+    let agents = busy["agents"].as_array_mut().unwrap();
+    agents.iter_mut().for_each(|agent| agent["status"]["since"] = json!(now() - 50 * 3_600_000));
+    busy
 }
 
 #[rstest]
@@ -33,11 +42,13 @@ fn given_open_dialog_when_choosing_another_language_then_it_looks_as_if_it_had_b
     #[case] action: &dyn Action,
 ) {
     // Given
-    let mut korean = desk_with_globals(selected("ws_2"), busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
+    let mut korean =
+        desk_with_globals(selected("ws_2"), long_busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
     korean.chooses(|settings| settings.language = Some(Language::Korean));
     korean.does_one(action);
     let wanted = picture(&mut korean, &format!("korean-{name}"));
-    let mut desk = desk_with_globals(selected("ws_2"), busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
+    let mut desk =
+        desk_with_globals(selected("ws_2"), long_busy(), |cx: &mut App| of_system(&["ko-KR".to_owned()], cx));
     desk.chooses(|settings| settings.language = Some(Language::English));
     desk.does_one(action);
     let english = picture(&mut desk, &format!("english-{name}"));
