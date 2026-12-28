@@ -1,6 +1,7 @@
 //! The main window with a daemon that the test plays.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
 use gpui::{
@@ -117,6 +118,31 @@ pub fn desk_with(
     answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
 ) -> Desk {
     desk_with_tools(ui, value, answer, Arc::new(NoTools))
+}
+
+/// A daemon that lets watches open and answers everything else this way.
+pub fn desk_with_watching(
+    ui: Ui,
+    value: Value,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> Desk {
+    let reply = move |request: &Request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => answer(request),
+    };
+    let mut desk = open_with(
+        reply,
+        value,
+        |daemon| {
+            daemon.allows_watch.store(true, Ordering::SeqCst);
+        },
+        Arc::new(NoTools),
+        USUAL,
+        |_| {},
+    );
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
 }
 
 /// Of the window.

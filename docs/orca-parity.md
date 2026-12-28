@@ -23,7 +23,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | done | `kw-core`, `kw-app`, `kw-gui` |
 | Keeping the computer awake | `src/main/power` | done | `kw-app`, `kw-host` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
-| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see [open decisions](decisions.md) |
+| File watching | `src/main/ipc/filesystem/watchers`, `src/main/ipc/filesystem/watcher-process` (with their tests beside them, such as `watchers/filesystem-file-watch.test.ts` and `watcher-process/native-subscriptions/parcel-watcher-file-subscription.test.ts`) | done | `kw-host`, `kw-app`, `kw-ipc`, `kw-gui`. Shallow folder and per-file watches of visible paths, with link rebinding, a 30-second sweep, and polling where watching fails, see [open decisions](decisions.md) |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
@@ -106,7 +106,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | The dialog for a new worktree starts with Enter; Orca wants Command or Control with it | One line is the usual prompt. Shift+Enter begins another |
 | A permission and a question have their own words in the list; in Orca both look the same | A permission takes a second, a question needs thought |
 | No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
-| Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
+| Only visible folders, open files, and preview pictures are watched, shallowly and per file; Orca watches the whole repository with its sidecar and also has shallow and per-file watchers | No watcher process follows the whole repository, and a folder such as `target` stops when it closes. Missing or retargeted links end in a retry or polling and are watched again, and a slow subscriber or Linux queue overflow can coalesce or drop events while the 30-second sweep catches changes |
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |
 | Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |

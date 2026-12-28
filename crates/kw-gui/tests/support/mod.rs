@@ -7,19 +7,20 @@ pub mod desk;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, HeadlessAppContext};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
-use kw_core::id::SessionId;
+use kw_app::ports::WatchPaths;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
 use kw_core::words::{Language, Text, Words, try_out};
 use kw_gui::assets::Assets;
 use kw_gui::emulator::Emulator;
 use kw_gui::ghostty::Settings;
-use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed};
+use kw_gui::link::{Attached, Backend, Keyboard, Keys, Output, Typed, Watch, WatchNews};
 use kw_gui::terminal::Wire;
 use kw_gui::theme::{self, Palette};
 use libghostty_vt::Terminal;
@@ -121,6 +122,22 @@ pub struct Opened {
 
 type Answer = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
 
+/// What happened to a watch of the fake daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchLog {
+    Opened(u64, WorkspaceId, WatchPaths),
+    Closed(u64),
+}
+
+/// A watch that the fake daemon opened.
+pub struct TestWatch {
+    pub id: u64,
+    pub workspace: WorkspaceId,
+    pub paths: WatchPaths,
+    pub sender: async_channel::Sender<WatchNews>,
+    pub is_closed: Arc<AtomicBool>,
+}
+
 /// A daemon that does what the test says.
 #[derive(Default)]
 pub struct FakeDaemon {
@@ -140,6 +157,18 @@ pub struct FakeDaemon {
     pub refusal: Mutex<Option<Failure>>,
     /// Terminals it cannot show.
     pub broken: Mutex<Vec<SessionId>>,
+    /// Whether watches open. False by default, like a daemon that does not know them.
+    pub allows_watch: AtomicBool,
+    /// Refuses watches with this failure while set.
+    pub watch_refusal: Mutex<Option<Failure>>,
+    pub watches: Mutex<Vec<TestWatch>>,
+    pub watch_log: Arc<Mutex<Vec<WatchLog>>>,
+    /// Zero means no limit of open watches.
+    pub watch_limit: AtomicUsize,
+    /// Waits before opening the next watch while set.
+    pub watch_gate: Mutex<Option<mpsc::Receiver<()>>>,
+    pub watch_blocked: AtomicBool,
+    next_watch: AtomicUsize,
 }
 
 impl FakeDaemon {
@@ -175,6 +204,42 @@ impl FakeDaemon {
 
     pub fn print(&self, session: &str, output: Output) {
         self.opened.lock().unwrap()[&SessionId::new(session)].last().unwrap().output.send_blocking(output).unwrap();
+    }
+
+    pub fn watch_targets(&self) -> Option<WatchPaths> {
+        let watches = self.watches.lock().unwrap();
+        watches.iter().rev().find(|watch| !watch.is_closed.load(Ordering::SeqCst)).map(|watch| watch.paths.clone())
+    }
+
+    pub fn is_watching(&self, path: &str) -> bool {
+        let path = std::path::Path::new(path);
+        self.watch_targets().is_some_and(|paths| paths.files.iter().chain(&paths.folders).any(|own| own == path))
+    }
+
+    pub fn open_watches(&self) -> usize {
+        self.watches.lock().unwrap().iter().filter(|watch| !watch.is_closed.load(Ordering::SeqCst)).count()
+    }
+
+    pub fn watch_log(&self) -> Vec<WatchLog> {
+        self.watch_log.lock().unwrap().clone()
+    }
+
+    /// Tells the newest watch that these paths changed.
+    pub fn change_watch(&self, paths: &[&str]) -> bool {
+        let watches = self.watches.lock().unwrap();
+        let Some(watch) = watches.iter().rev().find(|watch| !watch.is_closed.load(Ordering::SeqCst)) else {
+            return false;
+        };
+        watch.sender.try_send(WatchNews::Changed(paths.iter().map(std::path::PathBuf::from).collect())).is_ok()
+    }
+
+    /// Ends the newest watch as a closed connection would.
+    pub fn close_watch(&self) -> bool {
+        let watches = self.watches.lock().unwrap();
+        let Some(watch) = watches.iter().rev().find(|watch| !watch.is_closed.load(Ordering::SeqCst)) else {
+            return false;
+        };
+        watch.sender.try_send(WatchNews::Closed).is_ok()
     }
 }
 
@@ -223,6 +288,41 @@ impl Backend for FakeDaemon {
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
         self.restarts.lock().unwrap().push(ends_all);
         self.refusal.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+
+    fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure> {
+        if !self.allows_watch.load(Ordering::SeqCst) {
+            return Err(Failure::new(FailureKind::Invalid, "the running daemon does not know this"));
+        }
+        if let Some(failure) = self.watch_refusal.lock().unwrap().clone() {
+            return Err(failure);
+        }
+        let limit = self.watch_limit.load(Ordering::SeqCst);
+        if limit > 0 && self.open_watches() >= limit {
+            return Err(Failure::new(FailureKind::Conflict, "too many paths are watched"));
+        }
+        let gate = self.watch_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            self.watch_blocked.store(true, Ordering::SeqCst);
+            let _ = gate.recv();
+            self.watch_blocked.store(false, Ordering::SeqCst);
+        }
+        let id = self.next_watch.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        let (sender, news) = async_channel::bounded(16);
+        let is_closed = Arc::new(AtomicBool::new(false));
+        self.watch_log.lock().unwrap().push(WatchLog::Opened(id, workspace.clone(), paths.clone()));
+        self.watches.lock().unwrap().push(TestWatch {
+            id,
+            workspace: workspace.clone(),
+            paths: paths.clone(),
+            sender,
+            is_closed: is_closed.clone(),
+        });
+        let log = self.watch_log.clone();
+        Ok(Watch::new(news, move || {
+            is_closed.store(true, Ordering::SeqCst);
+            log.lock().unwrap().push(WatchLog::Closed(id));
+        }))
     }
 
     fn attach(&self, session: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {

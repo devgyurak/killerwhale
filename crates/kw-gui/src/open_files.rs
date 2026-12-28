@@ -105,6 +105,10 @@ impl Shell {
                     shell.trouble = Some(trouble.clone());
                     return cx.notify();
                 }
+                EditorSignal::Watched => {
+                    cx.defer_in(window, |shell, _, cx| shell.watch_files(cx));
+                    return;
+                }
             }
             let (workspace, content) = {
                 let view = view.read(cx);
@@ -269,13 +273,25 @@ impl Shell {
     /// The disk is only asked about what somebody sees.
     pub(crate) fn watch_files(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let workspace = store.selected().filter(|_| store.connection == Connection::Live).map(|w| w.id.clone());
+        let selected = store.selected().filter(|_| store.connection == Connection::Live);
+        let workspace = selected.map(|w| w.id.clone());
+        let root = selected.map(|w| w.path.as_path().to_path_buf());
         let folders = if store.ui.side == Some(Side::Files) { self.explorer.read(cx).folders() } else { Vec::new() };
-        let own = self.files_open.iter().map(|open| open.view.read(cx));
-        let mut files: Vec<_> =
-            own.filter(|view| Some(&view.workspace) == workspace.as_ref()).map(|view| view.path.clone()).collect();
+        let mut files = Vec::new();
+        let mut pictures = Vec::new();
+        for open in &self.files_open {
+            let view = open.view.read(cx);
+            if Some(&view.workspace) != workspace.as_ref() {
+                continue;
+            }
+            files.push(view.path.clone());
+            pictures.extend(view.picture_paths(cx));
+        }
         files.sort();
-        self.files.update(cx, |files_seen, cx| files_seen.watch(Watched { workspace, folders, files }, cx));
+        pictures.sort();
+        pictures.dedup();
+        self.files
+            .update(cx, |files_seen, cx| files_seen.watch(Watched { workspace, root, folders, files, pictures }, cx));
     }
 
     /// Whether a file was deleted, and whether something in it is not saved.

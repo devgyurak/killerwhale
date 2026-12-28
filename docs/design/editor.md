@@ -12,8 +12,10 @@ In short:
 ## Looking
 
 - The client names the folders and files it shows, with the marks they had, and gets only what is different.
-- A mark comes from the size, times, and number of a file, so nothing is read for one that stayed the same.
-- No file system watcher runs: it would follow whole repositories for the few files that are visible. <!-- sync: crates/kw-app/src/api.rs::FileAsk -->
+- A mark comes from the size, times, and number of a file, so nothing is read for one that stayed the same. <!-- sync: crates/kw-app/src/api.rs::FileAsk -->
+- Visible folders, files in tabs, and preview pictures are watched without following folders, and a change only says when to look again.
+- The daemon uses kqueue on macOS and one shared inotify instance on Linux through `rustix`. It watches at most 64 paths in at most 8 connections, counting each file, folder, and needed parent folder, leaves the system descriptor limit unchanged (256 by default on macOS), wraps events briefly, and resolves watched paths again after events and about every 30 seconds. <!-- sync: crates/kw-host/src/watch.rs::MOST_WATCHES=64 --> <!-- sync: crates/kw-host/src/watch.rs::MOST_CONNECTIONS=8 -->
+- A path on a network file system, a failed registration, or more than 64 watched paths leaves the window polling as before. A watch connection ends with its client or when the workspace folder changes, missing paths and links are watched from their nearest existing folder and bound again when they change, failed watches are retried with backoff, and a new set of paths opens a new connection before the old one closes.
 
 ## Saving
 
@@ -45,7 +47,8 @@ In short:
 ### Files
 
 - Files stand in a panel on the right, which also has the search and the changes.
-- The window looks at the folders that are open and at the files in tabs, about every two seconds and only in the selected workspace. <!-- sync: crates/kw-gui/src/files.rs::Files -->
+- The window watches the folders that are open and the files in tabs in the selected workspace, and looks at them every 30 seconds as a slow sweep. <!-- sync: crates/kw-gui/src/files.rs::Files --> <!-- sync: crates/kw-gui/src/files.rs::WATCH_SWEEP=30 -->
+- Where watching fails or the daemon is older, it looks about every two seconds, and less often where the disk is slow.
 - Folders with nothing but one folder in them share a row. <!-- sync: crates/kw-core/src/explorer.rs::rows -->
 - Files and folders of other applications are dropped into the explorer, up to 256 at once. <!-- sync: crates/kw-gui/src/bring.rs::MOST=256 --> They are copied, never moved.
   - The folder that gets them is marked, and a closed one opens after half a second. Below all rows it is the workspace itself.
@@ -83,7 +86,7 @@ In short:
   - Text does not flow around a picture with `align`. It stands on its side above the text.
 - It follows what is typed or written by an agent after the first pause, and stays where the reader is. The library would read only the end of a text that has grown, and could see something else in it than in the whole text, so it always gets all of it. Beside the source the preview goes along with the cursor. <!-- sync: crates/kw-gui/src/preview.rs::Preview -->
 - **Links.** A heading in this or another file goes on top, `file.rs#L10` and `file.rs:10:5` open at the line, and a web page opens in the browser. The address is shown before the click. Anything else, such as another scheme, does nothing. <!-- sync: crates/kw-core/src/markdown.rs::link -->
-- **Pictures.** Those in the text itself, and files of the workspace up to 20 MiB, never behind a link that leads out of it. The window reads them one after the other on another thread, and looks every two seconds whether one has changed. <!-- sync: crates/kw-gui/src/pictures.rs::stamp_of --> Their description is shown when there is none.
+- **Pictures.** Those in the text itself, and files of the workspace up to 20 MiB, never behind a link that leads out of it. The window reads them one after the other on another thread, and looks again when the watch reports a change, every two seconds where nobody watches them, and every 30 seconds while watched. <!-- sync: crates/kw-gui/src/pictures.rs::stamp_of --> <!-- sync: crates/kw-gui/src/pictures.rs::PICTURE_SWEEP=30 --> Their description is shown when there is none.
 - **Pictures from the web.** They are only loaded when the user wants them: with "Load" above the text, for the pictures that are in this text now, or always with `web_pictures = true` below `[editor]`. A request tells whoever wrote the text who reads it, and an agent could put what it has read into the address. `curl` asks for them, only with `https`, up to 10 MiB and 10 seconds each, four at the same time, and each again when the preview comes back. <!-- sync: crates/kw-gui/src/web.rs::fetch -->
 - **Pictures that use up the memory.** An animation stands still, more than 64 million pixels are not decoded, and as many are kept for one text. Those that nobody has seen for the longest time go first.
 - **Drawings (SVG).** A few letters of one can ask for any amount of time and memory, in more ways than can be counted before. So a process of its own draws each of them, `killerwhale --draw`, and the window only gets the pixels. <!-- sync: crates/kw-gui/src/drawings.rs::draw --> That process ends itself after 512 MiB, 5 seconds of the processor, or 30 seconds in all, and the description is shown instead. <!-- sync: crates/kw-gui/src/drawings.rs::watch --> After 20 seconds for files that turned out to be no picture, a text gets no more drawings until it changes or is opened again. It opens no files that a drawing names. Pictures in the drawing itself, such as the logo in a badge, are shown.

@@ -147,6 +147,7 @@ impl TerminalPane {
         match output {
             Output::Bytes(bytes) => view.update(cx, |view, cx| view.feed(&bytes, cx)),
             Output::Event(StreamEvent::Resized { size }) => view.update(cx, |view, cx| view.resized(size, cx)),
+            Output::Event(StreamEvent::Watched { .. }) => {}
             Output::Event(StreamEvent::Exited { code }) => {
                 self.link = Link::Ended(code);
                 if !is_new {

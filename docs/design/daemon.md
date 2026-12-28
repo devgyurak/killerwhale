@@ -31,7 +31,8 @@ Clients start it when it is not running. It leaves the session of whoever starte
 
 - Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=1 --> so a client of another version is told what to do.
 - The greeting and the request to end never change, so every version of `kw` can end every daemon.
-- A daemon of the same protocol version that is older all the same answers a request it does not know with fixed words, by which the client knows that it has to be restarted. <!-- sync: crates/kw-ipc/src/lib.rs::UNREADABLE --> After that it carries requests one at a time, or one stream: a terminal, or the state after every change.
+- A daemon of the same protocol version that is older all the same answers a request it does not know with fixed words, by which the client knows that it has to be restarted. <!-- sync: crates/kw-ipc/src/lib.rs::UNREADABLE --> After that it carries requests one at a time, or one stream: a terminal, the state after every change, or the watched files that changed. <!-- sync: crates/kw-app/src/api.rs::Request -->
+- A watch stream belongs to its connection and ends with it, and the daemon notices a client that leaves also while nothing changes.
 
 ## Access
 

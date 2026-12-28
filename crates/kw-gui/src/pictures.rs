@@ -13,15 +13,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 use data_url::DataUrl;
 use gpui::{
-    App, Context, ElementId, Entity, EntityId, ImageCacheError, ImageSource, RenderImage, SharedString, SharedUri,
-    Task, WeakEntity, Window,
+    App, AppContext as _, Context, ElementId, Entity, EntityId, ImageCacheError, ImageSource, RenderImage,
+    SharedString, SharedUri, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::text::TextViewState;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
+use kw_core::files::is_inside;
 use kw_core::markdown::{FileLink, Link, STACK, link};
 use kw_core::words::text;
 
 use crate::drawings::{dense, draw, draw_diagram, painter};
+use crate::files::{Files, Wake};
+use crate::preview::{ReaderSignal, Tell};
 use crate::web::web;
 
 /// The largest file.
@@ -41,8 +44,10 @@ const MOST_WASTED: Duration = Duration::from_secs(20);
 const MOST_FETCHING: usize = 4;
 /// Why a diagram was not tried.
 const NO_TIME: &str = later!("others in this text needed too much time");
-/// How often files are looked at, as those in tabs.
+/// How often files are looked at when nobody watches them.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How often watched pictures are looked at anyway.
+const PICTURE_SWEEP: Duration = Duration::from_secs(30);
 
 /// A file as it was when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,16 +111,43 @@ pub struct Pictures {
     reading: Option<Task<()>>,
     /// Itself, as whoever asks for a picture has no context of it.
     own: WeakEntity<Self>,
+    tell: Arc<Tell>,
+    watched: Vec<PathBuf>,
+    seen_watch: u64,
+    is_watching: bool,
+    wake: async_channel::Sender<Wake>,
+    woken: async_channel::Receiver<Wake>,
+    wait_round: u64,
+    announce_scheduled: bool,
+    _files: Subscription,
 }
 
 impl Pictures {
-    fn new(scope: Scope, text: WeakEntity<TextViewState>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        scope: Scope,
+        text: WeakEntity<TextViewState>,
+        tell: Arc<Tell>,
+        files: Entity<Files>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.on_release(|pictures, cx| {
             for image in pictures.items.drain().filter_map(|(_, picture)| picture.image) {
                 cx.drop_image(image, None);
             }
         })
         .detach();
+        let seen_watch = files.read(cx).watch_serial();
+        let is_watching = files.read(cx).is_watching();
+        let _files = cx.observe(&files, |pictures, files, cx| {
+            let serial = files.read(cx).watch_serial();
+            let is_watching = files.read(cx).is_watching();
+            if serial != pictures.seen_watch || is_watching != pictures.is_watching {
+                pictures.seen_watch = serial;
+                pictures.is_watching = is_watching;
+                pictures.wake_again(cx);
+            }
+        });
+        let (wake, woken) = async_channel::bounded(64);
         Self {
             scope,
             text,
@@ -131,6 +163,69 @@ impl Pictures {
             is_waiting: true,
             reading: None,
             own: cx.weak_entity(),
+            tell,
+            watched: Vec::new(),
+            seen_watch,
+            is_watching,
+            wake,
+            woken,
+            wait_round: 0,
+            announce_scheduled: false,
+            _files,
+        }
+    }
+
+    /// The picture files whose changes matter now, relative to the workspace root.
+    pub(crate) fn watch_paths(&self) -> Vec<PathBuf> {
+        let root = &self.scope.root;
+        let folder = &self.scope.folder;
+        let mut paths = BTreeSet::new();
+        for (address, own) in &self.items {
+            if own.wanted.get() != self.frame {
+                continue;
+            }
+            let Some(path) = picture(address, folder, root) else { continue };
+            let Ok(relative) = path.strip_prefix(root) else { continue };
+            if is_inside(relative) {
+                paths.insert(relative.to_path_buf());
+            }
+        }
+        paths.into_iter().collect()
+    }
+
+    pub(crate) fn announce(&mut self, cx: &mut Context<Self>) {
+        if self.announce_scheduled {
+            return;
+        }
+        self.announce_scheduled = true;
+        let own = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let _ = own.update(cx, |pictures, cx| {
+                pictures.announce_scheduled = false;
+                pictures.flush_announce(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn flush_announce(&mut self, cx: &mut Context<Self>) {
+        let paths = self.watch_paths();
+        if paths == self.watched {
+            return;
+        }
+        self.watched = paths;
+        let tell = self.tell.clone();
+        (tell)(ReaderSignal::Pictures, cx);
+    }
+
+    fn wake_again(&mut self, cx: &mut Context<Self>) {
+        if self.is_waiting {
+            self.look_again();
+            self.announce(cx);
+            self.read(cx);
+        } else {
+            let _ = self.wake.try_send(Wake::Now);
         }
     }
 
@@ -142,13 +237,34 @@ impl Pictures {
             loop {
                 let Ok(next) = pictures.update(cx, |pictures, _| pictures.next()) else { return };
                 let Some((address, stamp)) = next else {
-                    if pictures.update(cx, |pictures, _| pictures.is_waiting = true).is_err() {
+                    let Ok((generation, wake, woken, wait)) = pictures.update(cx, |pictures, _| {
+                        pictures.is_waiting = true;
+                        pictures.wait_round += 1;
+                        let wait = if pictures.is_watching { PICTURE_SWEEP } else { LOOK_AGAIN };
+                        (pictures.wait_round, pictures.wake.clone(), pictures.woken.clone(), wait)
+                    }) else {
                         return;
+                    };
+                    let executor = cx.background_executor().clone();
+                    let timer = executor.timer(wait);
+                    let timer_wake = wake;
+                    cx.background_spawn(async move {
+                        timer.await;
+                        let _ = timer_wake.try_send(Wake::Timer(generation));
+                    })
+                    .detach();
+                    loop {
+                        match woken.recv().await {
+                            Ok(Wake::Now) => break,
+                            Ok(Wake::Timer(round)) if round == generation => break,
+                            Ok(Wake::Timer(_) | Wake::Event) => continue,
+                            Err(_) => return,
+                        }
                     }
-                    cx.background_executor().timer(LOOK_AGAIN).await;
-                    let again = pictures.update(cx, |pictures, _| {
+                    let again = pictures.update(cx, |pictures, cx| {
                         pictures.is_waiting = false;
                         pictures.look_again();
+                        pictures.announce(cx);
                     });
                     if again.is_err() {
                         return;
@@ -387,19 +503,22 @@ impl Pictures {
         &mut self,
         address: &SharedUri,
         window: &Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         self.views.insert(window.current_view());
         if let Some(picture) = self.items.get_mut(address) {
             picture.wanted.set(self.frame);
-            return match &picture.image {
+            let answer = match &picture.image {
                 Some(image) => Some(Ok(image.clone())),
                 None if picture.is_new => None,
                 None => missing(),
             };
+            self.announce(cx);
+            return answer;
         }
         self.items
             .insert(address.clone(), Picture { wanted: Cell::new(self.frame), is_new: true, ..Picture::default() });
+        self.announce(cx);
         if self.is_far(address) {
             self.far.push_back(address.clone());
             self.fetch(cx);
@@ -419,13 +538,22 @@ fn missing() -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
 }
 
 /// The pictures of a text, as long as it is drawn: the state of an element ends with the first frame without it.
-pub fn pictures(scope: Scope, text: &Entity<TextViewState>, window: &mut Window, cx: &mut App) -> Entity<Pictures> {
+pub fn pictures(
+    scope: Scope,
+    text: &Entity<TextViewState>,
+    tell: Arc<Tell>,
+    files: &Entity<Files>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Pictures> {
     let text = text.downgrade();
     let id: ElementId = SharedString::from(scope.folder.to_string_lossy().into_owned()).into();
-    let pictures = window.use_keyed_state(id, cx, |_, cx| Pictures::new(scope.clone(), text, cx));
-    pictures.update(cx, |pictures, _| {
+    let files = files.clone();
+    let pictures = window.use_keyed_state(id, cx, |_, cx| Pictures::new(scope.clone(), text, tell, files, cx));
+    pictures.update(cx, |pictures, cx| {
         pictures.look_from(scope);
         pictures.frame += 1;
+        pictures.announce(cx);
     });
     pictures
 }

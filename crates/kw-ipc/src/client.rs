@@ -2,11 +2,12 @@
 
 use std::io::{self, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kw_app::api::{Caller, Failure, PROTOCOL, Reply, Request, State, StreamEvent};
-use kw_core::id::SessionId;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
 
 use crate::endpoint::Endpoint;
@@ -57,6 +58,11 @@ pub struct TerminalStream {
 pub struct Input(Arc<Mutex<UnixStream>>);
 
 pub struct StateStream(Client);
+
+pub struct WatchStream(Client);
+
+/// Ends a watch stream from another thread.
+pub struct WatchCloser(UnixStream);
 
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
@@ -143,6 +149,23 @@ impl Client {
         frame::write_json(&mut self.output, &Request::Subscribe)?;
         Ok(StateStream(self))
     }
+
+    pub fn watch(
+        mut self,
+        workspace: WorkspaceId,
+        folders: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+    ) -> Result<WatchStream, ClientError> {
+        let request = Request::Watch { workspace, folders, files };
+        frame::write_json(&mut self.output, &request)?;
+        let reply = self.answer()?;
+        // A watch stays quiet for a long time, and a timeout given to the registration must not end it.
+        self.output.set_read_timeout(None)?;
+        match reply {
+            Reply::Watching => Ok(WatchStream(self)),
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 fn unexpected() -> ClientError {
@@ -156,6 +179,36 @@ impl StateStream {
             Reply::State(state) => Ok(*state),
             _ => Err(unexpected()),
         }
+    }
+}
+
+impl WatchStream {
+    /// Waits at most this long for the next answer. For tests and callers that cannot wait forever.
+    pub fn wait_at_most(&self, time: Duration) -> Result<(), ClientError> {
+        Ok(self.0.output.set_read_timeout(Some(time))?)
+    }
+
+    /// Ends the stream from another thread, as when the paths changed or the window closed.
+    pub fn closer(&self) -> Result<WatchCloser, ClientError> {
+        Ok(WatchCloser(self.0.output.try_clone()?))
+    }
+
+    /// Waits for changed paths relative to the workspace root. None when the connection closed.
+    pub fn recv(&mut self) -> Result<Option<Vec<PathBuf>>, ClientError> {
+        match frame::read(&mut self.0.input)? {
+            None => Ok(None),
+            Some((Kind::Json, body)) => match frame::parse::<Side>(Some((Kind::Json, body)))?.0 {
+                StreamEvent::Watched { paths } => Ok(Some(paths)),
+                _ => Err(unexpected()),
+            },
+            Some(_) => Err(unexpected()),
+        }
+    }
+}
+
+impl WatchCloser {
+    pub fn close(&self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
     }
 }
 

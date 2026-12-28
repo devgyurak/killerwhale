@@ -20,7 +20,7 @@ use kw_gui::shell::Shell;
 use kw_gui::theme::{Palette, paint as paint_window};
 use kw_gui::web::Web;
 use rstest::rstest;
-use support::desk::{Desk, busy, desk_with, selected};
+use support::desk::{Desk, busy, desk_with, desk_with_watching, selected};
 use support::{shot, wait_for};
 use tempfile::TempDir;
 
@@ -67,6 +67,14 @@ fn answer(root: &Path, ask: &FileAsk) -> Option<FileAnswer> {
 
 impl Shop {
     fn new(files: &[(&str, &str)]) -> Self {
+        Self::start(files, false)
+    }
+
+    fn new_watching(files: &[(&str, &str)]) -> Self {
+        Self::start(files, true)
+    }
+
+    fn start(files: &[(&str, &str)], watching: bool) -> Self {
         let dir = TempDir::new().unwrap();
         // The state has whole paths without links, and temporary folders are behind one on macOS.
         let root = dir.path().canonicalize().unwrap();
@@ -76,10 +84,15 @@ impl Shop {
         }
         let state = busy().to_string().replace("/code/shop-fix-login", root.to_str().unwrap());
         let ui = Ui { side: None, ..selected("ws_2") };
-        let mut desk = desk_with(ui, serde_json::from_str(&state).unwrap(), move |request| match request {
+        let answer = move |request: &Request| match request {
             Request::Files { ask, .. } => answer(&root, ask).map(|answer| Ok(Reply::Files(answer))),
             _ => None,
-        });
+        };
+        let mut desk = if watching {
+            desk_with_watching(ui, serde_json::from_str(&state).unwrap(), answer)
+        } else {
+            desk_with(ui, serde_json::from_str(&state).unwrap(), answer)
+        };
         desk.cx.update(|cx| cx.set_global(Painter(env!("CARGO_BIN_EXE_killerwhale").into())));
         desk.opened("se_1");
         Self { desk, dir }
@@ -485,6 +498,60 @@ fn given_text_that_names_a_picture_that_is_none_of_the_workspace_when_opening_it
     // When
     shop.open("README.md", None);
     let reds = shop.wait_for_color(GREEN, [250, 0, 0]);
+
+    // Then
+    assert_eq!(reds, 0);
+}
+
+#[test]
+fn given_watched_picture_when_an_agent_changes_it_then_it_is_shown_before_the_poll_time() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+    shop.wait_for_color(GREEN, LIGHT);
+
+    // When
+    image::RgbImage::from_pixel(61, 41, image::Rgb([0, 0, 250])).save(shop.dir.path().join("a.png")).unwrap();
+    let sent = shop.desk.daemon.change_watch(&["a.png"]);
+    shop.desk.pass(200);
+    let greens = shop.wait_for_color([0, 0, 250], GREEN);
+
+    // Then
+    assert!(sent);
+    assert_eq!(greens, 0);
+}
+
+#[test]
+fn given_new_picture_when_it_changes_while_the_replacement_watch_opens_then_it_is_shown() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    paint(shop.dir.path().join("b.png"), [250, 0, 0]);
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+    shop.wait_for_color(GREEN, LIGHT);
+    let (opened, gate) = std::sync::mpsc::channel();
+    *shop.desk.daemon.watch_gate.lock().unwrap() = Some(gate);
+
+    // When
+    shop.others_write("README.md", "![a](a.png)\n\n![b](b.png)\n");
+    shop.wait_for_color([250, 0, 0], LIGHT);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the blocked watch", |_| {
+        daemon.watch_blocked.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    paint(shop.dir.path().join("b.png"), [0, 0, 250]);
+    opened.send(()).unwrap();
+    let reds = shop.wait_for_color([0, 0, 250], [250, 0, 0]);
 
     // Then
     assert_eq!(reds, 0);

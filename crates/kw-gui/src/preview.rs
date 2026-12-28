@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -25,6 +25,7 @@ use kw_core::seek::seek;
 use kw_core::words::text;
 
 use crate::assets::{COPY, arrow};
+use crate::files::Files;
 use crate::pictures::{self, Pictures, Scope, Wanted, on_deep_stack, pictures};
 use crate::syntax::block_colors;
 use crate::theme::{self, Palette, dp};
@@ -70,13 +71,15 @@ pub enum ReaderSignal {
     /// Opens or closes one of the parts that fold.
     Turn(usize),
     LoadPictures,
+    /// The set of picture files in this preview changed.
+    Pictures,
 }
 
-type Tell = dyn Fn(ReaderSignal, &mut App) + Send + Sync;
+pub(crate) type Tell = dyn Fn(ReaderSignal, &mut App) + Send + Sync;
 
 /// What the parts of a text need that are drawn here and not by the library.
 struct Parts {
-    tell: Box<Tell>,
+    tell: Arc<Tell>,
     /// Of the last frame.
     look: Mutex<(WeakEntity<Pictures>, SharedString)>,
     /// What somebody looks for. The library marks nothing in these parts.
@@ -318,6 +321,7 @@ struct Seeking {
 
 pub struct Preview {
     state: Entity<TextViewState>,
+    files: Entity<Files>,
     shown: Shown,
     /// How it was read.
     look: Look,
@@ -339,11 +343,18 @@ pub struct Preview {
 
 impl Preview {
     /// `tell` hears what the reader does.
-    pub fn new(checked: Checked, tell: impl Fn(ReaderSignal, &mut App) + Send + Sync + 'static, cx: &mut App) -> Self {
+    pub fn new(
+        checked: Checked,
+        tell: impl Fn(ReaderSignal, &mut App) + Send + Sync + 'static,
+        files: Entity<Files>,
+        cx: &mut App,
+    ) -> Self {
         let look = Mutex::new((WeakEntity::new_invalid(), SharedString::default()));
-        let parts = Arc::new(Parts { tell: Box::new(tell), look, words: Mutex::default() });
+        let tell: Arc<Tell> = Arc::new(tell);
+        let parts = Arc::new(Parts { tell: tell.clone(), look, words: Mutex::default() });
         Self {
             state: cx.new(|cx| TextViewState::markdown(&checked.shown.text, cx)),
+            files,
             shown: checked.shown,
             look: checked.look,
             turned: BTreeSet::new(),
@@ -368,6 +379,12 @@ impl Preview {
         &self.look
     }
 
+    /// Pictures of the workspace that this preview shows, relative to its root.
+    pub fn picture_paths(&self, cx: &App) -> Vec<PathBuf> {
+        let weak = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
+        weak.upgrade().map(|pictures| pictures.read(cx).watch_paths()).unwrap_or_default()
+    }
+
     /// Opens or closes a part. False when there is none.
     pub fn turn(&mut self, fold: usize) -> bool {
         let Some(fold) = self.shown.folds.get(fold) else { return false };
@@ -390,7 +407,10 @@ impl Preview {
         }
         let pictures = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
         // Without them none were shown yet.
-        let _ = pictures.update(cx, |pictures, _| pictures.begin_anew());
+        let _ = pictures.update(cx, |pictures, cx| {
+            pictures.begin_anew();
+            pictures.announce(cx);
+        });
         self.state.update(cx, |state, cx| {
             if self.kept.get().is_none() {
                 self.kept.set(Some(state.list_state().logical_scroll_top()));
@@ -619,7 +639,7 @@ impl Preview {
         let palette = Palette::get(cx);
         let web = if has_web { Wanted::All } else { Wanted::These(self.wanted.clone()) };
         let scope = Scope { folder: folder.to_path_buf(), root: root.to_path_buf(), web };
-        let pictures = pictures(scope, &self.state, window, cx).downgrade();
+        let pictures = pictures(scope, &self.state, self.parts.tell.clone(), &self.files, window, cx).downgrade();
         *self.parts.look.lock().unwrap_or_else(PoisonError::into_inner) = (pictures, mono);
         let widest = dp(COLUMN).to_pixels(window.rem_size());
         let margin = ((self.width.get() - widest) / 2.0).max(dp(MARGIN).to_pixels(window.rem_size()));

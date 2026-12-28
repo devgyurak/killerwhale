@@ -7,6 +7,7 @@ mod processes;
 mod search;
 mod trash;
 mod tree;
+mod watch;
 
 #[cfg(target_os = "macos")]
 use std::ffi::OsString;
@@ -31,6 +32,7 @@ pub use language::{missing_language, wanted_languages};
 pub use power::SystemPower;
 pub use processes::SystemProcesses;
 pub use tree::DiskTree;
+pub use watch::FileWatches;
 
 pub struct SystemFiles;
 

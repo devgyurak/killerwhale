@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kw_app::api::{Caller, Failure, FailureKind, PROTOCOL, Reply, Request, StreamEvent};
 use kw_app::engine::Engine;
-use kw_app::ports::{Attachment, TerminalEvent};
+use kw_app::ports::{Attachment, TerminalEvent, Watched};
 use kw_app::sessions::TerminalInput;
 
 use crate::endpoint::is_own;
@@ -20,6 +20,8 @@ use crate::{Answer, Hello, Side, UNREADABLE, Welcome};
 const UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// Sent on quiet connections, so that a client that is gone is noticed.
 const KEEPALIVE: Duration = Duration::from_secs(20);
+/// How often a quiet watch checks whether its client is still there.
+const WATCH_TICK: Duration = Duration::from_millis(250);
 const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 /// A client that accepts nothing for this long is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -95,6 +97,10 @@ impl Connection {
                     Ok((attachment, input)) => return self.stream_terminal(&attachment, input),
                     Err(failure) => self.reply(Err(failure))?,
                 },
+                Request::Watch { workspace, folders, files } => match engine.watch(&workspace, folders, files) {
+                    Ok(watch) => return self.stream_watch(watch),
+                    Err(failure) => self.reply(Err(failure))?,
+                },
                 Request::Subscribe => return self.stream_state(engine),
                 Request::Shutdown { force } => {
                     if let Err(running) = engine.shut(force) {
@@ -127,6 +133,36 @@ impl Connection {
             self.reply(Ok(Reply::State(Box::new(state))))?;
             std::thread::sleep(UPDATE_INTERVAL);
             engine.changes().wait(version, KEEPALIVE);
+        }
+    }
+
+    fn stream_watch(mut self, mut watch: Box<dyn Watched>) -> io::Result<()> {
+        self.reply(Ok(Reply::Watching))?;
+        let Self { mut input, mut output, .. } = self;
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        // Shuts the socket down on every return, so the thread that reads the other direction ends too.
+        let closer = input.get_ref().try_clone()?;
+        std::thread::Builder::new().name("watch-input".into()).spawn(move || {
+            while let Ok(Some(_)) = frame::read(&mut input) {}
+            flag.store(true, Ordering::Release);
+            let _ = input.get_ref().shutdown(std::net::Shutdown::Both);
+        })?;
+        let _closer = Watching { is_on: closed.clone(), socket: closer };
+        loop {
+            if closed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            match watch.next(WATCH_TICK) {
+                Ok(Some(paths)) => {
+                    if closed.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    side(&mut output, StreamEvent::Watched { paths })?;
+                }
+                Ok(None) => {}
+                Err(_) => return Ok(()),
+            }
         }
     }
 

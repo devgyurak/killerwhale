@@ -73,6 +73,8 @@ pub enum EditorSignal {
     Follow(FileLink),
     /// Something that the user should know, but not in the way of the text.
     Trouble(SharedString),
+    /// What this view shows may have changed the files watched for previews.
+    Watched,
 }
 
 /// Where a reader wants to go in the preview.
@@ -902,6 +904,14 @@ impl FileView {
         self.preview.as_ref()
     }
 
+    /// Pictures that the preview shows, relative to the workspace root.
+    pub(crate) fn picture_paths(&self, cx: &App) -> Vec<PathBuf> {
+        if self.reading(cx) == Reading::Source {
+            return Vec::new();
+        }
+        self.preview.as_ref().map(|preview| preview.picture_paths(cx)).unwrap_or_default()
+    }
+
     pub(crate) fn preview_mut(&mut self) -> Option<&mut Preview> {
         self.preview.as_mut()
     }
@@ -921,6 +931,7 @@ impl FileView {
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
+        cx.emit(EditorSignal::Watched);
         cx.notify();
     }
 
@@ -928,6 +939,7 @@ impl FileView {
     fn show_source(&mut self, cx: &mut Context<Self>) {
         if self.reading(cx) == Reading::Preview {
             self.reading = Some(Reading::Source);
+            cx.emit(EditorSignal::Watched);
             cx.notify();
         }
     }
@@ -968,7 +980,7 @@ impl FileView {
                             // Without a view nobody has clicked.
                             let _ = view.update(cx, |view, cx| view.hear_reader(signal, cx));
                         };
-                        self.preview = Some(Preview::new(checked, tell, cx));
+                        self.preview = Some(Preview::new(checked, tell, self.files.clone(), cx));
                         self.find_again(cx);
                     }
                 }
@@ -1049,6 +1061,7 @@ impl FileView {
                 self.preview.iter_mut().for_each(Preview::load_pictures);
                 cx.notify();
             }
+            ReaderSignal::Pictures => cx.emit(EditorSignal::Watched),
         }
     }
 

@@ -4,11 +4,15 @@
 
 mod support;
 
-use kw_app::api::{FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, Request, Seen};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use kw_app::api::{Caller, FileAnswer, FileAsk, FileName, FileState, FolderState, Reply, Request, Seen};
 use kw_core::files::Search;
 use kw_core::id::WorkspaceId;
 use kw_core::text::{Document, Form};
 use kw_core::ui::Draft;
+use kw_ipc::{Client, ClientError, Endpoint, WatchStream};
 use support::World;
 
 struct Desk {
@@ -25,6 +29,42 @@ fn desk() -> Desk {
     world.kw("app", &["project", "add"]);
     let id = owner(&world, "app/packages/web");
     Desk { world, id }
+}
+
+fn watch_until_freed(endpoint: &Endpoint, workspace: &WorkspaceId) -> WatchStream {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let opened = Client::connect(endpoint, Caller { session: None, cwd: None })
+            .and_then(|client| client.watch(workspace.clone(), vec![PathBuf::new()], Vec::new()));
+        match opened {
+            Ok(stream) => return stream,
+            Err(ClientError::Refused(failure))
+                if (failure.message.contains("too many") || failure.message.contains("other watches"))
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+fn watch_folders_until_freed(endpoint: &Endpoint, workspace: &WorkspaceId, folders: Vec<PathBuf>) -> WatchStream {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let opened = Client::connect(endpoint, Caller { session: None, cwd: None })
+            .and_then(|client| client.watch(workspace.clone(), folders.clone(), Vec::new()));
+        match opened {
+            Ok(stream) => return stream,
+            Err(ClientError::Refused(failure))
+                if (failure.message.contains("too many") || failure.message.contains("other watches"))
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 fn owner(world: &World, dir: &str) -> WorkspaceId {
@@ -363,4 +403,62 @@ fn given_links_to_the_data_of_git_and_to_worktrees_when_changing_files_there_the
     assert!(results.iter().all(Result::is_err), "{results:?}");
     assert!(desk.world.path("app/.worktrees/fix/packages/web/main.ts").exists());
     assert!(desk.world.path("app/.git/config").exists());
+}
+
+#[test]
+fn given_client_that_leaves_its_watch_when_more_open_than_the_daemon_allows_then_the_old_ones_are_freed() {
+    // Given
+    let desk = desk();
+    let endpoint = Endpoint::new(desk.world.path("kw"));
+
+    // When
+    (0..70).for_each(|_| drop(watch_until_freed(&endpoint, &desk.id)));
+
+    // Then
+    let stream = watch_until_freed(&endpoint, &desk.id);
+    drop(stream);
+}
+
+#[test]
+fn given_client_watching_a_file_when_somebody_writes_it_then_its_path_arrives() {
+    // Given
+    let desk = desk();
+    let mut stream =
+        desk.world.client().watch(desk.id.clone(), Vec::new(), vec![PathBuf::from("packages/web/main.ts")]).unwrap();
+    stream.wait_at_most(Duration::from_secs(5)).unwrap();
+
+    // When
+    std::fs::write(desk.world.path("app/packages/web/main.ts"), "two\n").unwrap();
+    let arrived = stream.recv().unwrap();
+
+    // Then
+    assert!(
+        arrived
+            .as_ref()
+            .is_some_and(|paths| paths.iter().any(|path| path == std::path::Path::new("packages/web/main.ts"))),
+        "{arrived:?}"
+    );
+}
+
+#[test]
+fn given_folders_at_the_limit_when_a_replacement_waits_for_the_old_watch_then_it_opens() {
+    // Given
+    let desk = desk();
+    (0..40).for_each(|at| std::fs::create_dir(desk.world.path("app").join(format!("d{at}"))).unwrap());
+    let first: Vec<PathBuf> = (0..40).map(|at| PathBuf::from(format!("d{at}"))).collect();
+    let second: Vec<PathBuf> = (0..25).map(|at| PathBuf::from(format!("d{at}"))).collect();
+    let endpoint = Endpoint::new(desk.world.path("kw"));
+    let old = desk.world.client().watch(desk.id.clone(), first, Vec::new()).unwrap();
+
+    // When
+    let refused = desk.world.client().watch(desk.id.clone(), second.clone(), Vec::new());
+    drop(old);
+    let mut stream = watch_folders_until_freed(&endpoint, &desk.id, second);
+    stream.wait_at_most(Duration::from_secs(5)).unwrap();
+    std::fs::write(desk.world.path("app/d0/a.txt"), "one\n").unwrap();
+    let arrived = stream.recv().unwrap();
+
+    // Then
+    assert!(matches!(refused, Err(ClientError::Refused(_))));
+    assert!(arrived.as_ref().is_some_and(|paths| paths.iter().any(|path| path.starts_with("d0"))), "{arrived:?}");
 }

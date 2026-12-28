@@ -728,6 +728,14 @@ pub enum Request {
     },
     /// Where the projects come from, to choose one of these repositories.
     ListOrigins,
+    /// Watches these paths of the workspace until the connection ends. Answers `Watching`, then sends `Watched` events.
+    Watch {
+        workspace: WorkspaceId,
+        #[serde(with = "any_path::list")]
+        folders: Vec<PathBuf>,
+        #[serde(with = "any_path::list")]
+        files: Vec<PathBuf>,
+    },
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -918,6 +926,8 @@ pub enum Reply {
     Attached {
         size: GridSize,
     },
+    /// Watches are set up. Changed paths follow as `StreamEvent::Watched`.
+    Watching,
 }
 
 impl Reply {
@@ -932,6 +942,11 @@ impl Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum StreamEvent {
+    /// Paths that changed, relative to the root of the watched workspace.
+    Watched {
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     Resized {
         size: GridSize,
     },
