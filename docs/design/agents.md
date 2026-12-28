@@ -72,6 +72,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 
 - What nobody has told us is shown as unknown, never as idle.
 - Not every end is reported, so a question also ends when the title shows work again or when the user pressed Escape or Ctrl-C and nothing followed, and work ends when the title rests. A key alone ends nothing for a program that reports through the terminal, because it reports only changes. <!-- sync: crates/kw-core/src/agent/status.rs::settle -->
+  - A question that an agent tells twice, once as a permission without a name, counts as two when Escape closes it, as Grok does it. The permission stays then until the next prompt or report: nobody can say that it is not another one, and a prompt would answer it with Enter.
 - When such a program rests within 1.5 seconds after the key, also with a moment of work in between, the turn was interrupted, and later it was done. When it withdraws its report, what it had told becomes unknown. <!-- sync: crates/kw-core/src/agent/status.rs::apply_call -->
 - Work nobody has reported on for 30 minutes becomes unknown, and so does a question in another application.
 - A question in our terminals stays.
@@ -240,7 +241,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 
 ### How
 
-- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again. That is so as well when its program has not read the line for half a minute: then the text stands there, and it is tried again once the line is empty. Several are told at the same time. <!-- sync: crates/kw-app/src/comebacks.rs::tell_one -->
+- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. The screen is looked at once more before each Enter, and when such a list has opened since, the text stays without one. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again. That is so as well when its program has not read the line for half a minute: then the text stands there, and it is tried again once the line is empty. Several are told at the same time, and nobody waits for one whose program does not read. <!-- sync: crates/kw-app/src/comebacks.rs::begin -->
 - When it goes on in another way, for example because the user writes something or Claude Code continues by itself, the matter is over.
 
 ### Asleep

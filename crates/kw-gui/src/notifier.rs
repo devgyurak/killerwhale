@@ -140,7 +140,7 @@ mod system {
 
         /// `look` finds out whether the user has put the question away and said so in the settings of the system.
         fn work(&mut self, mail: Mail, look: impl Fn() -> Permission) -> Vec<Deed> {
-            let mut deeds = if mail.is_answered { self.settle() } else { Vec::new() };
+            let mut deeds = Vec::new();
             for notice in mail.notices {
                 match notice {
                     Notice::Show(notification) => deeds.extend(self.show(notification)),
@@ -155,7 +155,8 @@ mod system {
             }
             // It was taken back while macOS was about to show it, which does not find it then.
             deeds.extend(mail.arrived.into_iter().filter(|tag| !self.wanted.contains(tag)).map(Deed::Remove));
-            if self.is_asking() && matches!(look(), Permission::Allowed | Permission::Refused) {
+            // After the news, because what waits can have been taken back in the same mail.
+            if self.is_asking() && (mail.is_answered || matches!(look(), Permission::Allowed | Permission::Refused)) {
                 deeds.extend(self.settle());
             }
             deeds
@@ -393,6 +394,19 @@ mod system {
             // Then
             assert_eq!(taken_back, [Deed::Remove("ag_2".into())]);
             assert_eq!(deeds, [Deed::Show(news("ag_1", "is done"))]);
+        }
+
+        #[test]
+        fn given_news_that_wait_when_they_are_taken_back_together_with_the_answer_then_they_are_not_shown() {
+            // Given
+            let mut clerk = asking();
+            let notices = vec![Notice::TakeBack("ag_1".into()), ask("ag_2")];
+
+            // When
+            let deeds = clerk.work(Mail { notices, is_answered: true, ..Mail::default() }, || Permission::Allowed);
+
+            // Then
+            assert_eq!(deeds, [Deed::Remove("ag_1".into()), Deed::Show(news("ag_2", "asks"))]);
         }
 
         #[rstest]
