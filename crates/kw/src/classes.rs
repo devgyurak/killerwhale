@@ -208,6 +208,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
     let (new, old) = texts.split_at(after.len());
     let map = linked(new.iter().flatten());
 
+    let changed: HashSet<_> = files.iter().filter(|file| file.is_changed()).map(|file| &*file.path).collect();
     let mut before_it = HashSet::new();
     let changes = match &question.query {
         ClassQuery::Names => {
@@ -219,7 +220,6 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         }
         ClassQuery::Around(ids) => around(&map, &ids.iter().cloned().collect()),
         ClassQuery::Changes(_) => {
-            let changed: HashSet<_> = files.iter().filter(|file| file.is_changed()).map(|file| &*file.path).collect();
             let same = after.iter().zip(new).filter(|((path, _), _)| !changed.contains(path));
             let old = linked(same.map(|(_, text)| text).chain(old).flatten());
             let changes = compare(&old, &map);
@@ -239,7 +239,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
         .iter()
         .filter(|class| class.change != Change::Same || !class.members.is_empty())
         .flat_map(|class| class.class.places.iter().map(|place| &place.path))
-        .chain(before_it.iter().filter(|path| files.iter().any(|file| file.is_changed() && file.path == **path)))
+        .chain(before_it.iter().filter(|path| changed.contains(path.as_path())))
         .filter_map(|path| path.to_str())
         .collect();
     // What is missing in the old text of a file would be missing among what was removed. Each file once.
