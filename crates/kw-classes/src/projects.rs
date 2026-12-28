@@ -45,67 +45,64 @@ const LONGEST_PATH: usize = 4096;
 const MOST_FILES: usize = 50;
 
 /// How a package is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Form {
-    Import,
-    Require,
-    /// By TypeScript, which looks for the types first.
-    Types,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Form {
+    /// With `require`, and not with `import`.
+    pub is_required: bool,
+    /// By TypeScript, which also takes what stands below `types`.
+    pub is_typed: bool,
+}
+
+impl Form {
+    fn index(self) -> usize {
+        usize::from(self.is_required) + 2 * usize::from(self.is_typed)
+    }
 }
 
 /// Files of a package for each [`Form`]. All have all of them, their own ones first.
-type Files = [Vec<String>; 3];
+type Files = [Vec<String>; 4];
 
 /// Conditions inside of conditions in `"exports"`.
 const DEEPEST: usize = 5;
 
-fn for_each_form<T>(list: impl FnMut(Form) -> T) -> [T; 3] {
-    [Form::Import, Form::Require, Form::Types].map(list)
+fn for_each_form<T>(list: impl FnMut(Form) -> T) -> [T; 4] {
+    let form = |(is_typed, is_required)| Form { is_required, is_typed };
+    [(false, false), (false, true), (true, false), (true, true)].map(form).map(list)
 }
 
-/// What Node takes of `"exports"` in this form. None when no condition fits, and nothing inside when nobody may have it.
+/// What is taken of `"exports"` in this form. None when no condition fits, and nothing inside when nobody may have it.
 fn chosen(given: &serde_json::Value, depth: usize, form: Form) -> Option<Option<&str>> {
     let within = |own| chosen(own, depth + 1, form);
     match given {
         serde_json::Value::Null => Some(None),
         serde_json::Value::String(file) => Some(Some(file)),
         _ if depth >= DEEPEST => None,
-        serde_json::Value::Array(all) => {
-            let mut all = all.iter().filter_map(within);
-            let first = all.next()?;
-            first.map(Some).or_else(|| all.flatten().next().map(Some)).or(Some(None))
-        }
+        serde_json::Value::Array(all) => first_allowed(all.iter().filter_map(within)),
         serde_json::Value::Object(all) => match all.get(".") {
             Some(own) => within(own),
             None => {
-                let fits = |kind: &str| {
-                    kind == "node"
-                        || kind == "default"
-                        || kind == if form == Form::Require { "require" } else { "import" }
-                };
-                // The first one that is written there counts.
-                all.iter().filter(|(kind, _)| fits(kind)).find_map(|(_, own)| within(own))
+                let own = if form.is_required { "require" } else { "import" };
+                let fits = |kind: &str| [own, "node", "default"].contains(&kind) || form.is_typed && kind == "types";
+                // The first one that is written there counts, and for Node also when it is `null`.
+                let mut all = all.iter().filter(|(kind, _)| fits(kind)).filter_map(|(_, own)| within(own));
+                if form.is_typed { first_allowed(all) } else { all.next() }
             }
         },
         _ => None,
     }
 }
 
-/// The first file with types under any condition. TypeScript takes it also when Node may not have the package.
-fn types(given: &serde_json::Value, depth: usize) -> Option<&str> {
-    if depth >= DEEPEST {
-        return None;
-    }
-    let inside = || given.as_object().into_iter().flatten().filter(|(kind, _)| !kind.starts_with('.') || *kind == ".");
-    let own = given.get("types").and_then(|own| chosen(own, depth + 1, Form::Types).flatten());
-    own.or_else(|| inside().find_map(|(_, own)| types(own, depth + 1)))
+/// The first file, or that there are only those that nobody may have.
+fn first_allowed<'a>(all: impl Iterator<Item = Option<&'a str>>) -> Option<Option<&'a str>> {
+    let mut all = all.peekable();
+    all.peek()?;
+    Some(all.flatten().next())
 }
 
 /// The one that is taken, and then all others: what fits may still have to be built. None when nobody may have it.
 fn candidates(given: &serde_json::Value, form: Form) -> Option<Vec<&str>> {
-    let types = if form == Form::Types { types(given, 0) } else { None };
-    let first = types.map_or_else(|| chosen(given, 0, form).unwrap_or(Some("")), Some)?;
-    let mut all: Vec<_> = Some(first).filter(|first| !first.is_empty()).into_iter().collect();
+    let first = chosen(given, 0, form);
+    let mut all: Vec<_> = if first.is_some() { vec![first.flatten()?] } else { Vec::new() };
     entries(given, 0, form, &mut all);
     Some(all)
 }
@@ -123,7 +120,7 @@ fn entries<'a>(given: &'a serde_json::Value, depth: usize, form: Form, all: &mut
     if let Some(own) = given.get(".") {
         return entries(own, depth + 1, form, all);
     }
-    let usual = if form == Form::Require {
+    let usual = if form.is_required {
         ["require", "node", "default", "import"]
     } else {
         ["import", "node", "default", "require"]
@@ -143,7 +140,7 @@ struct Part {
     /// The same without what says that it is JavaScript.
     name: String,
     /// For each [`Form`]. None when nobody else can have it like that.
-    files: [Option<Vec<String>>; 3],
+    files: [Option<Vec<String>>; 4],
 }
 
 /// The way of a file without what says that it is JavaScript.
@@ -320,7 +317,7 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 impl Package {
     /// The files behind the name of the package alone.
     pub(crate) fn mains(&self, form: Form) -> &[String] {
-        &self.mains[form as usize]
+        &self.mains[form.index()]
     }
 
     /// The files that others get as this part of the package. None when the package forbids it. Nothing in the list when it
@@ -330,7 +327,7 @@ impl Package {
         // `order` and `order.js` can be two parts. Where they are not, whoever writes the one gets the other.
         let exact = self.parts.iter().find(|part| part.written == written);
         if let Some(part) = exact.or_else(|| self.parts.iter().find(|part| part.name == name)) {
-            return part.files[form as usize].clone();
+            return part.files[form.index()].clone();
         }
         if name.is_empty() {
             return Some(Vec::new());
@@ -348,7 +345,7 @@ impl Package {
             return Some(Vec::new());
         };
         let is_short = |file: &&String| file.len() + file.matches('*').count() * between.len() <= LONGEST_PATH;
-        let all = files[form as usize]
+        let all = files[form.index()]
             .as_ref()?
             .iter()
             .filter(is_short)

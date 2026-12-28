@@ -1012,13 +1012,7 @@ impl<'f> Linker<'f> {
         match family {
             Family::Script => {
                 // `chart.js` can be a package, and `order.js` another part of one than `order`.
-                let form = if self.is_typed(index) {
-                    Form::Types
-                } else if is_required {
-                    Form::Require
-                } else {
-                    Form::Import
-                };
+                let form = Form { is_required, is_typed: self.is_typed(index) };
                 let written = module;
                 let plain = plain(module);
                 let module = |path: String| {
