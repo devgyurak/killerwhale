@@ -69,8 +69,11 @@ pub struct Review {
     cursor: Option<usize>,
     /// Shown as soon as it is in the list.
     goal: Option<Key>,
-    /// A line to show as soon as its file is compared, and whether it is one of the old version.
-    wanted: Option<(Key, u32, bool)>,
+    /// A line to show as soon as its file is compared, and whether it is one of the old version. Without a line it is the
+    /// file itself: before the files are compared the list is too short to go there.
+    wanted: Option<(Key, Option<u32>, bool)>,
+    /// A file to show as soon as the list has it: its path, the line, and whether that is one of the old version.
+    awaited: Option<(PathBuf, Option<u32>, bool)>,
     /// Made when somebody looks at it for the first time.
     classes: Option<(Entity<ClassView>, Subscription)>,
     /// Of the diagram, which is made anew when something has changed while the lines were shown.
@@ -104,7 +107,7 @@ pub fn name_of(scope: &Scope) -> String {
     match scope {
         Scope::Uncommitted => "Changes".to_owned(),
         Scope::Since(None) => "Branch".to_owned(),
-        Scope::Since(Some(base)) => format!("Since {base}"),
+        Scope::Since(Some(base)) => format!("Since {}", short_ref(base)),
         Scope::Incoming(base) => format!("New in {}", short_ref(base)),
         Scope::Commit(id) => format!("Commit {}", id.get(..7).unwrap_or(id)),
     }
@@ -185,6 +188,7 @@ impl Review {
             cursor: None,
             goal: None,
             wanted: None,
+            awaited: None,
             classes: None,
             ground: Ground::default(),
             notes,
@@ -305,15 +309,19 @@ impl Review {
         if let Some(goal) = self.goal.take() {
             self.show(goal, cx);
         }
+        if let Some((path, line, is_gone)) = self.awaited.take() {
+            self.show_place(&path, line, is_gone, cx);
+        }
         cx.notify();
     }
 
-    /// Changes the list without moving what the user looks at.
+    /// Changes the list without moving what the user looks at, or the line they have stepped to.
     fn keep_place(&mut self, change: impl FnOnce(&mut Sheet)) {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
+        let own = self.cursor.and_then(|at| self.sheet.place_of(at));
         change(&mut self.sheet);
-        self.cursor = None;
+        self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
         if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
             self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });
@@ -350,17 +358,36 @@ impl Review {
         view
     }
 
-    /// Leaves the classes for the lines of a file.
+    /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
+    pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        self.style(|style| style.shows_classes = false, cx);
+        let is_shown = self.show_place(&path, line, is_gone, cx);
+        // Nobody asks for the list of what is not committed, because it comes by itself.
+        if !is_shown || self.scope != Scope::Uncommitted {
+            self.awaited = Some((path, line, is_gone));
+        }
+        // This list may be older than what was seen, and so may be the lines of the file.
+        if self.is_listed {
+            self.ask_files(cx);
+        }
+    }
+
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
+        self.show_place(path, Some(line), is_gone, cx);
+    }
+
+    /// Leaves the classes for the lines of a file. False when the file is not in the list.
+    fn show_place(&mut self, path: &Path, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) -> bool {
         let is_it = |file: &ChangedFile| file.path == path || is_gone && file.original.as_deref() == Some(path);
         let files = self.sheet.sections().iter().map(|section| &section.file).filter(|file| is_it(file));
         // What is not staged is newer.
-        let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return };
+        let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return false };
         let key = (file.area, file.path.clone());
         self.style(|style| style.shows_classes = false, cx);
         self.show(key.clone(), cx);
         self.wanted = Some((key, line, is_gone));
         self.show_wanted();
+        true
     }
 
     /// Notes are about the files as they are now, so an older version of one takes none.
@@ -401,8 +428,12 @@ impl Review {
 
     fn show_wanted(&mut self) {
         let Some((key, line, is_gone)) = &self.wanted else { return };
-        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at].load);
-        match section {
+        let section = self.sheet.find(key).map(|at| &self.sheet.sections()[at]);
+        // What is there may be older than the line that is wanted.
+        if section.is_some_and(|section| section.is_stale) || self.loading.contains(key) {
+            return;
+        }
+        match section.map(|section| &section.load) {
             Some(Load::Ready(_)) => {}
             Some(Load::Waiting | Load::Loading) => return,
             _ => {
@@ -410,9 +441,13 @@ impl Review {
                 return;
             }
         }
-        if let Some(at) = self.sheet.at_line(key, *line, *is_gone) {
+        let place = match line {
+            Some(line) => self.sheet.at_line(key, *line, *is_gone).map(|at| (at, at.saturating_sub(4))),
+            None => self.sheet.find(key).map(|section| self.sheet.items(section).start).map(|at| (at, at)),
+        };
+        if let Some((at, top)) = place {
             self.cursor = Some(at);
-            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(4), offset_in_item: px(0.0) });
+            self.list.scroll_to(ListOffset { item_ix: top, offset_in_item: px(0.0) });
         }
         self.wanted = None;
     }
@@ -424,7 +459,12 @@ impl Review {
 
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         let (before, now) = change(&mut self.sheet);
-        self.cursor = None;
+        // The line it is at may have moved with what is above.
+        self.cursor = self.cursor.and_then(|at| match at {
+            at if at < before.start => Some(at),
+            at if at >= before.end => Some(at - before.len() + now),
+            _ => None,
+        });
         self.list.splice(before, now);
     }
 
@@ -434,7 +474,9 @@ impl Review {
         if self.loading.len() >= MOST_AT_ONCE || !self.loading.insert(key.clone()) {
             return;
         }
-        let look = Look::Versions { path: key.1.clone(), original: file.file.original.clone(), comparison };
+        let original = file.file.original.clone();
+        let paths = [original.clone().unwrap_or_else(|| key.1.clone()), key.1.clone()];
+        let look = Look::Versions { path: key.1.clone(), original, comparison };
         let _ = self.sheet.change(section, |section| {
             section.is_stale = false;
             if matches!(section.load, Load::Waiting | Load::OnDemand(_)) {
@@ -443,9 +485,11 @@ impl Review {
         });
         let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
         let whitespace = if self.style.shows_whitespace { Whitespace::Shown } else { Whitespace::Ignored };
-        let (is_dark, path) = (self.is_dark, key.1.clone());
+        let is_dark = self.is_dark;
         let loaded = off_thread(move || match backend.request(Request::Look { workspace, look }) {
-            Ok(Reply::Versions(versions)) => load(*versions, &path, whitespace, is_dark),
+            Ok(Reply::Versions(versions)) => {
+                load(*versions, paths.each_ref().map(PathBuf::as_path), whitespace, is_dark)
+            }
             Ok(_) => Load::Failed("the daemon gave another answer".to_owned()),
             Err(failure) => Load::Failed(failure.message),
         });
@@ -468,6 +512,10 @@ impl Review {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.sheet.reload();
         cx.notify();
+    }
+
+    pub fn shows_classes(&self) -> bool {
+        self.style.shows_classes
     }
 
     pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {

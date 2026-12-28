@@ -205,8 +205,19 @@ code = [
     "crates/kw-git/src/sources.rs",
     "crates/kw/src/classes.rs",
     "crates/kw-gui/src/classes.rs",
+    "crates/kw-gui/src/diagram.rs",
 ]
 docs = ["docs/design/classes.md"]
+
+[[rule]]
+why = "Changes of all worktrees"
+code = [
+    "crates/kw-core/src/overlay.rs",
+    "crates/kw/src/overlay.rs",
+    "crates/kw-gui/src/overlay.rs",
+    "crates/kw-gui/src/diagram.rs",
+]
+docs = ["docs/design/overlay.md"]
 
 [[rule]]
 why = "The window"

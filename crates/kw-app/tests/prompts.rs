@@ -195,13 +195,13 @@ fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_wh
 }
 
 #[test]
-fn given_agent_that_can_lose_an_enter_when_the_second_one_finds_the_terminal_full_then_the_prompt_counts_as_sent() {
+fn given_agent_that_can_lose_an_enter_when_the_second_one_finds_the_terminal_full_then_it_is_tried_again() {
     // Given
     let s = setup("codex", Some("SessionStart"));
     let (refused, typed) = (s.terminals.refuse_input.clone(), s.terminals.typed.clone());
     let watcher = std::thread::spawn(move || {
         support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
-        refused.store(1, Ordering::SeqCst);
+        refused.store(2, Ordering::SeqCst);
     });
 
     // When
@@ -209,7 +209,7 @@ fn given_agent_that_can_lose_an_enter_when_the_second_one_finds_the_terminal_ful
     watcher.join().unwrap();
 
     // Then
-    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r\r")));
 }
 
 #[test]

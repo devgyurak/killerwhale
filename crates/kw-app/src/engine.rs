@@ -115,7 +115,7 @@ pub struct Engine {
     radar: Radar,
     checks: Checks,
     rewinds: Rewinds,
-    comebacks: Comebacks,
+    comebacks: Arc<Comebacks>,
     ledger: Ledger,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
@@ -216,7 +216,7 @@ impl Engine {
             radar,
             checks,
             rewinds,
-            comebacks,
+            comebacks: Arc::new(comebacks),
             ledger,
             programs,
             computer,
@@ -1064,6 +1064,7 @@ impl Engine {
                 Reply::Done
             }
             Request::FindConflicts { project } => Reply::Conflicts(self.find_conflicts(&project)?),
+            Request::DefaultBranch { project } => Reply::DefaultBranch(self.field(&project)?.base),
             Request::OrderMerges { project } => {
                 Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
             }

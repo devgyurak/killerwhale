@@ -10,6 +10,7 @@ mod conflicts;
 mod daemon;
 mod hook;
 mod ledger;
+mod overlay;
 mod rewind;
 mod select;
 mod settings;
@@ -64,6 +65,9 @@ enum Command {
     Changes {
         /// Id, branch, folder name or path. Defaults to the one of the current folder.
         worktree: Option<String>,
+        /// All worktrees of the project together, each since it left the default branch.
+        #[arg(long, conflicts_with_all = ["worktree", "since"])]
+        all: bool,
         /// Also what is committed since the branch left this one. Defaults to the one it was made from.
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
@@ -127,6 +131,9 @@ enum Command {
     Classes {
         /// Id, branch, folder name or path. Defaults to the one of the current folder.
         worktree: Option<String>,
+        /// All worktrees of the project together, each since it left the default branch.
+        #[arg(long, conflicts_with_all = ["worktree", "since", "commit"])]
+        all: bool,
         /// Also what is committed since the branch left this one. Defaults to the one it was made from.
         #[arg(long, value_name = "BRANCH")]
         since: Option<Option<String>>,
@@ -889,7 +896,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Settings(command) => app.settings(command)?,
         Command::Project(command) => app.project(command)?,
         Command::Worktree(command) => app.worktree(command)?,
-        Command::Changes { worktree, since } => app.changes(worktree.as_deref(), since)?,
+        Command::Changes { all: true, .. } => app.changes_of_all()?,
+        Command::Changes { worktree, since, .. } => app.changes(worktree.as_deref(), since)?,
         Command::Rewind { to, worktree, dry_run, force, keep } => {
             app.rewind(to, worktree.as_deref(), dry_run, force, keep)?
         }
@@ -902,7 +910,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::MergeOrder { project } => app.merge_order(project.as_deref())?,
         Command::Cost { project, all } => app.cost(project.as_deref(), all)?,
         Command::Score { project, all } => app.score(project.as_deref(), all)?,
-        Command::Classes { worktree, since, commit } => app.classes(worktree.as_deref(), since, commit)?,
+        Command::Classes { all: true, .. } => app.classes_of_all()?,
+        Command::Classes { worktree, since, commit, .. } => app.classes(worktree.as_deref(), since, commit)?,
         Command::Terminal(TerminalCommand::Attach { terminal }) => app.attach(&terminal)?,
         Command::Terminal(TerminalCommand::Wait { terminal, timeout }) => {
             if !app.wait(&terminal, Duration::from_secs(timeout))? {

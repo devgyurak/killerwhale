@@ -43,23 +43,30 @@ ignore = "0.4.35"
 # gpui-component accepts only this version of gpui.
 gpui = "=0.3.0"
 gpui-component = { version = "1.1.0", features = [
+    "tree-sitter-astro",
     "tree-sitter-bash",
     "tree-sitter-c",
+    "tree-sitter-cmake",
     "tree-sitter-cpp",
     "tree-sitter-csharp",
     "tree-sitter-css",
+    "tree-sitter-diff",
     "tree-sitter-go",
+    "tree-sitter-graphql",
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
     "tree-sitter-kotlin",
+    "tree-sitter-lua",
     "tree-sitter-make",
     "tree-sitter-markdown",
     "tree-sitter-php",
+    "tree-sitter-proto",
     "tree-sitter-python",
     "tree-sitter-ruby",
     "tree-sitter-rust",
     "tree-sitter-sql",
+    "tree-sitter-svelte",
     "tree-sitter-swift",
     "tree-sitter-toml",
     "tree-sitter-tsx",
@@ -121,9 +128,13 @@ tree-sitter-c-sharp = "0.23"
 tree-sitter-cpp = "0.23"
 tree-sitter-go = "0.23"
 tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.23"
 tree-sitter-kotlin-sg = "0.4"
+tree-sitter-php = "0.24"
 tree-sitter-python = "0.23"
+tree-sitter-ruby = "0.23"
 tree-sitter-rust = "0.24"
+tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
 unicode-normalization = "0.1"
 # Computer use on Linux: the accessibility bus, and input and pictures through the X server.

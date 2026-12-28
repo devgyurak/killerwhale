@@ -30,6 +30,7 @@ pub mod name;
 pub mod notes;
 pub mod orchestration;
 pub mod order;
+pub mod overlay;
 pub mod path;
 pub mod prices;
 pub mod project;

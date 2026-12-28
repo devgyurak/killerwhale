@@ -25,6 +25,8 @@ pub enum Content {
     Agents,
     /// In which order the worktrees of this project are merged best.
     Merges,
+    /// What all worktrees of this project have changed, laid over each other.
+    Overlay,
     /// Changed files, before and after.
     Review(Scope),
     /// A file to read and write.

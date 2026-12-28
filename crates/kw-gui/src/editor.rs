@@ -36,7 +36,7 @@ use crate::links;
 use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
 use crate::reading::Finding;
 use crate::store::{Store, moment};
-use crate::syntax::{draw, language, usual_indent};
+use crate::syntax::{draw, language_of, usual_indent};
 use crate::theme::{self, Palette, dp};
 use crate::tool::toggle;
 
@@ -319,7 +319,7 @@ impl FileView {
             // There is nothing to read yet.
             self.reading.get_or_insert(Reading::Source);
         }
-        let language = language(&self.path).unwrap_or("plaintext");
+        let language = language_of(&self.path, &text).unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
         let wraps = self.store.read(cx).settings.edit.wraps;
         let helper = Rc::new(Helper { languages: self.languages.clone(), path: self.place.clone() });
@@ -587,8 +587,8 @@ impl FileView {
             // Its pictures and links are looked for from the new folder. It may even be no Markdown any more.
             self.preview = None;
             self.consult(cx);
-            let language = language(&self.path).unwrap_or("plaintext");
             if let Shown::Text(open) = &self.shown {
+                let language = language_of(&self.path, &open.editor.read(cx).value()).unwrap_or("plaintext");
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
             }
         }

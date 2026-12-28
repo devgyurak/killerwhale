@@ -9,7 +9,6 @@ use kw_app::api::{Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
-use kw_core::keys::Shortcut;
 use kw_core::radar::RadarMode;
 use kw_core::settings::Settings;
 use kw_core::ui::StartsWith;
@@ -21,7 +20,7 @@ use crate::dialogs::{Field, Modal};
 use crate::link::off_thread;
 use crate::look::LookForm;
 use crate::shell::Shell;
-use crate::shortcuts::{Piece, Recording, Slot};
+use crate::shortcuts::{Edit, Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
@@ -258,10 +257,8 @@ pub(crate) struct SettingsForm {
     pub(crate) is_on_row: bool,
     /// In the row of a command.
     pub(crate) piece: Piece,
-    /// What the user has just pressed for the chosen shortcut. It takes its place.
-    pub(crate) pressed: Option<Shortcut>,
-    /// What stood in that place before. It comes back when the change is refused.
-    pub(crate) replaced: Option<Shortcut>,
+    /// A shortcut that the file has yet to take.
+    pub(crate) edit: Option<Edit>,
     scroll: ScrollHandle,
     /// Of a shortcut.
     pub(crate) recording: Option<Recording>,
@@ -322,8 +319,7 @@ impl Shell {
             at: 0,
             is_on_row: false,
             piece: Piece::Row,
-            pressed: None,
-            replaced: None,
+            edit: None,
             scroll: ScrollHandle::new(),
             recording: None,
             error: None,

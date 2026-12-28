@@ -39,6 +39,7 @@ pub const MERGES: &str = "merges.svg";
 pub const MINUS: &str = "minus.svg";
 pub const NEW_FOLDER: &str = "new-folder.svg";
 pub const OUTSIDE: &str = "outside.svg";
+pub const OVERLAY: &str = "overlay.svg";
 pub const PANEL: &str = "panel.svg";
 pub const PLUS: &str = "plus.svg";
 pub const REFRESH: &str = "refresh.svg";
@@ -96,6 +97,7 @@ fn find(path: &str) -> Option<&'static [u8]> {
         NEW_FOLDER => include_bytes!("../assets/new-folder.svg"),
         OPEN => include_bytes!("../assets/open.svg"),
         OUTSIDE => include_bytes!("../assets/outside.svg"),
+        OVERLAY => include_bytes!("../assets/overlay.svg"),
         PANEL => include_bytes!("../assets/panel.svg"),
         PLUS => include_bytes!("../assets/plus.svg"),
         REFRESH => include_bytes!("../assets/refresh.svg"),

@@ -1,5 +1,6 @@
 //! What one file declares, before names are followed to other files.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -34,8 +35,23 @@ pub(crate) struct Import {
     pub path: Path,
     /// Others can take the name from this file.
     pub is_passed_on: bool,
+    /// Only others know the name: `export { Real as Order } from './real'` gives the file itself no `Order`.
+    pub is_for_others: bool,
     /// Holds in all files of the project.
     pub is_global: bool,
+    /// Made with `require`, for which a package can have other files.
+    pub is_required: bool,
+    /// Brings only this type: `import struct Shop.Order` of Swift.
+    pub only: Option<String>,
+    /// See [`Reader::block`].
+    pub block: usize,
+}
+
+impl Import {
+    /// Does it bring what has this name in the module, or only another one?
+    pub fn brings(&self, name: &str) -> bool {
+        self.only.as_deref().is_none_or(|only| only == name)
+    }
 }
 
 /// Another name for types.
@@ -46,6 +62,38 @@ pub(crate) struct Alias {
     pub name: String,
     pub hidden: Vec<String>,
     pub mentions: Vec<Mention>,
+}
+
+/// From where a type of Swift, or another name for one, can be named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// In its target, and where that is imported with `@testable`.
+    Target,
+    /// Also in the other targets of its package.
+    Package,
+    File,
+}
+
+/// The endings of files that are modules of JavaScript and TypeScript. A longer one comes before those it ends with.
+pub(crate) const SCRIPTS: [&str; 11] =
+    [".d.ts", ".d.mts", ".d.cts", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"];
+
+/// Something of a file by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    Type(usize),
+    Alias(usize),
+}
+
+/// `class Shop::Order` in a module of Ruby. Only all files together say which `Shop` is meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Relative {
+    /// The full name of `Shop` when it is in the module around.
+    pub taken: String,
+    /// What it can be, the first that there is.
+    pub choices: Vec<String>,
+    /// The one around, by its number. Until that is known, so are the names here.
+    pub outer: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +110,16 @@ pub(crate) enum Super {
     Implements,
     /// The source looks the same for both, so what it names decides.
     Either,
+    /// The same, and named in the body of the type, which sees what is in the type.
+    Within,
+    /// The same, for what only the class itself gets, not its objects. Names are not looked for in there.
+    Beside,
+}
+
+impl Super {
+    pub fn is_within(self) -> bool {
+        matches!(self, Self::Within | Self::Beside)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +135,8 @@ pub(crate) struct ReadType {
     pub outline: u64,
     /// Is it written in several parts on purpose?
     pub is_partial: bool,
+    /// See [`Reader::block`].
+    pub block: usize,
     bytes: Range<usize>,
     /// Text of members and of types inside.
     covered: Vec<Range<usize>>,
@@ -88,7 +148,7 @@ pub(crate) struct Detached {
     pub space: String,
     pub owner: Mention,
     pub hidden: Vec<String>,
-    pub interface: Option<Mention>,
+    pub supers: Vec<(Super, Mention)>,
     pub members: Vec<ReadMember>,
     pub outline: u64,
     pub place: Place,
@@ -105,12 +165,32 @@ pub(crate) struct Source {
     pub aliases: Vec<Alias>,
     pub types: Vec<ReadType>,
     pub detached: Vec<Detached>,
+    /// The modules of Ruby that are written around a type of this number, from the inside out, where its full name says
+    /// something else: `class Shop::Order` does not see what is in `Shop`.
+    pub nesting: HashMap<usize, Vec<String>>,
+    /// Full names of the modules and classes of Ruby that are certain.
+    pub certain: HashSet<String>,
+    pub relatives: Vec<Relative>,
+    /// Full names of modules and classes that are certain once the relative with this number is.
+    pub awaited: Vec<(String, usize)>,
+    /// The one that a type of this number is in.
+    pub relative_of: HashMap<usize, usize>,
+    /// What cannot be named from everywhere.
+    pub reach: HashMap<Item, Reach>,
+    /// Modules of Swift that are imported with `@testable`.
+    pub testable: HashSet<String>,
     /// Functions and constants outside of types.
     pub loose: Vec<ReadMember>,
     pub outline: u64,
     pub lines: u32,
     /// The name of what `import x from` takes.
     pub default: Option<String>,
+    /// `export { Order }`: also what the file itself has from an import.
+    pub exported: HashSet<String>,
+    /// Its own names that `export` gives to others. None when the file has no `export`, or none is needed there.
+    pub given: Option<HashSet<String>>,
+    /// What is known to stand beside `module.exports` itself, such as `module.exports.Order = Order`.
+    pub beside: HashSet<String>,
     /// Parts of it could not be parsed.
     pub has_errors: bool,
     pub is_given_up: bool,
@@ -166,16 +246,35 @@ pub(crate) fn has_token(node: Node<'_>, token: &str) -> bool {
     node.children(&mut node.walk()).any(|child| !child.is_named() && child.kind() == token)
 }
 
+/// `../pay` from a folder. None when it leads out of the repository.
+pub(crate) fn relative(folder: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 fn row(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)
 }
 
 /// Declarations inside of more others are left out. Only text made by a program, or to do harm, has them.
-const DEEPEST: usize = 60;
+pub(crate) const DEEPEST: usize = 60;
+/// More supertypes of one type are left out. Each is looked through for every name.
+pub(crate) const MOST_SUPERS: usize = 200;
 
 pub(crate) struct Reader<'s> {
     pub text: &'s str,
     pub source: Source,
+    /// Which part of the file is read. PHP can declare one namespace several times, each with imports of its own.
+    pub block: usize,
     depth: usize,
 }
 
@@ -190,15 +289,25 @@ impl<'s> Reader<'s> {
             aliases: Vec::new(),
             types: Vec::new(),
             detached: Vec::new(),
+            nesting: HashMap::new(),
+            certain: HashSet::new(),
+            relatives: Vec::new(),
+            awaited: Vec::new(),
+            relative_of: HashMap::new(),
+            reach: HashMap::new(),
+            testable: HashSet::new(),
             loose: Vec::new(),
             outline: 0,
             lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX),
             default: None,
+            exported: HashSet::new(),
+            given: None,
+            beside: HashSet::new(),
             has_errors: false,
             is_given_up: false,
             covered: Vec::new(),
         };
-        Self { text, source, depth: 0 }
+        Self { text, source, block: 0, depth: 0 }
     }
 
     /// For whatever can have itself inside, so that the stack does not run out.
@@ -253,10 +362,13 @@ impl<'s> Reader<'s> {
     /// Where it begins with the comments and attributes that stand directly above it.
     fn first_of<'t>(&self, node: Node<'t>) -> Node<'t> {
         let mut first = node;
-        // Python has a remark above the first statement of a block before the block.
+        // Python and Ruby have a remark above the first statement of a block before the block.
         let above = |node: Node<'t>| {
-            let block =
-                || node.parent().filter(|parent| parent.kind() == "block").and_then(|it| it.prev_named_sibling());
+            let block = || {
+                node.parent()
+                    .filter(|parent| matches!(parent.kind(), "block" | "body_statement"))
+                    .and_then(|it| it.prev_named_sibling())
+            };
             node.prev_named_sibling().or_else(block)
         };
         while let Some(before) = above(first) {
@@ -310,7 +422,9 @@ impl<'s> Reader<'s> {
 
     /// Text outside of these ranges, without white space and what separates things.
     fn rest(&self, whole: Range<usize>, covered: &[Range<usize>]) -> u64 {
-        let mut covered = covered.to_vec();
+        // Some parts of a type are written outside of it.
+        let within = |range: &&Range<usize>| range.start < whole.end && range.end > whole.start;
+        let mut covered: Vec<_> = covered.iter().filter(within).cloned().collect();
         covered.sort_by_key(|range| (range.start, range.end));
         let mut rest = String::new();
         let mut at = whole.start;
@@ -345,6 +459,7 @@ impl<'s> Reader<'s> {
             place: self.place(span),
             outline: 0,
             is_partial: false,
+            block: self.block,
             bytes: self.range(span),
             covered: Vec::new(),
         });
@@ -383,29 +498,34 @@ impl<'s> Reader<'s> {
         &mut self,
         at: &At,
         span: Node<'_>,
-        (owner, interface): (Mention, Option<Mention>),
+        (owner, supers): (Mention, Vec<(Super, Mention)>),
         hidden: Vec<String>,
         members: Vec<(Node<'_>, ReadMember)>,
+        types: &[Node<'_>],
     ) {
         self.cover(None, span);
-        let covered: Vec<_> = members.iter().map(|(node, _)| self.range(*node)).collect();
+        let inside = members.iter().map(|(node, _)| node).chain(types);
+        let covered: Vec<_> = inside.map(|node| self.range(*node)).collect();
         let outline = self.rest(self.range(span), &covered);
         let place = self.place(span);
         let members = members.into_iter().map(|(_, member)| member).collect();
-        self.source.detached.push(Detached {
-            space: at.space.clone(),
-            owner,
-            hidden,
-            interface,
-            members,
-            outline,
-            place,
-        });
+        self.source.detached.push(Detached { space: at.space.clone(), owner, hidden, supers, members, outline, place });
     }
 
     pub fn import(&mut self, at: &At, bound: Bound, module: Option<String>, path: Path) {
         let space = at.space.clone();
-        self.source.imports.push(Import { space, bound, module, path, is_passed_on: true, is_global: false });
+        self.source.imports.push(Import {
+            space,
+            bound,
+            module,
+            path,
+            is_passed_on: true,
+            is_for_others: false,
+            is_global: false,
+            is_required: false,
+            only: None,
+            block: self.block,
+        });
     }
 
     pub fn finish(mut self) -> Source {
@@ -413,6 +533,28 @@ impl<'s> Reader<'s> {
             self.source.types.iter().map(|class| self.rest(class.bytes.clone(), &class.covered)).collect();
         for (class, outline) in self.source.types.iter_mut().zip(outlines) {
             class.outline = outline;
+        }
+        let of_types = self.source.types.iter_mut().map(|class| &mut class.supers);
+        for own in of_types.chain(self.source.detached.iter_mut().map(|detached| &mut detached.supers)) {
+            let mut supers = Vec::new();
+            for named in own.drain(..) {
+                if supers.len() == MOST_SUPERS {
+                    self.source.has_errors = true;
+                    break;
+                }
+                if !supers.contains(&named) {
+                    supers.push(named);
+                }
+            }
+            *own = supers;
+        }
+        let exported = &self.source.exported;
+        for import in &mut self.source.imports {
+            if let Bound::Name(bound) = &import.bound
+                && bound.first().is_some_and(|name| exported.contains(name))
+            {
+                import.is_passed_on = true;
+            }
         }
         self.source.outline = self.rest(0..self.text.len(), &self.source.covered);
         self.source
