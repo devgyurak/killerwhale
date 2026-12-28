@@ -11,6 +11,8 @@ interface Agent {
   tree: string;
   state: State;
   since: number;
+  /** When its last turn has ended. It is news as long as nothing has begun since. */
+  ended?: number;
   started: number;
   /** Since when it was in which state, for the line below its row. */
   history: [at: number, state: State][];
@@ -107,7 +109,7 @@ const agents: Record<string, Agent> = {
   },
   notes: {
     id: "notes", kind: "claude", title: "Sort the notes", tree: "notes/main", state: "done",
-    since: now - 2.1 * MINUTE, started: now - 9 * MINUTE, history: [[now - 9 * MINUTE, "working"], [now - 2.1 * MINUTE, "done"]],
+    since: now - 2.1 * MINUTE, ended: now - 2.1 * MINUTE, started: now - 9 * MINUTE, history: [[now - 9 * MINUTE, "working"], [now - 2.1 * MINUTE, "done"]],
     lines: [...begin("~/notes", "main", "claude"), ["you", "Sort the notes by date, and commit"], ["run", "Bash(git mv …)"], ["out", "14 files"], ["say", "All 14 notes are sorted and committed."]],
     next: [],
   },
@@ -140,6 +142,7 @@ let hasSeenClash = false;
 let returnedAt = 0;
 /** News of agents that was looked at, by the agent and when it began. */
 const looked = new Set<string>();
+const isNews = (agent: Agent, state: "needs" | "done") => (state === "needs" ? agent.state === state : agent.ended === agent.since);
 const newsOf = (agent: Agent) => `${agent.id} ${agent.since}`;
 /** The worktrees that are not laid over the others. */
 const hiddenLayers = new Set<string>();
@@ -311,7 +314,7 @@ interface News { state: "needs" | "failed" | "done"; text: string; tree: string;
 function news(): News[] {
   if (!absence) return [];
   const { to } = absence;
-  const told = (state: State) => Object.values(agents).filter((agent) => agent.state === state && agent.since <= to && !looked.has(newsOf(agent)));
+  const told = (state: "needs" | "done") => Object.values(agents).filter((agent) => isNews(agent, state) && agent.since <= to && !looked.has(newsOf(agent)));
   const about = (state: "needs" | "done", says: string) => told(state).map((agent) => ({ state, text: `${label(agent)} ${says}`, tree: agent.tree, at: agent.since, go: () => choose(agent.id), see: () => look(agent) }));
   const isClash = clashedAt && clashedAt <= to && watch !== "off";
   const clash: News[] = isClash ? [{ state: "failed", text: "New conflict with checkout", tree: "shop/fix-login", at: clashedAt, go: () => openTree("shop/fix-login", "merges"), see: seeClash }] : [];
@@ -319,9 +322,8 @@ function news(): News[] {
 }
 const signOf = (state: News["state"]) => (state === "failed" ? one<HTMLTemplateElement>("[data-x]").content.firstElementChild!.cloneNode(true) : make("span", "mark"));
 /** Looked at, so there is nothing new about it any more. */
-function look(agent?: Agent) {
-  if (!agent) return;
-  if (agent.state === "done" || agent.state === "needs") looked.add(newsOf(agent));
+function look(agent: Agent) {
+  looked.add(newsOf(agent));
   if (agent.state === "done") agent.state = "idle";
 }
 function seeClash() {
@@ -481,7 +483,8 @@ function front(tab: string) {
   const tree = trees[chosen];
   if (!tree.tabs.includes(tab)) tree.tabs.splice(tree.tabs.indexOf(tree.front) + 1, 0, tab);
   tree.front = tab;
-  look(agentOf(tab));
+  const agent = agentOf(tab);
+  if (agent?.state === "done") agent.state = "idle";
   draw();
 }
 /** Only this looks at what has happened there during an absence. Another tab of the same worktree does not. */
@@ -492,7 +495,7 @@ function openTree(tree: string, tab = trees[tree].front) {
 }
 /** Looks at all news of the worktree on the screen from after that time, also of agents behind the tab in front. */
 function seeWorktree(after = 0) {
-  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && ["done", "needs"].includes(agent.state)) looked.add(newsOf(agent));
+  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && (isNews(agent, "done") || isNews(agent, "needs"))) looked.add(newsOf(agent));
   if (chosen === "shop/fix-login" && clashedAt > after) seeClash();
 }
 // What happens on the screen was looked at with the next touch. That of an absence stays until its worktree is opened.
@@ -523,7 +526,10 @@ setInterval(() => {
     }
     if (agent.next.length) continue;
     if (agent.id === "login") agent.next = [...LOGIN];
-    else become(agent, !closedAt && inFront() === agent ? "idle" : "done");
+    else {
+      become(agent, !closedAt && inFront() === agent ? "idle" : "done");
+      agent.ended = agent.since;
+    }
   }
   draw();
 }, 1500);
