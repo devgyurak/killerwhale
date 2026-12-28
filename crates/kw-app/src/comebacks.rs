@@ -373,6 +373,30 @@ mod tests {
     }
 
     #[test]
+    fn given_agent_that_was_told_when_somebody_who_saw_it_due_before_tells_it_then_it_is_not_told_twice() {
+        // Given
+        let (comebacks, _, due) = due(&["ag_1"]);
+        let told = Cell::new(0);
+        let tell = || {
+            comebacks.tell(
+                &due[0],
+                || Ok(Some(100)),
+                |_, _| {
+                    told.set(told.get() + 1);
+                    Ok(())
+                },
+            );
+        };
+        tell();
+
+        // When
+        tell();
+
+        // Then
+        assert_eq!(told.get(), 1);
+    }
+
+    #[test]
     fn given_another_limit_has_stopped_the_agent_before_it_is_told_when_telling_it_then_that_one_is_not_taken_for_over()
     {
         // Given

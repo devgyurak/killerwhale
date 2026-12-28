@@ -20,6 +20,8 @@ use rstest::rstest;
 use serde_json::json;
 use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
+/// Another agent in the same terminal.
+const LATER: u32 = 47;
 const TYPED: &str = "\x1b[200~fix `it`\x1b[201~";
 const AGENT: u32 = 200;
 
@@ -288,11 +290,12 @@ fn given_agent_that_asks_something_while_its_screen_is_looked_at_when_sending_a_
 
 /// Its program is looked at after the screen and right before a key.
 #[rstest]
-#[case::submitted(1, TYPED)]
-#[case::submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r")]
+#[case::submitted(1, TYPED, true)]
+#[case::submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r", false)]
 fn given_agent_that_asks_something_after_its_screen_was_looked_at_when_it_is_about_to_be_then_no_key_answers_it(
     #[case] looks: usize,
     #[case] expected: &str,
+    #[case] is_told: bool,
 ) {
     // Given
     let s = setup("codex", Some("SessionStart"));
@@ -304,21 +307,26 @@ fn given_agent_that_asks_something_after_its_screen_was_looked_at_when_it_is_abo
     let look = || (looked.fetch_add(1, Ordering::SeqCst) == looks).then(asks).or(Some(()));
 
     // When
-    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
 
     // Then
-    assert_eq!(s.typed(), expected);
+    let why = sent.err().map(|unsent| unsent.failure.message).unwrap_or_default();
+    assert_eq!((why.contains("is waiting for an answer"), s.typed()), (is_told, expected.to_owned()));
 }
 
 #[rstest]
-#[case::shows_a_list(false, TYPED.to_owned())]
-#[case::shows_nothing_of_the_kind(true, format!("{TYPED}\r"))]
+#[case::shows_a_list("claude", 1, false, TYPED.to_owned())]
+#[case::shows_nothing_of_the_kind("claude", 1, true, format!("{TYPED}\r"))]
+#[case::shows_a_list_before_the_second_enter("codex", 2, false, format!("{TYPED}\r"))]
+#[case::shows_nothing_before_the_second_enter("codex", 2, true, format!("{TYPED}\r\r"))]
 fn given_screen_that_has_changed_since_it_was_looked_at_when_submitting_then_it_is_looked_at_again(
+    #[case] program: &str,
+    #[case] changes_after: usize,
     #[case] allows: bool,
     #[case] expected: String,
 ) {
     // Given
-    let s = setup("claude", Some("SessionStart"));
+    let s = setup(program, Some("SessionStart"));
     let looked = AtomicUsize::new(0);
     let writes = || {
         let output = s.terminals.output.clone();
@@ -326,15 +334,36 @@ fn given_screen_that_has_changed_since_it_was_looked_at_when_submitting_then_it_
     };
     let look = || {
         let nth = looked.fetch_add(1, Ordering::SeqCst);
-        (nth == 1).then(writes);
-        (nth < 2 || allows).then_some(())
+        (nth == changes_after).then(writes);
+        (nth <= changes_after || allows).then_some(())
     };
 
     // When
-    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, look);
+    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, look);
 
     // Then
-    assert_eq!((sent.is_ok(), looked.load(Ordering::SeqCst), s.typed()), (allows, 3, expected));
+    assert_eq!((looked.load(Ordering::SeqCst), s.typed()), (changes_after + 2, expected));
+}
+
+/// The one in the background was started last.
+#[test]
+fn given_another_agent_that_asks_in_the_background_of_the_terminal_when_prompting_the_one_in_front_then_it_is_submitted()
+ {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    s.processes.run(LATER, LEADER, LEADER, "claude", "/w/app");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(None));
+    let event = json!({"hook_event_name": "PermissionRequest", "session_id": "c2"});
+    s.sessions.agents().report(AgentKind::Claude, LATER, &event, &|| s.sessions.places(), &|_| Some(None));
+    let asking: Vec<_> = s.sessions.agents().all().iter().map(|agent| agent.is_asking()).collect();
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(asking.iter().filter(|is_asking| **is_asking).count(), 1);
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
 }
 
 #[rstest]

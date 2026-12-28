@@ -217,7 +217,7 @@ impl Prompts {
             if manner == Manner::Working && agent.status.activity != Activity::Working {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            match input.submit_untouched(untouched, |line| !has_news(shown) && is_ours(line)) {
+            match input.submit_untouched(id, untouched, |line| !has_news(shown) && is_ours(line)) {
                 Ok(true) => break agent,
                 Ok(false) if has_news(shown) && Instant::now() < until => drop(permit),
                 Ok(false) if has_news(shown) => {
@@ -258,7 +258,7 @@ impl Prompts {
             && is_silent()
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
         {
-            match input.submit_untouched(untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
+            match input.submit_untouched(id, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
                 Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),
                 // The program has not read since, so it has not lost the first one either.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),

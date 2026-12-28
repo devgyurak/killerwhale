@@ -941,7 +941,6 @@ fn given_only_questions_are_told_when_one_comes_while_a_permission_is_open_then_
     assert_eq!(*heard.borrow(), ["ag_1?"]);
 }
 
-/// The answer to a change of the settings is a failure, and comes when this is let go.
 /// Waits until the first shortcut of the command is this one in the file.
 #[cfg(target_os = "macos")]
 fn has_in_the_file(desk: &mut Desk, command: &str, key: &str) {
@@ -975,6 +974,7 @@ fn saves_when_let_go(desk: &Desk) -> mpsc::Sender<()> {
     go
 }
 
+/// The answer to a change of the settings is a failure, and comes when this is let go.
 fn refuses_when_let_go(desk: &Desk) -> mpsc::Sender<()> {
     let (go, wait) = mpsc::channel();
     let wait = Mutex::new(wait);
