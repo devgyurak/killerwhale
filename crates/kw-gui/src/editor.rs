@@ -109,6 +109,8 @@ struct Open {
     shows_lossy: bool,
     /// None for a plain text.
     language: Option<&'static str>,
+    /// It has had a text that is too deep, and undoing can bring that back.
+    stays_plain: bool,
     _events: [Subscription; 2],
 }
 
@@ -117,7 +119,7 @@ impl Open {
     /// one again: undoing would bring this one back.
     fn prepare_for(&mut self, text: &str, cx: &mut App) {
         if self.language.is_some_and(|language| is_too_deep(language, text)) {
-            self.language = None;
+            (self.language, self.stays_plain) = (None, true);
             self.editor.update(cx, |editor, cx| editor.set_highlighter("plaintext", cx));
         }
     }
@@ -368,8 +370,15 @@ impl FileView {
         ];
         let had_focus = self.focus.is_focused(window);
         let shows_lossy = buffer.is_lossy;
-        self.shown =
-            Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, language: known, _events: events });
+        self.shown = Shown::Text(Open {
+            editor,
+            buffer,
+            is_dirty: false,
+            shows_lossy,
+            language: known,
+            stays_plain: false,
+            _events: events,
+        });
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -624,7 +633,8 @@ impl FileView {
             self.preview = None;
             self.consult(cx);
             if let Shown::Text(open) = &mut self.shown {
-                open.language = language_of(&self.path, &open.editor.read(cx).value());
+                let known = language_of(&self.path, &open.editor.read(cx).value());
+                open.language = known.filter(|_| !open.stays_plain);
                 let language = open.language.unwrap_or("plaintext");
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
             }

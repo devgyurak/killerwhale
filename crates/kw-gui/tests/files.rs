@@ -455,6 +455,25 @@ fn given_open_file_when_others_write_more_than_can_be_read_then_it_is_shown_and_
 }
 
 #[test]
+fn given_file_that_had_more_than_can_be_read_when_it_gets_another_name_then_undoing_does_no_harm() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    disk.lock().unwrap().put("docs/deep.yaml", "a: 1\n");
+    let view = open(&mut desk, "docs/deep.yaml");
+    others_write(&mut desk, &disk, "docs/deep.yaml", &too_deep());
+    others_write(&mut desk, &disk, "docs/deep.yaml", "a: 2\n");
+
+    // When
+    explore(&mut desk, |shell, window, cx| shell.rename_file("docs".into(), "manual".into(), window, cx));
+    desk.press("cmd-z", "ctrl-z");
+    desk.pass(1_000);
+
+    // Then
+    assert_eq!(desk.tabs()[0], "file manual/deep.yaml");
+    assert_eq!(text(&desk, &view), too_deep());
+}
+
+#[test]
 fn given_open_file_when_pasting_more_than_can_be_read_then_it_is_there() {
     // Given
     let (mut desk, disk) = desk(selected("ws_2"));

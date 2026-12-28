@@ -287,7 +287,7 @@ fn has_deep_block(text: &str) -> bool {
     // The lines around the YAML at the beginning.
     let has_head = text.trim_start().starts_with(['-', '*', '_']);
     (has_head || names(&["yaml", "yml"])) && is_too_deep("yaml", text)
-        || names(&["kotlin", "kt"]) && is_too_deep("kotlin", text)
+        || names(&["kotlin", "`kt", "~kt", " kt", "{kt", ".kt"]) && is_too_deep("kotlin", text)
         || ["bash", "ruby"].iter().any(|language| blocks_in(language, text).any(|code| is_too_deep(language, &code)))
 }
 
@@ -301,7 +301,7 @@ fn blocks_in<'a>(language: &'a str, text: &'a str) -> impl Iterator<Item = Strin
         let own = line.trim_start_matches(is_before);
         let sign = own.chars().next().filter(|sign| matches!(sign, '`' | '~'))?;
         let (fence, name) = own.split_at(own.find(|letter| letter != sign).unwrap_or(own.len()));
-        (fence.len() >= 3).then_some((fence, name.trim()))
+        (fence.len() >= 3).then_some((fence, name.trim(), line.len() - own.len()))
     };
     let is_own = move |name: &str| {
         let name = name.trim_start_matches(['{', '.', ' ']);
@@ -310,10 +310,12 @@ fn blocks_in<'a>(language: &'a str, text: &'a str) -> impl Iterator<Item = Strin
         known.is_some_and(|known| known.name == language)
     };
     std::iter::from_fn(move || {
-        let (end, _) = lines.by_ref().filter_map(fence).find(|(_, name)| is_own(name))?;
-        // Until a line with nothing but its end, also when others seem to begin before.
-        let is_code =
-            |line: &&'a str| !fence(line).is_some_and(|(fence, name)| name.is_empty() && fence.starts_with(end));
+        let (end, _, before) = lines.by_ref().filter_map(fence).find(|(_, name, _)| is_own(name))?;
+        // Until a line with nothing but its end, also when others seem to begin before. One that is further to the right, or in
+        // a list or a quote of its own, may be code.
+        let is_code = |line: &&'a str| {
+            !fence(line).is_some_and(|(fence, name, at)| name.is_empty() && at <= before && fence.starts_with(end))
+        };
         Some(lines.by_ref().take_while(is_code).flat_map(|line| [line, "\n"]).collect())
     })
 }
@@ -449,9 +451,8 @@ fn inks_within(longest: Duration, text: &str, path: &Path, is_dark: bool) -> Vec
 
 /// Longer blocks stay plain in the preview. It colors them while it draws, and nothing else happens in the window meanwhile.
 const LONGEST_BLOCK: usize = 32 * 1024;
-/// So does one that takes longer, as one made to be slow does. Others are read in a few milliseconds. The tests have more time,
-/// because many of them run at once.
-const LONGEST_READING: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 250 });
+/// So does one that takes longer, as one made to be slow does. Others are read in a few milliseconds.
+const LONGEST_READING: Duration = Duration::from_millis(250);
 
 type BlockColors = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
 
@@ -465,7 +466,7 @@ pub fn block_colors(theme: &Arc<HighlightTheme>) -> Arc<BlockColors> {
             return colors.clone();
         }
         let own = theme.clone();
-        let colors: Arc<BlockColors> = Arc::new(move |block| colors_of(block, &own));
+        let colors: Arc<BlockColors> = Arc::new(move |block| colors_of(block, &own, LONGEST_READING));
         *last = Some((theme.clone(), colors.clone()));
         colors
     })
@@ -475,7 +476,7 @@ fn end_of(text: &str) -> Point {
     Point::new(text.matches('\n').count(), text.len() - text.rfind('\n').map_or(0, |at| at + 1))
 }
 
-fn colors_of(block: &CodeBlock, theme: &HighlightTheme) -> Vec<(Range<usize>, HighlightStyle)> {
+fn colors_of(block: &CodeBlock, theme: &HighlightTheme, longest: Duration) -> Vec<(Range<usize>, HighlightStyle)> {
     thread_local! {
         /// Reading the rules of a language takes longer than most blocks.
         static KNOWN: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::new(HashMap::new());
@@ -499,7 +500,7 @@ fn colors_of(block: &CodeBlock, theme: &HighlightTheme) -> Vec<(Range<usize>, Hi
             old_end_position: end_of(&old),
             new_end_position: end_of(&code),
         };
-        if !highlighter.update(Some(edit), &new, Some(LONGEST_READING)) {
+        if !highlighter.update(Some(edit), &new, Some(longest)) {
             // It has only half of this block now.
             return Vec::new();
         }
@@ -574,8 +575,13 @@ mod tests {
     use super::*;
 
     fn colors(name: &str, code: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+        // More time than in the window, because many tests run at once.
+        colors_within(name, code, Duration::from_secs(20))
+    }
+
+    fn colors_within(name: &str, code: &str, longest: Duration) -> Vec<(Range<usize>, HighlightStyle)> {
         let block = CodeBlock::from_code(code.to_owned(), Some(name.to_owned()));
-        block_colors(&HighlightTheme::default_dark())(&block)
+        colors_of(&block, &HighlightTheme::default_dark(), longest)
     }
 
     fn colored(name: &str, times: usize) -> bool {
@@ -621,7 +627,7 @@ mod tests {
         let slow = "'".repeat(LONGEST_BLOCK);
 
         // When
-        let (plain, next) = (colors("lua", &slow), colors("lua", "local a = 1"));
+        let (plain, next) = (colors_within("lua", &slow, Duration::from_millis(50)), colors("lua", "local a = 1"));
 
         // Then
         assert_eq!((plain.len(), next.is_empty()), (0, false));
@@ -654,6 +660,10 @@ mod tests {
     #[case::yaml_after_a_name_in_braces("a.md", format!("```{{yaml}}\n{}\n```\n", "? ".repeat(1_000)), None)]
     #[case::yaml_after_a_fence_in_a_remark("a.md", format!("<!--\n```\n-->\n\n```yaml\n{}\n```\n", "? ".repeat(1_000)), None)]
     #[case::shell_after_a_line_like_a_fence("a.md", format!("``` a`b\n\n```sh\n{}\n```\n", "(<<A ".repeat(300)), None)]
+    #[case::shell_with_a_quote_like_its_end("a.md", format!("```sh\n> ```\n{}\n```\n", "(<<A ".repeat(300)), None)]
+    #[case::shell_with_an_end_too_far_right("a.md", format!("```sh\n     ```\n{}\n```\n", "(<<A ".repeat(300)), None)]
+    #[case::desktop_with_much_javascript("a.md", format!("On the desktop\n```js\n{}```\n", "`${b}`;\n".repeat(600)), Some("markdown"))]
+    #[case::kotlin_in_markdown("a.md", format!("```kt\n{}\n```\n", "\"${".repeat(2_000)), None)]
     #[case::shell_after_shell("a.md", format!("```sh\nls\n```\n\n```sh\n{}\n```\n", "(<<A ".repeat(300)), None)]
     #[case::yaml_in_javascript("a.js", format!("const a = yaml`{}`;\n", "? ".repeat(1_000)), Some("javascript"))]
     #[case::yaml_in_typescript("a.ts", format!("const a = yml`{}`;\n", "? ".repeat(1_000)), Some("typescript"))]
