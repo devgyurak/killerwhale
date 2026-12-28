@@ -53,8 +53,8 @@ pub enum Load {
     OnDemand(String),
 }
 
-/// Compares two versions. Takes long for large files.
-pub fn load(versions: Versions, path: &Path, whitespace: Whitespace, is_dark: bool) -> Load {
+/// Compares two versions, each with its own path. Takes long for large files.
+pub fn load(versions: Versions, paths: [&Path; 2], whitespace: Whitespace, is_dark: bool) -> Load {
     let sides = [versions.before, versions.after];
     if sides.contains(&Content::TooLarge) {
         return Load::Nothing("One version of this file is over 10 MB");
@@ -81,8 +81,8 @@ pub fn load(versions: Versions, path: &Path, whitespace: Whitespace, is_dark: bo
     let widest = |text: &Text| (0..text.len()).map(|line| text.line(line).width()).max().unwrap_or(0);
     Load::Ready(Arc::new(Body {
         marks: hunks.iter().map(|hunk| marks(&before, &after, hunk)).collect(),
-        before_inks: inks(before.content(), path, is_dark),
-        after_inks: inks(after.content(), path, is_dark),
+        before_inks: inks(before.content(), paths[0], is_dark),
+        after_inks: inks(after.content(), paths[1], is_dark),
         widest: widest(&before).max(widest(&after)),
         hunks,
         before,
@@ -410,7 +410,14 @@ mod tests {
     }
 
     fn compared(before: Content, after: Content) -> Load {
-        load(Versions { before, after }, Path::new("notes"), Whitespace::Ignored, true)
+        load(Versions { before, after }, [Path::new("notes"); 2], Whitespace::Ignored, true)
+    }
+
+    fn colors(load: Load) -> [Vec<Ink>; 2] {
+        match load {
+            Load::Ready(body) => [body.before_inks.clone(), body.after_inks.clone()],
+            _ => [vec![], vec![]],
+        }
     }
 
     /// Twenty lines of which the second and the last one changed.
@@ -425,6 +432,23 @@ mod tests {
         sheet.update(vec![file("a", 1), file("b", 1)]);
         sheet.change(0, |section| section.load = body());
         sheet
+    }
+
+    #[test]
+    fn given_script_that_became_a_file_with_another_ending_when_loading_it_then_each_version_has_its_own_colors() {
+        // Given
+        let versions =
+            || Versions { before: text("#!/usr/bin/env python3\ndef a(): pass\n"), after: text("local a = 1\n") };
+        let [script, lua] = ["bin/run", "run.lua"].map(Path::new);
+
+        // When
+        let [before, after] = colors(load(versions(), [script, lua], Whitespace::Shown, true));
+
+        // Then
+        let [as_script, _] = colors(load(versions(), [script; 2], Whitespace::Shown, true));
+        let [as_lua, only_lua] = colors(load(versions(), [lua; 2], Whitespace::Shown, true));
+        assert_eq!((&before, &after), (&as_script, &only_lua));
+        assert_ne!(before, as_lua);
     }
 
     #[rstest]
