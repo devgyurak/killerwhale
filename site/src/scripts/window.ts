@@ -138,8 +138,9 @@ let absence: { from: number; to: number } | undefined;
 let clashedAt = 0;
 let hasSeenClash = false;
 let returnedAt = 0;
-/** News of agents that was looked at, by when it began. */
-const looked = new Set<number>();
+/** News of agents that was looked at, by the agent and when it began. */
+const looked = new Set<string>();
+const newsOf = (agent: Agent) => `${agent.id} ${agent.since}`;
 /** The worktrees that are not laid over the others. */
 const hiddenLayers = new Set<string>();
 let notes: Note[] = [];
@@ -310,17 +311,17 @@ interface News { state: "needs" | "failed" | "done"; text: string; tree: string;
 function news(): News[] {
   if (!absence) return [];
   const { to } = absence;
-  const told = (state: State) => Object.values(agents).filter((agent) => agent.state === state && agent.since <= to && !looked.has(agent.since));
+  const told = (state: State) => Object.values(agents).filter((agent) => agent.state === state && agent.since <= to && !looked.has(newsOf(agent)));
   const about = (state: "needs" | "done", says: string) => told(state).map((agent) => ({ state, text: `${label(agent)} ${says}`, tree: agent.tree, at: agent.since, go: () => choose(agent.id), see: () => look(agent) }));
   const isClash = clashedAt && clashedAt <= to && watch !== "off";
-  const clash: News[] = isClash ? [{ state: "failed", text: "New conflict with checkout", tree: "shop/fix-login", at: clashedAt, go: () => { chosen = "shop/fix-login"; front("merges"); }, see: seeClash }] : [];
+  const clash: News[] = isClash ? [{ state: "failed", text: "New conflict with checkout", tree: "shop/fix-login", at: clashedAt, go: () => openTree("shop/fix-login", "merges"), see: seeClash }] : [];
   return [...about("needs", "asks for permission"), ...clash, ...about("done", "is done").sort((one, other) => other.at - one.at)];
 }
 const signOf = (state: News["state"]) => (state === "failed" ? one<HTMLTemplateElement>("[data-x]").content.firstElementChild!.cloneNode(true) : make("span", "mark"));
 /** Looked at, so there is nothing new about it any more. */
 function look(agent?: Agent) {
   if (!agent) return;
-  if (agent.state === "done" || agent.state === "needs") looked.add(agent.since);
+  if (agent.state === "done" || agent.state === "needs") looked.add(newsOf(agent));
   if (agent.state === "done") agent.state = "idle";
 }
 function seeClash() {
@@ -481,16 +482,21 @@ function front(tab: string) {
   if (!tree.tabs.includes(tab)) tree.tabs.splice(tree.tabs.indexOf(tree.front) + 1, 0, tab);
   tree.front = tab;
   look(agentOf(tab));
-  seeWorktree();
   draw();
+}
+/** Only this looks at what has happened there during an absence. Another tab of the same worktree does not. */
+function openTree(tree: string, tab = trees[tree].front) {
+  chosen = tree;
+  seeWorktree();
+  front(tab);
 }
 /** Looks at all news of the worktree on the screen from after that time, also of agents behind the tab in front. */
 function seeWorktree(after = 0) {
-  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && ["done", "needs"].includes(agent.state)) looked.add(agent.since);
+  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && ["done", "needs"].includes(agent.state)) looked.add(newsOf(agent));
   if (chosen === "shop/fix-login" && clashedAt > after) seeClash();
 }
 // What happens on the screen was looked at with the next touch. That of an absence stays until its worktree is opened.
-for (const touch of ["click", "keydown"]) shell.addEventListener(touch, () => seeWorktree(returnedAt), true);
+for (const touch of ["click", "keydown", "wheel", "touchmove"]) shell.addEventListener(touch, () => seeWorktree(returnedAt), { capture: true, passive: true });
 function closeTab(tab: string) {
   const tree = trees[chosen];
   const at = tree.tabs.indexOf(tab);
@@ -499,8 +505,7 @@ function closeTab(tab: string) {
   front(tree.front);
 }
 function choose(id: string) {
-  chosen = agents[id].tree;
-  front(`agent:${id}`);
+  openTree(agents[id].tree, `agent:${id}`);
 }
 
 /** What an agent is told about a conflict, as a prompt. The words of tidings() in crates/kw-core/src/radar.rs. */
@@ -577,13 +582,9 @@ for (const button of all("[data-fold]")) button.addEventListener("click", () => 
 one(".projects").addEventListener("click", (event) => {
   const row = (event.target as Element).closest<HTMLElement>("[data-agent], [data-tree]");
   if (row?.dataset.agent) choose(row.dataset.agent);
-  if (row?.dataset.tree) go(row.dataset.tree);
+  if (row?.dataset.tree) openTree(row.dataset.tree);
 });
-function go(tree: string) {
-  chosen = tree;
-  front(trees[tree].front);
-}
-for (const button of all("[data-goes]")) button.addEventListener("click", () => go(button.dataset.goes!));
+for (const button of all("[data-goes]")) button.addEventListener("click", () => openTree(button.dataset.goes!));
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
@@ -608,8 +609,8 @@ for (const layer of all("[data-layer]")) {
 }
 for (const share of all("[data-share]")) {
   share.addEventListener("click", () => {
-    [chosen, showsClasses] = [share.dataset.share!, false];
-    front("changes");
+    showsClasses = false;
+    openTree(share.dataset.share!, "changes");
     showFile(share.dataset.path!);
     focusTab();
   });
