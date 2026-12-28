@@ -26,6 +26,7 @@ use kw_core::words::text;
 
 use crate::assets::{COPY, arrow};
 use crate::pictures::{self, Pictures, Scope, Wanted, on_deep_stack, pictures};
+use crate::syntax::block_colors;
 use crate::theme::{self, Palette, dp};
 use crate::tool::{toggle, tool};
 
@@ -94,6 +95,7 @@ impl Parts {
         let (pictures, mono) = self.look.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = self.clone();
         view.style(style(mono, cx))
+            .shared_code_block_highlighter(block_colors(&cx.theme().highlight_theme))
             .image_source(move |address| pictures::named(pictures.clone(), address))
             .on_link_click(move |address, _, _, cx| (own.tell)(ReaderSignal::Follow(address.clone()), cx))
             .link_tooltip(|address, window, cx| Tooltip::new(shown(address)).build(window, cx))

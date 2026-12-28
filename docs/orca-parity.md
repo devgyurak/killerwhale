@@ -112,12 +112,18 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Folders dropped into the explorer are copied under a name of their own first, and links in them are counted for the user | Nobody takes half a copy for a whole one, and nothing is missing without a word |
 | Closed tabs come back from one list for the whole window, 30 at most | The last one closed is the one meant, whichever worktree it was in |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
+| `schema.prisma` has no colors. Orca gives it those of GraphQL | The grammar of GraphQL cannot read a model of Prisma, so only a few words would have a color |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |
 | Animated pictures stand still in a preview, and pictures in a drawing are left out | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
 | Mermaid diagrams are drawn by a library in Rust, in a process of its own, and not by Mermaid in a browser | There is no browser here. Some details of a diagram look different, and tags in its words are left out |
 | A preview has no formulas, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
+| The name of a language in Markdown counts as `rust`, `Rust`, `RUST`, and as it is usually written, such as `GraphQL`; Orca takes any mix of capitals | The library looks for the exact name, so each spelling is made known by itself. Nobody writes `rUsT` |
+| A script without an ending has the colors of the program in its first line also in the review and with a name such as `.xinitrc`, but only from when it is opened; Orca looks at it only in the editor, and again after each key | The review shows what is saved, so its colors do not flicker. Somebody who begins a new script opens it again |
+| `<style lang="scss">` and `lang="less"` in Svelte and Astro have the colors of CSS, and so have files in SCSS; Orca has colors of their own for both | The library for colors has no grammar for them |
+| A block of code of more than 32 KB has no colors in the preview of Markdown. Orca colors it, and only does not remember the result | The library colors a block while the window draws, so a long one would hold the window up |
+| Scripts in Svelte and Astro are read as TypeScript, also with `lang="js"`; Orca reads those as JavaScript, and in Astro also a `<script>` without `lang` | JavaScript is part of TypeScript, so only text that is no JavaScript looks different |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |

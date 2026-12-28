@@ -15,7 +15,9 @@ use gpui::{
     px, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
-use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
+use gpui_component::input::{
+    Editor, EditorState, InputEvent, Paste, ShowDocumentHandler, TabSize, highlight_characters,
+};
 use gpui_component::{Rope, RopeExt};
 use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
@@ -37,7 +39,7 @@ use crate::links;
 use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
 use crate::reading::Finding;
 use crate::store::{Store, moment};
-use crate::syntax::{draw, language, usual_indent};
+use crate::syntax::{can_be_too_deep, draw, is_too_deep, language_of, usual_indent};
 use crate::theme::{self, Palette, dp};
 use crate::tool::toggle;
 
@@ -106,7 +108,22 @@ struct Open {
     is_dirty: bool,
     /// The letters in the editor are not those of the file, because it was not UTF-8.
     shows_lossy: bool,
+    /// None for a plain text.
+    language: Option<&'static str>,
+    /// It has had a text that is too deep, and undoing can bring that back.
+    stays_plain: bool,
     _events: [Subscription; 2],
+}
+
+impl Open {
+    /// Before the editor gets a text that its library cannot read. It stays plain from then on, also when the text is another
+    /// one again: undoing would bring this one back.
+    fn prepare_for(&mut self, text: &str, cx: &mut App) {
+        if self.language.is_some_and(|language| is_too_deep(language, text)) {
+            (self.language, self.stays_plain) = (None, true);
+            self.editor.update(cx, |editor, cx| editor.set_highlighter("plaintext", cx));
+        }
+    }
 }
 
 enum Shown {
@@ -320,7 +337,8 @@ impl FileView {
             // There is nothing to read yet.
             self.reading.get_or_insert(Reading::Source);
         }
-        let language = language(&self.path).unwrap_or("plaintext");
+        let known = language_of(&self.path, &text);
+        let language = known.unwrap_or("plaintext");
         let indent = Indent::of(&text).unwrap_or_else(|| usual_indent(language));
         let wraps = self.store.read(cx).settings.edit.wraps;
         let helper = Rc::new(Helper { languages: self.languages.clone(), path: self.place.clone() });
@@ -353,7 +371,15 @@ impl FileView {
         ];
         let had_focus = self.focus.is_focused(window);
         let shows_lossy = buffer.is_lossy;
-        self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, _events: events });
+        self.shown = Shown::Text(Open {
+            editor,
+            buffer,
+            is_dirty: false,
+            shows_lossy,
+            language: known,
+            stays_plain: false,
+            _events: events,
+        });
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -370,6 +396,17 @@ impl FileView {
         cx.notify();
     }
 
+    /// The editor reads the text as soon as it is there, so this looks at it before.
+    fn prepare_for_paste(&mut self, cx: &mut Context<Self>) {
+        let Shown::Text(open) = &mut self.shown else { return };
+        let brought = cx.read_from_clipboard().and_then(|item| item.text());
+        let Some(brought) = brought.filter(|_| open.language.is_some_and(can_be_too_deep)) else { return };
+        let editor = open.editor.read(cx);
+        let (mut text, at) = (editor.value().to_string(), editor.selected_range());
+        text.replace_range(at.start..at.end, &brought);
+        open.prepare_for(&text, cx);
+    }
+
     /// Finds out again whether there is something to save.
     fn measure(&mut self, cx: &mut Context<Self>) {
         if let Shown::Text(open) = &mut self.shown {
@@ -379,6 +416,13 @@ impl FileView {
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if let Shown::Text(open) = &mut self.shown
+            && open.language.is_some_and(can_be_too_deep)
+        {
+            // Typed letters come one after the other, so it is long before the library cannot read them.
+            let text = open.editor.read(cx).value();
+            open.prepare_for(&text, cx);
+        }
         let was_dirty = self.is_dirty();
         self.measure(cx);
         if self.is_dirty() && !was_dirty {
@@ -503,6 +547,7 @@ impl FileView {
             open.shows_lossy = open.buffer.is_lossy;
             // The editor takes no text while it is only for reading, not even ours.
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
+            open.prepare_for(&text, cx);
             replace(&open.editor, &text, window, cx);
             open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
             self.refresh_preview(cx);
@@ -588,8 +633,10 @@ impl FileView {
             // Its pictures and links are looked for from the new folder. It may even be no Markdown any more.
             self.preview = None;
             self.consult(cx);
-            let language = language(&self.path).unwrap_or("plaintext");
-            if let Shown::Text(open) = &self.shown {
+            if let Shown::Text(open) = &mut self.shown {
+                let known = language_of(&self.path, &open.editor.read(cx).value());
+                open.language = known.filter(|_| !open.stays_plain);
+                let language = open.language.unwrap_or("plaintext");
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
             }
         }
@@ -1400,6 +1447,7 @@ impl Render for FileView {
         };
         div()
             .key_context(CONTEXT)
+            .capture_action(cx.listener(|view, _: &Paste, _, cx| view.prepare_for_paste(cx)))
             .on_action(cx.listener(|view, _: &FormatFile, window, cx| view.format(window, cx)))
             .on_action(cx.listener(|view, _: &NextProblem, window, cx| view.go_to_problem(true, window, cx)))
             .on_action(cx.listener(|view, _: &PreviousProblem, window, cx| view.go_to_problem(false, window, cx)))

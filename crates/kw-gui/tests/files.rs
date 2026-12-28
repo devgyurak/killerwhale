@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use gpui::{App, Entity, MouseButton, Window};
+use gpui::{App, ClipboardItem, Entity, MouseButton, Window};
 use kw_app::api::{
     Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Look, Reply, Request, Seen,
 };
@@ -424,6 +424,71 @@ fn given_file_that_can_only_be_read_when_somebody_makes_text_of_it_then_that_is_
     assert!(is_dirty(&desk, &view), "it can be edited now");
 }
 
+/// More parts inside of each other than the library for YAML can read. It would end the whole program.
+fn too_deep() -> String {
+    "? ".repeat(2_000)
+}
+
+#[rstest]
+#[case::yaml("deep.yaml", "", "")]
+#[case::yaml_in_markdown("deep.md", "```yaml\n", "\n```\n")]
+fn given_open_file_when_others_write_more_than_can_be_read_then_it_is_shown_and_undoing_does_no_harm(
+    #[case] path: &str,
+    #[case] before: &str,
+    #[case] after: &str,
+) {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put(path, "a: 1\n");
+    let view = open(&mut desk, path);
+    let deep = format!("{before}{}{after}", too_deep());
+
+    // When
+    others_write(&mut desk, &disk, path, &deep);
+    desk.pass(1_000);
+    let shown = text(&desk, &view);
+    others_write(&mut desk, &disk, path, "a: 2\n");
+    desk.press("cmd-z", "ctrl-z");
+
+    // Then
+    assert_eq!((shown, text(&desk, &view)), (deep.clone(), deep));
+}
+
+#[test]
+fn given_file_that_had_more_than_can_be_read_when_it_gets_another_name_then_undoing_does_no_harm() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    disk.lock().unwrap().put("docs/deep.yaml", "a: 1\n");
+    let view = open(&mut desk, "docs/deep.yaml");
+    others_write(&mut desk, &disk, "docs/deep.yaml", &too_deep());
+    others_write(&mut desk, &disk, "docs/deep.yaml", "a: 2\n");
+
+    // When
+    explore(&mut desk, |shell, window, cx| shell.rename_file("docs".into(), "manual".into(), window, cx));
+    desk.press("cmd-z", "ctrl-z");
+    desk.pass(1_000);
+
+    // Then
+    assert_eq!(desk.tabs()[0], "file manual/deep.yaml");
+    assert_eq!(text(&desk, &view), too_deep());
+}
+
+#[test]
+fn given_open_file_when_pasting_more_than_can_be_read_then_it_is_there() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put("deep.yaml", "a: 1\n");
+    let view = open(&mut desk, "deep.yaml");
+    desk.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(too_deep())));
+
+    // When
+    desk.press("cmd-v", "ctrl-v");
+    desk.settle();
+
+    // Then
+    assert_eq!(text(&desk, &view), format!("{}a: 1\n", too_deep()));
+}
+
 #[test]
 fn given_file_that_became_text_when_undoing_then_the_letters_from_before_do_not_come_back() {
     // Given
@@ -787,6 +852,7 @@ fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_i
     desk.does(ReopenTab);
     let after = desk.tabs();
     let view = open(&mut desk, "crates/web/src/login.rs");
+    desk.settle();
 
     // Then
     let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
