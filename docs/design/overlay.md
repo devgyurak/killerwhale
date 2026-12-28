@@ -30,7 +30,7 @@ In short:
 
 ## Classes
 
-- A class of several worktrees is one box. It is the same one when name and file are the same, also when one of them has moved it, so two classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
+- A class of several worktrees is one box. It is known by the file and the package or module that it was in before the change, also when one of them has moved it. New ones are the same when they are in the same file. So two classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
 - The names of the worktrees stand below the class and beside each member that they have changed. Two that changed a member in different ways have a line each, also when only what it does is different.
 - Classes next to a change are drawn as in the [diagram of one worktree](classes.md), without a name.
 - When there are too many classes, those that only one worktree has changed are left out before those of several. The number is told.

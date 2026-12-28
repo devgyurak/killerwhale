@@ -224,11 +224,22 @@ pub struct MemberChange {
     pub before: Option<Member>,
 }
 
+/// What a class was before a change. By this it is known again in the changes of another worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub id: String,
+    pub space: String,
+    /// The first of its places.
+    pub place: Option<Place>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassChange {
     /// As it is now, or as it was when it is gone. Its members are in `members`.
     pub class: Class,
     pub change: Change,
+    /// None for a new one.
+    pub origin: Option<Origin>,
     /// The package or module it was in before.
     pub moved_from: Option<String>,
     pub members: Vec<MemberChange>,
@@ -376,10 +387,15 @@ fn compare_class(before: &Class, after: &Class) -> ClassChange {
     ClassChange {
         class: without_members(after),
         change: if is_same { Change::Same } else { Change::Changed },
+        origin: Some(origin(before)),
         moved_from,
         members,
         has_other_outline,
     }
+}
+
+fn origin(class: &Class) -> Origin {
+    Origin { id: class.id.clone(), space: class.space.clone(), place: class.places.first().cloned() }
 }
 
 fn all_of(class: &Class, change: Change) -> ClassChange {
@@ -387,6 +403,7 @@ fn all_of(class: &Class, change: Change) -> ClassChange {
     ClassChange {
         class: without_members(class),
         change,
+        origin: (change != Change::Added).then(|| origin(class)),
         moved_from: None,
         members: members.map(|member| MemberChange { member: member.clone(), change, before: None }).collect(),
         has_other_outline: false,

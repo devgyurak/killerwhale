@@ -144,6 +144,7 @@ fn class(name: &str, kind: ClassKind, change: Change, members: &[(&str, &str, Ch
     ClassChange {
         class,
         change,
+        origin: None,
         moved_from: None,
         members: members.iter().map(member).collect(),
         has_other_outline: false,
