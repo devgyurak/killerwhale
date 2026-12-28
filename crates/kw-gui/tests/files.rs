@@ -320,8 +320,13 @@ fn given_files_of_languages_with_colors_when_listing_them_then_their_icons_have_
     assert_eq!(icons.pixels().filter(has_color).count(), 0);
 }
 
-/// The last tool above the panel, at the edge of the window.
-const COLLAPSE: (f32, f32) = (1155.0, 49.0);
+/// The last tool above the panel, at the edge of the window. With wide letters it is on a line below the names.
+fn last_tool(picture: &image::RgbaImage) -> (f32, f32) {
+    // Two pixels for each point. Above it is the bar of the window.
+    let is_dark = |y: &u32| (1148..1162).any(|x| picture.get_pixel(x * 2, *y)[0] < 130);
+    let top = (38 * 2..picture.height()).find(is_dark).unwrap();
+    (1155.0, top as f32 / 2.0 + 5.0)
+}
 
 #[test]
 fn given_panel_that_was_made_very_narrow_when_clicking_its_last_tool_then_it_is_there() {
@@ -332,10 +337,10 @@ fn given_panel_that_was_made_very_narrow_when_clicking_its_last_tool_then_it_is_
     desk.press("down", "down");
     desk.press("right", "right");
     wait_for_row(&mut desk, "login.rs");
-    shot(&mut desk.cx, desk.window.into(), "explorer-narrow");
+    let (x, y) = last_tool(&shot(&mut desk.cx, desk.window.into(), "explorer-narrow"));
 
     // When
-    desk.click(MouseButton::Left, COLLAPSE.0, COLLAPSE.1);
+    desk.click(MouseButton::Left, x, y);
     desk.settle();
 
     // Then
