@@ -153,7 +153,7 @@ impl Outcomes {
     /// Why nobody knows about this one. What was wrong with another one may have nothing to do with it.
     pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<String> {
         let own = self.pulls.get(workspace).and_then(|pull| pull.refused.clone());
-        own.or_else(|| Some(format!("not asked yet, because another question failed: {}", self.trouble()?)))
+        own.or_else(|| Some(t!("not asked yet, because another question failed: {why}", why = self.trouble()?)))
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {

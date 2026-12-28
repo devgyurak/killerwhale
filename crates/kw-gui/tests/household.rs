@@ -199,7 +199,7 @@ fn given_agent_that_has_just_asked_when_the_language_changes_then_the_user_is_to
     home.passes();
 
     // Then
-    assert_eq!((home.told(), home.sign().language), (vec!["ag_1".to_owned()], Language::Korean));
+    assert_eq!((home.told(), home.sign().language), (vec!["ag_1?".to_owned()], Language::Korean));
 }
 
 #[test]

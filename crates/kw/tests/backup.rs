@@ -6,7 +6,7 @@ mod support;
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,19 +21,24 @@ use support::{World, isolated};
 const PASSWORD: &str = "blue otter plays chess";
 const MINE: &str = "# mine\ntext_size = 115\nfrom_the_future = 7\n";
 
-/// Runs `kw` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
-fn type_into(world: &World, args: &[&str], answers: &[(&str, &str)]) -> (String, bool) {
+/// The side of the window, and that of the program.
+fn terminal() -> (File, File) {
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();
     let inner = File::options().read(true).write(true).open(Path::new(name.to_str().unwrap())).unwrap();
+    (File::from(outer), inner)
+}
+
+/// Runs `kw` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
+fn type_into(world: &World, args: &[&str], answers: &[(&str, &str)]) -> (String, bool) {
+    let (mut outer, inner) = terminal();
     let mut command = world.command(&world.path(""), args);
     let end = |file: &File| Stdio::from(file.try_clone().unwrap());
     command.stdin(end(&inner)).stdout(end(&inner)).stderr(end(&inner)).process_group(0);
     let mut child = command.spawn().unwrap();
     drop((command, inner));
-    let mut outer = File::from(outer);
     let (send, seen) = std::sync::mpsc::channel();
     let mut reading = outer.try_clone().unwrap();
     std::thread::spawn(move || {
@@ -99,6 +104,36 @@ fn given_backup_made_in_a_terminal_when_restoring_it_then_the_file_is_back_and_t
     assert!(![made, restored, log].iter().any(|text| text.contains("otter")));
 }
 
+/// Whether the terminal shows what is typed.
+fn has_echo(terminal: &File) -> bool {
+    let modes = rustix::termios::tcgetattr(terminal).unwrap().local_modes;
+    modes.contains(rustix::termios::LocalModes::ECHO | rustix::termios::LocalModes::ICANON)
+}
+
+#[test]
+fn given_question_for_the_password_when_somebody_ends_the_program_then_the_terminal_is_as_before() {
+    // Given
+    let world = world(MINE);
+    let repository = world.path("settings.git").display().to_string();
+    let (mut outer, inner) = terminal();
+    // A terminal that nobody reads from does not change.
+    std::thread::spawn(move || std::io::copy(&mut outer, &mut std::io::sink()));
+    let mut command = world.command(&world.path(""), &["settings", "backup", "--to", &repository]);
+    let end = |file: &File| Stdio::from(file.try_clone().unwrap());
+    command.stdin(end(&inner)).stdout(end(&inner)).stderr(end(&inner)).process_group(0);
+    let before = has_echo(&inner);
+    let mut child = command.spawn().unwrap();
+    world.until("the question", || !has_echo(&inner));
+
+    // When
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let ended = child.wait().unwrap();
+
+    // Then
+    assert_eq!((before, has_echo(&inner), ended.signal()), (true, true, Some(15)));
+}
+
 #[test]
 fn given_two_different_passwords_when_backing_up_for_the_first_time_then_nothing_is_pushed() {
     // Given
@@ -125,6 +160,48 @@ fn given_no_terminal_when_backing_up_then_the_password_is_not_taken_from_a_pipe(
 
     // Then
     assert!(refused.contains("only read from a terminal"), "{refused}");
+}
+
+/// Reads until the other side has ended, or for so long that git itself would give up.
+fn is_closed_soon(mut stream: std::net::TcpStream) -> bool {
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    std::io::copy(&mut stream, &mut std::io::sink()).is_ok()
+}
+
+/// Whoever asks this server first. Not for ever, because the daemon may have refused before it asks.
+fn asked_soon(server: &std::net::TcpListener) -> std::net::TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok((asked, _)) = server.accept() {
+            asked.set_nonblocking(false).unwrap();
+            return asked;
+        }
+        assert!(std::time::Instant::now() < until, "nobody has asked the server");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn given_server_that_does_not_answer_when_the_daemon_stops_then_git_ends_with_it() {
+    // Given
+    let world = world(MINE);
+    world.kw("", &["daemon", "start"]);
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let repository = format!("http://{}/settings.git", server.local_addr().unwrap());
+    let endpoint = Endpoint::new(world.path("kw"));
+    let mut client = Client::connect(&endpoint, Caller { session: None, cwd: None }).unwrap();
+    let password = Some(Secret::new(PASSWORD.to_owned()));
+    let ask = BackUp { repository: Some(repository), password, ..BackUp::default() };
+    // Its answer is lost with the daemon.
+    std::thread::spawn(move || drop(client.request(&Request::BackUpSettings(ask))));
+    let asked = asked_soon(&server);
+
+    // When
+    world.kw("", &["daemon", "stop"]);
+
+    // Then
+    assert!(is_closed_soon(asked));
 }
 
 /// The way the window goes, which has no command.

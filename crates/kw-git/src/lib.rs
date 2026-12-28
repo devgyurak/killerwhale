@@ -16,8 +16,8 @@ mod stamp;
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub use backup::BackupRepository;
@@ -44,6 +44,8 @@ pub struct SystemGit {
     direct: OnceLock<Option<PathBuf>>,
     env: Vec<(String, OsString)>,
     write_limit: Duration,
+    /// Nothing that runs then or later is waited for.
+    is_ended: Arc<AtomicBool>,
     /// Git before 2.36 separates worktrees only by lines.
     lists_by_line: AtomicBool,
     /// Where merges are tried out. None is the temporary folder of the system.
@@ -57,6 +59,7 @@ impl Default for SystemGit {
             direct: OnceLock::new(),
             env: Vec::new(),
             write_limit: run::WRITE_TIMEOUT,
+            is_ended: Arc::default(),
             lists_by_line: AtomicBool::new(false),
             bench: None,
         }
@@ -146,6 +149,10 @@ impl SystemGit {
         Self { write_limit, ..self }
     }
 
+    pub(crate) fn until(self, is_ended: Arc<AtomicBool>) -> Self {
+        Self { is_ended, ..self }
+    }
+
     fn call(&self, call: Invocation<'_>) -> Result<Output, GitError> {
         let direct = if call.writes {
             None
@@ -154,7 +161,8 @@ impl SystemGit {
             let known = self.direct.get_or_init(|| program::behind_go_between(&self.env));
             known.as_ref().filter(|git| program::is_program(git))
         };
-        run::run(direct.map_or(&self.program, |git| git.as_os_str()), &self.env, self.write_limit, call)
+        let program = direct.map_or(self.program.as_os_str(), |git| git.as_os_str());
+        run::run_until(program, &self.env, self.write_limit, &self.is_ended, call)
     }
 
     fn ok(&self, call: Invocation<'_>) -> Result<Vec<u8>, GitError> {

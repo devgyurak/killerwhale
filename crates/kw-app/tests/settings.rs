@@ -6,9 +6,10 @@
 mod support;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kw_app::ports::{Change, SettingsFile, Store, StoreError};
+use kw_app::ports::{Change, SettingsFile, Store, StoreError, Unwritten};
 use kw_app::settings::Preferences;
 use kw_core::awake::AwakeMode;
 use kw_core::radar::RadarMode;
@@ -22,6 +23,7 @@ struct Shared {
     text: Mutex<Option<String>>,
     meanwhile: Mutex<Option<String>>,
     is_read_only: bool,
+    writes: AtomicUsize,
 }
 
 impl Shared {
@@ -47,16 +49,17 @@ impl SettingsFile for Shared {
         Ok(self.text.lock().unwrap().clone())
     }
 
-    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), Unwritten> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
         if self.is_read_only {
-            return Err("it is read-only".into());
+            return Err(Unwritten::Failed("it is read-only".into()));
         }
         if let Some(theirs) = self.meanwhile.lock().unwrap().take() {
             self.save(&theirs);
         }
         let mut text = self.text.lock().unwrap();
         if text.as_deref() != before {
-            return Err("changed".into());
+            return Err(Unwritten::Changed);
         }
         *text = new.map(str::to_owned);
         Ok(())
@@ -134,6 +137,22 @@ fn given_file_nobody_may_write_when_opening_then_the_switches_of_an_older_versio
 
     // Then
     assert_eq!((first.agents, second.agents), (CARE, CARE));
+}
+
+#[test]
+fn given_file_nobody_may_write_when_changing_or_replacing_it_then_each_is_tried_once() {
+    // Given
+    let file = Arc::new(Shared { is_read_only: true, ..Shared::default() });
+    let preferences = opened(&file);
+    let before = file.writes.load(Ordering::Relaxed);
+
+    // When
+    let changed = preferences.change(&Settings::default(), &sized(120));
+    let replaced = preferences.replace(Some("text_size = 90\n"), |_| Ok(()));
+
+    // Then
+    assert!(changed.is_err() && replaced.is_err());
+    assert_eq!(file.writes.load(Ordering::Relaxed) - before, 2);
 }
 
 /// Cannot read one kind the first time it is asked for it.

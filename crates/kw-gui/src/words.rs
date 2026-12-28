@@ -82,6 +82,7 @@ mod tests {
         "ActiveChanged",
         "Dialog",
         "Dialog > Input",
+        "Get",
         "GetSession",
         "GetSessionByPID",
         "LockedHint",

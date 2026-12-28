@@ -946,6 +946,7 @@
   "no branch": "no branch",
   "not allowed": "not allowed",
   "not asked anew: {why}": "not asked anew: {why}",
+  "not asked yet, because another question failed: {why}": "not asked yet, because another question failed: {why}",
   "not checked": "not checked",
   "not compared": "not compared",
   "not everything is committed": "not everything is committed",

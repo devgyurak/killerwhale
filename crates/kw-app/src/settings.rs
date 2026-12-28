@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kw_core::settings::{AgentCare, FILE, Problem, Settings, edited};
 
 use crate::api::{Failure, FailureKind, SettingsView};
-use crate::ports::{Change, SettingsFile, Store, StoreError};
+use crate::ports::{Change, SettingsFile, Store, StoreError, Unwritten};
 use crate::ui;
 
 /// How often somebody else may save the file while we change it.
@@ -152,7 +152,6 @@ impl Preferences {
         Settings::read(new.unwrap_or_default())
             .map_err(|why| failed(format!("the other one cannot be read: {why}")))?;
         let mut known = self.known();
-        let mut last = String::new();
         for _ in 0..TRIES {
             self.look_in(&mut known);
             let before = known.text.clone().map_err(failed)?;
@@ -165,17 +164,17 @@ impl Preferences {
                     known.take(Ok(new.map(str::to_owned)));
                     return Ok(());
                 }
-                Err(why) => last = why,
+                Err(Unwritten::Changed) => {}
+                Err(Unwritten::Failed(why)) => return Err(failed(why)),
             }
         }
-        Err(failed(last))
+        Err(failed("somebody else changes it all the time".into()))
     }
 
     /// Writes what differs between two settings. A file that cannot be read stays as it is.
     pub fn change(&self, from: &Settings, to: &Settings) -> Result<(), Failure> {
         let mut known = self.known();
         let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot change {FILE}: {why}"));
-        let mut last = String::new();
         for _ in 0..TRIES {
             self.look_in(&mut known);
             let before = known.text.clone().map_err(failed)?;
@@ -189,9 +188,10 @@ impl Preferences {
                     known.take(Ok(Some(new)));
                     return Ok(());
                 }
-                Err(why) => last = why,
+                Err(Unwritten::Changed) => {}
+                Err(Unwritten::Failed(why)) => return Err(failed(why)),
             }
         }
-        Err(failed(last))
+        Err(failed("somebody else changes it all the time".into()))
     }
 }

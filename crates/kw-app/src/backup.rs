@@ -1,9 +1,10 @@
 //! Keeps encrypted copies of the settings in a git repository of the user, and brings them back.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
-use kw_core::backup::{Backup, BackupView, Kept, Key, Readers, Recipe, Secret, Shelf, address};
+use kw_core::backup::{Backup, BackupView, Kept, Key, LONGEST_PASSWORD, Readers, Recipe, Secret, Shelf, address};
 use kw_core::project::Millis;
 use kw_core::settings::{Settings, differences, edited, is_alike};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ const PLAN: (&str, &str) = ("settings_backup", "plan");
 /// What was in the file before others were restored, by the time.
 const COPIES: &str = "settings_copy";
 const MOST_COPIES: usize = 10;
+/// For git to be gone.
+const LAST_WORDS: Duration = Duration::from_secs(4);
 /// How often another computer may be faster.
 const TRIES: usize = 3;
 /// The user often changes several things one after the other.
@@ -216,22 +219,29 @@ impl Backups {
 
         let versions = self.ports.place.fetch(&repository)?;
         let key = self.key_for(ask, versions.first())?;
-        let old_key = if is_automatic { self.keep_key(&key)? } else { None };
-        let pushed = self.push(&repository, ask, key.clone(), &text, versions);
-        let pushed =
-            pushed.and_then(|used| if is_automatic && used != key { self.keep_key(&used).map(drop) } else { Ok(()) });
-        if let Err(why) = pushed {
-            if is_automatic {
-                self.take_key_back(old_key.filter(|_| was_automatic));
-            }
-            return Err(why);
+        // Until the plan is written as well, this program can end at any time, and then goes on with one of them.
+        let old_keys = if is_automatic && was_automatic { self.old_keys() } else { Vec::new() };
+        if is_automatic {
+            self.keep_key(ask, &key, &old_keys)?;
         }
-        self.set_plan(Some(Plan {
-            repository,
-            is_automatic,
-            last: Some(self.ports.clock.now()),
-            mark: Some(mark(&text)),
-        }))?;
+        let pushed = self.push(&repository, ask, key.clone(), &text, versions);
+        let pushed = pushed
+            .and_then(|used| if is_automatic { self.keep_key(ask, &used, &old_keys).map(|()| used) } else { Ok(used) });
+        // Often nobody knows whether the backup has arrived all the same. The next one takes whichever key opens the newest.
+        let forget = || {
+            if is_automatic && !was_automatic {
+                // The backup has failed already, and that is what the user is told. A key that stays opens nothing here.
+                let _ = self.ports.keychain.forget();
+            }
+        };
+        let used = pushed.inspect_err(|_| forget())?;
+        let last = Some(self.ports.clock.now());
+        let kept = self.set_plan(Some(Plan { repository, is_automatic, last, mark: Some(mark(&text)) }));
+        kept.inspect_err(|_| forget())?;
+        if is_automatic {
+            // One that stays opens nothing that it did not open before, and goes with the next one for which the user gives a password.
+            let _ = self.keep_key(ask, &used, &[]);
+        }
         if !is_automatic && was_automatic {
             self.ports.keychain.forget().map_err(unavailable)?;
         }
@@ -240,29 +250,33 @@ impl Backups {
         Ok(())
     }
 
-    /// Returns the one that was there.
-    fn keep_key(&self, key: &Key) -> Result<Option<Key>, Failure> {
-        // One that cannot be read is replaced.
-        let old = self.ports.keychain.key().ok().flatten();
-        if old.as_ref() != Some(key) {
-            let failed = |why| unavailable(format!("without a keychain nothing is backed up by itself: {why}"));
-            self.ports.keychain.keep(key).map_err(failed)?;
-        }
-        Ok(old)
+    /// Those that cannot be read are replaced.
+    fn old_keys(&self) -> Vec<Key> {
+        self.ports.keychain.keys().unwrap_or_default()
     }
 
-    fn take_key_back(&self, old: Option<Key>) {
-        // The backup has failed already, and that is what the user is told. A key that stays opens nothing here.
-        let _ = match old {
-            Some(old) => self.ports.keychain.keep(&old),
-            None => self.ports.keychain.forget(),
-        };
+    /// Before the old ones, which stay until they are not needed any more.
+    fn keep_key(&self, ask: &BackUp, key: &Key, old: &[Key]) -> Result<(), Failure> {
+        let all: Vec<_> = std::iter::once(key).chain(old.iter().filter(|old| *old != key)).cloned().collect();
+        match self.ports.keychain.keys() {
+            Ok(kept) if kept == all => return Ok(()),
+            // To write there the system may ask for its password, and without one of ours nobody may be there. The key was
+            // found there, so there is nothing to write.
+            Ok(kept) if ask.password.is_none() && kept.contains(key) => return Ok(()),
+            Err(why) if ask.password.is_none() => return Err(unavailable(why)),
+            _ => {}
+        }
+        let failed = |why| unavailable(format!("without a keychain nothing is backed up by itself: {why}"));
+        self.ports.keychain.keep(&all).map_err(failed)
     }
 
     /// The key that also opens the newest backup, so that one password opens all of them.
     fn key_for(&self, ask: &BackUp, newest: Option<&SealedVersion>) -> Result<Key, Failure> {
         let vault = &self.ports.vault;
         let new = |password: &Secret| {
+            if password.expose().len() > LONGEST_PASSWORD {
+                return Err(invalid(format!("a password has {LONGEST_PASSWORD} bytes at most")));
+            }
             vault.weakness(password).map_or(Ok(()), |why| Err(invalid(why)))?;
             let recipe = vault.new_recipe().map_err(unavailable)?;
             vault.key(password, &recipe).map_err(unavailable)
@@ -281,19 +295,25 @@ impl Backups {
                 Ok(key)
             }
             (None, newest) => {
-                let key = self.ports.keychain.key().map_err(unavailable)?;
-                let key = key.ok_or_else(|| Failure::new(FailureKind::NeedsPassword, "the password is needed"))?;
-                if let Some(newest) = newest {
-                    let other = || {
-                        let why = "the key in the keychain does not open the newest backup; give the password again";
-                        Failure::new(FailureKind::NeedsPassword, why)
-                    };
-                    vault.open(&key, &newest.sealed).map_err(|why| match why {
-                        Unsealed::Closed => other(),
-                        why => unopened(why),
-                    })?;
+                let keys = self.ports.keychain.keys().map_err(unavailable)?;
+                let mut why = "the password is needed";
+                if newest.is_none() && keys.len() > 1 {
+                    // One of them is from a change that has failed, and nothing there says which.
+                    return Err(Failure::new(
+                        FailureKind::NeedsPassword,
+                        "no backup is there any more; give the password again",
+                    ));
                 }
-                Ok(key)
+                for key in keys {
+                    match newest.map_or(Ok(()), |newest| vault.open(&key, &newest.sealed).map(drop)) {
+                        Ok(()) => return Ok(key),
+                        Err(Unsealed::Closed) => {
+                            why = "the key in the keychain does not open the newest backup; give the password again";
+                        }
+                        Err(why) => return Err(unopened(why)),
+                    }
+                }
+                Err(Failure::new(FailureKind::NeedsPassword, why))
             }
         }
     }
@@ -377,10 +397,26 @@ impl Backups {
         let Err(why) = self.back_up_now(&BackUp::default(), preferences) else { return true };
         let mut inner = lock(&self.inner);
         let wait = RETRY.saturating_mul(1 << inner.failed.min(10)).min(LONGEST_RETRY);
+        // It can have failed only after a long time.
+        let now = self.ports.clock.now();
         (inner.failed, inner.rests_until) = (inner.failed.saturating_add(1), now.saturating_add(wait));
         let is_new = inner.trouble.as_ref() != Some(&why.message);
         inner.trouble = Some(why.message);
         is_new
+    }
+
+    /// Whether something goes to the repository or comes from there right now.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.busy.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    /// No git may be left behind when this program ends. A backup that was not made comes after the next start.
+    pub fn end(&self) {
+        self.ports.place.end();
+        let until = Instant::now() + LAST_WORDS;
+        while self.is_busy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn fetched(&self, repository: &str) -> Result<Vec<SealedVersion>, Failure> {

@@ -485,6 +485,12 @@ pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Prob
 /// What an entry says, by the names of all that is in it. Neither the order nor remarks nor the way it is written count.
 fn told(item: &Item, path: String, all: &mut BTreeMap<String, String>) {
     if let Some(table) = item.as_table_like() {
+        // One that is known says nothing without entries.
+        let is_known = || path.is_empty() || ENTRIES.iter().any(|it| it.table.is_some_and(|it| path[1..] == *it));
+        if table.is_empty() && !is_known() && path[1..] != *KEYS {
+            all.insert(path, "nothing in it".into());
+            return;
+        }
         return table.iter().for_each(|(name, item)| told(item, format!("{path}\n{name}"), all));
     }
     let list: Option<Vec<Item>> = match item {

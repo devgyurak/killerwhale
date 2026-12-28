@@ -2,23 +2,27 @@
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use clap::Subcommand;
 use kw_app::api::{FailureKind, Reply, Request};
 use kw_app::backup::BackUp;
-use kw_core::backup::{BRANCH, BackupView, Kept, Readers, Secret, Shelf, date};
+use kw_core::backup::{BRANCH, BackupView, Kept, LONGEST_PASSWORD, Readers, Secret, Shelf, date};
 use kw_core::path::one_line;
 use kw_core::settings::Difference;
 use kw_ipc::ClientError;
-use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
+use rustix::process::getpgrp;
+use rustix::termios::{LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcgetpgrp, tcsetattr};
 use serde_json::json;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::agents::ago;
 use crate::{App, Result};
 
 const NO_TERMINAL: &str = "the password is only read from a terminal";
-/// No password is longer, and somebody may have pasted a file.
-const LONGEST: usize = 1024;
+/// The same password can have more bytes from one keyboard than from another.
+const LONGEST: usize = 4 * LONGEST_PASSWORD;
 
 #[derive(Subcommand)]
 pub enum SettingsCommand {
@@ -58,14 +62,69 @@ pub enum SettingsCommand {
     },
 }
 
-/// The terminal as it was, whatever happens meanwhile.
-struct Before(Termios);
+/// The terminal as it was before a password is typed.
+static BEFORE: Mutex<Option<Termios>> = Mutex::new(None);
 
-impl Drop for Before {
-    fn drop(&mut self) {
-        // The terminal may be gone.
-        let _ = tcsetattr(std::io::stdin().as_fd(), OptionalActions::Flush, &self.0);
+fn before() -> MutexGuard<'static, Option<Termios>> {
+    BEFORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn put_back(before: &mut Option<Termios>) {
+    if let Some(before) = before.take() {
+        let stdin = std::io::stdin();
+        // When a shell has taken it back, it has its own ways there, and whoever touches it from behind is stopped.
+        if tcgetpgrp(&stdin).is_ok_and(|front| front != getpgrp()) {
+            return;
+        }
+        // The terminal may be gone, or show nothing any more. Then waiting for it would take forever.
+        let _ = tcflush(stdin.as_fd(), QueueSelector::IFlush);
+        let _ = tcsetattr(stdin.as_fd(), OptionalActions::Now, &before);
     }
+}
+
+/// Puts the terminal back, whatever happens meanwhile.
+struct Quiet;
+
+impl Quiet {
+    fn begin() -> Result<Self> {
+        let stdin = std::io::stdin();
+        let mut quiet = tcgetattr(&stdin)?;
+        let mut before = before();
+        if before.is_none() {
+            *before = Some(quiet.clone());
+        }
+        quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
+        let begun = Self;
+        let done = tcsetattr(&stdin, OptionalActions::Flush, &quiet);
+        drop(before);
+        done?;
+        Ok(begun)
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        put_back(&mut before());
+    }
+}
+
+/// Whoever ends this program from outside gets a terminal that shows again what is typed. It stays until this program
+/// ends: without it these signals would have no effect any more.
+fn watch_signals() -> Result<()> {
+    static IS_WATCHING: OnceLock<()> = OnceLock::new();
+    if IS_WATCHING.set(()).is_err() {
+        return Ok(());
+    }
+    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            // Held until the end, so that no other question changes the terminal again.
+            let mut before = before();
+            put_back(&mut before);
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+        }
+    });
+    Ok(())
 }
 
 /// What was typed until Enter. None when the user gives up.
@@ -84,7 +143,8 @@ fn typed(mut input: impl Read) -> std::io::Result<Option<Secret>> {
             21 => bytes.clear(),
             8 | 127 => while bytes.pop().is_some_and(|byte| byte & 0xc0 == 0x80) {},
             byte if bytes.len() < LONGEST => bytes.push(byte),
-            _ => {}
+            // Without its end it would be another password.
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "this is too long for a password")),
         }
     }
 }
@@ -95,14 +155,12 @@ fn password(question: &str) -> Result<Secret> {
     if !stdin.is_terminal() {
         return Err(NO_TERMINAL.into());
     }
-    let before = Before(tcgetattr(&stdin)?);
-    let mut quiet = before.0.clone();
-    quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
-    tcsetattr(&stdin, OptionalActions::Flush, &quiet)?;
+    watch_signals()?;
+    let quiet = Quiet::begin()?;
     eprint!("{question}: ");
     let found = typed(stdin.lock());
     eprintln!();
-    drop(before);
+    drop(quiet);
     found?.ok_or_else(|| "nothing was changed".into())
 }
 
@@ -347,5 +405,17 @@ mod tests {
 
         // Then
         assert_eq!(found, expected.map(|text| Secret::new(text.to_owned())));
+    }
+
+    #[test]
+    fn given_password_that_is_too_long_when_reading_it_then_it_is_refused_and_not_cut() {
+        // Given
+        let keys = [b"a".repeat(4097), b"\n".to_vec()].concat();
+
+        // When
+        let found = typed(&keys[..]);
+
+        // Then
+        assert_eq!(found.unwrap_err().to_string(), "this is too long for a password");
     }
 }

@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-use kw_app::ports::SettingsFile;
+use kw_app::ports::{SettingsFile, Unwritten};
 use kw_store::TextFile;
 use rstest::rstest;
 
@@ -44,17 +44,17 @@ fn given_file_somebody_else_has_just_changed_when_writing_then_theirs_stays(
     let written = file.write(before, Some("new"));
 
     // Then
-    assert_eq!(written, Err("somebody else has just changed it".into()));
+    assert_eq!(written, Err(Unwritten::Changed));
     assert_eq!(file.read(), Ok(now.map(str::to_owned)));
 }
 
 #[rstest]
 #[case::as_known(Some("mine"), Ok(()), None)]
-#[case::changed_meanwhile(Some("old"), Err("somebody else has just changed it".to_owned()), Some("mine"))]
-#[case::made_meanwhile(None, Err("somebody else has just changed it".to_owned()), Some("mine"))]
+#[case::changed_meanwhile(Some("old"), Err(Unwritten::Changed), Some("mine"))]
+#[case::made_meanwhile(None, Err(Unwritten::Changed), Some("mine"))]
 fn given_file_when_it_goes_then_only_the_one_that_is_known(
     #[case] before: Option<&str>,
-    #[case] expected: Result<(), String>,
+    #[case] expected: Result<(), Unwritten>,
     #[case] left: Option<&str>,
 ) {
     // Given
@@ -102,7 +102,8 @@ fn given_read_only_file_with_a_neighbor_when_writing_then_both_stay() {
     let written = file.write(Some("mine"), Some("new"));
 
     // Then
-    assert_eq!((refused, written), ([Err("it is read-only".into()), Err("it is read-only".into())], Ok(())));
+    let read_only = Err(Unwritten::Failed("it is read-only".into()));
+    assert_eq!((refused, written), ([read_only.clone(), read_only], Ok(())));
     assert_eq!(std::fs::read_to_string(neighbor).unwrap(), "mine, too");
 }
 
