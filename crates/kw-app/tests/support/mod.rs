@@ -250,11 +250,14 @@ pub struct FakeTerminals {
     pub front: Arc<AtomicU32>,
     /// Runs the next time somebody asks which program is in front.
     pub while_looking: Arc<Mutex<Option<Hook>>>,
+    /// How much the programs have written.
+    pub output: Arc<AtomicU64>,
 }
 
 struct FakeTerminal {
     front: Arc<AtomicU32>,
     while_looking: Arc<Mutex<Option<Hook>>>,
+    output: Arc<AtomicU64>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
@@ -275,6 +278,7 @@ impl Terminals for FakeTerminals {
             typed: self.typed.clone(),
             front: self.front.clone(),
             while_looking: self.while_looking.clone(),
+            output: self.output.clone(),
         }))
     }
 
@@ -318,7 +322,7 @@ impl Terminal for FakeTerminal {
     }
 
     fn output_count(&self) -> u64 {
-        1
+        1 + self.output.load(Ordering::SeqCst)
     }
 
     fn leader(&self) -> Option<u32> {

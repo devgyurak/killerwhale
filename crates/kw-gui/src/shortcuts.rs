@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::kbd::Kbd;
 use kw_core::keys::{Effective, Keyboard, Keyed, Scope, Shortcut, allowed, conflicts, effective};
+use kw_core::settings::Settings;
 
 use crate::commands::{COMMANDS, Command, Does, LOCAL, NUMBERED, menus};
 use crate::settings::{Row, SettingsForm, beside, in_order};
@@ -253,7 +254,14 @@ impl Shell {
     /// Binds the keys again when the user has chosen others, here or in the file.
     pub(crate) fn follow_keys(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let is_settled = store.sent_settings.is_none();
+        let has = |settings: &Settings, id: &str| settings.keys.get(id).cloned();
+        // Another change can still be on its way, but the shortcuts of this command are not among it.
+        let is_settled = |edit: &Edit| {
+            let sent = store.sent_settings.as_ref();
+            has(&store.settled, edit.id) == has(&store.settings, edit.id)
+                && sent.is_none_or(|(from, to)| has(from, edit.id) == has(to, edit.id))
+        };
+        let is_settled = self.settings_form().and_then(|form| form.edit.as_ref()).is_none_or(is_settled);
         if self.keys.are_bound && store.settings.keys == self.keys.chosen {
             self.forget_edit(is_settled);
             return;

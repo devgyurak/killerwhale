@@ -286,6 +286,57 @@ fn given_agent_that_asks_something_while_its_screen_is_looked_at_when_sending_a_
     assert_eq!(s.typed(), expected);
 }
 
+/// Its program is looked at after the screen and right before a key.
+#[rstest]
+#[case::submitted(1, TYPED)]
+#[case::submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r")]
+fn given_agent_that_asks_something_after_its_screen_was_looked_at_when_it_is_about_to_be_then_no_key_answers_it(
+    #[case] looks: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let asks = || {
+        let sessions = s.sessions.clone();
+        *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || report(&sessions, "PermissionRequest")));
+    };
+    let look = || (looked.fetch_add(1, Ordering::SeqCst) == looks).then(asks).or(Some(()));
+
+    // When
+    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
+
+    // Then
+    assert_eq!(s.typed(), expected);
+}
+
+#[rstest]
+#[case::shows_a_list(false, TYPED.to_owned())]
+#[case::shows_nothing_of_the_kind(true, format!("{TYPED}\r"))]
+fn given_screen_that_has_changed_since_it_was_looked_at_when_submitting_then_it_is_looked_at_again(
+    #[case] allows: bool,
+    #[case] expected: String,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let writes = || {
+        let output = s.terminals.output.clone();
+        *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || output.store(1, Ordering::SeqCst)));
+    };
+    let look = || {
+        let nth = looked.fetch_add(1, Ordering::SeqCst);
+        (nth == 1).then(writes);
+        (nth < 2 || allows).then_some(())
+    };
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, look);
+
+    // Then
+    assert_eq!((sent.is_ok(), looked.load(Ordering::SeqCst), s.typed()), (allows, 3, expected));
+}
+
 #[rstest]
 #[case::still_wanted(usize::MAX, true, format!("{TYPED}\r"))]
 #[case::not_wanted_any_more(2, false, TYPED.to_owned())]

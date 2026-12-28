@@ -3,6 +3,7 @@
 //! What is typed goes to whatever is in front, and Enter confirms whatever is selected. So a prompt is typed only while
 //! the agent itself is in front and is not asking anything, and that is checked again before every Enter.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Text {
     NotTyped,
-    /// The program has not read all of it for so long that nobody waits any more.
+    /// The program has not read all of it, or its screen has not come to rest, for so long that nobody waits any more.
     Unread,
     Typed,
 }
@@ -67,6 +68,8 @@ pub enum Manner {
     Unsure,
     /// Only somebody who rests, and on whose input line nothing is written.
     Resting,
+    /// The same after a look at the screen: nothing new may be on it when Enter is pressed.
+    Seen,
     /// Only somebody who works and takes prompts for later meanwhile, and on whose input line nothing is written.
     Working,
 }
@@ -74,7 +77,7 @@ pub enum Manner {
 impl Manner {
     /// Must the input line be empty? Nobody asked for the prompt, so it must not get into what the user writes.
     fn needs_free_line(self) -> bool {
-        matches!(self, Self::Resting | Self::Working)
+        matches!(self, Self::Resting | Self::Seen | Self::Working)
     }
 }
 
@@ -137,7 +140,7 @@ fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent
     let (agent, input) = ready(sessions, id, manner)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
     let is_wrong = match manner {
-        Manner::Resting => !rests,
+        Manner::Resting | Manner::Seen => !rests,
         Manner::Working => agent.status.activity != Activity::Working || !agent.kind.keeps_prompts(),
         Manner::Careful | Manner::Unsure => false,
     };
@@ -200,8 +203,11 @@ impl Prompts {
         // What somebody typed after the paste is not ours to submit. For one that rests the line was empty before, so
         // anything more on it is somebody else's, too.
         let is_ours = |line: &Draft| !manner.needs_free_line() || line.len() == own.len();
+        // A list can open between a look at the screen and Enter, before the agent tells of it.
+        let has_news = |shown: u64| manner == Manner::Seen && input.output_count() != shown;
         let until = Instant::now() + PATIENCE;
         let agent = loop {
+            let shown = input.output_count();
             let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
             let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
             if !now.is_same_run(&input) {
@@ -211,9 +217,18 @@ impl Prompts {
             if manner == Manner::Working && agent.status.activity != Activity::Working {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            match input.submit_untouched(untouched, is_ours) {
+            match input.submit_untouched(untouched, |line| !has_news(shown) && is_ours(line)) {
                 Ok(true) => break agent,
-                Ok(false) => return Err(conflict("somebody is typing there, too")),
+                Ok(false) if has_news(shown) && Instant::now() < until => drop(permit),
+                Ok(false) if has_news(shown) => {
+                    let failure = Failure::new(FailureKind::Conflict, "its screen does not come to rest");
+                    return Err(Unsent { failure, text: Text::Unread });
+                }
+                Ok(false) => {
+                    // It may have begun to ask something just now.
+                    ready(sessions, id, manner).map_err(typed)?;
+                    return Err(conflict("somebody is typing there, too"));
+                }
                 // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
                 Err(e @ TerminalError::InputFull) => {
@@ -234,11 +249,17 @@ impl Prompts {
         }
         let until = Instant::now() + PATIENCE;
         // On an empty input line another Enter does nothing.
-        while let Some(permit) = is_silent().then(&wanted).flatten()
+        let shown = Cell::new(0);
+        let look = || {
+            shown.set(input.output_count());
+            wanted()
+        };
+        while let Some(permit) = is_silent().then(look).flatten()
             && is_silent()
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
         {
-            match input.submit_untouched(untouched, |line| line.len() == Some(0)) {
+            match input.submit_untouched(untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
+                Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),
                 // The program has not read since, so it has not lost the first one either.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
                 Ok(_) | Err(TerminalError::InputFull) => break,

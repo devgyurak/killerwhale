@@ -38,6 +38,13 @@ pub struct Comebacks {
     telling: Mutex<()>,
 }
 
+/// An agent that can go on now, and since when its limit has stopped it. Another limit can stop it before it is told.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Due {
+    pub agent: AgentId,
+    since: Millis,
+}
+
 /// Nobody else tells this agent as long as it is there.
 pub struct UnderWay {
     comebacks: Arc<Comebacks>,
@@ -104,7 +111,7 @@ impl Comebacks {
 
     /// Takes note of who was stopped, and tells who can go on now. The limits show the next window as soon as one is over,
     /// so the time is kept as it was. That is so after a no as well, because the user can change their mind.
-    pub fn follow(&self, agents: &[Agent], limits: &[Limits], now: Millis) -> Vec<AgentId> {
+    pub fn follow(&self, agents: &[Agent], limits: &[Limits], now: Millis) -> Vec<Due> {
         let mut inner = self.inner();
         let mut before = std::mem::take(&mut inner.waits);
         for agent in agents.iter().filter(|agent| agent.session.is_some()) {
@@ -124,27 +131,32 @@ impl Comebacks {
         }
         let is_free = |wait: &&Wait| !inner.under_way.contains(&wait.comeback.agent);
         let due = inner.waits.values().filter(|wait| !wait.is_done && wait.comeback.at <= now).filter(is_free);
-        due.map(|wait| wait.comeback.agent.clone()).collect()
+        due.map(|wait| Due { agent: wait.comeback.agent.clone(), since: wait.since }).collect()
     }
 
     /// None when somebody tells it already. It takes long when its program does not read.
-    pub fn begin(self: &Arc<Self>, agent: &AgentId) -> Option<UnderWay> {
-        let is_new = self.inner().under_way.insert(agent.clone());
-        is_new.then(|| UnderWay { comebacks: self.clone(), agent: agent.clone() })
+    pub fn begin(self: &Arc<Self>, due: &Due) -> Option<UnderWay> {
+        let is_new = self.inner().under_way.insert(due.agent.clone());
+        is_new.then(|| UnderWay { comebacks: self.clone(), agent: due.agent.clone() })
     }
 
     /// Tells an agent to go on with `send`, which asks for the permit whenever it types something. `look` says since when
     /// it is stopped now, unless its screen does not allow that: a list can open between the text and Enter.
     pub fn tell<'a>(
         &'a self,
-        id: &AgentId,
+        due: &Due,
         look: impl Fn() -> Result<Option<Millis>, Failure>,
         send: impl FnOnce(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
     ) {
-        let (noes, since) = {
+        let Due { agent: id, since } = due;
+        let since = *since;
+        let noes = {
             let inner = self.inner();
-            let Some(since) = inner.waits.get(id).map(|wait| wait.since) else { return };
-            (inner.noes, since)
+            // Another limit can have stopped it since, or somebody else has told it.
+            if !inner.waits.get(id).is_some_and(|wait| wait.since == since && !wait.is_done) {
+                return;
+            }
+            inner.noes
         };
         // The user may have said no while another one was told.
         if !self.is_on() {
@@ -260,7 +272,7 @@ mod tests {
     }
 
     /// The limits of all of them are over, and the user wants that they go on.
-    fn due(names: &[&str]) -> (Comebacks, Vec<Agent>, Vec<AgentId>) {
+    fn due(names: &[&str]) -> (Comebacks, Vec<Agent>, Vec<Due>) {
         let named = |name: &&str| Agent { id: AgentId::new(*name), ..agent() };
         let (comebacks, agents) = (Comebacks::default(), names.iter().map(named).collect::<Vec<_>>());
         comebacks.set(Some(true));
@@ -356,7 +368,31 @@ mod tests {
         );
 
         // Then
-        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 200_000), due);
+        let next = Due { since: 71_000, ..due[0].clone() };
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 200_000), [next]);
+    }
+
+    #[test]
+    fn given_another_limit_has_stopped_the_agent_before_it_is_told_when_telling_it_then_that_one_is_not_taken_for_over()
+    {
+        // Given
+        let (comebacks, mut agents, due) = due(&["ag_1"]);
+        (agents[0].status.since, agents[0].limited) = (71_000, Some(71_000));
+        comebacks.follow(&agents, &limits(100, 90_000), 71_100);
+        let mut is_told = false;
+
+        // When
+        comebacks.tell(
+            &due[0],
+            || Ok(Some(71_000)),
+            |_, _| {
+                is_told = true;
+                Ok(())
+            },
+        );
+
+        // Then
+        assert_eq!((is_told, comebacks.all().len()), (false, 1));
     }
 
     #[rstest]

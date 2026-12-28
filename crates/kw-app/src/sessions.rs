@@ -497,7 +497,7 @@ impl Sessions {
 
     /// Everything typed goes through here. What is known about the input line changes together with it, so that nobody
     /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
-    /// condition it is our own Enter, which does not count as typing.
+    /// condition it is our own Enter, which does not count as typing, and never answers a question.
     fn type_in(
         &self,
         id: &SessionId,
@@ -513,7 +513,7 @@ impl Sessions {
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if only_if.is_some_and(|allows| !allows(live, &draft)) {
+        if only_if.is_some_and(|allows| is_answer || !allows(live, &draft)) {
             return Ok(false);
         }
         match only_if {
@@ -991,7 +991,12 @@ impl TerminalInput {
         self.sessions.table().live.get(&self.id).map_or(0, |live| live.typed)
     }
 
-    /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
+    /// Grows with every piece of output.
+    pub fn output_count(&self) -> u64 {
+        self.terminal.output_count()
+    }
+
+    /// Presses Enter, unless the agent asks something, somebody has typed something since that count, or something else is on the input line than
     /// `line` allows. Tells whether it did. It does not count as typing. The program has it when this returns.
     pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, TerminalError> {
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
