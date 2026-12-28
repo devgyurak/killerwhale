@@ -137,6 +137,7 @@ let absence: { from: number; to: number } | undefined;
 /** Since when the two worktrees conflict, until that is looked at. */
 let clashedAt = 0;
 let hasSeenClash = false;
+let returnedAt = 0;
 /** News of agents that was looked at, by when it began. */
 const looked = new Set<number>();
 /** The worktrees that are not laid over the others. */
@@ -480,11 +481,16 @@ function front(tab: string) {
   if (!tree.tabs.includes(tab)) tree.tabs.splice(tree.tabs.indexOf(tree.front) + 1, 0, tab);
   tree.front = tab;
   look(agentOf(tab));
-  // Whoever opens a worktree has seen all news of it, also of agents behind the tab in front.
-  news().filter((event) => event.tree === chosen).forEach(({ at }) => looked.add(at));
-  if (chosen === "shop/fix-login") seeClash();
+  seeWorktree();
   draw();
 }
+/** Looks at all news of the worktree on the screen from after that time, also of agents behind the tab in front. */
+function seeWorktree(after = 0) {
+  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && ["done", "needs"].includes(agent.state)) looked.add(agent.since);
+  if (chosen === "shop/fix-login" && clashedAt > after) seeClash();
+}
+// What happens on the screen was looked at with the next touch. That of an absence stays until its worktree is opened.
+for (const touch of ["click", "keydown"]) shell.addEventListener(touch, () => seeWorktree(returnedAt), true);
 function closeTab(tab: string) {
   const tree = trees[chosen];
   const at = tree.tabs.indexOf(tab);
@@ -544,7 +550,8 @@ function close() {
 function open() {
   if (!closedAt) return;
   const seconds = Math.floor((Date.now() - closedAt) / 1000);
-  absence = { from: closedAt, to: Date.now() };
+  returnedAt = Date.now();
+  absence = { from: closedAt, to: returnedAt };
   closedAt = 0;
   stage.classList.remove("is-closed");
   shell.inert = false;
