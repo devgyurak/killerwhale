@@ -43,9 +43,9 @@ impl TextFile {
         if is_missing(&old) {
             return;
         }
-        if is_empty(&target) {
-            // Only a place that was taken for one. When it stays, so does the old one.
-            let _ = std::fs::remove_file(&target);
+        if is_cut_short(&target, [&beside(&target, "new"), &old]) {
+            // When it stays, so does the old one.
+            let _ = drop_cut_short(&target, [&beside(&target, "new"), &old]);
         }
         // It is still there when this fails, and the next one tries again.
         if is_missing(&target) {
@@ -185,19 +185,36 @@ fn put_back(from: &Path, to: &Path) -> std::io::Result<bool> {
     put_without_links(from, to)
 }
 
-/// The same for a disk that has no hard links. An empty file takes the place first, and is replaced as a whole, so nobody ever
-/// finds half of the text.
+/// The same for a disk that has no hard links. It writes only into the file that it makes, so an editor that puts another one
+/// there meanwhile wins. Who dies meanwhile leaves half of the text, which [`TextFile::recover`] knows by what is left beside it.
 fn put_without_links(from: &Path, to: &Path) -> std::io::Result<bool> {
-    match std::fs::File::options().write(true).create_new(true).open(to) {
-        Ok(_) => {}
+    let mode = std::fs::metadata(from)?.permissions().mode() & 0o777;
+    let mut file = match std::fs::File::options().write(true).create_new(true).mode(mode).open(to) {
+        Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e),
-    }
-    if !is_empty(to) {
-        return Ok(false);
-    }
-    std::fs::rename(from, to).inspect_err(|_| drop(std::fs::remove_file(to)))?;
-    Ok(true)
+    };
+    let written = std::fs::read(from).and_then(|text| file.write_all(&text)).and_then(|()| file.sync_all());
+    // Half of it is worse than none.
+    written.inspect_err(|_| drop(drop_cut_short(to, [from])))?;
+    std::fs::remove_file(from).map(|()| true)
+}
+
+/// Is it only the beginning of one of these?
+fn is_cut_short<const N: usize>(path: &Path, of: [&Path; N]) -> bool {
+    let size = |path: &Path| path.symlink_metadata().ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len());
+    let Some(own) = size(path) else { return false };
+    of.into_iter().filter(|whole| size(whole).is_some_and(|whole| own < whole && whole <= LARGEST)).any(|whole| {
+        let (own, whole) = (std::fs::read(path), std::fs::read(whole));
+        own.is_ok_and(|own| whole.is_ok_and(|whole| whole.starts_with(&own)))
+    })
+}
+
+/// Deletes what is cut short, but not what an editor has put in its place since somebody looked.
+fn drop_cut_short<const N: usize>(path: &Path, of: [&Path; N]) -> Result<(), Unwritten> {
+    let aside = aside(path)?;
+    std::fs::rename(path, &aside).map_err(failed)?;
+    if is_cut_short(&aside, of) { std::fs::remove_file(&aside).map_err(failed) } else { give_back(&aside, path) }
 }
 
 /// Deletes the file, but not what an editor has put in its place since somebody looked.
@@ -208,10 +225,6 @@ fn take_away(path: &Path, before: &str) -> Result<(), Unwritten> {
         return std::fs::remove_file(&aside).map_err(failed);
     }
     give_back(&aside, path)
-}
-
-fn is_empty(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
 fn is_missing(path: &Path) -> bool {
@@ -364,12 +377,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(aside).unwrap(), "old");
     }
 
-    #[test]
-    fn given_daemon_that_died_when_it_had_only_taken_the_place_when_reading_the_file_then_the_old_one_is_back() {
+    #[rstest]
+    #[case::nothing(b"")]
+    #[case::half_of_the_new_one(b"the ne")]
+    #[case::half_of_a_letter("the new \u{ac00}".as_bytes().split_last().unwrap().1)]
+    #[case::half_of_the_old_one(b"o")]
+    fn given_daemon_that_died_while_it_wrote_when_reading_the_file_then_the_old_one_is_back(#[case] half: &[u8]) {
         // Given
         let dir = tempfile::tempdir().unwrap();
         let file = TextFile::new(dir.path().join("settings.toml"));
-        std::fs::write(&file.path, "").unwrap();
+        std::fs::write(&file.path, half).unwrap();
+        std::fs::write(dir.path().join(".settings.toml.killerwhale-new"), "the new \u{ac00}").unwrap();
         std::fs::write(dir.path().join(".settings.toml.killerwhale-before"), "old").unwrap();
 
         // When
