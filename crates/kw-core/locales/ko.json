@@ -717,6 +717,7 @@
   "The settings are not backed up any more: {why}": "설정을 더 이상 백업하지 않습니다: {why}",
   "The settings are restored. Those from before are kept: you can undo it.": "설정을 복원했습니다. 이전 설정은 보관되어 있어 되돌릴 수 있습니다.",
   "The settings from before count. Nothing can be changed here until this is repaired.": "이전 설정이 적용됩니다. 파일을 고치기 전에는 여기서 아무것도 바꿀 수 없습니다.",
+  "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.": "그사이 이 명령의 단축키가 바뀌어 아무것도 하지 않았습니다. 다시 고르세요.",
   "The system does not allow it at the moment.": "지금은 시스템이 허용하지 않습니다.",
   "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.": "시스템의 폴더 선택 창이 열리지 않습니다({error}). 터미널에서 `kw project add <폴더>`로도 추가할 수 있습니다.",
   "The usage limit is over, but {why}.": "사용 한도는 풀렸지만, {why}.",

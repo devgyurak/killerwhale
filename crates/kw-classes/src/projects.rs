@@ -44,23 +44,95 @@ const LONGEST_PATH: usize = 4096;
 /// Files of one part of a package. Each import of it looks for all of them.
 const MOST_FILES: usize = 50;
 
-/// The files behind `"exports"` of a `package.json`, for whoever names only the package. Under every condition, those of
-/// Node first.
-fn entries<'a>(given: &'a serde_json::Value, depth: usize, all: &mut Vec<&'a str>) {
+/// How a package is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    Import,
+    Require,
+    /// By TypeScript, which looks for the types first.
+    Types,
+}
+
+/// Files of a package for each [`Form`]. All have all of them, their own ones first.
+type Files = [Vec<String>; 3];
+
+/// Conditions inside of conditions in `"exports"`.
+const DEEPEST: usize = 5;
+
+fn for_each_form<T>(list: impl FnMut(Form) -> T) -> [T; 3] {
+    [Form::Import, Form::Require, Form::Types].map(list)
+}
+
+/// What Node takes of `"exports"` in this form. None when no condition fits, and nothing inside when nobody may have it.
+fn chosen(given: &serde_json::Value, depth: usize, form: Form) -> Option<Option<&str>> {
+    let within = |own| chosen(own, depth + 1, form);
+    match given {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(file) => Some(Some(file)),
+        _ if depth >= DEEPEST => None,
+        serde_json::Value::Array(all) => {
+            let mut all = all.iter().filter_map(within);
+            let first = all.next()?;
+            first.map(Some).or_else(|| all.flatten().next().map(Some)).or(Some(None))
+        }
+        serde_json::Value::Object(all) => match all.get(".") {
+            Some(own) => within(own),
+            None => {
+                let fits = |kind: &str| {
+                    kind == "node"
+                        || kind == "default"
+                        || kind == if form == Form::Require { "require" } else { "import" }
+                };
+                // The first one that is written there counts.
+                all.iter().filter(|(kind, _)| fits(kind)).find_map(|(_, own)| within(own))
+            }
+        },
+        _ => None,
+    }
+}
+
+/// The first file with types under any condition. TypeScript takes it also when Node may not have the package.
+fn types(given: &serde_json::Value, depth: usize) -> Option<&str> {
+    if depth >= DEEPEST {
+        return None;
+    }
+    let inside = || given.as_object().into_iter().flatten().filter(|(kind, _)| !kind.starts_with('.') || *kind == ".");
+    let own = given.get("types").and_then(|own| chosen(own, depth + 1, Form::Types).flatten());
+    own.or_else(|| inside().find_map(|(_, own)| types(own, depth + 1)))
+}
+
+/// The one that is taken, and then all others: what fits may still have to be built. None when nobody may have it.
+fn candidates(given: &serde_json::Value, form: Form) -> Option<Vec<&str>> {
+    let types = if form == Form::Types { types(given, 0) } else { None };
+    let first = types.map_or_else(|| chosen(given, 0, form).unwrap_or(Some("")), Some)?;
+    let mut all: Vec<_> = Some(first).filter(|first| !first.is_empty()).into_iter().collect();
+    entries(given, 0, form, &mut all);
+    Some(all)
+}
+
+/// The files behind `"exports"` of a `package.json` or one part of it, under every condition.
+fn entries<'a>(given: &'a serde_json::Value, depth: usize, form: Form, all: &mut Vec<&'a str>) {
     all.extend(given.as_str());
-    if depth >= 5 || all.len() >= MOST_FILES {
+    if depth >= DEEPEST || all.len() >= MOST_FILES {
         return;
     }
-    given.as_array().into_iter().flatten().for_each(|own| entries(own, depth + 1, all));
+    for own in given.as_array().into_iter().flatten() {
+        entries(own, depth + 1, form, all);
+    }
     let Some(given) = given.as_object() else { return };
     if let Some(own) = given.get(".") {
-        return entries(own, depth + 1, all);
+        return entries(own, depth + 1, form, all);
     }
-    let usual = ["import", "require", "node", "default"];
+    let usual = if form == Form::Require {
+        ["require", "node", "default", "import"]
+    } else {
+        ["import", "node", "default", "require"]
+    };
     // The others begin with a dot where they are parts, and no conditions.
     let others = given.iter().filter(|(kind, _)| !usual.contains(&kind.as_str()) && !kind.starts_with('.'));
-    let all_of_them = usual.iter().filter_map(|kind| given.get(*kind)).chain(others.map(|(_, own)| own));
-    all_of_them.for_each(|own| entries(own, depth + 1, all));
+    for own in usual.iter().filter_map(|kind| given.get(*kind)).chain(others.map(|(_, own)| own)) {
+        entries(own, depth + 1, form, all);
+    }
 }
 
 /// What a package says about one of its parts.
@@ -70,8 +142,8 @@ struct Part {
     written: String,
     /// The same without what says that it is JavaScript.
     name: String,
-    /// None when nobody else can have it.
-    files: Option<Vec<String>>,
+    /// For each [`Form`]. None when nobody else can have it like that.
+    files: [Option<Vec<String>>; 3],
 }
 
 /// The way of a file without what says that it is JavaScript.
@@ -81,17 +153,20 @@ pub(crate) fn plain(file: &str) -> &str {
 
 /// What `"exports"` of a `package.json` gives for each part of the package.
 fn parts(given: &serde_json::Value, folder: &str) -> Vec<Part> {
-    let named = given.as_object().into_iter().flatten().take(MOST_PATHS);
-    let named = named.filter_map(|(key, files)| {
-        let mut all = Vec::new();
-        entries(files, 1, &mut all);
-        let all = all.into_iter().filter(|file| file.len() <= LONGEST_PATH);
+    let is_named = |given: &&serde_json::Map<_, _>| given.keys().any(|key| key.starts_with('.'));
+    let named = given.as_object().filter(is_named).into_iter().flatten().map(|(key, files)| (key.as_str(), files));
+    // Without names it is all about the package itself.
+    let whole = given.as_object().filter(is_named).is_none().then_some((".", given));
+    let named = named.take(MOST_PATHS).chain(whole).filter_map(|(key, files)| {
         // `"./lib/": "./src/"` is an older way to write `"./lib/*": "./src/*"`.
         let of_folder = |path: &str| if path.ends_with('/') { format!("{path}*") } else { plain(path).to_owned() };
-        let all = all.filter_map(|file| relative(folder, &of_folder(file))).take(MOST_FILES).collect();
+        let files = for_each_form(|form| {
+            let all = candidates(files, form)?.into_iter().filter(|file| file.len() <= LONGEST_PATH);
+            Some(all.filter_map(|file| relative(folder, &of_folder(file))).take(MOST_FILES).collect())
+        });
         let own = if key == "." { "" } else { key.strip_prefix("./")? };
         let written = if own.ends_with('/') { format!("{own}*") } else { own.to_owned() };
-        Some(Part { written, name: of_folder(own), files: (!files.is_null()).then_some(all) })
+        Some(Part { written, name: of_folder(own), files })
     });
     named.collect()
 }
@@ -106,7 +181,7 @@ pub(crate) struct Package {
     pub folder: String,
     /// The files that a `package.json` gives, from the repository and without what says that they are JavaScript. Those
     /// that are built are often not there.
-    pub mains: Vec<String>,
+    mains: Files,
     /// The same for its parts.
     parts: Vec<Part>,
     targets: Vec<Target>,
@@ -136,7 +211,7 @@ impl Projects {
             let rest = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
             Some(rest.trim().split(['"', '\'']).nth(1)?.to_owned())
         };
-        let (mut mains, mut own_parts) = (Vec::new(), Vec::new());
+        let (mut mains, mut own_parts) = (Files::default(), Vec::new());
         let found = match name {
             "Cargo.toml" => {
                 let mut part = "";
@@ -155,13 +230,22 @@ impl Projects {
                 names.into_iter().flatten().next().map(|name| (Family::Rust, name.replace('-', "_")))
             }
             "package.json" => serde_json::from_str::<serde_json::Value>(text).ok().and_then(|json| {
-                let mut files = Vec::new();
-                json.get("exports").into_iter().for_each(|given| entries(given, 0, &mut files));
-                files.extend(json.get("main").and_then(|main| main.as_str()));
-                let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
-                mains = files.filter_map(|file| relative(folder, plain(file))).take(MOST_FILES).collect();
-                mains.dedup();
-                own_parts = json.get("exports").map(|given| parts(given, folder)).unwrap_or_default();
+                // Node reads `null` as none at all.
+                let exports = json.get("exports").filter(|given| !given.is_null());
+                mains = for_each_form(|form| {
+                    let mut files = Vec::new();
+                    if let Some(given) = exports {
+                        // Whether it is forbidden stands among the parts.
+                        files = candidates(given, form).unwrap_or_default();
+                    }
+                    files.extend(json.get("main").and_then(|main| main.as_str()));
+                    let files = files.into_iter().filter(|file| file.len() <= LONGEST_PATH);
+                    let files = files.filter_map(|file| relative(folder, plain(file)));
+                    let mut mains: Vec<_> = files.take(MOST_FILES).collect();
+                    mains.dedup();
+                    mains
+                });
+                own_parts = exports.map(|given| parts(given, folder)).unwrap_or_default();
                 Some((Family::Script, json.get("name")?.as_str()?.to_owned()))
             }),
             "go.mod" => text
@@ -234,14 +318,19 @@ fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
 }
 
 impl Package {
+    /// The files behind the name of the package alone.
+    pub(crate) fn mains(&self, form: Form) -> &[String] {
+        &self.mains[form as usize]
+    }
+
     /// The files that others get as this part of the package. None when the package forbids it. Nothing in the list when it
     /// does not say anything about it: not everybody who finds modules reads `exports`.
-    pub(crate) fn part(&self, written: &str) -> Option<Vec<String>> {
+    pub(crate) fn part(&self, written: &str, form: Form) -> Option<Vec<String>> {
         let name = plain(written);
         // `order` and `order.js` can be two parts. Where they are not, whoever writes the one gets the other.
         let exact = self.parts.iter().find(|part| part.written == written);
         if let Some(part) = exact.or_else(|| self.parts.iter().find(|part| part.name == name)) {
-            return part.files.clone();
+            return part.files[form as usize].clone();
         }
         if name.is_empty() {
             return Some(Vec::new());
@@ -259,7 +348,11 @@ impl Package {
             return Some(Vec::new());
         };
         let is_short = |file: &&String| file.len() + file.matches('*').count() * between.len() <= LONGEST_PATH;
-        let all = files.as_ref()?.iter().filter(is_short).map(|file| plain(&file.replace('*', &between)).to_owned());
+        let all = files[form as usize]
+            .as_ref()?
+            .iter()
+            .filter(is_short)
+            .map(|file| plain(&file.replace('*', &between)).to_owned());
         Some(all.collect())
     }
 
@@ -313,7 +406,8 @@ impl Package {
             return Some((&only.name, 0));
         }
         // The manifest is a program, and can make up the names of targets.
-        (matches!(kind, "Sources" | "Tests") && file.is_some()).then_some((folder, 0))
+        let is_made_up = !self.is_complete || self.targets.is_empty();
+        (is_made_up && matches!(kind, "Sources" | "Tests") && file.is_some()).then_some((folder, 0))
     }
 }
 
@@ -421,7 +515,7 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
             continue;
         }
         let (mut name, mut folder, mut depth, mut end) = (None, None, 1, inside.len());
-        let (mut sources, mut excluded) = (Vec::new(), Vec::new());
+        let (mut sources, mut excluded, mut is_made_up) = (Vec::new(), Vec::new(), false);
         for (index, token) in inside.iter().enumerate() {
             match token {
                 Token::Sign('(' | '[' | '{') => depth += 1,
@@ -431,12 +525,23 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                         sources = list(inside.get(index + 1..).unwrap_or_default());
                     } else if key == "exclude" {
                         excluded = list(inside.get(index + 1..).unwrap_or_default());
-                    } else if let Some([Token::Sign(':'), Token::Text(value)]) = inside.get(index + 1..index + 3) {
-                        match key.as_str() {
-                            "name" => name = Some(value.clone()),
+                    } else if matches!(key.as_str(), "name" | "path") {
+                        let value = inside.get(index + 1..index + 4);
+                        if matches!(value, Some([Token::Sign(':'), Token::Word(nil), Token::Sign(',' | ')')]) if nil == "nil")
+                        {
+                            continue;
+                        }
+                        let value = match value {
+                            // Nothing is added to it.
+                            Some([Token::Sign(':'), Token::Text(value), Token::Sign(',' | ')')]) => Some(value),
+                            _ => None,
+                        };
+                        is_made_up |= value.is_none();
+                        if key == "name" {
+                            name = value.cloned();
+                        } else {
                             // Outside of the repository there is no file of it.
-                            "path" => folder = Some(relative(package, value).unwrap_or_else(|| "..".to_owned())),
-                            _ => {}
+                            folder = value.map(|value| relative(package, value).unwrap_or_else(|| "..".to_owned()));
                         }
                     }
                 }
@@ -447,6 +552,8 @@ fn targets(package: &str, text: &str) -> (Vec<Target>, bool) {
                 break;
             }
         }
+        // Files of a target in a folder that nobody can read would be taken for those of another one.
+        let name = name.filter(|_| !is_made_up);
         is_complete &= name.is_some();
         count += 1 + sources.len() + excluded.len();
         if count > MOST_PATHS {

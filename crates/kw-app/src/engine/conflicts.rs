@@ -87,7 +87,7 @@ impl Engine {
                     self.prompts.send(&self.sessions, &news.agent, &tidings(&news, &other.name), Manner::Working);
                 // One that cannot be reached now is tried again at the next look. When the text is on the line without
                 // having been submitted, another one would only make it longer.
-                if sent.is_ok() || sent.is_err_and(|unsent| unsent.typed) {
+                if sent.is_ok() || sent.is_err_and(|unsent| unsent.is_typed()) {
                     self.radar.told(&news, agents.now());
                 }
             }

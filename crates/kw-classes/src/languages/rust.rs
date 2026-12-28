@@ -131,6 +131,9 @@ fn import(reader: &mut Reader<'_>, at: &At, is_passed_on: bool, node: Node<'_>, 
             is_passed_on,
             is_for_others: false,
             is_global: false,
+            is_required: false,
+            only: None,
+            block: 0,
         });
     });
 }

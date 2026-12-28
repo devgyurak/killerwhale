@@ -728,6 +728,7 @@
   "The settings are not backed up any more: {why}": "The settings are not backed up any more: {why}",
   "The settings are restored. Those from before are kept: you can undo it.": "The settings are restored. Those from before are kept: you can undo it.",
   "The settings from before count. Nothing can be changed here until this is repaired.": "The settings from before count. Nothing can be changed here until this is repaired.",
+  "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.": "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.",
   "The system does not allow it at the moment.": "The system does not allow it at the moment.",
   "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.": "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
   "The usage limit is over, but {why}.": "The usage limit is over, but {why}.",

@@ -389,7 +389,9 @@ impl Around {
         match word.as_str() {
             "include" | "prepend" | "extend" => {
                 let mixed = given.into_iter().filter(|part| part.kind() != "self");
-                let supers: Vec<_> = mixed.map(|part| (Super::Within, named(reader, part))).collect();
+                let how = if word == "extend" { Super::Beside } else { Super::Within };
+                // Ruby takes in the last one first, so that the first one counts.
+                let supers: Vec<_> = mixed.rev().map(|part| (how, named(reader, part))).collect();
                 reader.source.types[own].supers.extend(supers);
             }
             "attr_reader" | "attr_writer" | "attr_accessor" => {

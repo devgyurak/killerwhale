@@ -4,12 +4,13 @@
 //! it, so the statements are read twice: first what is declared, then what is given to it.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use kw_core::classes::{Amount, ClassKind, MemberKind, Visibility};
 use tree_sitter::Node;
 
 use super::attribute;
-use super::typescript::{exported, import, module, passed_on};
+use super::typescript::{exported, give, import, module, passed_on};
 use crate::link::WHOLE;
 use crate::source::{Alias, At, Bound, DEEPEST, Path, ReadMember, Reader, Super, child, children, has_token, joined};
 use crate::written::Mention;
@@ -281,10 +282,16 @@ fn required(reader: &Reader<'_>, value: Node<'_>) -> Option<(String, Option<Stri
     (reader.written(function) == "require" && file.kind() == "string").then(|| (module(reader, file), name))
 }
 
+/// `module.exports = require('./order')`
+fn everything(reader: &mut Reader<'_>, at: &At, module: String) {
+    reader.import(at, Bound::Wildcard, Some(module), vec![]);
+    reader.source.imports.last_mut().into_iter().for_each(|import| import.is_required = true);
+}
+
 fn bind(reader: &mut Reader<'_>, at: &At, name: String, module: String, part: String, is_passed_on: bool) {
     reader.import(at, Bound::Name(vec![name]), Some(module), vec![part]);
     if let Some(import) = reader.source.imports.last_mut() {
-        import.is_passed_on = is_passed_on;
+        (import.is_passed_on, import.is_required) = (is_passed_on, true);
         // An assignment to `exports` gives the file itself no name.
         import.is_for_others = is_passed_on;
     }
@@ -312,6 +319,7 @@ pub(super) fn alias(reader: &mut Reader<'_>, at: &At, name: String, path: Path) 
     if letters(&path) > LONGEST {
         return;
     }
+    reader.source.beside.insert(name.clone());
     reader.source.aliases.retain(|alias| alias.name != name || alias.space != at.space);
     let (space, mentions) = (at.space.clone(), vec![mentioned(path)]);
     reader.source.aliases.push(Alias { space, outer: None, name, hidden: vec![], mentions });
@@ -444,19 +452,54 @@ fn bound(reader: &Reader<'_>, pattern: Node<'_>, names: &mut HashSet<String>) {
     }
 }
 
+/// Where a name counts that is declared in a constructor.
+fn reach(declared: Node<'_>, constructor: Node<'_>) -> Range<usize> {
+    let mut at = declared.parent();
+    // `var` counts everywhere.
+    if at.is_some_and(|parent| parent.kind() == "variable_declaration") {
+        return constructor.byte_range();
+    }
+    while let Some(node) = at.filter(|node| *node != constructor) {
+        if matches!(node.kind(), "statement_block" | "switch_body" | "for_statement" | "for_in_statement") {
+            return node.byte_range();
+        }
+        at = node.parent();
+    }
+    constructor.byte_range()
+}
+
 /// What a constructor gives to `this`.
 fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
-    // A class of the file with one of these names is another one.
-    let mut locals = HashSet::new();
+    // A class of the file with one of these names is another one, as far as the name reaches.
+    let mut locals = Vec::new();
     for name in ["parameters", "parameter"].iter().filter_map(|name| constructor.child_by_field_name(name)) {
-        bound(reader, name, &mut locals);
+        let mut names = HashSet::new();
+        bound(reader, name, &mut names);
+        locals.push((constructor.byte_range(), names));
     }
     let (mut open, mut found) = (Vec::from_iter(constructor.child_by_field_name("body")), Vec::new());
     while let Some(node) = open.pop() {
         if let ("variable_declarator" | "function_declaration" | "class_declaration", Some(name)) =
             (node.kind(), node.child_by_field_name("name"))
         {
-            bound(reader, name, &mut locals);
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            locals.push((reach(node, constructor), names));
+        }
+        // `for (const line of lines)`
+        if let ("for_in_statement", Some(name)) = (node.kind(), node.child_by_field_name("left"))
+            && let Some(kind) = reader.field(node, "kind")
+        {
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            // `var` counts everywhere.
+            let reach = if kind == "var" { constructor } else { node };
+            locals.push((reach.byte_range(), names));
+        }
+        if let ("catch_clause", Some(name)) = (node.kind(), node.child_by_field_name("parameter")) {
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            locals.push((node.byte_range(), names));
         }
         match node.kind() {
             "assignment_expression" => found.push(node),
@@ -480,7 +523,10 @@ fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
             }
             let seen = if name.starts_with('#') { Visibility::Private } else { Visibility::Public };
             let mut field = valued(reader, node, name.clone(), Some(value));
-            field.mentions.retain(|made| !locals.contains(&made.path[0]));
+            let is_local = |name: &String| {
+                locals.iter().any(|(reach, names)| reach.contains(&node.start_byte()) && names.contains(name))
+            };
+            field.mentions.retain(|made| !is_local(&made.path[0]));
             attribute(reader, own, field, seen);
         }
     }
@@ -493,6 +539,7 @@ impl File {
         match node.kind() {
             "import_statement" => import(reader, at, node),
             "export_statement" => {
+                give(reader, node);
                 if let Some(module) = node.child_by_field_name("source") {
                     passed_on(reader, at, node, module);
                 } else if let Some(inner) = node.child_by_field_name("declaration") {
@@ -652,16 +699,18 @@ impl File {
             }
             Given::Mixed(own, from) => {
                 let Some(own) = before_prototype(own) else { return };
-                let supers = from.iter().filter_map(|from| before_prototype(names(reader, *from)?)).collect();
                 let objects = from.into_iter().filter(|from| from.kind() == "object");
                 let parts = objects.flat_map(|object| parts(reader, object));
-                let members = parts.map(|it| (it.0, part(reader, it))).collect();
-                self.give(reader, span, own, supers, members);
+                let members: Vec<_> = parts.map(|it| (it.0, part(reader, it))).collect();
+                // What is copied from the prototype of another class makes that no class above this one.
+                if !members.is_empty() {
+                    self.give(reader, span, own, vec![], members);
+                }
             }
             Given::Whole(from) => {
                 for from in from {
                     if let Some((module, None)) = required(reader, from) {
-                        reader.import(&self.at, Bound::Wildcard, Some(module), vec![]);
+                        everything(reader, &self.at, module);
                     } else if from.kind() == "object" {
                         for (node, name, value) in parts(reader, from) {
                             self.exported_part(reader, node, name, value);
@@ -761,8 +810,9 @@ impl File {
         if let Some((module, part)) = required(reader, value) {
             for name in others {
                 if name == WHOLE && part.is_none() {
-                    reader.import(&self.at, Bound::Wildcard, Some(module.clone()), vec![]);
+                    everything(reader, &self.at, module.clone());
                 }
+                reader.source.beside.insert(name.clone());
                 bind(reader, &self.at, name, module.clone(), part.clone().unwrap_or_else(|| WHOLE.to_owned()), true);
             }
             return;
@@ -796,6 +846,7 @@ impl File {
             }
             _ => return,
         }
+        reader.source.beside.insert(called.clone());
         for name in others.into_iter().filter(|name| *name != called) {
             alias(reader, &self.at, name, vec![called.clone()]);
         }

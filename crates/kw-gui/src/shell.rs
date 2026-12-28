@@ -621,10 +621,17 @@ impl Shell {
     }
 
     /// A view of changes has its new style already. When that was refused, it would be written with the next change.
+    /// Whether it shows lines or classes stays, because a click on a line of a file must lead there all the same.
     pub(crate) fn keep_style(&self, cx: &mut Context<Self>) {
-        if !self.may_set(cx) {
-            self.wear_style(self.store.read(cx).settings.review, cx);
+        if self.may_set(cx) {
+            return;
         }
+        let saved = self.store.read(cx).settings.review;
+        for open in &self.reviews {
+            let keep = |own: &mut ReviewStyle| *own = ReviewStyle { shows_classes: own.shows_classes, ..saved };
+            open.view.update(cx, |view, cx| view.style(keep, cx));
+        }
+        self.follow_clash_style(saved, cx);
     }
 
     /// Somebody may have changed them in the file, too.

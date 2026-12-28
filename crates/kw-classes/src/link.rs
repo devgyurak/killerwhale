@@ -13,7 +13,7 @@ use kw_core::classes::{
     without_repetition,
 };
 
-use crate::projects::{Package, Projects, plain};
+use crate::projects::{Form, Package, Projects, plain};
 use crate::source::{
     Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Relative, Source, Super, joined, number,
     relative,
@@ -75,12 +75,14 @@ struct Scope<'a> {
     is_in_body: bool,
     /// See [`Source::nesting`].
     nesting: Option<&'a [String]>,
+    /// See [`crate::source::Reader::block`].
+    block: usize,
 }
 
 impl<'a> Scope<'a> {
     /// Where the name of an extended type is written.
     fn around_extension(file: usize, space: &'a str) -> Self {
-        Self { file, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None }
+        Self { file, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None, block: 0 }
     }
 }
 
@@ -250,7 +252,63 @@ fn settled<'f>(files: &[&'f File], projects: &Projects) -> Vec<Cow<'f, Source>> 
         }
         Cow::Owned(file)
     };
-    files.iter().zip(moves).map(settle).collect()
+    let mut settled: Vec<_> = files.iter().zip(moves).map(settle).collect();
+    leave_out_targets(&mut settled, projects);
+    settled
+}
+
+/// What `extension Core.Order` declares is in `Order`, when `Core` is a target of Swift and no type. The target stays in the
+/// name where it tells two of them apart, such as when the extending target has an `Order` as well.
+fn leave_out_targets(files: &mut [Cow<'_, Source>], projects: &Projects) {
+    let is_swift = |file: &Source| file.language == Language::Swift;
+    let home = |file: &Source| projects.home(Family::Swift, &file.path).filter(|_| is_swift(file));
+    let last = |home: String| home.rsplit('/').next().map(str::to_owned);
+    let homes: Vec<Option<String>> = files.iter().map(|file| home(file).and_then(last)).collect();
+    let mut targets: HashSet<String> = homes.iter().flatten().cloned().collect();
+    for class in files.iter().filter(|file| is_swift(file)).flat_map(|file| &file.types) {
+        if class.outer.is_none() && class.space.is_empty() {
+            targets.remove(&class.name);
+        }
+    }
+    // Which targets each name of a type stands for in each target. None is the target itself.
+    let mut meant: HashMap<(&str, String), HashSet<Option<String>>> = HashMap::new();
+    for (file, home) in files.iter().zip(&homes) {
+        let Some(home) = home else { continue };
+        let types = file.types.iter().filter(|class| class.outer.is_none()).map(|class| (&class.space, &class.name));
+        let aliases =
+            file.aliases.iter().filter(|alias| alias.outer.is_none()).map(|alias| (&alias.space, &alias.name));
+        for (space, name) in types.chain(aliases) {
+            let (target, name) = match space.split_once('/') {
+                Some((first, rest)) if targets.contains(first) => (Some(first).filter(|first| first != home), rest),
+                _ if space.is_empty() => (None, name.as_str()),
+                _ => continue,
+            };
+            let name = name.split('/').next().unwrap_or(name).to_owned();
+            meant.entry((home, name)).or_default().insert(target.map(str::to_owned));
+        }
+    }
+    let has_several = |home: &str, rest: &str| {
+        let name = rest.split('/').next().unwrap_or(rest).to_owned();
+        meant.get(&(home, name)).is_some_and(|targets| targets.len() > 1)
+    };
+    for (file, home) in files.iter_mut().zip(&homes).filter(|(_, home)| home.is_some()) {
+        let own = |space: &str| {
+            let (first, rest) = space.split_once('/')?;
+            let is_seen = home.as_deref() == Some(first)
+                || file.imports.iter().any(|import| import.module.as_deref() == Some(first));
+            let is_told_apart = home.as_deref() != Some(first) && has_several(home.as_deref()?, rest);
+            (is_seen && targets.contains(first) && !is_told_apart).then(|| rest.to_owned())
+        };
+        let types: Vec<_> = file.types.iter().map(|class| own(&class.space)).collect();
+        let aliases: Vec<_> = file.aliases.iter().map(|alias| own(&alias.space)).collect();
+        if types.iter().chain(&aliases).all(Option::is_none) {
+            continue;
+        }
+        let file = file.to_mut();
+        let types = file.types.iter_mut().map(|class| &mut class.space).zip(types);
+        let aliases = file.aliases.iter_mut().map(|alias| &mut alias.space).zip(aliases);
+        types.chain(aliases).for_each(|(space, own)| *space = own.unwrap_or_else(|| std::mem::take(space)));
+    }
 }
 
 /// In how many others each of them is. The one around comes first.
@@ -334,7 +392,9 @@ impl<'f> Linker<'f> {
         let family = file.language.family();
         self.in_space.entry((family, file.space.as_str())).or_default().push(index);
         let own = file.types.iter().map(|class| class.space.as_str());
-        for space in own.chain([file.space.as_str()]).flat_map(all_spaces) {
+        // An extension can add nothing but other names.
+        let added = file.aliases.iter().filter(|_| family == Family::Swift).map(|alias| alias.space.as_str());
+        for space in own.chain(added).chain([file.space.as_str()]).flat_map(all_spaces) {
             if !self.spaces.contains(&(family, space.to_owned())) {
                 self.spaces.insert((family, space.to_owned()));
             }
@@ -398,6 +458,20 @@ impl<'f> Linker<'f> {
                     self.reaches(near, file, Item::Type(at))
                 });
                 aliases.to_mut().retain(|alias| self.reaches(near, alias.file, Item::Alias(alias.at)));
+                let outermost = id.split('/').next();
+                let is_seen = |alias: &AliasId| self.sees_file(near, alias.file, outermost);
+                let is_seen_type = |node: &usize| self.sees(near, *node);
+                if types.len() + aliases.len() > 1 && (types.iter().any(is_seen_type) || aliases.iter().any(is_seen)) {
+                    types.to_mut().retain(is_seen_type);
+                    aliases.to_mut().retain(is_seen);
+                }
+                // What the own target has hides what it imports.
+                let is_own = |file: usize| self.homes[near].is_some() && self.homes[file] == self.homes[near];
+                let is_own_type = |node: &usize| is_own(self.nodes[*node].parts[0].0);
+                if types.iter().any(is_own_type) || aliases.iter().any(|alias| is_own(alias.file)) {
+                    types.to_mut().retain(is_own_type);
+                    aliases.to_mut().retain(|alias| is_own(alias.file));
+                }
             }
             // `order.js` beside `order.ts` is the same module, and an import takes the one with types.
             Family::Script if self.is_typed(near) => {
@@ -427,6 +501,46 @@ impl<'f> Linker<'f> {
             (_, Some(alias)) | ([alias], None) => Some(Ok(Entity::Alias(*alias))),
             _ => Some(Err(Miss::Ambiguous)),
         }
+    }
+
+    /// `name` in a type itself. Two targets of Swift can each have a type of the same name, with others inside.
+    fn declared_in(&self, family: Family, node: usize, name: &str, near: usize) -> Option<Found> {
+        let id = joined(&self.nodes[node].id, name);
+        if family == Family::Swift {
+            let home = |node: usize| {
+                let (file, at) = self.nodes[node].parts[0];
+                self.homes[file].as_ref().filter(|_| self.reaches(near, file, Item::Type(at)))
+            };
+            let own = self.homes[self.nodes[node].parts[0].0].as_ref();
+            let all = self.types.get(&(family, id.clone())).into_iter().flatten().copied();
+            let mut beside = all.filter(|inner| own.is_some() && home(*inner) == own);
+            if let (Some(inner), None) = (beside.next(), beside.next()) {
+                return Some(Ok(Entity::Type(inner)));
+            }
+            let aliases = self.aliases.get(&(family, id.clone())).into_iter().flatten();
+            let mut beside = aliases.filter(|alias| {
+                let is_there = own.is_some() && self.homes[alias.file].as_ref() == own;
+                is_there && self.reaches(near, alias.file, Item::Alias(alias.at))
+            });
+            if let (Some(alias), None) = (beside.next(), beside.next()) {
+                return Some(Ok(Entity::Alias(*alias)));
+            }
+            // A target with a type of the same name has its own inside of that.
+            let outer = || self.types.get(&(family, self.nodes[node].id.clone())).into_iter().flatten().copied();
+            let is_theirs = |file: usize| {
+                let home = self.homes[file].as_ref();
+                home != own
+                    && outer().any(|other| other != node && self.homes[self.nodes[other].parts[0].0].as_ref() == home)
+            };
+            let types = self.types.get(&(family, id.clone())).into_iter().flatten();
+            let aliases = self.aliases.get(&(family, id.clone())).into_iter().flatten();
+            let mut files =
+                types.map(|inner| self.nodes[*inner].parts[0].0).chain(aliases.map(|alias| alias.file)).peekable();
+            if files.peek().is_some() && files.all(is_theirs) {
+                return None;
+            }
+        }
+        self.declared(family, &id, near)
     }
 
     /// What only the JavaScript beside a file with types has, for an import of it from another file with types.
@@ -460,8 +574,8 @@ impl<'f> Linker<'f> {
             for index in files.copied().filter(|file| self.is_typed(*file)) {
                 let imports = self.files[index].imports.iter();
                 let all = imports.filter(|it| it.space == space && it.is_passed_on && it.bound == Bound::Wildcard);
-                for module in all.filter_map(|import| import.module.as_ref()) {
-                    match self.module(index, module) {
+                for (import, module) in all.filter_map(|import| Some((import, import.module.as_ref()?))) {
+                    match self.module(index, module, import.is_required) {
                         Ok(next) if seen.insert(next.clone()) => open.push(next),
                         Ok(_) => {}
                         Err(_) => return true,
@@ -510,12 +624,19 @@ impl<'f> Linker<'f> {
 
     /// A target of Swift sees another one only when it imports it.
     fn sees(&self, near: usize, node: usize) -> bool {
+        self.sees_file(near, self.nodes[node].parts[0].0, self.nodes[node].id.split('/').next())
+    }
+
+    /// The same for something in this file, inside of what has this name.
+    fn sees_file(&self, near: usize, other: usize, outermost: Option<&str>) -> bool {
         let file = self.files[near];
         if file.language != Language::Swift {
             return true;
         }
-        let other = self.nodes[node].parts[0].0;
-        let is_imported = |name: &str| file.imports.iter().any(|import| import.module.as_deref() == Some(name));
+        let is_imported = |name: &str| {
+            let mut named = file.imports.iter().filter(|import| import.module.as_deref() == Some(name));
+            named.any(|import| outermost.is_none_or(|name| import.brings(name)))
+        };
         self.homes[near] == self.homes[other] || self.is_named(near, other, is_imported)
     }
 
@@ -547,7 +668,7 @@ impl<'f> Linker<'f> {
         match entity {
             Entity::Type(node) => {
                 let id = joined(&self.nodes[*node].id, name);
-                let own = self.declared(family, &id, near);
+                let own = self.declared_in(family, *node, name, near);
                 // A module that is a type can have one inside that is none.
                 if own.is_none() && family == Family::Ruby && self.has_space(family, &id) {
                     return Ok(Entity::Space(id));
@@ -560,10 +681,19 @@ impl<'f> Linker<'f> {
                     if inherits { self.inherited(family, *node, name, near, steps + 1) } else { Err(Miss::Outside) }
                 })
             }
-            Entity::Alias(alias) => match &self.behind(*alias, steps + 1)[..] {
-                [(node, _)] => self.inside(family, &Entity::Type(*node), name, near, steps + 1),
-                _ => Err(Miss::Outside),
-            },
+            Entity::Alias(alias) => {
+                let found = match &self.behind(*alias, steps + 1)[..] {
+                    [(node, _)] => self.inside(family, &Entity::Type(*node), name, near, steps + 1),
+                    _ => Err(Miss::Outside),
+                };
+                let own = &self.files[alias.file].aliases[alias.at];
+                // `module.exports.Line` stands beside `module.exports = Order`.
+                // Another one of that name can be there for the file itself.
+                if found.is_err() && own.name == WHOLE && self.files[alias.file].beside.contains(name) {
+                    return self.inside(family, &Entity::Space(own.space.clone()), name, near, steps + 1);
+                }
+                found
+            }
             Entity::Space(space) => {
                 let id = joined(space, name);
                 if family == Family::Script
@@ -572,6 +702,13 @@ impl<'f> Linker<'f> {
                     return found;
                 }
                 if let Some(found) = self.declared(family, &id, near) {
+                    // `export *` gives the one of another module, when the module keeps its own to itself.
+                    let is_kept = |found: &Entity| family == Family::Script && self.is_kept(entity, found);
+                    if found.as_ref().is_ok_and(is_kept)
+                        && let Some(Ok(given)) = self.passed_on(family, space, name, steps + 1)
+                    {
+                        return Ok(given);
+                    }
                     return found;
                 }
                 if matches!(family, Family::Script | Family::Python | Family::Rust)
@@ -609,9 +746,34 @@ impl<'f> Linker<'f> {
                 let is_named = matches!(&import.bound, Bound::Name(bound) if bound[..] == [name]);
                 import.is_passed_on && import.space == space && import.module.is_some() && is_named
             };
-            if let Some(import) = self.files[file].imports.iter().find(is_it) {
+            // What is given to `exports.Order` last counts.
+            if let Some(import) = self.files[file].imports.iter().rfind(is_it) {
                 // Also when that is not here: its own one is certainly not meant.
                 return Some(self.target(file, import, steps + 1));
+            }
+            // `module.exports = { Order: Real }`
+            let key = (Family::Script, joined(space, name));
+            let is_other = |alias: &&AliasId| {
+                let mentions = &self.files[alias.file].aliases[alias.at].mentions;
+                alias.file == file && !mentions.iter().any(|mention| mention.path[..] == [name])
+            };
+            if self.types.contains_key(&key)
+                && let Some(alias) = self.aliases.get(&key).into_iter().flatten().find(is_other)
+            {
+                if !self.behind(*alias, steps + 1).is_empty() {
+                    return Some(Ok(Entity::Alias(*alias)));
+                }
+                let mentions = &self.files[file].aliases[alias.at].mentions;
+                let is_from_elsewhere = |import: &Import| {
+                    let is_it = |mention: &Mention| matches!(&import.bound, Bound::Name(bound) if mention.path[..] == bound[..]);
+                    import.space == space && mentions.iter().any(is_it)
+                };
+                if self.files[file].imports.iter().any(is_from_elsewhere) {
+                    return Some(Err(Miss::Outside));
+                }
+                // `const Mixed = mix(Order); export { Mixed as Order }` is still about its own one. Without types nobody
+                // knows.
+                return if self.is_typed(file) { None } else { Some(Err(Miss::Unknown)) };
             }
             if self.is_typed(file) && self.has_own(file, &joined(space, name)) {
                 return None;
@@ -636,7 +798,7 @@ impl<'f> Linker<'f> {
             if !seen.insert(above) {
                 continue;
             }
-            if let Some(found) = self.declared(family, &joined(&self.nodes[above].id, name), near) {
+            if let Some(found) = self.declared_in(family, above, name, near) {
                 return found;
             }
             next.extend(self.supers(above, steps).into_iter().rev());
@@ -686,21 +848,27 @@ impl<'f> Linker<'f> {
                     let whole = self.declared(family, &joined(space, WHOLE), index);
                     return whole.or_else(|| self.passed_on(family, space, WHOLE, steps + 1));
                 };
-                let scope =
-                    Scope { file: index, space, around: vec![], hidden: vec![], is_in_body: false, nesting: None };
+                let scope = Scope {
+                    file: index,
+                    space,
+                    around: vec![],
+                    hidden: vec![],
+                    is_in_body: false,
+                    nesting: None,
+                    block: 0,
+                };
                 let own = self.declared(family, &joined(space, default), index);
                 return Some(own.unwrap_or_else(|| self.resolve(&scope, &[default.to_owned()], steps + 1)));
             }
             let imports = file.imports.iter().filter(|import| import.space == space && import.is_passed_on);
-            for import in imports {
-                match &import.bound {
-                    Bound::Name(bound) if bound.len() == 1 && bound[0] == name => {
-                        return Some(self.target(index, import, steps + 1));
-                    }
-                    Bound::Wildcard => from_all.push((index, import)),
-                    _ => {}
-                }
+            let is_named = |import: &&Import| matches!(&import.bound, Bound::Name(bound) if bound[..] == [name]);
+            // What a module of CommonJS gives last under a name counts.
+            let mut named = imports.clone().filter(is_named);
+            let named = if family == Family::Script { named.next_back() } else { named.next() };
+            if let Some(import) = named {
+                return Some(self.target(index, import, steps + 1));
             }
+            from_all.extend(imports.filter(|import| import.bound == Bound::Wildcard).map(|import| (index, import)));
         }
         self.by_wildcard(family, &from_all, name, steps)
     }
@@ -715,17 +883,28 @@ impl<'f> Linker<'f> {
                 Ok(Entity::Space(_)) | Err(Miss::Outside) => {}
                 Err(miss) => return Some(Err(miss)),
                 Ok(entity) => {
-                    if !found.contains(&entity) {
-                        found.push(entity);
-                    }
+                    // `export *` passes on only what the other module gives itself.
+                    let is_kept = family == Family::Script && self.is_kept(&from, &entity);
+                    found.push((entity, is_kept));
                 }
             }
         }
-        match found.len() {
-            0 => None,
-            1 => found.pop().map(Ok),
-            _ => Some(Err(Miss::Ambiguous)),
+        if found.iter().any(|(_, is_kept)| !is_kept) {
+            found.retain(|(_, is_kept)| !is_kept);
         }
+        let (first, _) = found.pop()?;
+        Some(if found.iter().all(|(other, _)| *other == first) { Ok(first) } else { Err(Miss::Ambiguous) })
+    }
+
+    /// Is this certainly not among what the module exports? One that it has from elsewhere can have another name there.
+    fn is_kept(&self, module: &Entity, entity: &Entity) -> bool {
+        let (file, name) = match entity {
+            Entity::Type(node) => (self.nodes[*node].parts[0].0, self.nodes[*node].name.as_str()),
+            Entity::Alias(alias) => (alias.file, self.files[alias.file].aliases[alias.at].name.as_str()),
+            Entity::Space(_) => return false,
+        };
+        let is_its_own = matches!(module, Entity::Space(space) if *space == self.files[file].space);
+        is_its_own && self.files[file].given.as_ref().is_some_and(|given| !given.contains(name))
     }
 
     /// What an import brings.
@@ -736,7 +915,7 @@ impl<'f> Linker<'f> {
         let family = self.files[index].language.family();
         let mut path = &import.path[..];
         let mut at = match &import.module {
-            Some(module) => Entity::Space(self.module(index, module)?),
+            Some(module) => Entity::Space(self.module(index, module, import.is_required)?),
             None if family == Family::Rust => {
                 let (start, rest) = self.rust_start(index, import, steps)?;
                 path = rest;
@@ -795,10 +974,11 @@ impl<'f> Linker<'f> {
         index: usize,
         package: &Package,
         rest: &str,
+        form: Form,
         module: &impl Fn(String) -> Result<String, Miss>,
     ) -> Result<String, Miss> {
         let folder = &package.folder;
-        let given = package.part(rest).ok_or(Miss::Outside)?;
+        let given = package.part(rest, form).ok_or(Miss::Outside)?;
         if !rest.is_empty() {
             let rest = plain(rest);
             if let Some(found) = given.into_iter().find_map(|file| module(file).ok()) {
@@ -807,15 +987,20 @@ impl<'f> Linker<'f> {
             // What is built may be missing, while its source is there.
             return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
         }
-        let main = || package.mains.iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
+        let main = || package.mains(form).iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
         let source = || module(joined(folder, "src"));
+        let has_types = |space: &String| {
+            let mut files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
+            files.any(|file| self.is_typed(*file))
+        };
         // What is built from the sources may be there, too.
-        let entry = if self.is_typed(index) { source().or_else(|_| main()) } else { main().or_else(|_| source()) };
+        let first = if self.is_typed(index) { source().ok().filter(has_types) } else { None };
+        let entry = first.map_or_else(|| main().or_else(|_| source()), Ok);
         entry.or_else(|_| module(folder.clone()))
     }
 
     /// The space of the file or folder that an import names.
-    fn module(&self, index: usize, module: &str) -> Result<String, Miss> {
+    fn module(&self, index: usize, module: &str, is_required: bool) -> Result<String, Miss> {
         let file = self.files[index];
         let family = file.language.family();
         let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
@@ -827,11 +1012,20 @@ impl<'f> Linker<'f> {
         match family {
             Family::Script => {
                 // `chart.js` can be a package, and `order.js` another part of one than `order`.
+                let form = if self.is_typed(index) {
+                    Form::Types
+                } else if is_required {
+                    Form::Require
+                } else {
+                    Form::Import
+                };
                 let written = module;
                 let plain = plain(module);
                 let module = |path: String| {
                     let folder = if path == "index" { Some("") } else { path.strip_suffix("/index") };
-                    known(folder.map_or(path.clone(), str::to_owned))
+                    let space = folder.map_or(path.clone(), str::to_owned);
+                    // Files deeper in a folder do not make a module of it.
+                    if self.in_space.contains_key(&(family, space.as_str())) { Ok(space) } else { Err(Miss::Outside) }
                 };
                 if plain.starts_with('.') {
                     return module(relative(folder, plain).ok_or(Miss::Outside)?);
@@ -843,9 +1037,12 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
-                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest).is_none());
+                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest, form).is_none());
                     let found = meant.filter_map(|(package, rest)| {
-                        Some((shared(&package.folder, folder), self.in_package(index, package, rest, &module).ok()?))
+                        Some((
+                            shared(&package.folder, folder),
+                            self.in_package(index, package, rest, form, &module).ok()?,
+                        ))
                     });
                     let mut found: Vec<_> = found.collect();
                     // Several can have the same name, such as a copy for a test. The one with most folders in common is meant.
@@ -960,8 +1157,12 @@ impl<'f> Linker<'f> {
                 hidden: vec![&class.hidden],
                 is_in_body: false,
                 nesting: self.nesting(*index, *at),
+                block: class.block,
             };
             let (how, mention) = &class.supers[*nth];
+            if *how == Super::Beside {
+                continue;
+            }
             let types = if *how == Super::Within {
                 let within = Scope { around: self.around(*index, Some(*at)), hidden: vec![], ..scope };
                 self.types_of(&within, mention, steps + 1)
@@ -969,6 +1170,13 @@ impl<'f> Linker<'f> {
                 self.types_of(&scope, mention, steps + 1)
             };
             found.extend(types.unwrap_or_default().into_iter().map(|(node, _)| node));
+        }
+        if self.nodes[node].language == Language::Ruby {
+            // Ruby looks into the module that was included last first, and into the class above after all of them.
+            let (mut modules, above): (Vec<_>, Vec<_>) =
+                found.into_iter().partition(|node| self.nodes[*node].kind == ClassKind::Trait);
+            modules.reverse();
+            found = modules.into_iter().chain(above).collect();
         }
         for (index, at) in self.extended.get(&node).into_iter().flatten() {
             let part = &self.files[*index].detached[*at];
@@ -1021,6 +1229,7 @@ impl<'f> Linker<'f> {
             hidden: vec![&of.hidden],
             is_in_body: true,
             nesting: None,
+            block: 0,
         };
         let direct = of.mentions.iter().filter(|mention| mention.is_direct);
         direct
@@ -1061,7 +1270,26 @@ impl<'f> Linker<'f> {
             return self.walk(family, Entity::Space(space), rest, scope.file, steps);
         }
         let (start, rest) = self.start(scope, family, path, steps)?;
-        self.walk(family, start, rest, scope.file, steps)
+        let is_space = matches!(start, Entity::Space(_));
+        let found = self.walk(family, start, rest, scope.file, steps);
+        // What the file adds to `Core.Order` can have the target in its name. The type itself has not.
+        if family == Family::Swift
+            && is_space
+            && matches!(found, Ok(Entity::Space(_)) | Err(Miss::Outside))
+            && let Some(second) = rest.first()
+            && self.names_target(scope.file, first, second)
+            && let Some(Ok(type_of_target)) = self.in_target(scope.file, first, second)
+        {
+            return self.walk(family, type_of_target, &rest[1..], scope.file, steps);
+        }
+        found
+    }
+
+    /// Is this the target of the file, or one that it imports with what is named behind it?
+    fn names_target(&self, near: usize, name: &str, next: &str) -> bool {
+        let is_own = self.homes[near].as_deref().is_some_and(|home| home.rsplit('/').next() == Some(name));
+        let mut named = self.files[near].imports.iter().filter(|it| it.module.as_deref() == Some(name));
+        is_own || named.any(|it| it.brings(next)) && self.is_target(name)
     }
 
     fn walk(&self, family: Family, mut at: Entity, names: &[String], near: usize, steps: usize) -> Found {
@@ -1187,9 +1415,8 @@ impl<'f> Linker<'f> {
         // `Shop.Order` with the name of the target.
         if family == Family::Swift
             && !rest.is_empty()
-            && let Some(home) = &self.homes[scope.file]
-            && (home.rsplit('/').next() == Some(first)
-                || file.imports.iter().any(|it| it.module.as_ref() == Some(first)) && self.is_target(first))
+            && self.homes[scope.file].is_some()
+            && self.names_target(scope.file, first, &rest[0])
         {
             return match self.in_target(scope.file, first, &rest[0]) {
                 Some(found) => found.map(|entity| (entity, &rest[1..])),
@@ -1363,7 +1590,8 @@ impl<'f> Linker<'f> {
     ) -> Result<Option<(Entity, usize)>, Miss> {
         let file = self.files[scope.file];
         let mut best: Option<(usize, &Import)> = None;
-        for import in file.imports.iter().filter(|import| import.space == space && !import.is_for_others) {
+        let holds = |import: &&Import| import.space == space && import.block == scope.block && !import.is_for_others;
+        for import in file.imports.iter().filter(holds) {
             let used = match &import.bound {
                 Bound::Name(bound) if path.starts_with(bound) => bound.len(),
                 Bound::Package
@@ -1383,7 +1611,7 @@ impl<'f> Linker<'f> {
     }
 
     fn is_called(&self, index: usize, module: &str, name: &str) -> bool {
-        let own = self.module(index, module).ok().and_then(|space| {
+        let own = self.module(index, module, false).ok().and_then(|space| {
             let files = self.in_space.get(&(Family::Go, space.as_str()))?;
             files.iter().filter_map(|file| self.files[*file].package.as_deref()).find(|name| !name.ends_with("_test"))
         });
@@ -1484,10 +1712,10 @@ impl Builder<'_, '_> {
             let kind = match how {
                 Super::Extends => RelationKind::Extends,
                 Super::Implements => RelationKind::Implements,
-                Super::Either | Super::Within if other.is_implemented() && !own.is_implemented() => {
+                Super::Either | Super::Within | Super::Beside if other.is_implemented() && !own.is_implemented() => {
                     RelationKind::Implements
                 }
-                Super::Either | Super::Within => RelationKind::Extends,
+                Super::Either | Super::Within | Super::Beside => RelationKind::Extends,
             };
             self.relate(node, to, kind, None, None);
         }
@@ -1504,11 +1732,12 @@ impl Builder<'_, '_> {
             hidden: vec![&class.hidden],
             is_in_body,
             nesting: linker.nesting(index, at),
+            block: class.block,
         };
         let outside = scope(linker.around(index, class.outer), false);
         let within = scope(linker.around(index, Some(at)), false);
         for (how, mention) in &class.supers {
-            self.above(node, if *how == Super::Within { &within } else { &outside }, *how, mention);
+            self.above(node, if how.is_within() { &within } else { &outside }, *how, mention);
         }
         for member in &class.members {
             let is_in_body = matches!(member.member.kind, MemberKind::Field | MemberKind::Constant);
@@ -1547,8 +1776,12 @@ impl Builder<'_, '_> {
             for (how, mention) in &part.supers {
                 self.above(node, &scope, *how, mention);
             }
-            if matches!(file.language, Language::Rust | Language::Swift) {
+            let is_part = matches!(file.language, Language::Rust | Language::Swift);
+            // A type above that is not here is only in the text.
+            if is_part || !part.supers.is_empty() {
                 outlines[node].push(part.outline);
+            }
+            if is_part {
                 self.classes[node].places.push(part.place.clone());
             }
             for member in &part.members {
@@ -1583,7 +1816,10 @@ impl Builder<'_, '_> {
 
 /// Joins what all files declare to one map.
 pub fn link(files: &[&File], projects: &Projects) -> ClassMap {
-    let files = settled(files, projects);
+    // The parts of a class that is written in several files are in the same order before and after a change.
+    let mut files = files.to_vec();
+    files.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    let files = settled(&files, projects);
     let linker = Linker::new(files.iter().map(AsRef::as_ref).collect(), projects);
     let count = linker.types.values().map(Vec::len);
     debug_assert_eq!(count.sum::<usize>(), linker.nodes.len());

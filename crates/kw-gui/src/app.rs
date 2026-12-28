@@ -79,6 +79,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
         cx.set_global(crate::versions::from_github());
         cx.set_global(crate::versions::installed());
         cx.set_global(crate::notices::of_system());
+        crate::notifier::install(cx);
     }
     let last = last_look(&daemon, cx);
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());

@@ -97,8 +97,8 @@ mod tests {
     ];
     /// Texts in these stand in tables, which the test asks for theirs.
     const WITH_TABLES: &[&str] = &["commands.rs", "settings.rs"];
-    /// Files with nothing for people: names of files and languages, and what the program says to a terminal.
-    const WITHOUT_TEXTS: &[&str] = &["file_icons.rs", "syntax.rs", "main.rs"];
+    /// Files with nothing for people: names of files and languages, and what the program says to a terminal or its log.
+    const WITHOUT_TEXTS: &[&str] = &["file_icons.rs", "syntax.rs", "main.rs", "notifier.rs"];
 
     /// A piece of a program that is a string: what stands before it, and what it says.
     struct Literal {
