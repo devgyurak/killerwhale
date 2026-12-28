@@ -6,14 +6,27 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
   const video = player.querySelector<Phone>("video")!;
   const [begin, toggle, full, controls, failed] = [find("begin"), find("toggle"), find("enlarge"), find("controls"), find("failed")];
   const [seek, now] = [find<HTMLInputElement>("seek"), find("now")];
-  const words = player.dataset as Record<"play" | "pause" | "enter" | "exit" | "failure", string>;
+  const words = player.dataset as Record<"play" | "pause" | "enter" | "exit" | "failure" | "unplayable", string>;
   let isAsked = false;
   /** Where to go once the length is known: nothing is loaded before the first use. */
   let wanted: number | null = null;
   video.controls = false;
   // Some browsers stop at it with Tab, where no key does anything now.
   video.tabIndex = -1;
-  begin.hidden = controls.hidden = false;
+  controls.hidden = false;
+  const sources = () => [...video.querySelectorAll("source")];
+  // Trying again would not help: the browser has none of the formats.
+  const giveUp = () => {
+    begin.hidden = true;
+    player.classList.add("is-unplayable", "is-failed");
+    failed.textContent = words.unplayable;
+  };
+  // The types name the exact formats, so the answer is no guess.
+  if (sources().every(({ type }) => video.canPlayType(type) === "")) {
+    giveUp();
+    continue;
+  }
+  begin.hidden = false;
 
   const show = (at: number) => {
     seek.value = String(at);
@@ -30,6 +43,7 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
     video.load();
   };
   const turn = () => {
+    if (player.classList.contains("is-unplayable")) return;
     if (!video.paused) return video.pause();
     load();
     // Refused, for example to save power: the button stays as it is.
@@ -55,6 +69,10 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
     wanted = Number(seek.value);
     isAsked = false;
     video.pause();
+    // It said that it can play this one, and could not. The next press takes the other one. A file that it cannot even open
+    // needs nothing here: with several sources the browser goes on to the next one itself, and tells the source, not the film.
+    if (video.error?.code === MediaError.MEDIA_ERR_DECODE) sources().find(({ src }) => src === video.currentSrc)?.remove();
+    if (sources().length === 0) return giveUp();
     player.classList.add("is-failed");
     failed.textContent = words.failure;
   };
@@ -63,8 +81,10 @@ for (const player of document.querySelectorAll<HTMLElement>("[data-player]")) {
   for (const name of ["play", "pause", "ended"]) video.addEventListener(name, tell);
   for (const name of ["timeupdate", "seeking", "pause"]) video.addEventListener(name, () => wanted === null && show(video.currentTime));
   for (const name of ["waiting", "playing", "pause", "error"]) video.addEventListener(name, () => player.classList.toggle("is-waiting", name === "waiting"));
-  // A file that cannot be found is told to its source, and one that breaks off to the film.
-  for (const part of [video, video.querySelector("source")!]) part.addEventListener("error", fail);
+  // A file that cannot be found is told to its source, and one that breaks off to the film. The browser goes from one source
+  // to the next, so only the last one means that there is no film.
+  video.addEventListener("error", fail);
+  for (const source of sources()) source.addEventListener("error", () => source === sources().at(-1) && fail());
   seek.addEventListener("input", () => {
     begin.hidden = true;
     go(Number(seek.value));

@@ -1344,11 +1344,12 @@ fn given_closed_group_when_dropping_a_folder_on_it_then_the_project_is_added_the
     desk.drops(&[Path::new("/code/blog")], WORK, "drop-on-group");
     desk.asked("the project", |request| adds(request, "blog", Some("Work")));
     desk.learns(with_blog(grouped(), Some("Work")));
+    // It opens with the answer, which another thread brings.
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the open group", |cx| store.read_with(cx, |store, _| store.ui.collapsed_groups.is_empty()));
 
     // Then
-    let is_open = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.is_empty());
     assert_eq!(desk.shelves(), names(&[("", &["notes"]), ("Work", &["shop", "blog"])]));
-    assert!(is_open(&desk));
     assert!(!desk.daemon.asked(|request| matches!(request, Request::GroupProject { .. })));
 }
 

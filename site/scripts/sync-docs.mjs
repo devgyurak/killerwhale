@@ -4,6 +4,7 @@
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { publish } from "./film-files.mjs";
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(SITE, "..");
@@ -86,7 +87,7 @@ for (const [file, name] of Object.entries(FILES)) {
 }
 
 await rm(PICTURES, { recursive: true, force: true });
-await cp(path.join(REPO, "assets/readme"), path.join(PICTURES, "shots"), { recursive: true });
+await publish(path.join(REPO, "assets/readme"), path.join(PICTURES, "shots"));
 await cp(path.join(REPO, "assets/logo/svg"), path.join(PICTURES, "logo"), { recursive: true });
 await cp(path.join(REPO, "assets/logo/web"), path.join(PICTURES, "web"), { recursive: true });
 console.log(`synced ${Object.keys(SECTIONS).length + Object.keys(FILES).length} pages and the pictures`);

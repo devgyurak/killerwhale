@@ -79,8 +79,8 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL"] }
-# Whether macOS shows our notifications. gpui sends them with the same library.
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
+# Shows notifications on macOS, with a sound, and tells whether the user lets us. Also the library of gpui.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 # The same on Linux, also the library of gpui.
 notify-rust = "4"
 # Reads the headings of a Markdown file as gpui-component does, which draws them with the same library.

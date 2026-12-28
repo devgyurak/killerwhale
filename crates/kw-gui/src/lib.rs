@@ -44,6 +44,7 @@ pub mod motion;
 pub mod news;
 pub mod notes;
 pub mod notices;
+mod notifier;
 pub mod open_files;
 pub mod outcomes;
 pub mod overlay;

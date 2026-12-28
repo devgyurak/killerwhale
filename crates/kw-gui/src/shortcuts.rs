@@ -20,6 +20,8 @@ use crate::{commands, editor, review, terminal};
 /// Worktrees and tabs have the numbers from 1 to this one.
 const NUMBERS: usize = 9;
 
+const MOVED: &str = "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.";
+
 /// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
 const LATE: &[&str] = &["settings", "all_worktrees"];
 
@@ -203,6 +205,8 @@ pub(crate) enum Piece {
 pub(crate) struct Recording {
     pub(crate) id: &'static str,
     slot: Slot,
+    /// What the command had when it began: the slot is a place among these.
+    before: Vec<Shortcut>,
     _keys: Subscription,
 }
 
@@ -231,6 +235,7 @@ impl Shell {
         let keys = Keys::of(store.settings.keys.clone());
         let row_at = |shell: &Self, cx: &App| shell.setting_rows(cx).get(shell.settings_form()?.at).map(|row| row.id());
         let chosen = row_at(self, cx);
+        self.keep_piece(&keys, cx);
         self.keys = keys;
         if row_at(self, cx) != chosen {
             let at = self.setting_rows(cx).iter().position(|row| Some(row.id()) == chosen);
@@ -243,6 +248,21 @@ impl Shell {
         self.keys.are_bound = true;
         // macOS shows the keys in the menus, as they were when these were made.
         cx.set_menus(menus(switches));
+    }
+
+    /// The shortcut that the arrows have chosen stays the chosen one, also when the file has it in another place now. When
+    /// the user has pressed another one for it, that is chosen.
+    fn keep_piece(&mut self, new: &Keys, cx: &App) {
+        let pressed = self.settings_form_mut().and_then(|form| form.pressed.take());
+        let Some(form) = self.settings_form() else { return };
+        let Piece::Keys(Slot::One(nth)) = form.piece else { return };
+        let Some(Row::Keys(command)) = self.setting_rows(cx).into_iter().nth(form.at) else { return };
+        let was = pressed.as_ref().or_else(|| self.keys.of_command(command.id).get(nth));
+        let at = new.of_command(command.id).iter().position(|own| Some(own) == was);
+        if let Some(form) = self.settings_form_mut() {
+            // Without it only the place for one more is left, because the row would stand for all of them.
+            form.piece = Piece::Keys(at.map_or(Slot::New, Slot::One));
+        }
     }
 
     pub(crate) fn found_keys(&self, text: &str) -> Vec<&'static Command> {
@@ -270,10 +290,11 @@ impl Shell {
                 cx.stop_propagation();
             }
         });
+        let before = self.keys.of_command(id).to_vec();
         let Some(form) = self.settings_form_mut() else { return };
         form.at = at.unwrap_or(form.at);
         form.error = None;
-        form.recording = Some(Recording { id, slot, _keys: keys });
+        form.recording = Some(Recording { id, slot, before, _keys: keys });
         // An input method would keep letters for itself.
         self.modal_focus.focus(window, cx);
         cx.notify();
@@ -282,8 +303,13 @@ impl Shell {
     /// Returns whether the keys were for the recording.
     fn hear(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(form) = self.settings_form() else { return false };
-        let Some(Recording { id, slot, .. }) = &form.recording else { return false };
+        let Some(Recording { id, slot, before, .. }) = &form.recording else { return false };
         let (id, slot) = (*id, *slot);
+        // Another shortcut may stand in the place that was chosen.
+        if *before != self.keys.of_command(id) {
+            self.end_recording(Some(MOVED.to_owned()), window, cx);
+            return true;
+        }
         let Some(shortcut) = pressed(keystroke) else { return true };
         if shortcut.key == "escape" && keystroke.modifiers == Modifiers::default() {
             self.end_recording(None, window, cx);
@@ -303,6 +329,10 @@ impl Shell {
                 Some(why) => why,
                 None => {
                     let mut own = self.keys.of_command(id).to_vec();
+                    let is_other = !own.contains(&new);
+                    if let (Slot::One(_), Some(form)) = (slot, self.settings_form_mut()) {
+                        form.pressed = is_other.then(|| new.clone());
+                    }
                     match slot {
                         Slot::All => own = vec![new],
                         Slot::One(nth) if nth < own.len() => own[nth] = new,
@@ -390,8 +420,8 @@ impl Shell {
 
     fn reset_keys(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let Some(keyed) = self.keys.keyed(id) else { return };
-        // Another command may have taken them meanwhile.
-        let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual));
+        // Another command may have taken them meanwhile. One that yields goes without them then, as from the beginning.
+        let refusal = keyed.usual.iter().find_map(|usual| self.keys.refusal(keyed, usual)).filter(|_| !keyed.yields);
         let usual = keyed.usual.clone();
         if let Some(form) = self.settings_form_mut() {
             form.piece = Piece::Row;

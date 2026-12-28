@@ -139,7 +139,7 @@ const INPUT_PIECE: usize = 64 * 1024;
 const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
 const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
-fn terminal_failure(e: TerminalError) -> Failure {
+pub(crate) fn terminal_failure(e: TerminalError) -> Failure {
     let kind = match e {
         TerminalError::Ended | TerminalError::InputFull => FailureKind::Conflict,
         TerminalError::Spawn { .. } | TerminalError::Failed(_) => FailureKind::Unavailable,
@@ -516,7 +516,10 @@ impl Sessions {
         if only_if.is_some_and(|allows| !allows(live, &draft)) {
             return Ok(false);
         }
-        terminal.write(bytes)?;
+        match only_if {
+            None => terminal.write(bytes)?,
+            Some(_) => bytes.iter().try_for_each(|key| terminal.press(*key))?,
+        }
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
@@ -989,10 +992,10 @@ impl TerminalInput {
     }
 
     /// Presses Enter, unless somebody has typed something since that count, or something else is on the input line than
-    /// `line` allows. Tells whether it did. It does not count as typing.
-    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, Failure> {
+    /// `line` allows. Tells whether it did. It does not count as typing. The program has it when this returns.
+    pub fn submit_untouched(&self, count: u64, line: impl Fn(&Draft) -> bool) -> Result<bool, TerminalError> {
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched)).map_err(terminal_failure)
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(&is_untouched))
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

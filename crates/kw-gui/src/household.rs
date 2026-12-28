@@ -1,10 +1,11 @@
 //! The application around its window. On macOS it stays while the window is closed, because the agents go on.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions,
-    point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Task, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use kw_core::ui::Bounds as WindowPlace;
@@ -80,7 +81,14 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
         crate::menu_bar::install(cx);
     }
     let store = cx.new(|cx| Store::new(daemon, cx));
-    cx.observe(&store, |_, cx| draw_sign(cx)).detach();
+    cx.observe(&store, |_, cx| {
+        draw_sign(cx);
+        if let Some(errand) = clicked(cx) {
+            // The window has yet to take the same news.
+            cx.defer(|cx| run_errand(errand, cx));
+        }
+    })
+    .detach();
     cx.on_window_closed(|cx, closed| {
         let household = cx.global_mut::<Household>();
         if !matches!(&household.window, Window::Open(window, _) if window.window_id() == closed) {
@@ -99,10 +107,6 @@ pub fn move_in(daemon: Shared, house: House, last: Option<WindowPlace>, cx: &mut
         std::future::ready(())
     })
     .detach();
-    cx.on_system_notification_response(|response, cx| {
-        let errand = news::errand(&response.tag, &cx.global::<Household>().store.read(cx).state);
-        run_errand(errand, cx);
-    });
     cx.set_global(Household { house, store, window: Window::Closed, is_known: false, glance: None });
     open(Errand::Show, last, cx);
     draw_sign(cx);
@@ -155,6 +159,41 @@ fn draw_sign(cx: &mut App) {
     if is_alone {
         leave(cx);
     }
+}
+
+/// After this time the user does something else, and a window that comes to the front would only be in the way.
+const LONGEST_CLICK: Duration = Duration::from_secs(30);
+
+struct Click {
+    tag: String,
+    /// Forgets this click, and only this one: a newer one has its own.
+    _end: Task<()>,
+}
+
+/// The last click on a notification, until it is known what that was about.
+#[derive(Default)]
+struct Clicked(Option<Click>);
+
+impl Global for Clicked {}
+
+/// The user has clicked on a notification. That also starts the application, long before the daemon has told anything.
+pub fn answer_notification(tag: &str, cx: &mut App) {
+    let end = cx.spawn(async move |cx| {
+        cx.background_executor().timer(LONGEST_CLICK).await;
+        cx.update(|cx| cx.default_global::<Clicked>().0 = None);
+    });
+    cx.default_global::<Clicked>().0 = Some(Click { tag: tag.to_owned(), _end: end });
+    // Until it is known, the window is all there is to show.
+    let errand = clicked(cx).unwrap_or(Errand::Show);
+    run_errand(errand, cx);
+}
+
+/// What the user has clicked on, once. None also while it is too early to know.
+fn clicked(cx: &mut App) -> Option<Errand> {
+    let store = cx.try_global::<Household>()?.store.clone();
+    let is_early = store.read(cx).connection == Connection::Opening || !store.read(cx).is_ready();
+    let click = if is_early { None } else { cx.default_global::<Clicked>().0.take() }?;
+    Some(news::errand(&click.tag, &store.read(cx).state))
 }
 
 /// Does what the user has clicked on outside of the window, which is opened again for it.
