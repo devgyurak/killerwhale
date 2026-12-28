@@ -1,5 +1,6 @@
 //! How much of their plans the agents have used: a few numbers in the status bar, and all of them in a panel above it.
 
+use std::cmp::Reverse;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -90,6 +91,8 @@ impl Shell {
                 let left = window.left(now).filter(|_| has_room && window.is_urgent());
                 div()
                     .flex()
+                    .flex_none()
+                    .h_full()
                     .items_center()
                     .gap(dp(5.0))
                     .children(window.model.clone())
@@ -99,20 +102,24 @@ impl Shell {
             };
             let color = if next.is_empty() { palette.faint } else { palette.text };
             let unknown = next.is_empty().then(|| div().text_color(palette.faint).child("\u{2013}"));
-            let chip = div().flex().flex_none().items_center().gap(dp(7.0)).child(icon(icon_of(kind), dp(13.0), color));
-            Some(chip.children(next.iter().map(short)).children(unknown))
+            // The limits of one agent are left out in the same way as whole agents.
+            let line = || div().flex().flex_none().h_full().items_center();
+            let chip = div().flex().flex_wrap().justify_end().min_w_0().max_w_full().h_full().gap_x(dp(7.0));
+            let chip = chip.child(line().child(icon(icon_of(kind), dp(13.0), color)));
+            Some(chip.children(next.iter().map(short)).children(unknown.map(|unknown| line().child(unknown))))
         };
-        let is_urgent = |kind: &AgentKind| {
-            store.limits_of(*kind).is_some_and(|limits| limits.next(now).iter().any(LimitWindow::is_urgent))
+        let urgency = |kind: &AgentKind| {
+            let next = store.limits_of(*kind).map(|limits| limits.next(now)).unwrap_or_default();
+            next.iter().filter(|window| window.is_urgent()).map(|window| window.used_percent).max()
         };
         let mut kinds = store.kinds_here();
         // Those at the end are left out when there is no room.
-        kinds.sort_by_key(|kind| !is_urgent(kind));
+        kinds.sort_by_key(|kind| Reverse(urgency(kind)));
         let chips: Vec<_> = kinds.into_iter().filter_map(chip).collect();
         let half = if self.shows_limits { 0.0 } else { 0.5 };
         let upwards = svg().path(OPEN).size(dp(10.0)).flex_none().text_color(palette.faint);
         let upwards = upwards.with_transformation(Transformation::rotate(percentage(half)));
-        let word = chips.is_empty().then(|| t!("Limits"));
+        let word = chips.is_empty().then(|| div().flex().h_full().items_center().child(t!("Limits")));
         let about = t!("Usage limits of the agents in this project. Click to see all.");
         let base = div()
             .id("limits")
@@ -131,11 +138,12 @@ impl Shell {
                 div()
                     .flex()
                     .flex_wrap()
+                    .justify_end()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
                     .gap_x(dp(12.0))
-                    .children(chips.into_iter().map(|chip| chip.h_full()))
+                    .children(chips)
                     .children(word),
             )
             // The panel opens upwards.

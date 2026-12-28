@@ -261,14 +261,14 @@ killerwhale은 머지하기 전에 모든 머지를 미리 시험해 봅니다. 
 - **컴퓨터 사용.** 허용하면 에이전트가 다른 앱의 창을 읽고 조작할 수 있습니다.
 - **되돌리기.** 파일을 에이전트의 턴이 시작되기 전 상태로 되돌립니다.
 - **도중에 에이전트 바꾸기.** Claude Code가 시작한 일을 Codex가 이어받을 수 있습니다. 그때까지 나눈 대화도 함께 넘어갑니다.
-- **요금제 한도**를 상태 표시줄에서 볼 수 있습니다. 얼마나 썼는지, 언제 초기화되는지 보여 줍니다. 허용하면 Claude Code는 한도가 초기화된 뒤 스스로 이어서 일합니다.
+- **요금제 한도**를 상태 표시줄에서 볼 수 있습니다. 프로젝트에서 쓰는 에이전트가 한도를 얼마나 썼는지 보여 주고, 누르면 모든 한도와 초기화되는 때가 보입니다. 허용하면 Claude Code는 한도가 초기화된 뒤 스스로 이어서 일합니다.
 - **비용과 성적.** 작업마다 든 비용, 첫 테스트를 얼마나 자주 통과했는지, 리뷰 뒤에 얼마나 고쳤는지를 에이전트별로 보여 줍니다.
 - **단축키와 설정**을 검색할 수 있는 한 화면과 `~/.killerwhale/settings.toml` 파일 하나에 모았습니다. 어떤 알림을 받을지도 고를 수 있습니다.
 - **잠자기 방지.** 에이전트가 일하는 동안에는 컴퓨터가 도중에 잠들지 않게 합니다.
 
 ## 지원하는 에이전트
 
-Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, GitHub Copilot을 지원합니다. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+Claude Code, Codex, Grok, Pi, Gemini, OpenCode, GitHub Copilot을 지원합니다. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
 
 에이전트는 사용자의 계정으로 실제 터미널에서 실행됩니다. 다른 명령줄 프로그램도 모두 터미널에서 실행할 수 있지만 에이전트로 표시되지는 않습니다.
 
@@ -284,8 +284,6 @@ kw hooks off              # 앞으로 스스로 추가하지 않고, 이미 추�
 `~/.killerwhale/settings.toml`의 `[agents]` 아래에 `add_hooks = false`를 적거나 명령 팔레트의 "Hooks of agents"(에이전트 훅)에서 끄면 훅을 스스로 추가하지 않습니다.
 
 Codex는 `/hooks`에서 훅을 신뢰한다고 승인해야 실행합니다.
-
-`kw hooks install`은 Cursor에는 아무것도 쓰지 않습니다. Cursor도 다른 에이전트처럼 찾아내지만, 무엇을 하고 있는지는 대개 터미널 제목에 나타날 때만 알 수 있습니다.
 
 ## 명령줄
 
