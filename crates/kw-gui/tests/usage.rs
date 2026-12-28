@@ -344,23 +344,65 @@ fn given_daemon_that_still_knows_cursor_when_opening_the_panel_then_grok_is_ther
     assert!(above(&mut desk, "usage-grok-twice") == expected);
 }
 
-#[test]
-fn given_window_without_room_for_all_limits_when_the_last_one_is_nearly_used_up_then_it_is_told_first() {
+/// The four agents, with this much used of the limits of Codex, Grok, and OpenCode. The one of a single model does not count.
+fn four(codex: u8, grok: u8, opencode: u8) -> Value {
+    let mut value = crowded();
+    value["limits"][1]["windows"][2]["used_percent"] = json!(0);
+    value["limits"][2]["windows"][1]["used_percent"] = json!(codex);
+    value["limits"][0]["windows"][0]["used_percent"] = json!(grok);
+    value["limits"][3]["windows"][0]["used_percent"] = json!(opencode);
+    value
+}
+
+#[rstest]
+#[case::nearly_used_up(four(47, 20, 3), four(47, 20, 95))]
+#[case::fuller_than_others_that_are_nearly_used_up(four(93, 93, 93), four(93, 93, 100))]
+fn given_window_without_room_for_all_limits_when_the_last_one_fills_then_it_is_told_first(
+    #[case] before: Value,
+    #[case] after: Value,
+) {
     // Given
-    let with_grok = |grok: u8| {
-        let mut value = crowded();
-        value["limits"][0]["windows"][0]["used_percent"] = json!(grok);
-        value["limits"][3]["windows"][0]["used_percent"] = json!(3);
-        value
-    };
-    let mut desk = desk_of((640.0, 480.0), selected("ws_2"), with_grok(20), |_| None);
+    let mut desk = desk_of((640.0, 480.0), selected("ws_2"), before, |_| None);
     desk.opened("se_1");
-    desk.learns(with_grok(21));
     let calm = bar(&mut desk, "usage-crowded-calm");
 
     // When
-    desk.learns(with_grok(95));
+    desk.learns(after);
 
     // Then
     assert!(bar(&mut desk, "usage-crowded-urgent") != calm);
+}
+
+/// The same without the last agent.
+fn three() -> Value {
+    let mut value = four(47, 20, 3);
+    value["agents"].as_array_mut().unwrap().pop();
+    value
+}
+
+/// Only Claude works in the project, and this much is used of its limit for a single model.
+fn alone(model: u8) -> Value {
+    let mut value = limits(&Used { hours: 34, week: 92, model, grok: 20 });
+    value["agents"].as_array_mut().unwrap().remove(1);
+    value
+}
+
+#[rstest]
+#[case::last_agent(640.0, four(47, 20, 3), three())]
+#[case::last_limit_of_the_only_agent(320.0, alone(96), alone(0))]
+fn given_limit_without_room_when_looking_at_the_bar_then_nothing_of_it_is_there(
+    #[case] width: f32,
+    #[case] with: Value,
+    #[case] without: Value,
+) {
+    // Given
+    let mut desk = desk_of((width, 480.0), selected("ws_2"), with, |_| None);
+    desk.opened("se_1");
+    let with = bar(&mut desk, &format!("usage-room-{width}"));
+
+    // When
+    desk.learns(without);
+
+    // Then
+    assert!(bar(&mut desk, &format!("usage-room-{width}-without")) == with);
 }
