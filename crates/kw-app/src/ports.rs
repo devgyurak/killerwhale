@@ -707,7 +707,16 @@ pub trait SettingsFile: Send + Sync {
     /// None when there is none.
     fn read(&self) -> Result<Option<String>, String>;
     /// Replaces it in one step, unless it is no longer what it was before. With None there is no file afterwards.
-    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String>;
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), Unwritten>;
+}
+
+/// Why a file is as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unwritten {
+    /// Somebody else was faster. It can be tried again with what is there now.
+    Changed,
+    /// Trying again would not help, or could do harm.
+    Failed(String),
 }
 
 /// Why a sealed file is not read.
@@ -734,11 +743,12 @@ pub trait Vault: Send + Sync {
     fn open(&self, key: &Key, sealed: &str) -> Result<Zeroizing<String>, Unsealed>;
 }
 
-/// Where the system keeps secrets of the user. It has at most one key of ours.
+/// Where the system keeps secrets of the user.
 pub trait Keychain: Send + Sync {
-    fn keep(&self, key: &Key) -> Result<(), String>;
-    /// Never asks the user.
-    fn key(&self) -> Result<Option<Key>, String>;
+    /// In one step, in the place of those that were there.
+    fn keep(&self, keys: &[Key]) -> Result<(), String>;
+    /// The newest one first. Never asks the user.
+    fn keys(&self) -> Result<Vec<Key>, String>;
     fn forget(&self) -> Result<(), String>;
 }
 
@@ -771,6 +781,8 @@ pub trait BackupPlace: Send + Sync {
     fn fetch(&self, address: &str) -> Result<Vec<SealedVersion>, PlaceError>;
     /// Adds a version after the one with this id. Nothing there is ever replaced.
     fn add(&self, address: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError>;
+    /// Gives up what is going on, and whatever comes after it, because this program ends.
+    fn end(&self);
 }
 
 /// Tells who can read a repository, as far as somebody knows.

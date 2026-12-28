@@ -6,13 +6,13 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kw_app::api::{Failure, FailureKind};
 use kw_app::backup::{BackUp, BackupPorts, Backups};
 use kw_app::ports::{
-    Audience, BackupPlace, Change, Keychain, PlaceError, SealedVersion, SettingsFile, Store, Unsealed, Vault,
+    Audience, BackupPlace, Change, Keychain, PlaceError, SealedVersion, SettingsFile, Store, Unsealed, Unwritten, Vault,
 };
 use kw_app::settings::Preferences;
 use kw_core::awake::AwakeMode;
@@ -39,14 +39,14 @@ impl SettingsFile for File {
         Ok(self.0.lock().unwrap().clone())
     }
 
-    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), Unwritten> {
         let mut text = self.0.lock().unwrap();
         // Somebody else writes right before.
         if let Some(other) = self.1.lock().unwrap().take() {
             *text = Some(other);
         }
         if text.as_deref() != before {
-            return Err("changed".into());
+            return Err(Unwritten::Changed);
         }
         *text = new.map(str::to_owned);
         Ok(())
@@ -60,6 +60,8 @@ struct Repository {
     trouble: Mutex<Option<PlaceError>>,
     /// What another computer adds right before our next one.
     meanwhile: Mutex<Vec<String>>,
+    /// The computer dies while a version goes there.
+    is_last: AtomicBool,
 }
 
 impl Repository {
@@ -80,7 +82,10 @@ impl BackupPlace for Repository {
         Ok(all.map(|(at, sealed)| SealedVersion { id: format!("v{at}"), sealed: sealed.clone() }).collect())
     }
 
+    fn end(&self) {}
+
     fn add(&self, _: &str, after: Option<&str>, sealed: &str) -> Result<(), PlaceError> {
+        assert!(!self.is_last.load(Ordering::Relaxed), "the power is gone");
         let mut all = self.versions.lock().unwrap();
         all.extend(self.meanwhile.lock().unwrap().pop());
         let newest = all.len().checked_sub(1).map(|at| format!("v{at}"));
@@ -94,25 +99,25 @@ impl BackupPlace for Repository {
 
 #[derive(Default)]
 struct Keys {
-    key: Mutex<Option<Key>>,
+    kept: Mutex<Vec<Key>>,
     is_missing: bool,
 }
 
 impl Keychain for Keys {
-    fn keep(&self, key: &Key) -> Result<(), String> {
+    fn keep(&self, keys: &[Key]) -> Result<(), String> {
         if self.is_missing {
             return Err("there is no keychain".into());
         }
-        *self.key.lock().unwrap() = Some(key.clone());
+        *self.kept.lock().unwrap() = keys.to_vec();
         Ok(())
     }
 
-    fn key(&self) -> Result<Option<Key>, String> {
-        if self.is_missing { Err("there is no keychain".into()) } else { Ok(self.key.lock().unwrap().clone()) }
+    fn keys(&self) -> Result<Vec<Key>, String> {
+        if self.is_missing { Err("there is no keychain".into()) } else { Ok(self.kept.lock().unwrap().clone()) }
     }
 
     fn forget(&self) -> Result<(), String> {
-        *self.key.lock().unwrap() = None;
+        self.kept.lock().unwrap().clear();
         Ok(())
     }
 }
@@ -465,7 +470,7 @@ fn given_server_that_refuses_when_turning_automatic_backups_on_then_no_key_stays
 
     // Then
     assert!(refused.is_err());
-    assert_eq!((desk.keys.key(), desk.view()), (Ok(None), BackupView::default()));
+    assert_eq!((desk.keys.keys(), desk.view()), (Ok(vec![]), BackupView::default()));
 }
 
 #[rstest]
@@ -478,7 +483,7 @@ fn given_full_disk_when_moving_automatic_backups_then_the_key_still_opens_those_
     // Given
     let desk = computer("desk", &Arc::default(), MINE);
     desk.back_up(&automatic(PASSWORD)).unwrap();
-    let before = desk.keys.key();
+    let before = desk.keys.keys();
     desk.store.1.store(true, Ordering::Relaxed);
 
     // When
@@ -487,7 +492,28 @@ fn given_full_disk_when_moving_automatic_backups_then_the_key_still_opens_those_
 
     // Then
     assert!(moved.is_err());
-    assert_eq!((desk.keys.key() == before, desk.view().repository), (is_old_key, Some(REPOSITORY.into())));
+    assert_eq!((desk.keys.keys() == before, desk.view().repository), (is_old_key, Some(REPOSITORY.into())));
+}
+
+#[test]
+fn given_computer_that_dies_while_backups_move_when_it_is_on_again_then_they_go_on_where_they_were() {
+    // Given
+    let repository = Arc::new(Repository::default());
+    let desk = computer("desk", &repository, MINE);
+    desk.back_up(&automatic(PASSWORD)).unwrap();
+    repository.is_last.store(true, Ordering::Relaxed);
+    let ask = BackUp { repository: Some("/srv/other.git".into()), replaces_password: true, ..automatic(OTHER) };
+    let died = std::thread::scope(|scope| scope.spawn(|| desk.back_up(&ask)).join().is_err());
+    repository.is_last.store(false, Ordering::Relaxed);
+
+    // When
+    desk.edit("text_size = 90\n");
+    desk.after(1);
+    desk.after(11);
+
+    // Then
+    assert!(died);
+    assert_eq!((repository.count(), desk.view().trouble, desk.keys.keys().unwrap().len()), (2, None, 1));
 }
 
 #[test]
@@ -508,7 +534,7 @@ fn given_automatic_backups_when_stopping_then_the_key_is_gone_and_changes_stay_h
     let repository = Arc::new(Repository::default());
     let desk = computer("desk", &repository, "text_size = 85\n");
     desk.back_up(&automatic(PASSWORD)).unwrap();
-    let kept = desk.keys.key().unwrap().is_some();
+    let kept = !desk.keys.keys().unwrap().is_empty();
 
     // When
     desk.backups.stop(false).unwrap();
@@ -518,7 +544,7 @@ fn given_automatic_backups_when_stopping_then_the_key_is_gone_and_changes_stay_h
 
     // Then
     assert!(kept);
-    assert_eq!((desk.keys.key(), repository.count()), (Ok(None), 1));
+    assert_eq!((desk.keys.keys(), repository.count()), (Ok(vec![]), 1));
     assert_eq!(desk.view().repository.as_deref(), Some(REPOSITORY));
 }
 
@@ -621,7 +647,7 @@ fn given_other_computer_that_adds_one_with_another_password_meanwhile_when_backi
     // Then
     assert_eq!(refused.kind, expected);
     assert_eq!(repository.count(), usize::from(before.is_some()) + 1);
-    assert_eq!(desk.keys.key.lock().unwrap().is_some(), before.is_some());
+    assert_eq!(!desk.keys.kept.lock().unwrap().is_empty(), before.is_some());
     assert_eq!(desk.ids(OTHER).len(), 1);
 }
 
@@ -639,7 +665,7 @@ fn given_other_computer_that_makes_the_first_backup_with_the_same_password_when_
     let salts = repository.versions.lock().unwrap().clone();
     let salts: Vec<_> = salts.iter().map(|sealed| PasswordVault::cheap().recipe(sealed).unwrap().salt).collect();
     assert_eq!((salts.len(), salts[0]), (2, salts[1]));
-    assert_eq!(desk.keys.key.lock().unwrap().as_ref().unwrap().recipe.salt, salts[0]);
+    assert_eq!(desk.keys.kept.lock().unwrap()[0].recipe.salt, salts[0]);
 }
 
 #[test]

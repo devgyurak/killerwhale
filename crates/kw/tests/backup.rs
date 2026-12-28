@@ -6,7 +6,7 @@ mod support;
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,19 +21,24 @@ use support::{World, isolated};
 const PASSWORD: &str = "blue otter plays chess";
 const MINE: &str = "# mine\ntext_size = 115\nfrom_the_future = 7\n";
 
-/// Runs `kw` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
-fn type_into(world: &World, args: &[&str], answers: &[(&str, &str)]) -> (String, bool) {
+/// The side of the window, and that of the program.
+fn terminal() -> (File, File) {
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
     rustix::pty::grantpt(&outer).unwrap();
     rustix::pty::unlockpt(&outer).unwrap();
     let name = rustix::pty::ptsname(&outer, Vec::new()).unwrap();
     let inner = File::options().read(true).write(true).open(Path::new(name.to_str().unwrap())).unwrap();
+    (File::from(outer), inner)
+}
+
+/// Runs `kw` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
+fn type_into(world: &World, args: &[&str], answers: &[(&str, &str)]) -> (String, bool) {
+    let (mut outer, inner) = terminal();
     let mut command = world.command(&world.path(""), args);
     let end = |file: &File| Stdio::from(file.try_clone().unwrap());
     command.stdin(end(&inner)).stdout(end(&inner)).stderr(end(&inner)).process_group(0);
     let mut child = command.spawn().unwrap();
     drop((command, inner));
-    let mut outer = File::from(outer);
     let (send, seen) = std::sync::mpsc::channel();
     let mut reading = outer.try_clone().unwrap();
     std::thread::spawn(move || {
@@ -97,6 +102,36 @@ fn given_backup_made_in_a_terminal_when_restoring_it_then_the_file_is_back_and_t
     assert_eq!(std::fs::read_to_string(world.path("kw/settings.toml")).unwrap(), MINE);
     let log = std::fs::read_to_string(world.path("kw/daemon.log")).unwrap();
     assert!(![made, restored, log].iter().any(|text| text.contains("otter")));
+}
+
+/// Whether the terminal shows what is typed.
+fn has_echo(terminal: &File) -> bool {
+    let modes = rustix::termios::tcgetattr(terminal).unwrap().local_modes;
+    modes.contains(rustix::termios::LocalModes::ECHO | rustix::termios::LocalModes::ICANON)
+}
+
+#[test]
+fn given_question_for_the_password_when_somebody_ends_the_program_then_the_terminal_is_as_before() {
+    // Given
+    let world = world(MINE);
+    let repository = world.path("settings.git").display().to_string();
+    let (mut outer, inner) = terminal();
+    // A terminal that nobody reads from does not change.
+    std::thread::spawn(move || std::io::copy(&mut outer, &mut std::io::sink()));
+    let mut command = world.command(&world.path(""), &["settings", "backup", "--to", &repository]);
+    let end = |file: &File| Stdio::from(file.try_clone().unwrap());
+    command.stdin(end(&inner)).stdout(end(&inner)).stderr(end(&inner)).process_group(0);
+    let before = has_echo(&inner);
+    let mut child = command.spawn().unwrap();
+    world.until("the question", || !has_echo(&inner));
+
+    // When
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let ended = child.wait().unwrap();
+
+    // Then
+    assert_eq!((before, has_echo(&inner), ended.signal()), (true, true, Some(15)));
 }
 
 #[test]

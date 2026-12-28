@@ -3,7 +3,8 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kw_app::ports::{BackupPlace, GitError, PlaceError, SealedVersion};
@@ -13,6 +14,8 @@ use crate::run::Invocation;
 use crate::{SystemGit, text};
 
 const FILE: &str = "settings.sealed";
+/// In each of our repositories. Without it a folder is somebody else's, and nothing in there is touched.
+const OURS: &str = "made-by-killerwhale";
 /// Not about settings: a message can be read by everybody who sees the repository. CI of the usual kinds leaves it alone.
 const MESSAGE: &str = "Back up the settings of killerwhale [skip ci]\n";
 const README: &str = "# Settings of killerwhale\n\nThis branch belongs to [killerwhale](https://killerwhale.devgyurak.com). `settings.sealed` has the settings of its user, \
@@ -68,6 +71,40 @@ impl Names {
     }
 }
 
+fn is_ours(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder.join(OURS)).is_ok_and(|meta| meta.is_file())
+}
+
+/// Leaves the mark for last, so that a folder that is only half empty is still known as ours.
+fn empty(folder: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name() == OURS {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes the folder ours, unless something else is in it.
+fn claim(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    if is_ours(folder) {
+        return Ok(());
+    }
+    if std::fs::read_dir(folder)?.next().is_some() {
+        let why = format!("{} is not from killerwhale, so it is left alone; move it away", folder.display());
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, why));
+    }
+    std::fs::File::create_new(folder.join(OURS))?.sync_all()?;
+    std::fs::File::open(folder)?.sync_all()
+}
+
 /// Has the server refused because it names its commits in the other way?
 fn is_other_name(message: &str) -> bool {
     message.contains("mismatched algorithms") || message.contains("does not support this repository's hash algorithm")
@@ -78,6 +115,7 @@ pub struct BackupRepository {
     /// With one repository for each way to name commits.
     folder: PathBuf,
     one_at_a_time: Mutex<()>,
+    is_ended: Arc<AtomicBool>,
 }
 
 /// git has no codes for these.
@@ -171,7 +209,9 @@ fn blobs(mut output: &[u8]) -> Vec<Option<&[u8]>> {
 
 impl BackupRepository {
     pub fn new(git: SystemGit, folder: PathBuf) -> Self {
-        Self { git: git.with_write_limit(LIMIT), folder, one_at_a_time: Mutex::default() }
+        let is_ended = Arc::<AtomicBool>::default();
+        let git = git.with_write_limit(LIMIT).until(is_ended.clone());
+        Self { git, folder, one_at_a_time: Mutex::default(), is_ended }
     }
 
     /// Names the repository: git must not look for another one around it, and may not be allowed to find this one.
@@ -197,19 +237,16 @@ impl BackupRepository {
             Err(e) => Err(failed(e)),
         };
         let make = || {
-            std::fs::create_dir_all(&folder).map_err(unusable)?;
             let call = Invocation::write(&folder, &["init", "--quiet", "--bare", "--template=", "."]);
             // What the user prefers for new repositories does not fit to those that there are.
             let call = call.env("GIT_DEFAULT_HASH", names.label()).env("GIT_DEFAULT_REF_FORMAT", "files");
             self.git.ok(call).map(drop).map_err(failed)
         };
-        if folder.is_dir() {
-            if is_usable()? {
-                return Ok(folder);
-            }
-            std::fs::remove_dir_all(&folder).map_err(unusable)?;
+        claim(&folder).map_err(unusable)?;
+        if !is_usable()? {
+            empty(&folder).map_err(unusable)?;
+            make()?;
         }
-        make()?;
         Ok(folder)
     }
 
@@ -236,7 +273,7 @@ impl BackupRepository {
             Err(why) => !matches!(why, PlaceError::Failed(_)),
         };
         let folders = [Names::Sha1, Names::Sha256].map(|names| self.folder.join(names.label()));
-        let is_gone = |folder: &PathBuf| !folder.exists() || std::fs::remove_dir_all(folder).is_ok();
+        let is_gone = |folder: &PathBuf| !folder.exists() || (is_ours(folder) && empty(folder).is_ok());
         // Without the first answer nobody would know why it does not work.
         if is_done || !folders.iter().all(is_gone) { found } else { self.either(&action) }
     }
@@ -267,9 +304,11 @@ impl BackupRepository {
         // Whatever is there was not written by us. That is None.
         let Some((newest, _)) = fit.first() else { return Ok(None) };
         let tip = ids.lines().next().unwrap_or(newest);
-        let files = text(&self.git.ok(Self::read(folder, &["ls-tree", "--name-only", "-z", "--end-of-options", tip]))?);
-        // With a file of somebody else beside ours, the next backup would take it away.
-        let has_others = files.split('\0').any(|name| !matches!(name, "" | FILE | "README.md"));
+        let files = text(&self.git.ok(Self::read(folder, &["ls-tree", "-z", "--end-of-options", tip]))?);
+        // With something of somebody else beside ours, the next backup would take it away.
+        let is_file = |entry: &str| entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ");
+        let is_known = |entry: &str| matches!(entry.split_once('\t'), Some((_, FILE | "README.md"))) && is_file(entry);
+        let has_others = files.split('\0').any(|entry| !entry.is_empty() && !is_known(entry));
         let foreign = (tip != *newest || has_others).then_some(tip);
         let mut contents = Self::read(folder, &["cat-file", "--batch"]);
         let wanted = fit.iter().filter_map(|(_, line)| line.split(' ').next());
@@ -336,5 +375,9 @@ impl BackupPlace for BackupRepository {
             Some(id) => self.add_from(&self.prepare(Names::of(id))?, address, after, sealed).map_err(failed),
             None => self.mended(|()| false, |folder| self.add_from(folder, address, None, sealed)),
         }
+    }
+
+    fn end(&self) {
+        self.is_ended.store(true, Ordering::Relaxed);
     }
 }

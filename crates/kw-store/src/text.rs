@@ -4,12 +4,17 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use kw_app::ports::SettingsFile;
+use kw_app::ports::{SettingsFile, Unwritten};
 
 /// No settings are this large, and it is read every few seconds.
 const LARGEST: u64 = 1 << 20;
+/// Each of them was left by two editors at once.
+const MOST_ASIDE: usize = 100;
 const READ_ONLY: &str = "it is read-only";
-const CHANGED: &str = "somebody else has just changed it";
+
+fn failed(e: impl std::fmt::Display) -> Unwritten {
+    Unwritten::Failed(e.to_string())
+}
 
 pub struct TextFile {
     path: PathBuf,
@@ -20,19 +25,18 @@ impl TextFile {
         Self { path }
     }
 
-    fn replace(&self, before: Option<&str>, new: &str) -> Result<(), String> {
-        let failed = |e: std::io::Error| e.to_string();
+    fn replace(&self, before: Option<&str>, new: &str) -> Result<(), Unwritten> {
         // It may be a link into a repository with the user's configuration.
         let target = match std::fs::canonicalize(&self.path) {
             Ok(target) => target,
             Err(e) if e.kind() == ErrorKind::NotFound && self.path.symlink_metadata().is_err() => self.path.clone(),
             Err(e) => return Err(failed(e)),
         };
-        let folder = target.parent().ok_or("it has no folder")?;
+        let folder = target.parent().ok_or_else(|| failed("it has no folder"))?;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(failed)?;
         let mode = std::fs::metadata(&target).map_or(0o600, |meta| meta.permissions().mode() & 0o777);
         if mode & 0o200 == 0 {
-            return Err(READ_ONLY.into());
+            return Err(failed(READ_ONLY));
         }
         // Only one daemon runs for a folder, and it changes one file at a time.
         let name = target.file_name().unwrap_or_default().to_string_lossy();
@@ -46,8 +50,8 @@ impl TextFile {
             file.sync_all()
         };
         let result = write().map_err(failed).and_then(|()| {
-            if self.read()?.as_deref() != before {
-                return Err(CHANGED.into());
+            if self.read().map_err(failed)?.as_deref() != before {
+                return Err(Unwritten::Changed);
             }
             std::fs::rename(&temporary, &target).map_err(failed)
         });
@@ -56,10 +60,12 @@ impl TextFile {
     }
 
     /// Deletes the file, but not what an editor has put in its place since somebody looked.
-    fn take_away(&self, before: &str) -> Result<(), String> {
-        let failed = |e: std::io::Error| e.to_string();
+    fn take_away(&self, before: &str) -> Result<(), Unwritten> {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        let aside = self.path.with_file_name(format!(".{name}.killerwhale-old"));
+        // What is still there from another time is all that somebody has of it.
+        let asides = (1..).map(|n: u32| self.path.with_file_name(format!(".{name}.killerwhale-old-{n}")));
+        let is_free = |aside: &PathBuf| is_missing(aside);
+        let aside = asides.take(MOST_ASIDE).find(is_free).ok_or_else(|| failed("its folder is full of old ones"))?;
         std::fs::rename(&self.path, &aside).map_err(failed)?;
         if read(&aside).is_ok_and(|now| now.as_deref() == Some(before)) {
             return std::fs::remove_file(&aside).map_err(failed);
@@ -67,10 +73,19 @@ impl TextFile {
         // Unlike a rename, this never replaces one that is newer still.
         match std::fs::hard_link(&aside, &self.path) {
             Ok(()) => std::fs::remove_file(&aside).map_err(failed)?,
-            Err(e) => return Err(format!("{CHANGED}, and what was there is in {} now: {e}", aside.display())),
+            // This disk has no hard links.
+            Err(_) if is_missing(&self.path) => std::fs::rename(&aside, &self.path).map_err(failed)?,
+            Err(_) => {
+                let why = "somebody else has changed it twice just now, and what they had the first time is in";
+                return Err(failed(format!("{why} {}", aside.display())));
+            }
         }
-        Err(CHANGED.into())
+        Err(Unwritten::Changed)
     }
+}
+
+fn is_missing(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 impl SettingsFile for TextFile {
@@ -82,18 +97,18 @@ impl SettingsFile for TextFile {
         read(&self.path)
     }
 
-    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), Unwritten> {
         // A link was made by the user, who wants the file behind it to stay.
         let is_link = self.path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         match new {
             None if !is_link => {
-                if self.read()?.as_deref() != before {
-                    return Err(CHANGED.into());
+                if self.read().map_err(failed)?.as_deref() != before {
+                    return Err(Unwritten::Changed);
                 }
                 let Some(before) = before else { return Ok(()) };
-                let mode = std::fs::metadata(&self.path).map_err(|e| e.to_string())?.permissions().mode();
+                let mode = std::fs::metadata(&self.path).map_err(failed)?.permissions().mode();
                 if mode & 0o200 == 0 {
-                    return Err(READ_ONLY.into());
+                    return Err(failed(READ_ONLY));
                 }
                 self.take_away(before)
             }
@@ -135,7 +150,25 @@ mod tests {
         let gone = file.take_away("what was there at the last look");
 
         // Then
-        assert_eq!((gone, file.read()), (Err(CHANGED.into()), Ok(Some("saved by an editor".into()))));
+        assert_eq!((gone, file.read()), (Err(Unwritten::Changed), Ok(Some("saved by an editor".into()))));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn given_text_left_from_two_editors_at_once_when_the_file_goes_later_then_it_is_still_there() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let file = TextFile::new(dir.path().join("settings.toml"));
+        let left = dir.path().join(".settings.toml.killerwhale-old-1");
+        std::fs::write(&left, "all that somebody has").unwrap();
+        std::fs::write(&file.path, "newer").unwrap();
+
+        // When
+        let gone = file.take_away("newer");
+
+        // Then
+        assert_eq!((gone, file.read()), (Ok(()), Ok(None)));
+        assert_eq!(std::fs::read_to_string(left).unwrap(), "all that somebody has");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

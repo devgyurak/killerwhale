@@ -20,21 +20,26 @@ struct Written {
     key: Secret,
 }
 
-fn written(key: &Key) -> Result<Zeroizing<Vec<u8>>, String> {
-    let Recipe { memory_kib, passes, lanes, salt } = key.recipe;
-    let all = Written {
-        memory_kib,
-        passes,
-        lanes,
-        salt: STANDARD.encode(salt),
-        key: Secret::new(STANDARD.encode(key.bytes)),
+fn written(keys: &[Key]) -> Result<Zeroizing<Vec<u8>>, String> {
+    let write = |key: &Key| {
+        let Recipe { memory_kib, passes, lanes, salt } = key.recipe;
+        let key = Secret::new(STANDARD.encode(key.bytes));
+        Written { memory_kib, passes, lanes, salt: STANDARD.encode(salt), key }
     };
+    let all: Vec<_> = keys.iter().map(write).collect();
     serde_json::to_vec(&all).map(Zeroizing::new).map_err(|e| e.to_string())
 }
 
-fn read(bytes: &[u8]) -> Result<Key, String> {
-    let wrong = || "what the keychain has is no key of killerwhale".to_owned();
-    let all: Written = serde_json::from_slice(bytes).map_err(|_| wrong())?;
+fn wrong() -> String {
+    "what the keychain has is no key of killerwhale".to_owned()
+}
+
+fn read(bytes: &[u8]) -> Result<Vec<Key>, String> {
+    let all: Vec<Written> = serde_json::from_slice(bytes).map_err(|_| wrong())?;
+    all.iter().map(read_one).collect()
+}
+
+fn read_one(all: &Written) -> Result<Key, String> {
     let salt = STANDARD.decode(&all.salt).ok().and_then(|salt| salt.try_into().ok()).ok_or_else(wrong)?;
     let key = Zeroizing::new(STANDARD.decode(all.key.expose()).map_err(|_| wrong())?);
     let recipe = Recipe { memory_kib: all.memory_kib, passes: all.passes, lanes: all.lanes, salt };
@@ -69,12 +74,12 @@ impl SystemKeychain {
 }
 
 impl Keychain for SystemKeychain {
-    fn keep(&self, key: &Key) -> Result<(), String> {
-        system::keep(&self.which, &self.account, &written(key)?)
+    fn keep(&self, keys: &[Key]) -> Result<(), String> {
+        system::keep(&self.which, &self.account, &written(keys)?)
     }
 
-    fn key(&self) -> Result<Option<Key>, String> {
-        system::key(&self.which, &self.account)?.map(|bytes| read(&bytes)).transpose()
+    fn keys(&self) -> Result<Vec<Key>, String> {
+        system::key(&self.which, &self.account)?.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
     }
 
     fn forget(&self) -> Result<(), String> {

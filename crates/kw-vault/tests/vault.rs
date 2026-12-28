@@ -167,7 +167,7 @@ fn given_no_keychain_when_keeping_a_key_then_it_is_refused() {
     let keychain = SystemKeychain::new(folder.path(), Some("none"));
 
     // When
-    let kept = keychain.keep(&some_key(1));
+    let kept = keychain.keep(&[some_key(1)]);
 
     // Then
     assert!(kept.is_err());
@@ -187,15 +187,15 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     let (one, other) = (of("one"), of("other"));
 
     // When
-    one.keep(&some_key(1)).unwrap();
-    one.keep(&some_key(2)).unwrap();
-    other.keep(&some_key(3)).unwrap();
-    let kept = (one.key(), other.key());
+    one.keep(&[some_key(1)]).unwrap();
+    one.keep(&[some_key(2), some_key(1)]).unwrap();
+    other.keep(&[some_key(3)]).unwrap();
+    let kept = (one.keys(), other.keys());
     one.forget().unwrap();
 
     // Then
-    assert_eq!(kept, (Ok(Some(some_key(2))), Ok(Some(some_key(3)))));
-    assert_eq!((one.key(), other.key()), (Ok(None), Ok(Some(some_key(3)))));
+    assert_eq!(kept, (Ok(vec![some_key(2), some_key(1)]), Ok(vec![some_key(3)])));
+    assert_eq!((one.keys(), other.keys()), (Ok(vec![]), Ok(vec![some_key(3)])));
 }
 
 #[test]

@@ -8,7 +8,7 @@ mod support;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use kw_app::ports::{Change, SettingsFile, Store, StoreError};
+use kw_app::ports::{Change, SettingsFile, Store, StoreError, Unwritten};
 use kw_app::settings::Preferences;
 use kw_core::awake::AwakeMode;
 use kw_core::radar::RadarMode;
@@ -47,16 +47,16 @@ impl SettingsFile for Shared {
         Ok(self.text.lock().unwrap().clone())
     }
 
-    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    fn write(&self, before: Option<&str>, new: Option<&str>) -> Result<(), Unwritten> {
         if self.is_read_only {
-            return Err("it is read-only".into());
+            return Err(Unwritten::Failed("it is read-only".into()));
         }
         if let Some(theirs) = self.meanwhile.lock().unwrap().take() {
             self.save(&theirs);
         }
         let mut text = self.text.lock().unwrap();
         if text.as_deref() != before {
-            return Err("changed".into());
+            return Err(Unwritten::Changed);
         }
         *text = new.map(str::to_owned);
         Ok(())

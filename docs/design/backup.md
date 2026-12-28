@@ -22,6 +22,8 @@ In short:
 - When it fails, it is tried again after a minute, then after twice as long each time, up to an hour. <!-- sync: crates/kw-app/src/backup.rs::RETRY=60_000 -->
 - The settings say why it failed. A line above the terminals says it, too, unless only the network is missing.
 - The key is in the keychain of the system, never the password, and neither is ever in a file of ours. Without a keychain only "Back up now" works. <!-- sync: crates/kw-vault/src/keychain.rs::SystemKeychain -->
+- While backups move to another repository or get another password, the keychain has the old key and the new one. One is left once that is done, so a computer that dies meanwhile goes on with the backups that it had.
+- A daemon that ends waits for a backup as it does for a worktree, up to eight seconds. Then its git is ended, and the backup comes after the next start. <!-- sync: crates/kw-app/src/backup.rs::LAST_WORDS -->
 - The system is never made to ask for its own password while nobody has asked for a backup. A locked keychain is an error that is shown.
 
 ## In the repository
@@ -30,7 +32,7 @@ In short:
 - It has two files: `settings.sealed`, and a `README.md` that says what this is. Each backup is a commit.
 - The commit names neither the user nor the computer, and its message is always the same. It ends with `[skip ci]`. <!-- sync: crates/kw-git/src/backup.rs::MESSAGE -->
 - Repositories with SHA-1 and with SHA-256 both work. <!-- sync: crates/kw-git/src/backup.rs::Names -->
-- Commits are made in a repository in the data folder, which is made anew when it is damaged or when git fails for a reason that is not known, so no project of the user changes. Hooks and signing that the user has set for their own work do not run.
+- Commits are made in a repository in the data folder, which is made anew when it is damaged or when git fails for a reason that is not known, so no project of the user changes. Only a folder with a mark of killerwhale is used or emptied for that. Another one in its place is named and left alone. <!-- sync: crates/kw-git/src/backup.rs::OURS=made-by-killerwhale --> Hooks and signing that the user has set for their own work do not run.
 - Nothing is ever pushed by force. When another computer was faster, its backup is fetched and ours comes after it, three times at the most. Then its password has to be the same, unless ours is meant to replace it. <!-- sync: crates/kw-app/src/backup.rs::TRIES=3 -->
 - The newest 100 backups are listed, without those larger than 4 MB, and up to 64 MB together. <!-- sync: crates/kw-git/src/backup.rs::MOST=--max-count=100 --> Older ones stay in the branch.
 - When the newest thing in the branch is not from killerwhale, or has other files beside ours, nothing is added. What is below it can still be restored.

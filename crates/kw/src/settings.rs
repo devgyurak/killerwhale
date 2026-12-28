@@ -2,6 +2,7 @@
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use clap::Subcommand;
 use kw_app::api::{FailureKind, Reply, Request};
@@ -10,8 +11,10 @@ use kw_core::backup::{BRANCH, BackupView, Kept, LONGEST_PASSWORD, Readers, Secre
 use kw_core::path::one_line;
 use kw_core::settings::Difference;
 use kw_ipc::ClientError;
-use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
+use rustix::termios::{LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcsetattr};
 use serde_json::json;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::agents::ago;
 use crate::{App, Result};
@@ -58,14 +61,65 @@ pub enum SettingsCommand {
     },
 }
 
-/// The terminal as it was, whatever happens meanwhile.
-struct Before(Termios);
+/// The terminal as it was before a password is typed.
+static BEFORE: Mutex<Option<Termios>> = Mutex::new(None);
 
-impl Drop for Before {
-    fn drop(&mut self) {
-        // The terminal may be gone.
-        let _ = tcsetattr(std::io::stdin().as_fd(), OptionalActions::Flush, &self.0);
+fn before() -> MutexGuard<'static, Option<Termios>> {
+    BEFORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn put_back(before: &mut Option<Termios>) {
+    if let Some(before) = before.take() {
+        let stdin = std::io::stdin();
+        // The terminal may be gone, or show nothing any more. Then waiting for it would take forever.
+        let _ = tcflush(stdin.as_fd(), QueueSelector::IFlush);
+        let _ = tcsetattr(stdin.as_fd(), OptionalActions::Now, &before);
     }
+}
+
+/// Puts the terminal back, whatever happens meanwhile.
+struct Quiet;
+
+impl Quiet {
+    fn begin() -> Result<Self> {
+        let stdin = std::io::stdin();
+        let mut quiet = tcgetattr(&stdin)?;
+        let mut before = before();
+        if before.is_none() {
+            *before = Some(quiet.clone());
+        }
+        quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
+        let begun = Self;
+        let done = tcsetattr(&stdin, OptionalActions::Flush, &quiet);
+        drop(before);
+        done?;
+        Ok(begun)
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        put_back(&mut before());
+    }
+}
+
+/// Whoever ends this program from outside gets a terminal that shows again what is typed. It stays until this program
+/// ends: without it these signals would have no effect any more.
+fn watch_signals() -> Result<()> {
+    static IS_WATCHING: OnceLock<()> = OnceLock::new();
+    if IS_WATCHING.set(()).is_err() {
+        return Ok(());
+    }
+    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            // Held until the end, so that no other question changes the terminal again.
+            let mut before = before();
+            put_back(&mut before);
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+        }
+    });
+    Ok(())
 }
 
 /// What was typed until Enter. None when the user gives up.
@@ -96,14 +150,12 @@ fn password(question: &str) -> Result<Secret> {
     if !stdin.is_terminal() {
         return Err(NO_TERMINAL.into());
     }
-    let before = Before(tcgetattr(&stdin)?);
-    let mut quiet = before.0.clone();
-    quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
-    tcsetattr(&stdin, OptionalActions::Flush, &quiet)?;
+    watch_signals()?;
+    let quiet = Quiet::begin()?;
     eprint!("{question}: ");
     let found = typed(stdin.lock());
     eprintln!();
-    drop(before);
+    drop(quiet);
     found?.ok_or_else(|| "nothing was changed".into())
 }
 

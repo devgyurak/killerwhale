@@ -6,6 +6,8 @@ mod support;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use kw_app::ports::{BackupPlace, PlaceError};
 use kw_git::{BackupRepository, SystemGit};
@@ -280,6 +282,7 @@ fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_o
     let place = place();
     std::fs::create_dir_all(place.path("code/data/sha1")).unwrap();
     std::fs::write(place.path("code/data/sha1/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(place.path("code/data/sha1/made-by-killerwhale"), "").unwrap();
     let one = place.computer("code/data");
 
     // When
@@ -289,6 +292,81 @@ fn given_half_made_folder_inside_a_repository_of_the_user_when_backing_up_then_o
     // Then
     assert_eq!(sealed(found), ["sealed"]);
     assert_eq!(git(&place.path("code"), &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+}
+
+#[rstest]
+#[case::folder("one/sha1")]
+#[case::behind_a_link("elsewhere/sha1")]
+fn given_checkout_of_the_user_where_our_repository_goes_when_backing_up_then_it_is_left_alone(#[case] folder: &str) {
+    // Given
+    let place = place();
+    std::fs::create_dir_all(place.path(folder)).unwrap();
+    git(&place.path(folder), &["init", "-q"]);
+    std::fs::write(place.path(folder).join("work.txt"), "not committed").unwrap();
+    let _ = std::os::unix::fs::symlink(place.path("elsewhere"), place.path("one"));
+    let one = place.computer("one");
+
+    // When
+    let added = one.add(&place.server(), None, "sealed");
+    let found = one.fetch(&place.server());
+
+    // Then
+    let whys = [added.unwrap_err().to_string(), found.unwrap_err().to_string()];
+    assert!(whys.iter().all(|why| why.contains("left alone")), "{whys:?}");
+    assert_eq!(std::fs::read_to_string(place.path(folder).join("work.txt")).unwrap(), "not committed");
+}
+
+fn wait_for(is_so: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !is_so() {
+        assert!(Instant::now() < until, "waited in vain");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Like a server that does not answer: git waits for the program that gets the commits.
+#[test]
+fn given_server_that_takes_forever_when_the_program_ends_then_git_is_gone_and_no_other_one_begins() {
+    // Given
+    let place = place();
+    let slow = place.path("slow");
+    write_program(&slow, &format!("#!/bin/sh\necho $$ > {}\nexec sleep 600\n", place.path("pid").display()));
+    let one = place.computer_with("one", vec![("GIT_SSH".into(), slow.into())]);
+
+    // When
+    let (waiting, later) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| one.fetch("ssh://example.invalid/settings.git"));
+        wait_for(|| std::fs::read_to_string(place.path("pid")).is_ok_and(|pid| pid.ends_with('\n')));
+        one.end();
+        (waiting.join().unwrap(), one.fetch(&place.server()))
+    });
+
+    // Then
+    assert_eq!((waiting, later), (Err(PlaceError::Offline), Err(PlaceError::Offline)));
+    let pid = std::fs::read_to_string(place.path("pid")).unwrap();
+    assert!(!Command::new("kill").args(["-0", pid.trim()]).status().unwrap().success());
+}
+
+#[test]
+fn given_folder_with_the_name_of_our_file_when_fetching_then_the_newest_is_not_taken_for_ours() {
+    // Given
+    let place = place();
+    let one = place.computer("one");
+    one.add(&place.server(), None, "first\n").unwrap();
+    git(&place.path(""), &["clone", "-q", "-b", "killerwhale/settings", "server.git", "theirs"]);
+    let theirs = place.path("theirs");
+    std::fs::remove_file(theirs.join("README.md")).unwrap();
+    std::fs::create_dir(theirs.join("README.md")).unwrap();
+    std::fs::write(theirs.join("README.md/notes.md"), "notes").unwrap();
+    git(&theirs, &["add", "-A"]);
+    git(&theirs, &["commit", "-qm", "notes"]);
+    git(&theirs, &["push", "-q"]);
+
+    // When
+    let found = sealed(one.fetch(&place.server()));
+
+    // Then
+    assert_eq!(found, ["", "first\n", "first\n"]);
 }
 
 #[test]

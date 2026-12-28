@@ -334,16 +334,18 @@ impl Engine {
         })
     }
 
-    /// Waits until no worktree is being created, removed or committed from, but not forever.
+    /// Waits until no worktree is being created, removed or committed from and no settings are on their way, but not
+    /// forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         let is_busy = || match self.workspaces.try_lock() {
             Ok(workspaces) => workspaces.is_creating() || self.working_trees.is_busy(),
             Err(e) => matches!(e, TryLockError::WouldBlock) || self.working_trees.is_busy(),
         };
-        while is_busy() && Instant::now() < until {
+        while (is_busy() || self.backups.is_busy()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.backups.end();
     }
 
     pub fn sessions(&self) -> &Arc<Sessions> {

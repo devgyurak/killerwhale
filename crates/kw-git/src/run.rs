@@ -7,6 +7,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,17 @@ pub fn run(
     write_limit: Duration,
     call: Invocation<'_>,
 ) -> std::result::Result<Output, GitError> {
+    run_until(program, base_env, write_limit, &AtomicBool::new(false), call)
+}
+
+/// Also gives up when `is_ended`.
+pub fn run_until(
+    program: &OsStr,
+    base_env: &[(String, OsString)],
+    write_limit: Duration,
+    is_ended: &AtomicBool,
+    call: Invocation<'_>,
+) -> std::result::Result<Output, GitError> {
     let name = call.name();
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -117,7 +129,7 @@ pub fn run(
 
     let limit = if call.writes { write_limit } else { READ_TIMEOUT };
     let Some((status, stdout, stderr)) =
-        collect(&mut child, limit).map_err(|e| GitError::Unavailable(e.to_string()))?
+        collect(&mut child, limit, is_ended).map_err(|e| GitError::Unavailable(e.to_string()))?
     else {
         stop(&mut child);
         return Err(GitError::TimedOut(name));
@@ -160,9 +172,9 @@ impl Stream {
     }
 }
 
-/// None when the time is up. The pipes normally close with git. A process that a hook left in the background keeps them
+/// None when the time is up, or when nobody wants it any more. The pipes normally close with git. A process that a hook left in the background keeps them
 /// open. What git wrote is in the pipe once it has ended, so then it is enough to read until the pipe is empty.
-fn collect(child: &mut Child, limit: Duration) -> Result<Option<(ExitStatus, Stream, Stream)>> {
+fn collect(child: &mut Child, limit: Duration, is_ended: &AtomicBool) -> Result<Option<(ExitStatus, Stream, Stream)>> {
     let until = Instant::now() + limit;
     let mut streams = [Stream::new(child.stdout.take(), MAX_OUTPUT), Stream::new(child.stderr.take(), MAX_ERROR)];
     let mut buffer = vec![0; 64 * 1024];
@@ -178,7 +190,7 @@ fn collect(child: &mut Child, limit: Duration) -> Result<Option<(ExitStatus, Str
             let [stdout, stderr] = streams;
             return Ok(Some((status, stdout, stderr)));
         }
-        if Instant::now() >= until {
+        if Instant::now() >= until || is_ended.load(Ordering::Relaxed) {
             return Ok(None);
         }
         if streams.iter().all(|stream| stream.pipe.is_none()) {
