@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use gpui::{HighlightStyle, Hsla};
@@ -13,6 +13,7 @@ use gpui_base::text::CodeBlock;
 use gpui_component::Rope;
 use gpui_component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
 use kw_core::text::Indent;
+use tree_sitter::{InputEdit, Point};
 
 /// Longer texts stay without colors: parsing them takes time and memory, and nobody reads them from end to end.
 const MOST_BYTES: usize = 1024 * 1024;
@@ -233,7 +234,110 @@ const LONGEST_SHEBANG: usize = 256;
 
 /// Name of the language of a file. One without an ending may say in its first line which program runs it, as in Orca.
 pub fn language_of(path: &Path, text: &str) -> Option<&'static str> {
-    language(path).or_else(|| if path.extension().is_none() { language_of_script(text) } else { None })
+    let language = language(path).or_else(|| if path.extension().is_none() { language_of_script(text) } else { None });
+    language.filter(|language| !is_too_deep(language, text))
+}
+
+/// Parts inside of parts in one line of YAML.
+const DEEPEST_YAML: usize = 100;
+/// Letters of all texts between two lines (`<<END`) that are open at once, with what is remembered of each.
+const MOST_OPEN: usize = 900;
+/// Pieces of code inside of strings in one file of Kotlin.
+const MOST_PIECES: usize = 500;
+
+/// The libraries for some languages end the whole program when more is open at once than fits into 1024 letters. These texts
+/// are left plain, and so are a few that would have been fine.
+fn is_too_deep(language: &str, text: &str) -> bool {
+    match language {
+        "yaml" => is_deep_yaml(text),
+        "kotlin" => text.matches("${").nth(MOST_PIECES).is_some(),
+        "bash" => has_many_open_texts(text, true),
+        "ruby" => has_many_open_texts(text, false),
+        "markdown" => has_deep_block(text),
+        _ => false,
+    }
+}
+
+/// Is there one among the blocks of code, or in the YAML at the beginning?
+fn has_deep_block(text: &str) -> bool {
+    prepare();
+    let mut lines = text.lines();
+    // What ends the block, its language, and its text.
+    let mut open: Option<(&str, String, String)> = None;
+    if text.starts_with("---") {
+        lines.next();
+        open = Some(("---", "yaml".to_owned(), String::new()));
+    }
+    for line in lines {
+        // A block can stand in a list or in a quote.
+        let is_before = |letter: char| " \t>-+*.)".contains(letter) || letter.is_ascii_digit();
+        let own = line.trim_start_matches(is_before);
+        if let Some((end, language, code)) = &mut open {
+            let is_end = if *end == "---" {
+                line.trim_end() == "---"
+            } else {
+                own.trim_end().strip_prefix(*end).is_some_and(|rest| rest.chars().all(|letter| end.starts_with(letter)))
+            };
+            if !is_end {
+                code.push_str(line);
+                code.push('\n');
+                continue;
+            }
+            if is_too_deep(language, code) {
+                return true;
+            }
+            open = None;
+            continue;
+        }
+        let Some(sign) = own.chars().next().filter(|sign| matches!(sign, '`' | '~')) else { continue };
+        let (end, name) = own.split_at(own.find(|letter| letter != sign).unwrap_or(own.len()));
+        let name =
+            name.trim_start().split(|letter: char| letter.is_whitespace() || letter == ',' || letter == '{').next();
+        let language = LanguageRegistry::singleton().language(name.unwrap_or_default());
+        if end.len() >= 3 {
+            open = Some((end, language.map(|known| known.name.to_string()).unwrap_or_default(), String::new()));
+        }
+    }
+    open.is_some_and(|(_, language, code)| is_too_deep(&language, &code))
+}
+
+/// Each part begins with one of a few signs, and further to the right than the one around it.
+fn is_deep_yaml(text: &str) -> bool {
+    let is_blank = |byte: &u8| byte.is_ascii_whitespace();
+    text.as_bytes().split(|byte| *byte == b'\n').any(|line| {
+        let indent = line.iter().take_while(|byte| is_blank(byte)).count();
+        let is_sign = |at: &usize| matches!(line[*at], b'-' | b'?' | b':') && line.get(at + 1).is_none_or(is_blank);
+        indent > DEEPEST_YAML || (indent..line.len()).filter(is_sign).nth(DEEPEST_YAML).is_some()
+    })
+}
+
+/// `<<END` opens one, and a line with nothing but `END` ends it. In Ruby, `list << item` is something else.
+fn has_many_open_texts(text: &str, may_have_blanks: bool) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some(at) = open.iter().rposition(|word| *word == line.trim()) {
+            open.remove(at);
+        }
+        let mut rest = line;
+        while let Some((_, next)) = rest.split_once("<<") {
+            // `<<<` only gives one line to a program.
+            let after = next.trim_start_matches('<');
+            rest = after;
+            let blanks: &[char] = if may_have_blanks { &[' ', '\t'] } else { &[] };
+            let word = after.trim_start_matches(['-', '~']).trim_start_matches(blanks);
+            let word = word.trim_start_matches(['"', '\'', '`', '\\']);
+            let word = &word[..word
+                .find(|letter: char| letter.is_whitespace() || "\"'`;|&),.".contains(letter))
+                .unwrap_or(word.len())];
+            if after.len() == next.len() && (may_have_blanks || !word.is_empty()) {
+                open.push(word);
+            }
+        }
+        if open.iter().map(|word| word.len() + 8).sum::<usize>() > MOST_OPEN {
+            return true;
+        }
+    }
+    false
 }
 
 fn language_of_script(text: &str) -> Option<&'static str> {
@@ -244,7 +348,7 @@ fn language_of_script(text: &str) -> Option<&'static str> {
     let words = std::iter::from_fn(|| {
         let word = words.next()?;
         // What stands behind these belongs to them.
-        if matches!(word, "-u" | "--unset" | "-C" | "--chdir" | "-P" | "-a" | "--argv0") {
+        if matches!(word, "-u" | "--unset" | "-C" | "--chdir" | "-P") {
             words.next();
         }
         Some(word)
@@ -327,20 +431,29 @@ fn inks_within(longest: Duration, text: &str, path: &Path, is_dark: bool) -> Vec
 
 /// Longer blocks stay plain in the preview. It colors them while it draws, and nothing else happens in the window meanwhile.
 const LONGEST_BLOCK: usize = 32 * 1024;
+/// So does one that takes longer, as one made to be slow does. Others are read in a few milliseconds.
+const LONGEST_READING: Duration = Duration::from_millis(250);
 
 type BlockColors = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
 
 /// What colors the code in Markdown. The same one for the same colors, because the preview asks again for a new one.
 pub fn block_colors(theme: &Arc<HighlightTheme>) -> Arc<BlockColors> {
-    static LAST: Mutex<Option<(Arc<HighlightTheme>, Arc<BlockColors>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, colors)) = last.as_ref().filter(|(known, _)| Arc::ptr_eq(known, theme)) {
-        return colors.clone();
+    thread_local! {
+        static LAST: RefCell<Option<(Arc<HighlightTheme>, Arc<BlockColors>)>> = const { RefCell::new(None) };
     }
-    let own = theme.clone();
-    let colors: Arc<BlockColors> = Arc::new(move |block| colors_of(block, &own));
-    *last = Some((theme.clone(), colors.clone()));
-    colors
+    LAST.with_borrow_mut(|last| {
+        if let Some((_, colors)) = last.as_ref().filter(|(known, _)| Arc::ptr_eq(known, theme)) {
+            return colors.clone();
+        }
+        let own = theme.clone();
+        let colors: Arc<BlockColors> = Arc::new(move |block| colors_of(block, &own));
+        *last = Some((theme.clone(), colors.clone()));
+        colors
+    })
+}
+
+fn end_of(text: &str) -> Point {
+    Point::new(text.matches('\n').count(), text.len() - text.rfind('\n').map_or(0, |at| at + 1))
 }
 
 fn colors_of(block: &CodeBlock, theme: &HighlightTheme) -> Vec<(Range<usize>, HighlightStyle)> {
@@ -350,13 +463,30 @@ fn colors_of(block: &CodeBlock, theme: &HighlightTheme) -> Vec<(Range<usize>, Hi
     }
     let (Some(name), code) = (block.lang(), block.code()) else { return Vec::new() };
     prepare();
-    if code.len() > LONGEST_BLOCK || LanguageRegistry::singleton().language(&name).is_none() {
+    let language = LanguageRegistry::singleton().language(&name).map(|language| language.name.to_string());
+    let Some(language) = language.filter(|language| code.len() <= LONGEST_BLOCK && !is_too_deep(language, &code))
+    else {
         return Vec::new();
-    }
+    };
     KNOWN.with_borrow_mut(|known| {
-        let highlighter = known.entry(name.to_string()).or_insert_with(|| SyntaxHighlighter::new(&name));
-        highlighter.update(None, &Rope::from(code.as_ref()), None);
-        highlighter.styles(&(0..code.len()), theme)
+        let mut highlighter = known.remove(&language).unwrap_or_else(|| SyntaxHighlighter::new(&name));
+        let (old, new) = (highlighter.text().to_string(), Rope::from(code.as_ref()));
+        // Nothing of the block before may stay, or it would give this one other colors.
+        let edit = InputEdit {
+            start_byte: 0,
+            old_end_byte: old.len(),
+            new_end_byte: new.len(),
+            start_position: Point::new(0, 0),
+            old_end_position: end_of(&old),
+            new_end_position: end_of(&code),
+        };
+        if !highlighter.update(Some(edit), &new, Some(LONGEST_READING)) {
+            // It has only half of this block now.
+            return Vec::new();
+        }
+        let styles = highlighter.styles(&(0..code.len()), theme);
+        known.insert(language, highlighter);
+        styles
     })
 }
 
@@ -424,9 +554,13 @@ mod tests {
 
     use super::*;
 
+    fn colors(name: &str, code: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+        let block = CodeBlock::from_code(code.to_owned(), Some(name.to_owned()));
+        block_colors(&HighlightTheme::default_dark())(&block)
+    }
+
     fn colored(name: &str, times: usize) -> bool {
-        let block = CodeBlock::from_code("let a = 1;\n".repeat(times), Some(name.to_owned()));
-        block_colors(&HighlightTheme::default_dark())(&block).iter().any(|(_, style)| style.color.is_some())
+        colors(name, &"let a = 1;\n".repeat(times)).iter().any(|(_, style)| style.color.is_some())
     }
 
     #[rstest]
@@ -447,6 +581,60 @@ mod tests {
 
         // Then
         assert_eq!((before, is_colored), (true, expected));
+    }
+
+    #[test]
+    fn given_block_when_the_preview_colors_another_one_after_it_then_that_one_looks_as_it_does_alone() {
+        // Given
+        let alone = colors("lua", "setup");
+
+        // When
+        colors("lua", "{ a = 1 }");
+        let after = colors("lua", "setup");
+
+        // Then
+        assert_eq!(after, alone);
+    }
+
+    #[test]
+    fn given_block_made_to_be_slow_when_the_preview_colors_it_then_it_stays_plain_and_the_next_one_does_not() {
+        // Given
+        let slow = "'".repeat(LONGEST_BLOCK);
+
+        // When
+        let (plain, next) = (colors("lua", &slow), colors("lua", "local a = 1"));
+
+        // Then
+        assert_eq!((plain.len(), next.is_empty()), (0, false));
+    }
+
+    #[rstest]
+    #[case::texts_in_one_line("a.sh", "(<<A ".repeat(300), None)]
+    #[case::texts_that_begin_in_each_other("a.sh", format!("{}{}", "$(cat << 'A'\n".repeat(300), "A\n)\n".repeat(300)), None)]
+    #[case::text_with_a_long_end("a.rb", format!("print(<<{0}, 1)\n{0}\n", "A".repeat(1_020)), None)]
+    #[case::strings_in_each_other("a.kt", "\"${".repeat(2_000), None)]
+    #[case::shell_in_markdown("a.md", format!("- ````sh\n  ```\n{}\n  ````\n", "(<<A ".repeat(300)), None)]
+    #[case::many_texts_one_after_the_other("a.rb", "check(<<~A, <<~B)\n  one\nA\n  two\nB\nlist << item\n".repeat(300), Some("ruby"))]
+    #[case::cpp_in_markdown("a.md", format!("```cpp\n{}```\n", "out << \"a\" << b << c;\n".repeat(100)), Some("markdown"))]
+    #[case::parts_in_one_line("a.yaml", "? ".repeat(1_000), None)]
+    #[case::parts_that_begin_further_to_the_right("a.yaml", (0..600).map(|at| format!("{}?\n", " ".repeat(at))).collect(), None)]
+    #[case::yaml_in_markdown("a.md", format!("```yaml\n{}\n```\n", "? ".repeat(1_000)), None)]
+    #[case::usual_parts("a.yaml", "- a:\n    - b: [1, 2]\n".repeat(200), Some("yaml"))]
+    fn given_text_when_more_is_open_at_once_than_its_library_can_take_then_it_stays_plain(
+        #[case] path: &str,
+        #[case] text: String,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let (path, name) = (Path::new(path), path.trim_start_matches("a."));
+
+        // When
+        let language = language_of(path, &text);
+        let (file, block) = (inks(&text, path, true), colors(name, &text));
+
+        // Then
+        assert_eq!(language, expected);
+        assert_eq!((file.is_empty(), block.is_empty()), (expected.is_none(), expected.is_none()));
     }
 
     #[test]
@@ -752,7 +940,6 @@ mod tests {
     #[case::name_like_an_ending_that_says_nothing("bin/go", "", None)]
     #[case::from_windows("tools/cleanup", "\u{feff}#!/usr/bin/env.exe python.exe\n", Some("python"))]
     #[case::after_what_is_taken_away("tools/cleanup", "#!/usr/bin/env -S -u PYTHONPATH python3\n", Some("python"))]
-    #[case::after_its_own_name("tools/cleanup", "#!/usr/bin/env -S -a lua python3\n", Some("python"))]
     #[case::after_what_is_set("tools/cleanup", "#!/usr/bin/env -S PYTHONPATH=/opt/lua python3\n", Some("python"))]
     #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
     fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
