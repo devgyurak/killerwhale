@@ -14,7 +14,7 @@ use markdown::mdast::Node;
 use markdown::{CompileOptions, Options, ParseOptions, to_html_with_options};
 use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 
-use super::{Obstacle, Places, examine, is_diagram};
+use super::{Obstacle, Places, examine};
 
 /// What a part that folds begins with.
 const FOLD: &str = "<div data-fold=";
@@ -233,9 +233,6 @@ fn has_gap_in_a_comment(html: &str) -> bool {
     between.any(|own| own.split('\n').any(|line| line.trim().is_empty()))
 }
 
-/// Longer code stays plain. The preview colors it while it draws, and nothing else happens in the window meanwhile.
-const LONGEST_COLORED: usize = 64 * 1024;
-
 /// Another text for a part of the text.
 #[derive(Debug, Clone)]
 struct Edit {
@@ -350,17 +347,6 @@ impl<'a> Writer<'a> {
             (Node::LinkReference(link), Some(place)) => self.references.push((place.start, link.identifier.clone())),
             (Node::FootnoteReference(_) | Node::FootnoteDefinition(_), Some(place)) => self.shared.push(place),
             (Node::Text(_), Some(place)) if !self.is_address => self.name_emoji(place),
-            (Node::Code(code), Some(place))
-                if code.value.len() > LONGEST_COLORED && !is_diagram(code.lang.as_deref()) =>
-            {
-                let first = self.text[place.clone()].lines().next().unwrap_or_default();
-                let fence = first.len() - first.trim_start_matches(['`', '~']).len();
-                // One that is only indented has no language.
-                if fence > 0 {
-                    let place = place.start + fence..place.start + first.len();
-                    self.small.push(Edit { place, text: String::new() });
-                }
-            }
             _ => {}
         }
         // A tag over several lines is a paragraph, but nothing stands beside it.
@@ -1515,27 +1501,6 @@ mod tests {
         // Then
         assert!(is_there);
         assert!(begin.elapsed() < std::time::Duration::from_secs(8), "{:?}", begin.elapsed());
-    }
-
-    #[rstest]
-    #[case::long("```astro title\n", 5_000, "```\n")]
-    #[case::long_in_a_quote("> ~~~ts\n> ", 5_000, "> ~~~\n")]
-    #[case::short("```astro title\n", 5, "```astro title\n")]
-    #[case::diagram("```mermaid\n", 5_000, "```mermaid\n")]
-    fn given_block_of_code_when_showing_a_text_then_only_a_long_one_loses_its_language(
-        #[case] start: &str,
-        #[case] times: usize,
-        #[case] expected: &str,
-    ) {
-        // Given
-        let text = format!("{start}{}\n\nafter\n", "const a = [1, 2];".repeat(times));
-
-        // When
-        let shown = show(&text, &Look::default()).unwrap().text;
-
-        // Then
-        assert!(shown.starts_with(expected), "{}", &shown[..40]);
-        assert!(shown.ends_with(&text[start.len()..]));
     }
 
     #[test]

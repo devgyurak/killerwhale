@@ -1,12 +1,15 @@
 //! Colors of source code, and how a line of it is drawn.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{HighlightStyle, Hsla};
+use gpui_base::text::CodeBlock;
 use gpui_component::Rope;
 use gpui_component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
 use kw_core::text::Indent;
@@ -241,7 +244,7 @@ fn language_of_script(text: &str) -> Option<&'static str> {
     let words = std::iter::from_fn(|| {
         let word = words.next()?;
         // What stands behind these belongs to them.
-        if matches!(word, "-u" | "--unset" | "-C" | "--chdir" | "-P") {
+        if matches!(word, "-u" | "--unset" | "-C" | "--chdir" | "-P" | "-a" | "--argv0") {
             words.next();
         }
         Some(word)
@@ -322,6 +325,41 @@ fn inks_within(longest: Duration, text: &str, path: &Path, is_dark: bool) -> Vec
     inks
 }
 
+/// Longer blocks stay plain in the preview. It colors them while it draws, and nothing else happens in the window meanwhile.
+const LONGEST_BLOCK: usize = 32 * 1024;
+
+type BlockColors = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
+
+/// What colors the code in Markdown. The same one for the same colors, because the preview asks again for a new one.
+pub fn block_colors(theme: &Arc<HighlightTheme>) -> Arc<BlockColors> {
+    static LAST: Mutex<Option<(Arc<HighlightTheme>, Arc<BlockColors>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, colors)) = last.as_ref().filter(|(known, _)| Arc::ptr_eq(known, theme)) {
+        return colors.clone();
+    }
+    let own = theme.clone();
+    let colors: Arc<BlockColors> = Arc::new(move |block| colors_of(block, &own));
+    *last = Some((theme.clone(), colors.clone()));
+    colors
+}
+
+fn colors_of(block: &CodeBlock, theme: &HighlightTheme) -> Vec<(Range<usize>, HighlightStyle)> {
+    thread_local! {
+        /// Reading the rules of a language takes longer than most blocks.
+        static KNOWN: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::new(HashMap::new());
+    }
+    let (Some(name), code) = (block.lang(), block.code()) else { return Vec::new() };
+    prepare();
+    if code.len() > LONGEST_BLOCK || LanguageRegistry::singleton().language(&name).is_none() {
+        return Vec::new();
+    }
+    KNOWN.with_borrow_mut(|known| {
+        let highlighter = known.entry(name.to_string()).or_insert_with(|| SyntaxHighlighter::new(&name));
+        highlighter.update(None, &Rope::from(code.as_ref()), None);
+        highlighter.styles(&(0..code.len()), theme)
+    })
+}
+
 /// A line the way it is drawn.
 #[derive(Debug, Default, PartialEq)]
 pub struct Drawn {
@@ -385,6 +423,45 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    fn colored(name: &str, times: usize) -> bool {
+        let block = CodeBlock::from_code("let a = 1;\n".repeat(times), Some(name.to_owned()));
+        block_colors(&HighlightTheme::default_dark())(&block).iter().any(|(_, style)| style.color.is_some())
+    }
+
+    #[rstest]
+    #[case::short("rust", 10, true)]
+    #[case::almost_too_long("Rust", 2_900, true)]
+    #[case::too_long("rust", 3_000, false)]
+    #[case::of_no_language("nothing", 10, false)]
+    fn given_block_of_code_when_the_preview_colors_it_then_a_long_one_stays_plain(
+        #[case] name: &str,
+        #[case] times: usize,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let before = colored("rust", 10);
+
+        // When
+        let is_colored = colored(name, times);
+
+        // Then
+        assert_eq!((before, is_colored), (true, expected));
+    }
+
+    #[test]
+    fn given_same_colors_when_drawing_again_then_the_preview_does_not_color_its_code_anew() {
+        // Given
+        let theme = Arc::new(HighlightTheme::clone(&HighlightTheme::default_dark()));
+        let first = block_colors(&theme);
+
+        // When
+        let (same, other) = (block_colors(&theme), block_colors(&HighlightTheme::default_light()));
+
+        // Then
+        assert!(Arc::ptr_eq(&first, &same));
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
 
     #[test]
     fn given_source_code_when_coloring_then_its_words_have_colors_in_order() {
@@ -675,6 +752,7 @@ mod tests {
     #[case::name_like_an_ending_that_says_nothing("bin/go", "", None)]
     #[case::from_windows("tools/cleanup", "\u{feff}#!/usr/bin/env.exe python.exe\n", Some("python"))]
     #[case::after_what_is_taken_away("tools/cleanup", "#!/usr/bin/env -S -u PYTHONPATH python3\n", Some("python"))]
+    #[case::after_its_own_name("tools/cleanup", "#!/usr/bin/env -S -a lua python3\n", Some("python"))]
     #[case::after_what_is_set("tools/cleanup", "#!/usr/bin/env -S PYTHONPATH=/opt/lua python3\n", Some("python"))]
     #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
     fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
