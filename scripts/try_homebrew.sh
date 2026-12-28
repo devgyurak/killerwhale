@@ -67,6 +67,8 @@ kill -0 "$sleeper" || fail "removing has ended what ran in the terminal"
 
 say "Remove everything but the worktrees"
 mkdir -p "$HOME/.killerwhale/worktrees/work"
+# Only a backup of the settings makes this one.
+mkdir -p "$HOME/.killerwhale/backup.git"
 brew install --cask "$cask"
 kw daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
