@@ -30,7 +30,7 @@ fn desk_of(ui: Ui, value: serde_json::Value, refusal: Option<&'static str>) -> D
     ]));
     desk_with(ui, value, move |request| match request {
         Request::InstalledAgents => {
-            Some(Ok(Reply::Installed(vec![AgentKind::Codex, AgentKind::Gemini, AgentKind::Cursor, AgentKind::Pi])))
+            Some(Ok(Reply::Installed(vec![AgentKind::Codex, AgentKind::Gemini, AgentKind::Grok, AgentKind::Pi])))
         }
         Request::Hooks => Some(Ok(Reply::Hooks(known.lock().unwrap().clone()))),
         Request::SetHooks { kind, installed } => {
@@ -198,7 +198,6 @@ const KEEP: (f32, f32) = (1130.0, 61.0);
 #[rstest]
 #[case::reports_when_started_here(AgentKind::Claude)]
 #[case::reports_through_an_extension(AgentKind::Pi)]
-#[case::cannot_have_any(AgentKind::Cursor)]
 fn given_agent_without_a_need_for_hooks_when_choosing_it_first_then_the_next_question_comes(#[case] kind: AgentKind) {
     // Given
     let mut desk = newcomer(kind, None);

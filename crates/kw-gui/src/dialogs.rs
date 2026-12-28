@@ -414,6 +414,8 @@ impl Shell {
     /// Opens a dialog. Its number tells it from those before and after it.
     pub(crate) fn show(&mut self, modal: Modal, _: &Window, cx: &mut Context<Self>) -> u64 {
         self.modal = Some(modal);
+        // It would lie over the dialog.
+        self.shows_limits = false;
         self.is_chosen = false;
         self.modal_scroll = ScrollHandle::new();
         self.asked += 1;

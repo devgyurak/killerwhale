@@ -16,7 +16,6 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
         AgentKind::Pi => "agents/pi.svg",
         AgentKind::Gemini => "agents/gemini.svg",
         AgentKind::Opencode => "agents/opencode.svg",
-        AgentKind::Cursor => "agents/cursor.svg",
         AgentKind::Copilot => "agents/copilot.svg",
     }
 }
@@ -54,7 +53,7 @@ pub const WARNING: &str = "warning.svg";
 pub const ZOOM_IN: &str = "zoom-in.svg";
 pub const ZOOM_OUT: &str = "zoom-out.svg";
 /// What stands below a row is shown, or hidden.
-const OPEN: &str = "open.svg";
+pub const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
 
 /// Shapes in the color of the text around them. The colors of the brands would drown the one that means "needs you".
@@ -77,7 +76,6 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/pi.svg" => include_bytes!("../assets/agents/pi.svg"),
         "agents/gemini.svg" => include_bytes!("../assets/agents/gemini.svg"),
         "agents/opencode.svg" => include_bytes!("../assets/agents/opencode.svg"),
-        "agents/cursor.svg" => include_bytes!("../assets/agents/cursor.svg"),
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
         BELL => include_bytes!("../assets/bell.svg"),
         CHECK => include_bytes!("../assets/check.svg"),
@@ -138,7 +136,6 @@ mod tests {
     #[case(AgentKind::Pi)]
     #[case(AgentKind::Gemini)]
     #[case(AgentKind::Opencode)]
-    #[case(AgentKind::Cursor)]
     #[case(AgentKind::Copilot)]
     fn given_kind_of_agent_when_loading_its_icon_then_it_is_part_of_the_program(#[case] kind: AgentKind) {
         // Given

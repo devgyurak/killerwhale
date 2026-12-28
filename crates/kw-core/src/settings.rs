@@ -242,7 +242,7 @@ const ENTRIES: [Entry; 26] = [
         set: |settings, value| {
             settings.starts_with = read(value, |value| match value.as_str()? {
                 "terminal" => Some(StartsWith::Terminal),
-                id => AgentKind::ALL.into_iter().find(|kind| kind.id() == id).map(StartsWith::Agent),
+                id => AgentKind::from_id(id).map(StartsWith::Agent),
             })?;
             Some(())
         },
@@ -702,6 +702,18 @@ toggle-panel = []
 
         // Then
         assert_eq!((found, is_alike(other, one)), (expected, expected));
+    }
+
+    #[test]
+    fn given_first_agent_by_its_name_of_earlier_versions_when_reading_then_it_is_grok_without_a_problem() {
+        // Given
+        let text = "start_with = \"cursor\"";
+
+        // When
+        let (settings, problems) = Settings::read(text).unwrap();
+
+        // Then
+        assert_eq!((settings.starts_with, problems.len()), (Some(StartsWith::Agent(AgentKind::Grok)), 0));
     }
 
     #[rstest]

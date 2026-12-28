@@ -114,7 +114,7 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
-/// Codex and Gemini are installed. Grok and Cursor run, and there are no hooks for Cursor.
+/// Codex and Gemini are installed. Grok runs.
 #[rstest]
 #[case::all_that_are_installed(".killerwhale", true, &["codex", "grok", "gemini"])]
 #[case::one_that_runs(".killerwhale", false, &["grok"])]
@@ -128,11 +128,11 @@ fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_
     let home = Home::new();
     // Whoever runs the tests may have folders of their own for these.
     home.write(".profile", "unset XDG_CONFIG_HOME CODEX_HOME GROK_HOME\nexport PATH=\"$HOME/tools:/usr/bin:/bin\"\n");
-    ["codex", "gemini", "cursor-agent"].iter().for_each(|name| home.program(name, "exit 1\n"));
+    ["codex", "gemini"].iter().for_each(|name| home.program(name, "exit 1\n"));
     let programs = Programs { home: home.path(data), ..home.programs("/bin/sh") };
 
     // When
-    let is_done = programs.add_hooks(&[AgentKind::Grok, AgentKind::Cursor], with_installed);
+    let is_done = programs.add_hooks(&[AgentKind::Grok], with_installed);
 
     // Then
     let hooks = programs.hooks();
@@ -171,23 +171,18 @@ fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_fi
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
-#[rstest]
-#[case::unreadable(AgentKind::Codex, Some(false))]
-#[case::has_none(AgentKind::Cursor, None)]
-fn given_settings_that_cannot_take_hooks_when_installing_then_the_reason_is_told_and_nothing_changes(
-    #[case] kind: AgentKind,
-    #[case] expected: Option<bool>,
-) {
+#[test]
+fn given_settings_that_cannot_take_hooks_when_installing_then_the_reason_is_told_and_nothing_changes() {
     // Given
     let home = Home::new();
     home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\n");
     home.write("mine/hooks.json", "not json");
 
     // When
-    let told = home.programs("/bin/sh").set_hooks(kind, true);
+    let told = home.programs("/bin/sh").set_hooks(AgentKind::Codex, true);
 
     // Then
-    assert_eq!(told.map(|told| told.state.is_ok()), expected);
+    assert_eq!(told.map(|told| told.state.is_ok()), Some(false));
     assert_eq!(home.read("mine/hooks.json"), "not json");
 }
 
@@ -288,13 +283,13 @@ fn given_startup_file_that_replaces_the_shell_when_asking_then_the_usual_folders
     // Given
     let home = Home::new();
     home.write(".profile", "exec true\n");
-    home.write(".local/bin/cursor-agent", "");
+    home.write(".local/bin/opencode", "");
 
     // When
     let installed = home.programs("/bin/sh").installed();
 
     // Then
-    assert!(installed.contains(&AgentKind::Cursor), "{installed:?}");
+    assert!(installed.contains(&AgentKind::Opencode), "{installed:?}");
 }
 
 #[rstest]
@@ -349,19 +344,17 @@ case "$*" in
 esac
 "#;
 
-#[rstest]
-#[case("grok", AgentKind::Grok)]
-#[case::cli_of_cursor_that_became_grok("cursor-agent", AgentKind::Cursor)]
-fn given_grok_when_asking_for_limits_then_its_command_tells_them(#[case] program: &str, #[case] kind: AgentKind) {
+#[test]
+fn given_grok_when_asking_for_limits_then_its_command_tells_them() {
     // Given
     let home = Home::new();
-    home.program(program, GROK);
+    home.program("grok", GROK);
 
     // When
-    let limits = home.programs("/bin/sh").limits(kind, 7).unwrap();
+    let limits = home.programs("/bin/sh").limits(AgentKind::Grok, 7).unwrap();
 
     // Then
-    assert_eq!((limits.kind, limits.plan.as_deref()), (kind, Some("Super")));
+    assert_eq!((limits.kind, limits.plan.as_deref()), (AgentKind::Grok, Some("Super")));
     let window = (limits.windows[0].minutes, limits.windows[0].used_percent, limits.windows[0].resets_at);
     assert_eq!(window, (10_080, 68, Some(1_796_694_982_000)));
 }
@@ -371,10 +364,10 @@ fn given_program_that_would_take_usage_for_a_prompt_when_asking_for_limits_then_
     // Given
     let home = Home::new();
     let script = "echo \"$*\" >> \"$HOME/calls\"\necho 'Usage: agent [options] [command] [prompt...]'; echo --json\n";
-    home.program("cursor-agent", script);
+    home.program("grok", script);
 
     // When
-    let limits = home.programs("/bin/sh").limits(AgentKind::Cursor, 7);
+    let limits = home.programs("/bin/sh").limits(AgentKind::Grok, 7);
 
     // Then
     assert_eq!(limits, Err("this version does not tell".to_owned()));

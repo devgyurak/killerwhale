@@ -260,7 +260,7 @@ And also:
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
 - **Going back** to the files as they were before a turn of an agent.
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
-- **Plan limits** in the status bar: how much of your plans is used, and when a limit starts anew. Claude Code can go on by itself once it does, if you allow it.
+- **Plan limits** in the status bar: how much the agents of a project have used of your plans. A click shows all limits, and when each starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
 - **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
 - **While you were away:** one line says who waits for you, what is done, and what failed, and a click brings you there.
@@ -268,7 +268,7 @@ And also:
 
 ## Supported agents
 
-Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and GitHub Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and GitHub Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
@@ -284,8 +284,6 @@ kw hooks off              # adds none by itself, and takes out those it has adde
 With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
 
 Codex runs them once you trust them with `/hooks`.
-
-`kw hooks install` writes nothing for Cursor. It is found like the others, but what it is doing is usually only known when the title of its terminal shows it.
 
 ## Command line
 

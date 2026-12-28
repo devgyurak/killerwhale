@@ -8,18 +8,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
-use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
 use kw_core::attendance::Attendance;
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
+use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::{TestsQuestion, Ui};
+use kw_core::ui::{StartsWith, TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
 use crate::news::Told;
@@ -824,6 +825,31 @@ impl Store {
     fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
         let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// The fullest when there are several, as from a daemon that still knows Cursor, which is Grok now.
+    pub fn limits_of(&self, kind: AgentKind) -> Option<&Limits> {
+        let own = self.state.limits.iter().filter(|limits| limits.kind == kind);
+        own.max_by_key(|limits| limits.current(now()).iter().map(|window| window.used_percent).max())
+    }
+
+    /// The kinds of agents that work in the selected project. When none does, the one that has ended last there, and
+    /// otherwise the one that starts in new worktrees.
+    pub fn kinds_here(&self) -> Vec<AgentKind> {
+        let project = self.selected().map(|workspace| &workspace.project);
+        let own: Vec<_> = self.state.workspaces.iter().filter(|own| Some(&own.project) == project).collect();
+        let is_here = |agent: &&Agent| own.iter().any(|own| Some(&own.id) == self.home_of(agent));
+        let here: Vec<_> = self.state.agents.iter().filter(is_here).collect();
+        let living: BTreeSet<_> = here.iter().filter(|agent| agent.is_alive()).map(|agent| agent.kind).collect();
+        if !living.is_empty() {
+            return living.into_iter().collect();
+        }
+        let last = here.iter().max_by_key(|agent| agent.ended_at).map(|agent| agent.kind);
+        let usual = match self.settings.starts_with {
+            Some(StartsWith::Agent(kind)) => Some(kind),
+            _ => None,
+        };
+        last.or(usual).into_iter().collect()
     }
 
     /// Agents of our terminals that are like this, the one that has been so for longest first.

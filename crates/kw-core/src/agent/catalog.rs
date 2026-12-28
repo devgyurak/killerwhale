@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 pub enum AgentKind {
     Claude,
     Codex,
+    /// The program of Cursor is Grok under another name, and what was stored as Cursor is Grok now.
+    #[serde(alias = "cursor")]
     Grok,
     Pi,
     Gemini,
     Opencode,
-    Cursor,
     Copilot,
 }
 
@@ -31,6 +32,8 @@ enum Resume {
 struct Facts {
     label: &'static str,
     program: &'static str,
+    /// Another name of the same program.
+    other_name: Option<&'static str>,
     /// Its platform binaries are called this and the system, as in `codex-aarch64-apple-darwin`.
     prefix: Option<&'static str>,
     /// Part of the path of its script, for agents that run in an interpreter.
@@ -47,13 +50,14 @@ struct Facts {
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 8] =
-        [Self::Claude, Self::Codex, Self::Grok, Self::Pi, Self::Gemini, Self::Opencode, Self::Cursor, Self::Copilot];
+    pub const ALL: [Self; 7] =
+        [Self::Claude, Self::Codex, Self::Grok, Self::Pi, Self::Gemini, Self::Opencode, Self::Copilot];
 
     const fn facts(self) -> Facts {
         const BASE: Facts = Facts {
             label: "",
             program: "",
+            other_name: None,
             prefix: None,
             packages: &[],
             versions: None,
@@ -150,7 +154,9 @@ impl AgentKind {
             Self::Grok => Facts {
                 label: "Grok",
                 program: "grok",
+                other_name: Some("cursor-agent"),
                 prefix: Some("grok-"),
+                packages: &["/cursor-agent/versions/"],
                 services: &["agent-host", "ah", "leader", "worker", "mcp"],
                 with_value: &[
                     "--add-dir",
@@ -216,9 +222,6 @@ impl AgentKind {
                 resume: Resume::Option("--session"),
                 ..BASE
             },
-            Self::Cursor => {
-                Facts { label: "Cursor", program: "cursor-agent", packages: &["/cursor-agent/versions/"], ..BASE }
-            }
             Self::Copilot => Facts {
                 label: "Copilot",
                 program: "copilot",
@@ -238,12 +241,13 @@ impl AgentKind {
             Self::Pi => "pi",
             Self::Gemini => "gemini",
             Self::Opencode => "opencode",
-            Self::Cursor => "cursor",
             Self::Copilot => "copilot",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
+        // It had a name of its own up to version 0.1.1, which is still in settings and in hooks.
+        let id = if id == "cursor" { "grok" } else { id };
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
@@ -332,6 +336,7 @@ fn by_program(path: &str) -> Option<AgentKind> {
     AgentKind::ALL.into_iter().find(|kind| {
         let facts = kind.facts();
         facts.program == name
+            || facts.other_name == Some(name)
             || facts.prefix.and_then(|prefix| name.strip_prefix(prefix)).is_some_and(is_build)
             || facts.versions.is_some_and(|folder| path.contains(folder))
     })
@@ -412,6 +417,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn given_agent_that_was_stored_as_cursor_when_reading_then_it_is_grok() {
+        // Given
+        let stored = "cursor";
+
+        // When
+        let read = serde_json::from_value::<AgentKind>(serde_json::json!(stored)).unwrap();
+
+        // Then
+        assert_eq!((read, AgentKind::from_id(stored)), (AgentKind::Grok, Some(AgentKind::Grok)));
+        assert_eq!(serde_json::to_value(read).unwrap(), "grok");
+    }
+
     #[rstest]
     #[case(AgentKind::Claude, &["claude", "-p", "review"], true)]
     #[case(AgentKind::Claude, &["node", "/x/cli.js", "--print=review"], true)]
@@ -442,7 +460,9 @@ mod tests {
     #[case(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], Some(AgentKind::Claude))]
     #[case(&["node", "--max-old-space-size=8192", "/opt/homebrew/bin/pi"], Some(AgentKind::Pi))]
     #[case(&["node", "-r", "/w/hook.js", "/opt/homebrew/bin/pi"], Some(AgentKind::Pi))]
-    #[case(&["/x/cursor-agent/versions/1/node", "/x/cursor-agent/versions/1/index.js"], Some(AgentKind::Cursor))]
+    #[case(&["/x/cursor-agent/versions/1/node", "/x/cursor-agent/versions/1/index.js"], Some(AgentKind::Grok))]
+    #[case::other_name(&["/home/me/.local/bin/cursor-agent", "--resume", "1"], Some(AgentKind::Grok))]
+    #[case::service_under_the_other_name(&["cursor-agent", "worker"], None)]
     #[case(&["/x/vendor/codex-aarch64-apple-darwin", "-m", "a"], Some(AgentKind::Codex))]
     #[case(&["grok-macos-aarch64"], Some(AgentKind::Grok))]
     #[case::script_that_starts_it(&["/bin/sh", "/home/me/bin/claude", "mine"], Some(AgentKind::Claude))]

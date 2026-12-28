@@ -76,11 +76,6 @@ fn event_name(payload: &Value) -> Option<String> {
     })
 }
 
-/// Cursor's new program is Grok under another name.
-fn is_grok(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Grok | AgentKind::Cursor)
-}
-
 /// What is known about the agent that an event is from.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Origin<'a> {
@@ -91,7 +86,7 @@ pub struct Origin<'a> {
 /// The subagent an event is from, and its kind, for agents that do not call it that. It has a session of its own.
 fn subagent<'a>(kind: AgentKind, payload: &'a Value, origin: Origin<'a>) -> Option<(&'a str, Option<&'a str>)> {
     let session = text(payload, &["sessionId", "session_id"]);
-    if is_grok(kind) {
+    if kind == AgentKind::Grok {
         if let Some(child) = text(payload, &["subagentType"]) {
             return Some((text(payload, &["subagentId"]).or(session)?, Some(child)));
         }
@@ -329,7 +324,7 @@ fn crew(agent: AgentKind, event: &str, payload: &Value) -> Option<CrewEvent> {
                 // What our extension hears is about its own session, never about one below it.
                 AgentKind::Pi => Some(Parent::Agent),
                 // It is an event of the session that starts it.
-                _ if is_grok(agent) || agent == AgentKind::Opencode => {
+                _ if agent == AgentKind::Grok || agent == AgentKind::Opencode => {
                     text(payload, &["sessionId", "session_id"]).map(|id| Parent::Subagent(id.to_owned()))
                 }
                 _ => None,
@@ -340,7 +335,7 @@ fn crew(agent: AgentKind, event: &str, payload: &Value) -> Option<CrewEvent> {
         // The only events of a subagent that was stopped, or that an error of the service has ended.
         "stopfailure" | "stopcancelled" | "sessionend" if own().is_some() => Some(CrewEvent::Ended { id: own()? }),
         // Its starts say themselves what a call would.
-        "pretooluse" if !is_grok(agent) && called(payload).is_some() => {
+        "pretooluse" if agent != AgentKind::Grok && called(payload).is_some() => {
             let (kind, task) = called(payload)?;
             Some(CrewEvent::Called { by: own(), kind, task })
         }
@@ -363,7 +358,7 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
     match topic(payload).as_str() {
         "elicitationdialog" => Some(Signal::NeedsYou(Need::Question)),
         "permissionprompt" if kind == AgentKind::Copilot => Some(Signal::Notified),
-        _ if !is_grok(kind) => None,
+        _ if kind != AgentKind::Grok => None,
         // The text is that of the error.
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
@@ -544,7 +539,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         let member = origin.crew?.members().iter().find(|member| member.id == id)?;
         Some(!member.is_alive())
     };
-    let is_late = is_grok(kind)
+    let is_late = kind == AgentKind::Grok
         && text(payload, &["subagentType"]).is_none()
         && text(payload, &["sessionId", "session_id"])
             .filter(|session| origin.conversation != Some(*session))
@@ -783,7 +778,7 @@ mod tests {
         CrewEvent::Started { id: "a1".into(), kind: Some("explore".into()), by: Some(Parent::Subagent("c1".into())), task: Some("find it".into()) }
     )]
     #[case::grok_tool(
-        AgentKind::Cursor,
+        AgentKind::Grok,
         json!({"hookEventName": "pre_tool_use", "sessionId": "a1", "subagentType": "explore", "toolName": "task", "toolInput": {"prompt": "secret"}}),
         CrewEvent::Seen { id: "a1".into(), kind: Some("explore".into()) }
     )]

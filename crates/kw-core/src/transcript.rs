@@ -261,7 +261,7 @@ impl Reader {
             AgentKind::Pi => self.pi(record),
             AgentKind::Gemini => gemini(record),
             AgentKind::Copilot => self.copilot(record),
-            AgentKind::Grok | AgentKind::Cursor => grok(record),
+            AgentKind::Grok => grok(record),
             AgentKind::Opencode => opencode(record),
         };
         let is_counted = |entry: &Record| !matches!(entry, Record::Spent(spend) if spend.tokens.sum() == 0 && spend.micros.is_none());
@@ -508,7 +508,7 @@ fn gemini(record: &Value) -> Vec<Record> {
     }
 }
 
-/// Grok and Cursor, which have the same form since they are one program.
+/// Grok, also as `cursor-agent`.
 fn grok(record: &Value) -> Vec<Record> {
     let message = record.get("message").unwrap_or(record);
     let role = text(record, "/type").or_else(|| text(record, "/role")).unwrap_or_default();
@@ -650,7 +650,7 @@ mod tests {
         json!({"type": "user", "content": [{"type": "text", "text": "<user_query>\nmend it\n</user_query>"}]}),
         json!({"type": "assistant", "content": "done"}),
     ])]
-    #[case::grok_of_today(AgentKind::Cursor, &[
+    #[case::grok_of_today(AgentKind::Grok, &[
         json!({"role": "user", "message": {"content": [{"type": "text", "text": "<timestamp>1</timestamp><user_query>mend it</user_query>"}]}}),
         json!({"role": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}}),
     ])]

@@ -79,6 +79,7 @@ mod tool;
 mod tour;
 pub mod trees;
 mod turns;
+mod usage;
 pub mod versions;
 pub mod web;
 mod welcome;

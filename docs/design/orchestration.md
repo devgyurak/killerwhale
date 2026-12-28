@@ -76,7 +76,7 @@ Subagents are known from the hooks of all agents that have hooks. <!-- sync: cra
 | Agent | Start, end, and parent of a subagent |
 | --- | --- |
 | Claude Code, Codex | Both are told with an id, but not the parent |
-| Grok, and Cursor's program that is Grok | Told with an id by the session that starts it. A subagent has a session of its own, whose events are not those of the agent, also where they do not say that they are from a subagent |
+| Grok | Told with an id by the session that starts it. A subagent has a session of its own, whose events are not those of the agent, also where they do not say that they are from a subagent |
 | Copilot | The start is told with the kind only, so of several of one kind the oldest counts as the one that has ended. It tells an end after each message a subagent gets, with an id: only the first one of an id counts. No list tells which ones go on, so one whose end was missed is shown until the first turn that begins more than half an hour after its start |
 | Gemini | The call of its tool `invoke_agent` is the subagent. It waits for them, and they cannot start others |
 | Pi | It has none. Told by extensions that run them inside of Pi and send `subagents:started`, `:completed`, and `:failed`. One whose end was missed is handled as with Copilot. Those that start another Pi are found as programs |

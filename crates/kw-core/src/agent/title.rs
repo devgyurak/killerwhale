@@ -63,7 +63,7 @@ mod tests {
     #[case(AgentKind::Codex, "app", Some(Signal::Resting))]
     #[case(AgentKind::Gemini, "✋ Action required (app)", Some(Signal::NeedsYou(Need::Permission)))]
     #[case(AgentKind::Gemini, "◇ Ready (app)", Some(Signal::Resting))]
-    #[case(AgentKind::Cursor, "", None)]
+    #[case(AgentKind::Grok, "", None)]
     fn given_title_when_reading_then_activity_follows_the_agents_marks(
         #[case] kind: AgentKind,
         #[case] title: &str,

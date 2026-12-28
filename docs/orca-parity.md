@@ -79,6 +79,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens. Those of single models, such as Fable, come from Claude Code itself, where Orca asks the service with its token |
 | The conversation of a Claude Code that has no hooks of ours is read from the note it keeps about itself | Orca knows only what its hooks report. Users start `claude` in a shell, too, and its restarted terminal would begin from nothing |
+| The status bar has only the limits of agents that work in the selected project, and one number for each; Orca shows every provider and folds them together when there is no room | User decision. All of them in a row were too long. A click opens a panel upwards with every limit, as in Orca |
+| Cursor is no agent of its own; Orca has both | User decision. Its program is Grok under another name, so everything about it was there twice |
 | Nobody asks for limits for 30 seconds after the user did | Orca has no pause. The user wants one, so that no provider limits us |
 | A report counts only from the terminal of the worker and names the worker; Orca asks for task, dispatch, and outcome | One id is in the brief as a complete command, so there is little to mix up |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
@@ -203,9 +205,9 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
-| Agents that go on by themselves when a usage limit is over | User decision. Off until the user says so; the window asks once. `kw limits --resume on\|off`, `settings.toml`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
+| Agents that go on by themselves when a usage limit is over | User decision. Off until the user says so; the window asks once. `kw limits --resume on\|off`, `settings.toml`, and the sidebar | done for Claude Code; Grok not tried live |
 | Another agent or model goes on in the middle of a conversation | User decision. `kw agent replace`, and "Continue with another agent" | done; formats of transcripts not checked with all real agents |
-| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
+| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
 | Window in the language of the system or of the settings | Orca has it, with eleven languages; here are English and Korean. The first language of the system counts, a missing text is English, and `kw` stays English, as there. [Languages](design/languages.md) | done |
