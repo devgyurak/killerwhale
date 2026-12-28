@@ -277,6 +277,26 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"default\": \"./new.mjs\", \"require\": \"./old.js\"}}"), ("shop/new.mjs", "export class Order {}"), ("shop/old.js", "exports.Order = class Order {};"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}")],
     &["cart/Cart Extends shop/new/Order"]
 )]
+#[case::package_with_nothing_but_types(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\".\": {\"types\": \"./index.d.ts\", \"default\": null}}}"), ("shop/index.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/Base"]
+)]
+#[case::package_with_types_that_forbids_one_form(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"types\": \"./index.d.ts\", \"import\": null, \"require\": \"./x.js\"}}"), ("shop/index.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/Base"]
+)]
+#[case::package_with_types_after_what_it_forbids(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"import\": null, \"types\": \"./index.d.ts\"}}"), ("shop/index.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/Base"]
+)]
+#[case::package_that_gives_no_parts_but_types(
+    &[("shop/package.json", "{\"name\": \"shop\", \"types\": \"./index.d.ts\", \"exports\": null}"), ("shop/index.d.ts", "export declare class Base {}"), ("i.ts", "import { Base } from 'shop';\nexport class I extends Base {}")],
+    &["i/I Extends shop/Base"]
+)]
+#[case::package_that_gives_no_parts_but_a_file(
+    &[("shop/package.json", "{\"name\": \"shop\", \"main\": \"./old.js\", \"exports\": null}"), ("shop/old.js", "exports.Order = class Order {};"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/old/Order"]
+)]
 #[case::package_that_keeps_itself_from_one_form(
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"require\": null, \"import\": \"./order.mjs\"}}"), ("shop/order.mjs", "export class Order {}"), ("cart.js", "const { Order } = require('shop');\nclass Cart extends Order {}"), ("bag.js", "import { Order } from 'shop';\nclass Bag extends Order {}")],
     &["bag/Bag Extends shop/order/Order"]

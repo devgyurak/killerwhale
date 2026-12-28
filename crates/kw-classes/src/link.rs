@@ -13,7 +13,7 @@ use kw_core::classes::{
     without_repetition,
 };
 
-use crate::projects::{Package, Projects, plain};
+use crate::projects::{Form, Package, Projects, plain};
 use crate::source::{
     Bound, Import, Item, MOST_SUPERS, Path, Reach, ReadMember, ReadType, Relative, Source, Super, joined, number,
     relative,
@@ -974,11 +974,11 @@ impl<'f> Linker<'f> {
         index: usize,
         package: &Package,
         rest: &str,
-        is_required: bool,
+        form: Form,
         module: &impl Fn(String) -> Result<String, Miss>,
     ) -> Result<String, Miss> {
         let folder = &package.folder;
-        let given = package.part(rest, is_required).ok_or(Miss::Outside)?;
+        let given = package.part(rest, form).ok_or(Miss::Outside)?;
         if !rest.is_empty() {
             let rest = plain(rest);
             if let Some(found) = given.into_iter().find_map(|file| module(file).ok()) {
@@ -987,7 +987,7 @@ impl<'f> Linker<'f> {
             // What is built may be missing, while its source is there.
             return module(joined(folder, rest)).or_else(|_| module(joined(&joined(folder, "src"), rest)));
         }
-        let main = || package.mains(is_required).iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
+        let main = || package.mains(form).iter().find_map(|main| module(main.clone()).ok()).ok_or(Miss::Outside);
         let source = || module(joined(folder, "src"));
         let has_types = |space: &String| {
             let mut files = self.in_space.get(&(Family::Script, space.as_str())).into_iter().flatten();
@@ -1012,6 +1012,13 @@ impl<'f> Linker<'f> {
         match family {
             Family::Script => {
                 // `chart.js` can be a package, and `order.js` another part of one than `order`.
+                let form = if self.is_typed(index) {
+                    Form::Types
+                } else if is_required {
+                    Form::Require
+                } else {
+                    Form::Import
+                };
                 let written = module;
                 let plain = plain(module);
                 let module = |path: String| {
@@ -1030,11 +1037,11 @@ impl<'f> Linker<'f> {
                 let named = || self.projects.of(family).filter_map(|it| Some((it, rest(&it.name)?)));
                 if let Some(longest) = named().map(|(package, _)| package.name.len()).max() {
                     let meant = named().filter(|(package, _)| package.name.len() == longest);
-                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest, is_required).is_none());
+                    let is_closed = meant.clone().any(|(package, rest)| package.part(rest, form).is_none());
                     let found = meant.filter_map(|(package, rest)| {
                         Some((
                             shared(&package.folder, folder),
-                            self.in_package(index, package, rest, is_required, &module).ok()?,
+                            self.in_package(index, package, rest, form, &module).ok()?,
                         ))
                     });
                     let mut found: Vec<_> = found.collect();
