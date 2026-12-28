@@ -266,6 +266,27 @@ fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submi
 }
 
 #[rstest]
+#[case::before_it_is_typed(0, "")]
+#[case::before_it_is_submitted(1, TYPED)]
+#[case::before_it_is_submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r")]
+fn given_agent_that_asks_something_while_its_screen_is_looked_at_when_sending_a_prompt_then_no_key_answers_it(
+    #[case] looks: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let asks = || (looked.fetch_add(1, Ordering::SeqCst) == looks).then(|| report(&s.sessions, "PermissionRequest"));
+    let look = || asks().or(Some(()));
+
+    // When
+    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
+
+    // Then
+    assert_eq!(s.typed(), expected);
+}
+
+#[rstest]
 #[case::still_wanted(usize::MAX, true, format!("{TYPED}\r"))]
 #[case::not_wanted_any_more(2, false, TYPED.to_owned())]
 fn given_program_that_has_not_read_the_text_yet_when_submitting_it_then_the_user_can_still_say_no(

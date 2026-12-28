@@ -222,7 +222,8 @@ impl Edit {
         }
         let before = self.before.iter().rev().find(|(before, _)| before == own).map(|(_, nth)| *nth);
         let replaced = || self.before.last().and_then(|(before, nth)| place(before.get(*nth)));
-        before.or_else(|| place(was)).or_else(replaced)
+        // The one that was to be replaced is there again when it was refused, also when the file has them in another order.
+        before.or_else(replaced).or_else(|| place(was))
     }
 }
 
@@ -568,6 +569,23 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn given_shortcut_that_the_file_refuses_and_has_in_another_order_when_looking_for_the_chosen_one_then_it_is_the_old()
+     {
+        // Given
+        let [one, other] = ["cmd+d", "cmd+alt+x"].map(|text| text.parse::<Shortcut>().unwrap());
+        // The other one is pressed for the first, so that only it is left until the answer comes.
+        let before = vec![(vec![one.clone(), other.clone()], 0)];
+        let mut edit = Edit { id: "split_right", new: Some(other.clone()), before, piece: Piece::Keys(Slot::One(0)) };
+        let shown = edit.place(std::slice::from_ref(&other), Some(&one));
+
+        // When
+        let refused = edit.place(&[other.clone(), one], Some(&other));
+
+        // Then
+        assert_eq!((shown, refused), (Some(0), Some(1)));
+    }
 
     #[rstest]
     #[case::mac(true, 0)]

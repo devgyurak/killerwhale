@@ -183,13 +183,14 @@ impl Prompts {
     ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
         let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
-        let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
-        let untouched = input.typing_count() + 1;
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
-        // A queue that is full means that the program does not read, so there is no waiting for it.
         let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
+        // After `wanted`, which can take long: the agent may ask something since.
+        let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
+        let untouched = input.typing_count() + 1;
+        // A queue that is full means that the program does not read, so there is no waiting for it.
         input.write_whole(&bytes).map_err(not_typed)?;
         // Not while the program takes it in: a "no" has to be heard meanwhile.
         drop(permit);
@@ -201,6 +202,7 @@ impl Prompts {
         let is_ours = |line: &Draft| !manner.needs_free_line() || line.len() == own.len();
         let until = Instant::now() + PATIENCE;
         let agent = loop {
+            let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
             let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
             if !now.is_same_run(&input) {
                 return Err(conflict("the terminal was restarted"));
@@ -209,7 +211,6 @@ impl Prompts {
             if manner == Manner::Working && agent.status.activity != Activity::Working {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
             match input.submit_untouched(untouched, is_ours) {
                 Ok(true) => break agent,
                 Ok(false) => return Err(conflict("somebody is typing there, too")),
@@ -233,9 +234,9 @@ impl Prompts {
         }
         let until = Instant::now() + PATIENCE;
         // On an empty input line another Enter does nothing.
-        while is_silent()
+        while let Some(permit) = is_silent().then(&wanted).flatten()
+            && is_silent()
             && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
-            && let Some(permit) = wanted()
         {
             match input.submit_untouched(untouched, |line| line.len() == Some(0)) {
                 // The program has not read since, so it has not lost the first one either.

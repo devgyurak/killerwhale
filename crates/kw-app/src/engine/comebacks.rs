@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kw_core::comeback::{GO_ON, shows_choice};
+use kw_core::comeback::{GO_ON, shows_choice, stopped_since};
 use kw_core::id::AgentId;
 use kw_core::project::Millis;
 
@@ -50,10 +50,11 @@ impl Engine {
         let send = |id: &AgentId, permit: &dyn Fn() -> Option<_>| {
             self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, permit)
         };
-        self.comebacks.tell(id, || self.may_go_on(id), send);
+        self.comebacks.tell(id, || self.stopped_now(id), send);
     }
 
-    fn may_go_on(&self, id: &AgentId) -> Result<(), Failure> {
+    /// Since when a limit has stopped it, if its screen asks nothing.
+    fn stopped_now(&self, id: &AgentId) -> Result<Option<Millis>, Failure> {
         let agent = self.sessions.agents().get(id)?;
         let session = agent.session.ok_or_else(|| Failure::new(FailureKind::Conflict, "it is in no terminal"))?;
         let text = self.sessions.text(&session)?;
@@ -61,6 +62,7 @@ impl Engine {
         if last.iter().any(|line| shows_choice(line)) {
             return Err(Failure::new(FailureKind::Conflict, "it asks something in its terminal"));
         }
-        Ok(())
+        // At last, because the screen can take long.
+        Ok(stopped_since(&self.sessions.agents().get(id)?))
     }
 }

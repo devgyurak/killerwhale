@@ -133,17 +133,18 @@ impl Comebacks {
         is_new.then(|| UnderWay { comebacks: self.clone(), agent: agent.clone() })
     }
 
-    /// Tells an agent to go on with `send`, which asks for the permit whenever it types something. `look` says whether its
-    /// screen still allows that: a list can open between the text and Enter.
+    /// Tells an agent to go on with `send`, which asks for the permit whenever it types something. `look` says since when
+    /// it is stopped now, unless its screen does not allow that: a list can open between the text and Enter.
     pub fn tell<'a>(
         &'a self,
         id: &AgentId,
-        look: impl Fn() -> Result<(), Failure>,
+        look: impl Fn() -> Result<Option<Millis>, Failure>,
         send: impl FnOnce(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
     ) {
         let (noes, since) = {
             let inner = self.inner();
-            (inner.noes, inner.waits.get(id).map(|wait| wait.since))
+            let Some(since) = inner.waits.get(id).map(|wait| wait.since) else { return };
+            (inner.noes, since)
         };
         // The user may have said no while another one was told.
         if !self.is_on() {
@@ -152,8 +153,14 @@ impl Comebacks {
         let is_held = Cell::new(false);
         let obstacle = Cell::new(None);
         let permit = || {
-            if let Err(failure) = look() {
-                obstacle.set(Some(failure.message));
+            let why = match look() {
+                Ok(now) if now == Some(since) => None,
+                // It has gone on by itself, or another limit has stopped it, which is not over yet.
+                Ok(_) => Some("it is not stopped by the same limit any more".to_owned()),
+                Err(failure) => Some(failure.message),
+            };
+            if why.is_some() {
+                obstacle.set(why);
                 is_held.set(true);
                 return None;
             }
@@ -175,8 +182,8 @@ impl Comebacks {
     }
 
     /// The wait that began then. The agent can have been stopped once more while it was told, and that is another one.
-    fn settle(&self, agent: &AgentId, since: Option<Millis>, change: impl FnOnce(&mut Wait)) {
-        if let Some(wait) = self.inner().waits.get_mut(agent).filter(|wait| Some(wait.since) == since) {
+    fn settle(&self, agent: &AgentId, since: Millis, change: impl FnOnce(&mut Wait)) {
+        if let Some(wait) = self.inner().waits.get_mut(agent).filter(|wait| wait.since == since) {
             change(wait);
         }
     }
@@ -277,7 +284,7 @@ mod tests {
         due.iter().for_each(|id| {
             comebacks.tell(
                 id,
-                || Ok(()),
+                || Ok(Some(100)),
                 |id, permit| {
                     drop(permit().ok_or_else(|| unsent(Text::NotTyped))?);
                     told.lock().unwrap().push(id.to_string());
@@ -317,7 +324,7 @@ mod tests {
         // When
         comebacks.tell(
             &due[0],
-            || Ok(()),
+            || Ok(Some(100)),
             |_, permit| {
                 permits.lock().unwrap().push(permit().is_some());
                 comebacks.set(Some(false));
@@ -340,7 +347,7 @@ mod tests {
         // When
         comebacks.tell(
             &due[0],
-            || Ok(()),
+            || Ok(Some(100)),
             |_, _| {
                 (agents[0].status.since, agents[0].limited) = (71_000, Some(71_000));
                 comebacks.follow(&agents, &limits(100, 90_000), 71_100);
@@ -350,6 +357,30 @@ mod tests {
 
         // Then
         assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 200_000), due);
+    }
+
+    #[rstest]
+    #[case::another_limit(Some(71_000))]
+    #[case::gone_on_by_itself(None)]
+    fn given_agent_that_is_not_stopped_by_that_limit_any_more_when_telling_it_to_go_on_then_nothing_is_typed(
+        #[case] now: Option<Millis>,
+    ) {
+        // Given
+        let (comebacks, _, due) = due(&["ag_1"]);
+        let permits = Mutex::new(Vec::new());
+
+        // When
+        comebacks.tell(
+            &due[0],
+            || Ok(now),
+            |_, permit| {
+                permits.lock().unwrap().push(permit().is_some());
+                Err(unsent(Text::NotTyped))
+            },
+        );
+
+        // Then
+        assert_eq!(permits.into_inner().unwrap(), [false]);
     }
 
     #[rstest]
@@ -363,7 +394,7 @@ mod tests {
         let (comebacks, agents, due) = due(&["ag_1"]);
         let is_free = Mutex::new(looks.iter());
         let asks = || Failure::new(FailureKind::Conflict, "it asks something");
-        let look = || is_free.lock().unwrap().next().filter(|is_free| **is_free).map(drop).ok_or_else(asks);
+        let look = || is_free.lock().unwrap().next().filter(|is_free| **is_free).map(|_| Some(100)).ok_or_else(asks);
         let permits = Mutex::new(Vec::new());
 
         // When
@@ -394,7 +425,7 @@ mod tests {
         // When
         comebacks.tell(
             &due[0],
-            || Ok(()),
+            || Ok(Some(100)),
             |_, permit| {
                 comebacks.set(Some(still_wanted));
                 drop(permit());
