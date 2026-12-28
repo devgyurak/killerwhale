@@ -172,7 +172,7 @@ fn report() -> ClassReport {
         relation("SameSite", RelationKind::Implements, "Rule", None, Added),
         relation("AnySite", RelationKind::Implements, "Rule", None, Removed),
     ];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+    ClassReport { changes: ClassChanges { classes, relations, ..ClassChanges::default() }, ..ClassReport::default() }
 }
 
 fn order() -> MergeOrder {

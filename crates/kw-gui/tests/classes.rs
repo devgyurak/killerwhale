@@ -95,7 +95,10 @@ fn report() -> ClassReport {
     ];
     let unresolved =
         vec![Unresolved { class: "shop.order/Order".into(), name: "Money".into(), doubt: Doubt::Ambiguous }];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved }, ..ClassReport::default() }
+    ClassReport {
+        changes: ClassChanges { classes, relations, unresolved, ..ClassChanges::default() },
+        ..ClassReport::default()
+    }
 }
 
 /// More classes than a window has room for, in both directions.
@@ -118,7 +121,7 @@ fn nearby() -> ClassReport {
         class("Customer", ClassKind::Class, Change::Same, vec![]),
     ];
     let relations = vec![relation("Customer", RelationKind::Extends, "BaseEntity", None, Change::Same)];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+    ClassReport { changes: ClassChanges { classes, relations, ..ClassChanges::default() }, ..ClassReport::default() }
 }
 
 fn text(first: &str) -> Content {
