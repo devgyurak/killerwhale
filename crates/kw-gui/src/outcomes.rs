@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Hsla, Subscription, Task};
 use kw_app::api::{Look, Reply, Request};
+use kw_app::ports::PullError;
 use kw_core::agent::Activity;
 use kw_core::forge::Forge;
 use kw_core::id::WorkspaceId;
@@ -76,6 +77,8 @@ pub struct Outcomes {
     /// When the user came back the last time, and which of those were asked about since then.
     back: Option<Millis>,
     asked_since: HashSet<WorkspaceId>,
+    /// Those with an open pull request at that time. A late answer from before may say that it is not open any more.
+    awaited: Vec<WorkspaceId>,
     is_window_active: bool,
     is_live: bool,
     looking: Option<Task<()>>,
@@ -123,6 +126,7 @@ impl Outcomes {
             has_unheard: false,
             back: None,
             asked_since: HashSet::new(),
+            awaited: Vec::new(),
             is_window_active: true,
             is_live: false,
             looking: None,
@@ -183,10 +187,16 @@ impl Outcomes {
         projects.filter(is_open).flat_map(own).collect()
     }
 
+    fn pulls_to_hear_of(&self, store: &Store) -> Vec<WorkspaceId> {
+        let open = &store.state.news.open_pulls;
+        open.iter().chain(self.awaited.iter().filter(|id| !open.contains(id))).cloned().collect()
+    }
+
     /// Those with a pull request about which nobody knows yet what has happened while the user was away.
     fn unheard(&self, shown: &[(Workspace, Project)], cx: &Context<Self>) -> Vec<(Workspace, Project)> {
         let store = self.store.read(cx);
-        let unheard = store.attendance.unheard(&store.state.news.open_pulls).into_iter();
+        let pulls = self.pulls_to_hear_of(store);
+        let unheard = store.attendance.unheard(&pulls).into_iter();
         let hidden = unheard.filter(|id| !shown.iter().any(|(workspace, _)| workspace.id == **id));
         let whole = |id: &WorkspaceId| {
             let workspace = store.state.workspaces.iter().find(|workspace| workspace.id == *id && workspace.present)?;
@@ -228,6 +238,7 @@ impl Outcomes {
         let is_return = back.is_some() && back != self.back;
         if is_return {
             self.asked_since.clear();
+            self.awaited.clone_from(&self.store.read(cx).state.news.open_pulls);
             if self.fails > 0 {
                 // The network may be back as well. The next failure is a first one again.
                 (self.fails, self.rests_until) = (0, None);
@@ -392,7 +403,8 @@ impl Outcomes {
             return Next::Wait(rest);
         }
         let store = self.store.read(cx);
-        let unheard = store.attendance.unheard(&store.state.news.open_pulls);
+        let pulls = self.pulls_to_hear_of(store);
+        let unheard = store.attendance.unheard(&pulls);
         // An answer from before the user went away does not say what has happened meanwhile.
         let is_awaited = |id: &WorkspaceId| unheard.contains(&id) && !self.asked_since.contains(id);
         let wait = |id: &WorkspaceId| {
@@ -424,7 +436,9 @@ impl Outcomes {
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
-        if is_since {
+        // While GitHub takes no more questions, nobody has asked it.
+        let is_limited = answer.as_ref().is_err_and(|why| *why == PullError::RateLimited.to_string());
+        if is_since && !is_limited {
             self.asked_since.insert(workspace.clone());
         }
         let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked, refused: None });
@@ -447,6 +461,8 @@ impl Outcomes {
                     (true, false) => GAP,
                 }
             }
+            // The network may be back since then, as the user is.
+            Err(_) if !is_since => FIRST_GAP,
             Err(why) => {
                 self.fails += 1;
                 self.trouble = Some(why);

@@ -21,13 +21,13 @@ In short:
 - More output is no news, and neither is a worker that is done, because its coordinator hears of it.
 - Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. The line and the list show only what the daemon has now. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->
 - The daemon keeps names, times, and what kind of news it is.
-- When the clock is set back, what was noted or seen later than that does not hide what happens from then on. <!-- sync: crates/kw-core/src/absence.rs::counts_for -->
+- When the clock is set back, what was noted or seen later than that does not hide what happens from then on. When it is set back to before the daemon first noted anything, a result from before that can be told once. <!-- sync: crates/kw-core/src/absence.rs::counts_for -->
 - When what it keeps cannot be read, it begins anew, and what happened before is told no more. The sidebar still shows the state of every agent. <!-- sync: crates/kw-app/src/chronicle.rs::open -->
 
 ## What was looked at
 
 - It is decided for each worktree. One that the user opens is left out from then on, and the others are in the next summary as well. <!-- sync: crates/kw-core/src/attendance.rs::Attendance -->
-- Something that happened before a worktree was opened, and that the daemon tells only after that, was looked at as well. <!-- sync: crates/kw-core/src/attendance.rs::late -->
+- Something that happened before a worktree was opened, and that the daemon tells only after that, was looked at as well. So the daemon hears of each worktree that is opened. <!-- sync: crates/kw-core/src/attendance.rs::late -->
 - What happens in the worktree on the screen counts as looked at with the next touch, and not before: a window that is in front does not show that somebody looks at it. So a result that somebody has watched, and then gone away without touching anything, is told once more. Only what is on the list by then counts, not what comes later from the absence.
 - What happened there during the absence stays in the line until that worktree is opened again, because it was on the screen before anybody came back. The daemon hears of it only then, so it is also told when the window ends before. <!-- sync: crates/kw-core/src/attendance.rs::look -->
 - An agent that is done counts as seen only while somebody is there, and not in front of a locked screen. <!-- sync: crates/kw-gui/src/shell.rs::notice -->
@@ -45,7 +45,7 @@ In short:
 ## Pull requests
 
 - Only the window asks GitHub, so nobody asks while it is closed. The first answer after the return belongs to the summary, and later ones to the next. <!-- sync: crates/kw-core/src/attendance.rs::Homecoming -->
-- Worktrees with an open pull request are asked about once after each return, also when their project is folded or there is an answer from right before. They come before all others, and the pause after a failure ends with the return. An answer to a question from before the return does not count for it. <!-- sync: crates/kw-gui/src/outcomes.rs::unheard -->
+- Worktrees with an open pull request are asked about once after each return, also when their project is folded or there is an answer from right before. They come before all others, and the pause after a failure ends with the return, or does not begin when the question was from before it. An answer to a question from before the return does not count for it, and neither does a refusal while GitHub takes no more questions. <!-- sync: crates/kw-gui/src/outcomes.rs::unheard -->
 - When GitHub does not answer about a pull request, the line and the list say that it is not known, and why, until it does. An answer about another one changes nothing, and what was wrong with another one is told as such. <!-- sync: crates/kw-gui/src/outcomes.rs::trouble_with -->
 - Of two answers the one to the later question counts, whichever comes last. <!-- sync: crates/kw-core/src/absence.rs::hear -->
 - A pull request of a branch that is new to the worktree is not told, because nobody knows whether it was there before.

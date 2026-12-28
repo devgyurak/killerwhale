@@ -365,11 +365,15 @@ fn given_agent_that_works_in_another_worktree_than_its_terminal_when_going_to_it
         ("ws_3".to_owned(), vec!["shop / fix-login".into(), "notes / main".into()])
     );
     // So that the next window does not tell it again.
-    assert_eq!(seen(&desk), ["Codex asks for permission"]);
+    assert_eq!(seen(&desk), ["ws_3", "Codex asks for permission"]);
 }
 
-#[test]
-fn given_question_from_before_the_return_when_its_answer_comes_after_it_then_github_is_asked_once_more() {
+#[rstest]
+#[case::answered(|| Ok(Reply::PullRequest(PullAnswer::None)))]
+#[case::failed(|| Err(Failure::new(FailureKind::Unavailable, "no network")))]
+fn given_question_from_before_the_return_when_its_answer_comes_after_it_then_github_is_asked_once_more(
+    #[case] answer: fn() -> Result<Reply, Failure>,
+) {
     // Given
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
@@ -377,7 +381,7 @@ fn given_question_from_before_the_return_when_its_answer_comes_after_it_then_git
         let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
         // Only the first one waits: after that nobody holds the other end.
         is_about_pull(request).then(|| held.lock().unwrap().recv());
-        is_about_any.then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+        is_about_any.then(answer)
     });
     front(&mut desk);
     desk.pass(5_000);
@@ -388,7 +392,7 @@ fn given_question_from_before_the_return_when_its_answer_comes_after_it_then_git
     note(&mut desk, Sign::Locked, 1);
     note(&mut desk, Sign::Unlocked, 2);
     drop(release);
-    desk.pass(30_000);
+    (0..6).for_each(|_| desk.pass(5_000));
 
     // Then
     assert_eq!(desk.daemon.count(is_about_pull), 2);
@@ -421,14 +425,14 @@ fn given_worktree_that_was_opened_when_the_daemon_tells_only_then_what_was_befor
     front(&mut desk);
     desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
     desk.settle();
-    let before = seen(&desk);
+    let before = seen(&desk).len();
 
     // When
     desk.states.send(state(eventful())).unwrap();
     desk.settle();
 
     // Then
-    assert_eq!((before, seen(&desk)), (vec![], vec!["ws_2".to_owned()]));
+    assert_eq!((before, seen(&desk)), (1, vec!["ws_2".to_owned(); 2]));
 }
 
 #[test]
@@ -445,6 +449,62 @@ fn given_pull_request_in_a_closed_project_when_coming_back_then_github_is_asked_
 
     // Then
     assert_eq!(desk.daemon.count(is_about_pull), 1);
+}
+
+#[test]
+fn given_answer_from_before_the_return_that_says_closed_when_the_project_is_folded_then_github_is_asked_once_more() {
+    // Given
+    let ui = Ui { collapsed: [kw_core::id::ProjectId::new("pr_1")].into(), ..left(42) };
+    let mut desk = desk_with(ui, with_pull(), |request| {
+        is_about_pull(request).then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+    });
+    front(&mut desk);
+
+    // When
+    let mut value = with_pull();
+    value["news"] = json!({"open_pulls": []});
+    desk.states.send(state(value)).unwrap();
+    desk.settle();
+    desk.pass(600_000);
+
+    // Then
+    assert_eq!(desk.daemon.count(is_about_pull), 1);
+}
+
+#[test]
+fn given_github_that_takes_no_more_questions_when_it_does_again_then_the_awaited_one_is_asked_before_all_others() {
+    // Given
+    let mut desk = desk_with(left(42), with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        let why = "GitHub takes no more questions for now; this is asked again in a few minutes";
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, why)))
+    });
+
+    let is_about_any = |request: &Request| matches!(request, Request::Look { look: Look::PullRequest, .. });
+    let before = desk.daemon.count(is_about_any);
+
+    // When
+    front(&mut desk);
+    (0..20).for_each(|_| desk.pass(60_000));
+
+    // Then
+    let since = desk.daemon.count(is_about_any) - before;
+    assert!(since > 1);
+    assert_eq!(desk.daemon.count(is_about_pull), since);
+}
+
+#[test]
+fn given_worktree_without_news_so_far_when_opening_it_then_the_daemon_hears_of_it_all_the_same() {
+    // Given
+    let mut desk = desk(left(42), busy());
+    front(&mut desk);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_4"), cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(seen(&desk), ["ws_4"]);
 }
 
 #[test]

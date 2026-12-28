@@ -209,12 +209,12 @@ pub struct Event {
 }
 
 impl Event {
-    /// Is it about the same thing? The newer one says how that is now. An agent stays the same in another worktree.
     /// One that is later than now is from before the clock was set back, and says nothing about what happens since then.
     fn counts_for(&self, other: &Self, now: Millis) -> bool {
         self.at <= now || other.at > now
     }
 
+    /// Is it about the same thing? The newer one says how that is now. An agent stays the same in another worktree.
     fn is_like(&self, other: &Self) -> bool {
         let is_anywhere = matches!(self.subject, Subject::Agent(_) | Subject::Decision(_));
         self.subject == other.subject && (is_anywhere || self.workspace == other.workspace)
@@ -470,7 +470,8 @@ impl Chronicle {
     pub fn follow(&mut self, now: &Now<'_>) {
         // From before the clock was set back. All that happens until it is that late again would be no news.
         self.began = self.began.min(now.at);
-        self.seen.values_mut().for_each(|seen| *seen = now.at.min(*seen));
+        // What was looked at until then is among what is known.
+        self.seen.retain(|_, seen| *seen <= now.at);
         let is_known = |id: &WorkspaceId| now.workspaces.iter().any(|workspace| workspace.id == *id);
         self.seen.retain(|id, _| is_known(id));
         self.pulls.retain(|id, _| is_known(id));
@@ -565,19 +566,26 @@ impl Chronicle {
     }
 
     pub fn see(&mut self, seen: LookedAt, now: Millis) {
+        // From before the clock was set back. It is not later than what they have looked at.
+        let is_ahead = |event: &Event| event.at > now;
         let events = match seen {
             LookedAt::Worktree { workspace, until } => {
-                let (over, rest) =
-                    self.events.drain(..).partition(|event| event.workspace == workspace && event.at <= until);
+                let (over, rest) = self
+                    .events
+                    .drain(..)
+                    .partition(|event| event.workspace == workspace && (event.at <= until || is_ahead(event)));
                 self.events = rest;
                 let seen = self.seen.entry(workspace).or_default();
                 *seen = until.max(*seen);
                 over
             }
             LookedAt::These(events) => {
-                let is_among = |event: &Event| events.iter().any(|one| one.is_like(event) && event.at <= one.at);
-                self.events.retain(|event| !is_among(event));
-                events
+                let is_among = |event: &Event| {
+                    events.iter().any(|one| one.is_like(event) && (event.at <= one.at || is_ahead(event)))
+                };
+                let (over, rest): (Vec<_>, _) = self.events.drain(..).partition(is_among);
+                self.events = rest;
+                events.into_iter().chain(over).collect()
             }
         };
         events.into_iter().for_each(|event| self.know(event, now));
@@ -784,6 +792,11 @@ mod tests {
         told(chronicle).into_iter().map(|(_, text)| text).collect()
     }
 
+    fn done_at(at: Millis) -> Event {
+        let subject = Subject::Agent(crate::id::AgentId::new("a"));
+        Event { workspace: WorkspaceId::new("ws_1"), subject, what: What::Done(AgentKind::Claude), at }
+    }
+
     fn opened(workspace: &str, until: Millis) -> LookedAt {
         LookedAt::Worktree { workspace: WorkspaceId::new(workspace), until }
     }
@@ -981,6 +994,39 @@ mod tests {
 
         // Then
         assert_eq!((seen_before, texts(&chronicle).len()), (vec![], 1));
+    }
+
+    #[rstest]
+    #[case::worktree(opened("ws_1", 120))]
+    #[case::one_by_one(LookedAt::These(vec![Event { at: 120, ..done_at(700) }]))]
+    fn given_news_from_before_the_clock_was_set_back_when_the_user_looks_at_it_then_it_is_gone(#[case] seen: LookedAt) {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        let at = |now: Millis| Scene { agents: vec![agent("a", "ws_1", DONE, 700)], at: Some(now), ..scene() };
+        chronicle.follow(&at(700).now());
+        let before = chronicle.events();
+
+        // When
+        chronicle.see(seen, 120);
+        chronicle.follow(&at(121).now());
+
+        // Then
+        assert_eq!((before, chronicle.events()), (vec![done_at(700)], vec![]));
+    }
+
+    #[test]
+    fn given_worktree_that_was_opened_when_the_clock_is_set_back_and_an_agent_is_done_before_the_next_look_then_it_is_told()
+     {
+        // Given
+        let mut chronicle = Chronicle::begin(50);
+        chronicle.see(opened("ws_1", 700), 700);
+        let scene = Scene { agents: vec![agent("a", "ws_1", DONE, 110)], at: Some(120), ..scene() };
+
+        // When
+        chronicle.follow(&scene.now());
+
+        // Then
+        assert_eq!(texts(&chronicle), ["Claude Code is done"]);
     }
 
     #[rstest]

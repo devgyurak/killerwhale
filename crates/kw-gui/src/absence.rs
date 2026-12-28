@@ -84,10 +84,8 @@ impl Store {
     pub(crate) fn open_news(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let now = now();
         self.attendance.open(workspace, now);
-        // A daemon of an earlier version has none, and does not know the question.
-        if self.state.news.events.iter().any(|event| event.workspace == *workspace) {
-            self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
-        }
+        // Also without any news here: some may be on their way, and the window may be closed before they arrive.
+        self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
     }
 
     /// The daemon still has something that has happened before the user has looked there.

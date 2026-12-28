@@ -55,6 +55,8 @@ impl Attendance {
     /// Says whether the user comes back with that.
     pub fn note(&mut self, sign: Sign, now: Millis) -> bool {
         let since = self.presence.note(sign, now);
+        // The clock was set back, and says nothing about what happens since then.
+        self.seen.retain(|_, seen| *seen <= now);
         self.come_home(since, now)
     }
 
@@ -200,6 +202,23 @@ mod tests {
 
     fn places(news: &[Event]) -> Vec<&str> {
         news.iter().map(|event| event.workspace.as_str()).collect()
+    }
+
+    #[test]
+    fn given_worktree_that_was_opened_when_the_clock_is_set_back_then_what_happens_there_is_told() {
+        // Given
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.note(Sign::Input, 640 * MINUTE);
+        user.note(Sign::Locked, 641 * MINUTE);
+        let events = [check("ws_1", 645)];
+
+        // When
+        user.note(Sign::Unlocked, 650 * MINUTE);
+
+        // Then
+        assert_eq!(places(&user.news(&events)), ["ws_1"]);
+        assert_eq!(user.late(&events), []);
     }
 
     #[test]

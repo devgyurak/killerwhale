@@ -1,6 +1,7 @@
 //! What has happened while the user did not look.
 
 use kw_core::absence::{Event, LookedAt, Now};
+use kw_core::agent::{Activity, Agent};
 use kw_core::forge::Forge;
 use kw_core::project::Workspace;
 use kw_core::pull_request::PullAnswer;
@@ -11,13 +12,23 @@ use crate::api::{Caller, Failure};
 impl Engine {
     /// Notes what has happened since the last time.
     pub(super) fn follow_news(&self) {
+        self.follow_news_of(None);
+    }
+
+    /// `reported` is how an agent was a moment ago. It may have begun its next turn since then.
+    pub(super) fn follow_news_of(&self, reported: Option<&Agent>) {
         let noted = self.chronicler.follow(|note| {
             let view = self.view();
             let (agents, teams) = (self.sessions.agents().all(), self.teams.overview());
             let (cards, findings) = (self.checks.cards(), self.radar.findings());
             let at = self.sessions.agents().now();
             let workspaces = &view.workspaces;
-            note(&Now { at, workspaces, agents: &agents, teams: &teams, cards: &cards, findings: &findings });
+            let now = Now { at, workspaces, agents: &agents, teams: &teams, cards: &cards, findings: &findings };
+            if let Some(reported) = reported.filter(|one| matches!(one.status.activity, Activity::Done(_))) {
+                let was = |agent: &Agent| if agent.id == reported.id { reported.clone() } else { agent.clone() };
+                note(&Now { agents: &agents.iter().map(was).collect::<Vec<_>>(), ..now });
+            }
+            note(&now);
         });
         if noted.is_new {
             self.changes.announce();
