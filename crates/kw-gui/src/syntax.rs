@@ -139,16 +139,21 @@ fn corrected(language: &str, colors: &str) -> String {
 
 /// Where the library finds a language inside another. It reads all expressions of a file as one text, in which `total` before
 /// `() => …` in the next braces would look like a function. By itself, `items.map((item) => (` before some HTML is no whole
-/// expression, so `map` looks like a property there. A script of a page goes on with nothing that is above it, either.
+/// expression, so `map` looks like a property there. A script or a style of a page goes on with nothing that is above it,
+/// either, and of texts that are read as one everything after the first 512 KB stays plain.
 fn apart(injections: &str) -> String {
-    ["(script_element\n  (raw_text)", "(svelte_raw_text)", "(attribute_js_expr)", "(permissible_text)"].iter().fold(
-        injections.into(),
-        |all: String, part| {
-            let Some(at) = all.find(part) else { return all };
-            let (before, rule) = all.split_at(at);
-            format!("{before}{}", rule.replacen("(#set! injection.combined)", "", 1))
-        },
-    )
+    let parts = [
+        "(script_element\n  (raw_text)",
+        "(style_element\n  (raw_text)",
+        "(svelte_raw_text)",
+        "(attribute_js_expr)",
+        "(permissible_text)",
+    ];
+    parts.iter().fold(injections.into(), |all: String, part| {
+        let Some(at) = all.find(part) else { return all };
+        let (before, rule) = all.split_at(at);
+        format!("{before}{}", rule.replacen("(#set! injection.combined)", "", 1))
+    })
 }
 
 /// Makes the library ready. Before that, GraphQL has no colors.
@@ -230,7 +235,9 @@ pub fn language_of(path: &Path, text: &str) -> Option<&'static str> {
 fn language_of_script(text: &str) -> Option<&'static str> {
     let first = text[..text.floor_char_boundary(LONGEST_SHEBANG)].lines().next()?;
     let first = first.trim_start_matches('\u{feff}').trim_start().strip_prefix("#!")?;
-    let programs = first.split_whitespace().filter_map(|word| word.rsplit(['/', '\\']).next());
+    // `env -S NAME=value python3` sets something first.
+    let words = first.split_whitespace().filter(|word| !word.contains('='));
+    let programs = words.filter_map(|word| word.rsplit(['/', '\\']).next());
     let programs = programs.map(str::to_ascii_lowercase);
     let mut programs = programs.map(|name| name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name));
     // `env` only passes on to another program, and may have options.
@@ -563,9 +570,29 @@ mod tests {
         let both = inks(&text, Path::new(path), false);
 
         // Then
-        let at = text.find("build").unwrap();
-        let color = |inks: &[Ink]| inks.iter().find(|ink| ink.end as usize > at).map(|ink| ink.color);
-        assert_eq!(color(&both), color(&inks(above, Path::new(path), false)));
+        let alone = inks(above, Path::new(path), false);
+        let color = |inks: &[Ink], word: &str| {
+            let at = u32::try_from(text.find(word).unwrap()).unwrap();
+            inks.iter().find(|ink| (ink.start..ink.end).contains(&at)).map(|ink| ink.color)
+        };
+        assert!(color(&both, "const").is_some() && color(&both, "1)").is_some());
+        assert_eq!(color(&both, "build"), color(&alone, "build"));
+    }
+
+    #[rstest]
+    #[case::astro("a.astro")]
+    #[case::svelte("a.svelte")]
+    fn given_two_long_styles_in_a_page_when_coloring_then_the_second_has_colors_too(#[case] path: &str) {
+        // Given
+        let style = format!("<style>\n{}</style>\n", "p { color: red; }\n".repeat(17_000));
+        let text = format!("{style}{style}");
+
+        // When
+        let inks = inks(&text, Path::new(path), true);
+
+        // Then
+        let at = u32::try_from(text.rfind("color").unwrap()).unwrap();
+        assert!(inks.iter().any(|ink| (ink.start..ink.end).contains(&at)));
     }
 
     #[test]
@@ -615,6 +642,7 @@ mod tests {
     #[case::name_like_an_ending("bin/go", "#!/bin/bash\n", Some("bash"))]
     #[case::name_like_an_ending_that_says_nothing("bin/go", "", None)]
     #[case::from_windows("tools/cleanup", "\u{feff}#!/usr/bin/env.exe python.exe\n", Some("python"))]
+    #[case::after_what_is_set("tools/cleanup", "#!/usr/bin/env -S PYTHONPATH=/opt/lua python3\n", Some("python"))]
     #[case::later_line("tools/cleanup", "one\n#!/usr/bin/env lua\n", None)]
     fn given_script_without_an_ending_when_looking_for_its_language_then_the_first_line_tells(
         #[case] path: &str,

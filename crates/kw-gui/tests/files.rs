@@ -787,6 +787,7 @@ fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_i
     desk.does(ReopenTab);
     let after = desk.tabs();
     let view = open(&mut desk, "crates/web/src/login.rs");
+    desk.settle();
 
     // Then
     let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
