@@ -8,7 +8,7 @@ use kw_core::project::Millis;
 
 use super::Engine;
 use crate::api::{Failure, FailureKind};
-use crate::prompts::{Manner, Text, Unsent};
+use crate::prompts::Manner;
 
 /// Where agents ask something, counted from the end.
 const LINES: usize = 40;
@@ -47,10 +47,10 @@ impl Engine {
     }
 
     fn tell_to_go_on(&self, id: &AgentId) {
-        self.comebacks.tell(id, |id, permit| {
-            self.may_go_on(id).map_err(|failure| Unsent { failure, text: Text::NotTyped })?;
+        let send = |id: &AgentId, permit: &dyn Fn() -> Option<_>| {
             self.prompts.send_while(&self.sessions, id, GO_ON, Manner::Resting, permit)
-        });
+        };
+        self.comebacks.tell(id, || self.may_go_on(id), send);
     }
 
     fn may_go_on(&self, id: &AgentId) -> Result<(), Failure> {

@@ -10,6 +10,7 @@ use kw_core::id::AgentId;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
 
+use crate::api::Failure;
 use crate::prompts::{Text, Unsent};
 
 struct Wait {
@@ -132,10 +133,12 @@ impl Comebacks {
         is_new.then(|| UnderWay { comebacks: self.clone(), agent: agent.clone() })
     }
 
-    /// Tells an agent to go on with `send`, which asks for the permit whenever it types something.
+    /// Tells an agent to go on with `send`, which asks for the permit whenever it types something. `look` says whether its
+    /// screen still allows that: a list can open between the text and Enter.
     pub fn tell<'a>(
         &'a self,
         id: &AgentId,
+        look: impl Fn() -> Result<(), Failure>,
         send: impl FnOnce(&AgentId, &dyn Fn() -> Option<MutexGuard<'a, ()>>) -> Result<(), Unsent>,
     ) {
         let noes = self.inner().noes;
@@ -144,7 +147,12 @@ impl Comebacks {
             return;
         }
         let is_refused = Cell::new(false);
+        let obstacle = Cell::new(None);
         let permit = || {
+            if let Err(failure) = look() {
+                obstacle.set(Some(failure.message));
+                return None;
+            }
             // After a no and another yes the line has to be looked at once more.
             let permit = self.permit().filter(|_| self.inner().noes == noes);
             is_refused.set(permit.is_none());
@@ -153,7 +161,9 @@ impl Comebacks {
         match send(id, &permit) {
             // After a no in the middle of it the agent waits as before, for a user who changes their mind once more.
             // It is tried again also when the program was too slow, once its line is empty.
-            Err(unsent) if unsent.text != Text::Typed || is_refused.get() => self.not_told(id, unsent.failure.message),
+            Err(unsent) if unsent.text != Text::Typed || is_refused.get() => {
+                self.not_told(id, obstacle.take().unwrap_or(unsent.failure.message));
+            }
             // Otherwise the text is on its line, where the user sees it.
             _ => self.told(id),
         }
@@ -178,7 +188,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::api::{Failure, FailureKind};
+    use crate::api::FailureKind;
 
     fn agent() -> Agent {
         let status = json!({ "activity": { "done": "failed" }, "source": "hook", "since": 100, "updated": 100, "seen": true, "pending": null });
@@ -265,12 +275,16 @@ mod tests {
 
         // When
         due.iter().for_each(|id| {
-            comebacks.tell(id, |id, permit| {
-                drop(permit().ok_or_else(|| unsent(Text::NotTyped))?);
-                told.lock().unwrap().push(id.to_string());
-                comebacks.set(Some(false));
-                Ok(())
-            });
+            comebacks.tell(
+                id,
+                || Ok(()),
+                |id, permit| {
+                    drop(permit().ok_or_else(|| unsent(Text::NotTyped))?);
+                    told.lock().unwrap().push(id.to_string());
+                    comebacks.set(Some(false));
+                    Ok(())
+                },
+            );
         });
 
         // Then
@@ -301,17 +315,49 @@ mod tests {
         let permits = Mutex::new(Vec::new());
 
         // When
-        comebacks.tell(&due[0], |_, permit| {
-            permits.lock().unwrap().push(permit().is_some());
-            comebacks.set(Some(false));
-            comebacks.set(Some(true));
-            permits.lock().unwrap().push(permit().is_some());
-            Err(unsent(Text::Typed))
-        });
+        comebacks.tell(
+            &due[0],
+            || Ok(()),
+            |_, permit| {
+                permits.lock().unwrap().push(permit().is_some());
+                comebacks.set(Some(false));
+                comebacks.set(Some(true));
+                permits.lock().unwrap().push(permit().is_some());
+                Err(unsent(Text::Typed))
+            },
+        );
 
         // Then
         assert_eq!(permits.into_inner().unwrap(), [true, false]);
         assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), 1);
+    }
+
+    #[rstest]
+    #[case::before_the_text(&[false], Text::NotTyped, 1)]
+    #[case::before_enter(&[true, false], Text::Typed, 0)]
+    fn given_agent_that_opens_a_list_when_telling_it_to_go_on_then_nothing_more_is_typed(
+        #[case] looks: &[bool],
+        #[case] text: Text,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let (comebacks, agents, due) = due(&["ag_1"]);
+        let is_free = Mutex::new(looks.iter());
+        let asks = || Failure::new(FailureKind::Conflict, "it asks something");
+        let look = || is_free.lock().unwrap().next().filter(|is_free| **is_free).map(drop).ok_or_else(asks);
+        let permits = Mutex::new(Vec::new());
+
+        // When
+        comebacks.tell(&due[0], look, |_, permit| {
+            permits.lock().unwrap().extend(looks.iter().map(|_| permit().is_some()));
+            Err(unsent(text))
+        });
+
+        // Then
+        assert_eq!(permits.into_inner().unwrap(), looks);
+        assert_eq!(comebacks.follow(&agents, &limits(2, 18_000_000), 70_100).len(), expected);
+        let trouble = comebacks.all().into_iter().find_map(|next| next.trouble);
+        assert_eq!(trouble.is_some_and(|why| why == "it asks something"), expected == 1);
     }
 
     #[rstest]
@@ -327,11 +373,15 @@ mod tests {
         let (comebacks, agents, due) = due(&["ag_1"]);
 
         // When
-        comebacks.tell(&due[0], |_, permit| {
-            comebacks.set(Some(still_wanted));
-            drop(permit());
-            Err(unsent(text))
-        });
+        comebacks.tell(
+            &due[0],
+            || Ok(()),
+            |_, permit| {
+                comebacks.set(Some(still_wanted));
+                drop(permit());
+                Err(unsent(text))
+            },
+        );
         comebacks.set(Some(true));
 
         // Then
