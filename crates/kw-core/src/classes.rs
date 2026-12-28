@@ -6,7 +6,7 @@
 pub mod layout;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -400,14 +400,25 @@ fn told_apart(class: &Class) -> Option<&str> {
 
 /// Classes of `many` that have a twin there and had none in `few`.
 fn without_twins<'a>(few: &[&'a Class], many: &[&'a Class]) -> Vec<(&'a str, &'a str)> {
-    let alone: HashMap<_, _> = few.iter().map(|class| (class.id.as_str(), *class)).collect();
-    let mut seen = HashSet::new();
-    let pairs = many.iter().filter_map(|class| {
-        let id = told_apart(class)?;
-        // A class of several files has only the first of them in its id.
-        let is_there = |path: &Path| class.places.iter().any(|place| place.path == path);
-        let one = alone.get(id).filter(|one| one.places.iter().any(|place| is_there(&place.path)))?;
-        seen.insert(id).then_some((one.id.as_str(), class.id.as_str()))
+    // A class of several files has only the first of them in its id.
+    let has = |class: &Class, other: &Class| {
+        other.places.first().is_some_and(|first| class.places.iter().any(|place| place.path == first.path))
+    };
+    let is_beside = |a: &Class, b: &Class| a.places.iter().any(|a| b.places.iter().any(|b| a.path == b.path));
+    let mut twins: HashMap<_, Vec<_>> = HashMap::new();
+    for class in many {
+        if let Some(id) = told_apart(class) {
+            twins.entry(id).or_default().push(*class);
+        }
+    }
+    let pairs = few.iter().filter_map(|one| {
+        let twins = twins.get(one.id.as_str())?;
+        // Extensions come after what they extend, and one file can have those of several classes.
+        let is_first = |twin: &&&Class| has(one, twin) && has(twin, one);
+        let is_known = |twin: &&&Class| has(one, twin) || has(twin, one);
+        let first = twins.iter().find(is_first).or_else(|| twins.iter().find(is_known));
+        let twin = first.or_else(|| twins.iter().find(|twin| is_beside(one, twin)))?;
+        Some((one.id.as_str(), twin.id.as_str()))
     });
     pairs.collect()
 }
@@ -841,6 +852,24 @@ mod tests {
 
         // Then
         assert_eq!(seen(&changes), [("Order@b/x.rb", Change::Added)]);
+    }
+
+    #[test]
+    fn given_new_twin_that_is_extended_in_the_same_file_when_comparing_then_the_old_one_is_still_the_same() {
+        // Given
+        let order = |id: &str, paths: &[&str]| {
+            let places = paths.iter().map(|path| Place { path: path.into(), first: 1, last: 3 }).collect();
+            Class { id: id.into(), places, ..class("Order", vec![member("r", "int", 1)]) }
+        };
+        let before = map(vec![order("Order", &["z/order.swift", "more.swift"])], vec![]);
+        let new = order("Order@a/order.swift", &["a/order.swift", "more.swift"]);
+        let after = map(vec![new, order("Order@z/order.swift", &["z/order.swift", "more.swift"])], vec![]);
+
+        // When
+        let changes = compare(&before, &after);
+
+        // Then
+        assert_eq!(seen(&changes), [("Order@a/order.swift", Change::Added)]);
     }
 
     #[test]

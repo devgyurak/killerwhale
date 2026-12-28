@@ -289,6 +289,10 @@ fn given_rust_when_a_type_is_named_then_the_right_one_is_meant(#[case] files: Fi
     &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./dist/order.js\"}}"), ("shop/src/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
     &["cart/Cart Extends shop/src/order/Order"]
 )]
+#[case::built_only_in_part(
+    &[("shop/package.json", "{\"name\": \"shop\", \"exports\": {\"./order\": \"./dist/index.js\"}}"), ("shop/dist/other.js", "export class Other {}"), ("shop/src/order.js", "export class Order {}"), ("cart.js", "import { Order } from 'shop/order';\nclass Cart extends Order {}")],
+    &["cart/Cart Extends shop/src/order/Order"]
+)]
 #[case::constant_with_a_class_in_typescript(
     &[("order.ts", "export const Order = class { pay() {} };"), ("cart.ts", "import { Order } from './order';\nclass Cart extends Order {}")],
     &["cart/Cart Extends order/Order"]
@@ -861,6 +865,10 @@ const LINES_RB: &str = "class Line; end\nmodule Shop\n  class Line; end\nend\n";
     &[("a.rb", "class Line; end\nclass Base\n  class Line; end\nend\nclass Cart < Base\n  ONE = Line.new\nend")],
     &["Cart Extends Base", "Cart Holds Base/Line"]
 )]
+#[case::ruby_mixed_into_the_class_itself(
+    &[("a.rb", "class Item; end\nmodule M\n  class Item; end\n  def go; end\nend\nclass Cart\n  extend M\n  def initialize; @item = Item.new; end\nend")],
+    &["Cart Holds Item", "Cart Implements M"]
+)]
 #[case::module_in_the_class(
     &[("a.rb", "module Loud; end\nclass Cart\n  module Loud; end\n  include Loud\nend")],
     &["Cart Implements Cart/Loud"]
@@ -1148,6 +1156,11 @@ const TARGETS: (&str, &str) = (
     "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
     &["Cart Holds Real"]
 )]
+#[case::inherited_in_a_type_of_the_same_name(
+    "public class Parent { public class Item {} }\npublic class Shop: Parent {}",
+    "import Core\nclass Shop { class Item {} }\nclass Cart { var item: Core.Shop.Item }",
+    &["Cart Holds Parent/Item", "Shop@Sources/Core/a.swift Extends Parent"]
+)]
 #[case::other_name_beside_a_class_that_is_not_imported(
     "public class Real {}\npublic typealias Coin = Real",
     "import Core\nclass Cart { var coin: Coin }",
@@ -1196,6 +1209,8 @@ fn given_prototype_that_another_file_sets_when_it_is_another_one_from_outside_th
 #[case::in_a_block("if (flag) { const Line = other; } this.line = new Line();", &["cart/Cart Holds cart/Line"])]
 #[case::of_a_loop("for (const Line of other) { this.line = new Line(); }", &[])]
 #[case::everywhere("if (flag) { var Line = other; } this.line = new Line();", &[])]
+#[case::caught("try { flag(); } catch (Line) { this.line = new Line(); }", &[])]
+#[case::caught_before("try { flag(); } catch ({ Line }) {} this.line = new Line();", &["cart/Cart Holds cart/Line"])]
 #[case::in_the_same_block("if (flag) { const Line = other; this.line = new Line(); }", &[])]
 fn given_name_in_a_constructor_when_a_field_is_made_then_it_counts_only_where_it_reaches(
     #[case] body: &str,

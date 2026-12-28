@@ -112,6 +112,14 @@ pub(crate) enum Super {
     Either,
     /// The same, and named in the body of the type, which sees what is in the type.
     Within,
+    /// The same, for what only the class itself gets, not its objects. Names are not looked for in there.
+    Beside,
+}
+
+impl Super {
+    pub fn is_within(self) -> bool {
+        matches!(self, Self::Within | Self::Beside)
+    }
 }
 
 #[derive(Debug, Clone)]

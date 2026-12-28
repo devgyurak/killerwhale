@@ -493,6 +493,11 @@ fn attributes(reader: &mut Reader<'_>, own: usize, constructor: Node<'_>) {
             bound(reader, name, &mut names);
             locals.push((node.byte_range(), names));
         }
+        if let ("catch_clause", Some(name)) = (node.kind(), node.child_by_field_name("parameter")) {
+            let mut names = HashSet::new();
+            bound(reader, name, &mut names);
+            locals.push((node.byte_range(), names));
+        }
         match node.kind() {
             "assignment_expression" => found.push(node),
             "function_expression"

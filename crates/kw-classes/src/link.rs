@@ -493,6 +493,20 @@ impl<'f> Linker<'f> {
             if let (Some(alias), None) = (beside.next(), beside.next()) {
                 return Some(Ok(Entity::Alias(*alias)));
             }
+            // A target with a type of the same name has its own inside of that.
+            let outer = || self.types.get(&(family, self.nodes[node].id.clone())).into_iter().flatten().copied();
+            let is_theirs = |file: usize| {
+                let home = self.homes[file].as_ref();
+                home != own
+                    && outer().any(|other| other != node && self.homes[self.nodes[other].parts[0].0].as_ref() == home)
+            };
+            let types = self.types.get(&(family, id.clone())).into_iter().flatten();
+            let aliases = self.aliases.get(&(family, id.clone())).into_iter().flatten();
+            let mut files =
+                types.map(|inner| self.nodes[*inner].parts[0].0).chain(aliases.map(|alias| alias.file)).peekable();
+            if files.peek().is_some() && files.all(is_theirs) {
+                return None;
+            }
         }
         self.declared(family, &id, near)
     }
@@ -941,7 +955,9 @@ impl<'f> Linker<'f> {
                 let plain = plain(module);
                 let module = |path: String| {
                     let folder = if path == "index" { Some("") } else { path.strip_suffix("/index") };
-                    known(folder.map_or(path.clone(), str::to_owned))
+                    let space = folder.map_or(path.clone(), str::to_owned);
+                    // Files deeper in a folder do not make a module of it.
+                    if self.in_space.contains_key(&(family, space.as_str())) { Ok(space) } else { Err(Miss::Outside) }
                 };
                 if plain.starts_with('.') {
                     return module(relative(folder, plain).ok_or(Miss::Outside)?);
@@ -1076,6 +1092,9 @@ impl<'f> Linker<'f> {
                 block: class.block,
             };
             let (how, mention) = &class.supers[*nth];
+            if *how == Super::Beside {
+                continue;
+            }
             let types = if *how == Super::Within {
                 let within = Scope { around: self.around(*index, Some(*at)), hidden: vec![], ..scope };
                 self.types_of(&within, mention, steps + 1)
@@ -1601,10 +1620,10 @@ impl Builder<'_, '_> {
             let kind = match how {
                 Super::Extends => RelationKind::Extends,
                 Super::Implements => RelationKind::Implements,
-                Super::Either | Super::Within if other.is_implemented() && !own.is_implemented() => {
+                Super::Either | Super::Within | Super::Beside if other.is_implemented() && !own.is_implemented() => {
                     RelationKind::Implements
                 }
-                Super::Either | Super::Within => RelationKind::Extends,
+                Super::Either | Super::Within | Super::Beside => RelationKind::Extends,
             };
             self.relate(node, to, kind, None, None);
         }
@@ -1626,7 +1645,7 @@ impl Builder<'_, '_> {
         let outside = scope(linker.around(index, class.outer), false);
         let within = scope(linker.around(index, Some(at)), false);
         for (how, mention) in &class.supers {
-            self.above(node, if *how == Super::Within { &within } else { &outside }, *how, mention);
+            self.above(node, if how.is_within() { &within } else { &outside }, *how, mention);
         }
         for member in &class.members {
             let is_in_body = matches!(member.member.kind, MemberKind::Field | MemberKind::Constant);
