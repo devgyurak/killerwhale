@@ -19,9 +19,17 @@ fn write(world: &World, name: &str, file: &str, text: &str) {
     std::fs::write(format!("{}/{file}", deep(world, name)), text).unwrap();
 }
 
+/// A world in which git knows who commits. Not every computer lets it guess.
+fn signed_world() -> World {
+    let world = World::new();
+    world.git("app", &["config", "user.name", "t"]);
+    world.git("app", &["config", "user.email", "t@example.invalid"]);
+    world
+}
+
 /// A project whose default branch has a class, with these worktrees.
 fn world(names: &[&str]) -> World {
-    let world = World::new();
+    let world = signed_world();
     world.kw("app", &["project", "add"]);
     let shop = world.path("app/packages/web/shop.py");
     std::fs::write(shop, "class Order:\n    def pay(self): return 1\n\n\n    def cancel(self): return 1\n").unwrap();
@@ -75,7 +83,7 @@ fn given_file_that_two_worktrees_give_one_name_when_listing_those_of_all_then_it
     #[case] expected: &str,
 ) {
     // Given
-    let world = World::new();
+    let world = signed_world();
     world.kw("app", &["project", "add"]);
     std::fs::write(world.path("app/packages/web/a.txt"), LINES).unwrap();
     std::fs::write(world.path("app/packages/web/b.txt"), LINES.to_uppercase()).unwrap();
