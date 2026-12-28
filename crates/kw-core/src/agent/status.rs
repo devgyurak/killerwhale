@@ -235,13 +235,14 @@ impl Status {
         let done = self.requested.iter().position(|requested| requested.is_same(call));
         done.map(|at| self.requested.remove(at));
         let requested = &self.requested;
-        // When it is known which one is done, one that names nothing is another one, and stays open. It may look so for
-        // longer than it is, but never the other way around.
+        // When it is known which one is done, a question that names nothing is another one, and stays open. It may look so
+        // for longer than it is, but never the other way around. A permission that names nothing is the notification about
+        // the same dialog: Grok sends one after its question.
         let is_known = |asked: &Asked| !asked.call.is_vague() && !call.is_vague() && asked.call.is_same(call);
         let has_known = self.asked.iter().any(is_known);
         self.asked.retain(|asked| {
             !asked.call.is_same(call)
-                || (has_known && asked.call.is_vague())
+                || (has_known && asked.call.is_vague() && asked.need == Some(Need::Question))
                 || requested.iter().any(|other| other.is_same(&asked.call))
         });
         self.asked.is_empty()
@@ -959,6 +960,20 @@ mod tests {
         // Then
         assert!(has_changed);
         assert_eq!(status.needs(), [(Need::Permission, 3), (Need::Question, 4)]);
+    }
+
+    #[test]
+    fn given_question_that_is_also_told_as_a_permission_without_a_name_when_it_is_answered_then_nothing_is_open() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(QUESTION, &call("", "1", "ask"), Source::Hook, 3);
+        status.apply(PERMISSION, Source::Hook, 4);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "1", "ask"), Source::Hook, 5);
+
+        // Then
+        assert_eq!((status.needs(), status.activity), (vec![], Activity::Working));
     }
 
     #[test]

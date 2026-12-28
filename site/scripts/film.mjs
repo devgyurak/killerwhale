@@ -1,11 +1,12 @@
 // Makes the film: `node scripts/film.mjs <folder with the pictures of the window> [seconds]`. With a number, only that picture.
 // Needs ffmpeg, img2webp (of the package webp), and playwright-core with its browser: `npm install --no-save playwright-core`, then `npx playwright-core install chromium`. See docs/architecture.md, "Site".
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
+import { replace } from "./film-files.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHOTS = path.resolve(HERE, "../../assets/readme");
@@ -42,6 +43,8 @@ try {
     const ffmpeg = (...rest) => execFileSync("ffmpeg", ["-v", "error", "-y", ...rest], { stdio: "inherit" });
     const input = ["-framerate", String(RATE), "-i", path.join(frames, "%04d.jpg")];
     ffmpeg(...input, "-c:v", "libx264", "-preset", "slow", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path.join(frames, "film.mp4"));
+    // For browsers without H.264, which has to be paid for. This format is free, and every one of those has it.
+    ffmpeg(...input, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "good", "-cpu-used", "1", "-row-mt", "1", "-g", "240", "-pix_fmt", "yuv420p", path.join(frames, "film.webm"));
     // GitHub plays no film that lies in the repository, but shows a moving picture.
     ffmpeg(...input, "-vf", `fps=${RATE / 3},scale=1200:-1`, path.join(frames, "small-%04d.png"));
     const small = (await readdir(frames)).filter((name) => name.startsWith("small-")).sort().map((name) => path.join(frames, name));
@@ -50,17 +53,7 @@ try {
     execFileSync("img2webp", ["-loop", "0", ...look, ...small, "-o", path.join(frames, "film.webp")], { stdio: ["ignore", "ignore", "inherit"] });
     // Here the whole window can be seen, before the view comes closer.
     ffmpeg("-i", file(Math.round(POSTER * RATE)), "-q:v", "3", path.join(frames, "film.jpg"));
-    // Only when all three are there and have been copied, for which the disk can be full, so that they do not show different films.
-    const made = ["film.mp4", "film.webp", "film.jpg"];
-    const copies = path.join(SHOTS, ".new");
-    // Stops when it is there: another run is at it, or was interrupted here. Then git has the old films, and the folder can go.
-    await mkdir(copies);
-    try {
-      for (const name of made) await copyFile(path.join(frames, name), path.join(copies, name));
-      for (const name of made) await rename(path.join(copies, name), path.join(SHOTS, name));
-    } finally {
-      await rm(copies, { recursive: true, force: true });
-    }
+    await replace(frames, SHOTS);
   }
 } finally {
   await browser?.close();

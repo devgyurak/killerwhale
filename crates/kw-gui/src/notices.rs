@@ -39,7 +39,7 @@ pub fn of_system() -> Permissions {
 const SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.killerwhale";
 
 #[cfg(target_os = "macos")]
-fn look() -> Permission {
+pub(crate) fn look() -> Permission {
     use std::ptr::NonNull;
     use std::time::Duration;
 

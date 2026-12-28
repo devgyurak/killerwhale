@@ -113,6 +113,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | All on, with a switch for each kind and none for all of them: both systems have that one for each app. Orca has one switch for permission and questions together, and none for work that failed. Not sent while the window is in front, as in Orca |
 | Screen for the settings | One dialog with all parts below each other and one search, and the shortcuts are a part of it. Orca has a page with more than forty parts. A list that is short enough to scroll needs no pages |
+| Sound of notifications | The one of the system, as in Orca at first, without a choice of others. A choice can follow when somebody misses it |
 | Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
 | New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
 | Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
