@@ -144,6 +144,7 @@ fn class(name: &str, kind: ClassKind, change: Change, members: &[(&str, &str, Ch
     ClassChange {
         class,
         change,
+        origin: None,
         moved_from: None,
         members: members.iter().map(member).collect(),
         has_other_outline: false,
@@ -171,7 +172,7 @@ fn report() -> ClassReport {
         relation("SameSite", RelationKind::Implements, "Rule", None, Added),
         relation("AnySite", RelationKind::Implements, "Rule", None, Removed),
     ];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+    ClassReport { changes: ClassChanges { classes, relations, ..ClassChanges::default() }, ..ClassReport::default() }
 }
 
 fn order() -> MergeOrder {

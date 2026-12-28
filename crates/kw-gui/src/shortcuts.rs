@@ -24,7 +24,7 @@ const NUMBERS: usize = 9;
 const MOVED: &str = "The shortcuts of this command have changed meanwhile, so nothing was done. Choose again.";
 
 /// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
-const LATE: &[&str] = &["settings"];
+const LATE: &[&str] = &["settings", "all_worktrees"];
 
 fn all() -> impl Iterator<Item = &'static Command> {
     NUMBERED.iter().chain(COMMANDS).chain(LOCAL)
@@ -616,5 +616,22 @@ mod tests {
         let written = all().map(|command| command.keys[system].len()).sum::<usize>();
         assert_eq!(now.values().map(Vec::len).sum::<usize>(), written);
         assert_eq!((now.len(), problems), (all().count(), Vec::new()));
+    }
+
+    #[rstest]
+    #[case::settings("settings", "cmd+,")]
+    #[case::all_worktrees("all_worktrees", "cmd+alt+m")]
+    fn given_command_newer_than_the_choice_of_the_user_when_they_have_its_keys_elsewhere_then_these_stay_there(
+        #[case] late: &str,
+        #[case] keys: &str,
+    ) {
+        // Given
+        let chosen = BTreeMap::from([("changes".to_owned(), vec![keys.to_owned()])]);
+
+        // When
+        let (now, problems) = effective(&table(true), &chosen, Keyboard::Mac);
+
+        // Then
+        assert_eq!((now["changes"].len(), now[late].len(), problems), (1, 0, Vec::new()));
     }
 }

@@ -29,6 +29,7 @@ Begin with this page, then read the one about what you change. Each begins with 
 | [Conflicts, checks, and going back](design/conflicts.md) | Merges that are tried out, tests the daemon runs, and files as they were before a turn |
 | [Costs and scores](design/costs.md) | What agents have used, and how good their work was |
 | [Classes](design/classes.md) | The class diagram |
+| [All worktrees](design/overlay.md) | What all worktrees have changed, in one view |
 | [Window](design/window.md) | Layout, settings, shortcuts, sidebar, dialogs, and measurements |
 | [Terminals in the window](design/window-terminals.md) | Drawing, input methods, keys, search, and links |
 | [Files, editor, and review](design/editor.md) | Files, language servers, unsaved text, and notes about changes |

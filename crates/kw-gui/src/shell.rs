@@ -45,6 +45,7 @@ use crate::motion;
 use crate::notices::Permission;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
+use crate::overlay::{OpenChange, Overlay};
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{Review, ReviewSignal};
 use crate::settings::Part;
@@ -102,6 +103,7 @@ actions!(
         PreviousWorkspace,
         ShowAgents,
         ShowMerges,
+        ShowAllWorktrees,
         CheckWorktree,
         ShowTurns,
         ShowCosts,
@@ -259,6 +261,7 @@ pub struct Shell {
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
+    pub(crate) overlay: Entity<Overlay>,
     /// Shown instead of the order.
     pub(crate) clash: Option<Clash>,
     pub(crate) changes: Entity<ChangesPanel>,
@@ -360,6 +363,7 @@ impl Shell {
         });
         let outcomes = cx.new(|cx| Outcomes::new(store.clone(), cx));
         let merges = cx.new(|cx| Merges::new(store.clone(), cx));
+        let overlay = cx.new(|cx| Overlay::new(store.clone(), cx));
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
@@ -374,6 +378,7 @@ impl Shell {
             }),
             cx.observe(&outcomes, |_, _, cx| cx.notify()),
             cx.observe(&merges, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&overlay, window, |shell, _, change, window, cx| shell.show_change(change, window, cx)),
             cx.subscribe_in(&explorer, window, |shell, _, signal, window, cx| shell.explored(signal, window, cx)),
             // Other folders may be open now.
             cx.observe(&explorer, |shell, _, cx| shell.watch_files(cx)),
@@ -399,6 +404,7 @@ impl Shell {
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
                 shell.outcomes.update(cx, |outcomes, cx| outcomes.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
+                shell.overlay.update(cx, |all, cx| all.set_active(is_active, cx));
                 if is_active {
                     shell.ask_motion(cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
@@ -461,6 +467,7 @@ impl Shell {
             trees,
             outcomes,
             merges,
+            overlay,
             clash: None,
             changes,
             files,
@@ -533,9 +540,10 @@ impl Shell {
             }
         }
         let groups = self.store.read(cx).layout().into_iter().flat_map(Layout::groups);
-        let mut shown = groups.filter_map(|group| Some(&group.visible()?.content));
-        let shows_merges = shown.any(|content| *content == Content::Merges);
+        let shown: Vec<_> = groups.filter_map(|group| Some(&group.visible()?.content)).collect();
+        let (shows_merges, shows_all) = (shown.contains(&&Content::Merges), shown.contains(&&Content::Overlay));
         self.merges.update(cx, |merges, cx| merges.show(shows_merges, cx));
+        self.overlay.update(cx, |all, cx| all.show(shows_all, cx));
         // A view without a tab is not kept in memory.
         let layouts = &self.store.read(cx).ui.layouts;
         let has_tab = |open: &OpenReview| {
@@ -589,10 +597,17 @@ impl Shell {
     }
 
     /// A view of changes has its new style already. When that was refused, it would be written with the next change.
+    /// Whether it shows lines or classes stays, because a click on a line of a file must lead there all the same.
     pub(crate) fn keep_style(&self, cx: &mut Context<Self>) {
-        if !self.may_set(cx) {
-            self.wear_style(self.store.read(cx).settings.review, cx);
+        if self.may_set(cx) {
+            return;
         }
+        let saved = self.store.read(cx).settings.review;
+        for open in &self.reviews {
+            let keep = |own: &mut ReviewStyle| *own = ReviewStyle { shows_classes: own.shows_classes, ..saved };
+            open.view.update(cx, |view, cx| view.style(keep, cx));
+        }
+        self.follow_clash_style(saved, cx);
     }
 
     /// Somebody may have changed them in the file, too.
@@ -634,7 +649,7 @@ impl Shell {
         let shown =
             store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
                 Content::Terminal(session) => Some(session),
-                Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
+                Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
@@ -783,6 +798,8 @@ impl Shell {
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
             shell.keep_style(cx);
+            // The title bar says what is in front.
+            cx.notify();
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -839,11 +856,22 @@ impl Shell {
         }
     }
 
-    /// The changes as a diagram of classes.
+    /// What another worktree did to a file, in the review of that worktree, where notes go to its agent.
+    fn show_change(&mut self, change: &OpenChange, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenChange { workspace, base, path, line, is_gone } = change;
+        self.store.update(cx, |store, cx| store.select(workspace, cx));
+        let scope = Scope::Since(Some(base.clone()));
+        self.review(scope.clone(), None, window, cx);
+        if let Some(view) = self.review_of(&scope, cx) {
+            view.update(cx, |view, cx| view.go_to(path.clone(), *line, *is_gone, cx));
+        }
+    }
+
     pub(crate) fn review_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Since(None), None, window, cx);
     }
 
+    /// The changes as a diagram of classes.
     pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
@@ -908,13 +936,28 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
+            Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
         }
     }
 
     pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
         let content = self.store.read(cx).layout()?.current()?.content.clone();
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
+    }
+
+    /// Are changes in front, and as a class diagram? The settings do not tell: a refused change of them stays in the view.
+    pub fn shows_classes(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        let (Some(Content::Review(scope)), Some(workspace)) = (front, store.selected()) else { return false };
+        let is_it = |open: &&OpenReview| open.workspace == workspace.id && open.scope == *scope;
+        let open = self.reviews.iter().find(is_it);
+        // One that is not made yet begins with the settings.
+        open.map_or(store.settings.review.shows_classes, |open| open.view.read(cx).shows_classes())
+    }
+
+    pub fn overlay(&self) -> &Entity<Overlay> {
+        &self.overlay
     }
 
     /// Is a dialog open that waits for the user?
@@ -1685,6 +1728,9 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
                 shell.open_tab(Content::Merges, window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowAllWorktrees, window, cx| {
+                shell.open_tab(Content::Overlay, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);

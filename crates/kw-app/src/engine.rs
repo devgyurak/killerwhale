@@ -1055,6 +1055,7 @@ impl Engine {
                 Reply::Done
             }
             Request::FindConflicts { project } => Reply::Conflicts(self.find_conflicts(&project)?),
+            Request::DefaultBranch { project } => Reply::DefaultBranch(self.field(&project)?.base),
             Request::OrderMerges { project } => {
                 Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
             }

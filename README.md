@@ -50,6 +50,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
+- **See all agents' work at once.** One view lays the changes of all worktrees over each other, by file or by class, and says who has changed what.
 - **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
 - **Know what to merge first.** killerwhale tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
 
