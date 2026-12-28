@@ -153,10 +153,18 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 ### Status bar
 
-- On the left the plan limits of each harness, with the time until a limit is empty again, such as `2d 1h`, in whole hours, and a button that asks for them again. <!-- sync: crates/kw-core/src/limits.rs::left --> Then how many agents wait, are done, or work; a click on a number goes from one of them to the next.
-- In a narrow window the limits give way first, and the sidebar lies over the content when it is opened.
+- On the left how many agents wait, are done, or work. A click on a number goes from one of them to the next.
+- In a narrow window the sidebar lies over the content when it is opened.
 - "Version X is out" when there is a newer one. A click opens its page, and the cross next to it is for not hearing of that version again.
-- On the right whether the computer stays awake.
+- On the right the usage limits, and whether the computer stays awake.
+
+### Usage limits
+
+- The status bar has those of the agents that work in the selected project, in any of its worktrees. When none does, it has the one that ended last there, and otherwise the one that starts in new worktrees. <!-- sync: crates/kw-gui/src/store.rs::kinds_here -->
+- Of each agent it shows the fullest limit for all models, and one for a single model only from 90% on. <!-- sync: crates/kw-core/src/limits.rs::URGENT=90 --> From there on it is red, with the time until it is empty again.
+- An agent that does not tell its limits has a dash. In a narrow window only the numbers are left.
+- A click opens a panel above the bar with all limits of all agents, those of the project first: the plan, how much is used, and when each limit is empty again, such as `2d 1h`, in whole hours. <!-- sync: crates/kw-core/src/limits.rs::left --> It also says why a limit is not known, and has the button that asks again.
+- "Usage limits of the agents" in the list of commands opens it, too. Escape, a click elsewhere, a dialog, and going to another place close it. <!-- sync: crates/kw-gui/src/usage.rs::usage -->
 
 ### Agents tab
 

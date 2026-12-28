@@ -88,7 +88,9 @@ impl Stop {
             )],
             Self::Tabs => &[later!("These buttons open another terminal: in a new tab, on the right, or below.")],
             Self::Status => &[
-                later!("The usage limits of your agents are shown here. The round arrow asks for them again."),
+                later!(
+                    "The usage limits of the agents in this project are shown here. Click them to see those of all agents."
+                ),
                 later!("The words beside it tell whether the computer may fall asleep. Click them to change that."),
             ],
         };

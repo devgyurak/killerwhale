@@ -6,7 +6,9 @@ In short:
 - What it is doing comes from hooks first, then from what its terminal shows. What nobody has told is unknown, never idle.
 - Prompts are typed only when they cannot answer a question by mistake.
 
-Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+
+`cursor-agent`, the program of Cursor, is Grok under another name and counts as Grok. So does what earlier versions stored as `cursor`. <!-- sync: crates/kw-core/src/agent/catalog.rs::recognize -->
 
 ## An agent is a process
 
@@ -159,17 +161,17 @@ An agent that has not told what it is doing may be asking something, so that nee
 - Claude Code tells its limits through the status line, which then shows the one in the user's own settings.
 - A status line in the settings of a project is not run in agents we start, because only Claude Code knows whether the user trusts that project. That has only the windows for all models, and only while it works. So it is also asked `get_usage`, a question the SDK of Anthropic declares as an experiment, which also has the models with a limit of their own, such as Fable.
 - It is started for that without hooks, servers, and tools, also when the user has a shell function with its name. It never gets a prompt, and has a few seconds to end by itself. <!-- sync: crates/kw-agents/src/usage.rs::claude -->
-- The status bar shows every window, such as the one of 5 hours and the one of the week. In a narrow window it shows only the fullest one of all models and each of those models; the tooltip always has all of them, and the plan.
+- The [status bar](window.md#usage-limits) shows only what stops an agent next, and a click on it shows every window and the plan.
 
 ### Other agents
 
-- The others are asked with commands of their own, too: Codex through `codex app-server`, Grok and the CLI of Cursor that became Grok with `grok usage --json`, OpenCode since 2.2 with `opencode api get`, and Copilot through its headless mode. <!-- sync: crates/kw-agents/src/usage.rs::copilot -->
+- The others are asked with commands of their own, too: Codex through `codex app-server`, Grok with `grok usage --json`, OpenCode since 2.2 with `opencode api get`, and Copilot through its headless mode. <!-- sync: crates/kw-agents/src/usage.rs::copilot -->
 - The program asks its provider with its own account, and we never read or send a token.
 
 ### How often
 
 - An agent that runs is asked every five minutes. <!-- sync: crates/kw-core/src/limits.rs::INTERVAL=300_000 -->
-- The user can ask at any time with the button beside the limits or `kw limits --refresh`; then nobody asks for 30 seconds, no window and no timer, so that no provider takes us for a flood. <!-- sync: crates/kw-core/src/limits.rs::HOLD=30_000 -->
+- The user can ask at any time with the button in the panel of the limits or `kw limits --refresh`; then nobody asks for 30 seconds, no window and no timer, so that no provider takes us for a flood. <!-- sync: crates/kw-core/src/limits.rs::HOLD=30_000 -->
 - An agent that has not answered yet is not asked a second time.
 
 ### Several accounts
@@ -183,7 +185,7 @@ An agent that has not told what it is doing may be asking something, so that nee
 ### Agents that do not run
 
 - Without the user only agents that run are asked. The user's own question goes to every agent that is installed, and the answer stays until the next one.
-- Grok, Cursor and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
+- Grok and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
 - Gemini CLI does not let other programs ask, and Pi has no plan of its own.
 - The status bar shows such an agent with a dash, and why when the mouse is over it.
 
@@ -214,7 +216,7 @@ Only the user: it ends an agent, and tells another provider what was said.
 
 ### What agents write down
 
-- `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok, Cursor and Gemini, a database for OpenCode. They are only read.
+- `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok and Gemini, a database for OpenCode. They are only read.
 - Compressed rollouts of Codex are not read.
 - The forms were taken from Orca and are checked with written examples, not with files of real agents. <!-- sync: crates/kw-core/src/transcript.rs::Reader -->
 
@@ -230,7 +232,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 
 ### Who
 
-- Agents that report such an end with their hook `StopFailure`: Claude Code, and by the same form Grok and the new Cursor, which nobody has tried with a real limit yet.
+- Agents that report such an end with their hook `StopFailure`: Claude Code, and by the same form Grok, which nobody has tried with a real limit yet.
 - Codex and the others report no reason for the end of a turn, so they are not told. <!-- sync: crates/kw-core/src/agent/hook.rs::HookReport -->
 
 ### When it is told

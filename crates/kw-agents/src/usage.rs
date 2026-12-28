@@ -4,7 +4,6 @@
 use std::io::{BufRead, Read};
 use std::time::Duration;
 
-use kw_core::agent::AgentKind;
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
 use serde_json::{Value, json};
@@ -40,13 +39,12 @@ fn has_usage(help: &str) -> bool {
     help.lines().any(is_own) && help.contains("--json")
 }
 
-pub(crate) fn grok(shell: &LoginShell, kind: AgentKind, now: Millis) -> Result<Limits, String> {
-    let program = kind.program();
-    if !output(shell, &[program, "usage", "--help"]).is_ok_and(|help| has_usage(&help)) {
+pub(crate) fn grok(shell: &LoginShell, now: Millis) -> Result<Limits, String> {
+    if !output(shell, &["grok", "usage", "--help"]).is_ok_and(|help| has_usage(&help)) {
         return Err("this version does not tell".into());
     }
-    let answer = object_in(&output(shell, &[program, "usage", "--json"])?).ok_or("it did not tell")?;
-    Limits::from_grok(kind, &answer, now).ok_or_else(|| "nobody has signed in with a plan".into())
+    let answer = object_in(&output(shell, &["grok", "usage", "--json"])?).ok_or("it did not tell")?;
+    Limits::from_grok(&answer, now).ok_or_else(|| "nobody has signed in with a plan".into())
 }
 
 fn is_since(version: &str, first: [u32; 2]) -> bool {

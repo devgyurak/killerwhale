@@ -110,6 +110,8 @@ actions!(
         CheckWorktree,
         ShowTurns,
         ShowCosts,
+        /// All usage limits, in a panel above the status bar.
+        ShowLimits,
         HandOver,
         SetCheck,
         AddProject,
@@ -168,7 +170,7 @@ const LEAST_CONTENT: f32 = 354.0;
 const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
 /// In a narrower window the numbers in the status bar stand without words.
 const ROOM_FOR_WORDS: f32 = 480.0;
-/// Below it the status bar shows only the limits that stop an agent next.
+/// In a narrower window the usage limits in the status bar are only numbers.
 const ROOM_FOR_LIMITS: f32 = 900.0;
 
 /// Widths are kept as they are at the usual size of the text, and grow with it.
@@ -258,6 +260,8 @@ pub struct Shell {
     pub(crate) stops: Vec<Stop>,
     /// Until when nobody may ask for the limits, and a timer is set for it.
     pub(crate) limits_held_until: Option<Millis>,
+    /// The panel with all limits is open.
+    pub(crate) shows_limits: bool,
     /// A project that was just added, and is opened when its folder is known here.
     pub(crate) awaited: Option<ProjectId>,
     /// Was added, to a group or none, and is not there in the list yet.
@@ -484,6 +488,7 @@ impl Shell {
             spots: Spots::default(),
             stops: Vec::new(),
             limits_held_until: None,
+            shows_limits: false,
             awaited: None,
             added: None,
             projects_scroll: ScrollHandle::new(),
@@ -1024,6 +1029,8 @@ impl Shell {
                 },
             },
         };
+        // Without the keyboard it could not be closed with Escape.
+        self.shows_limits = false;
         window.focus(&handle, cx);
         self.notice(window, cx);
         cx.notify();
@@ -1482,7 +1489,7 @@ impl Shell {
         let kinds: Vec<_> = kinds.filter(|(_, count)| *count > 0).collect();
         let questions = store.state.teams.decisions.len();
         let has_words = width >= theme::pixels(ROOM_FOR_WORDS, cx);
-        let limits = self.limits(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
+        let usage = self.usage(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
         let connection = match &store.connection {
             Connection::Live => None,
             Connection::Opening => Some(t!("connecting\u{2026}").to_owned()),
@@ -1533,11 +1540,7 @@ impl Shell {
                     .items_center()
                     .gap(dp(16.0))
                     .child(self.spots.mark(Stop::Status))
-                    // They may be cut off when the window is narrow, and nothing else may.
-                    .children((!limits.is_empty()).then(|| {
-                        div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)
-                    }))
-                    .child(self.refresh_button(cx))
+                    .child(usage)
                     .child(self.awake(cx)),
             )
     }
@@ -1770,6 +1773,10 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowLimits, _, cx| {
+                shell.shows_limits = !shell.shows_limits;
+                cx.notify();
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowTurns, window, cx| shell.show_turns(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {

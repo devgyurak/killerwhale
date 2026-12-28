@@ -19,7 +19,7 @@ const [REWIND, WAITING] = [[1038, 782], [560, 600]];
 const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
 const picture = new URL(lang === "ko" ? "/share-ko.png" : "/share.png", Astro.site);
-const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["cursor", "Cursor"], ["copilot", "GitHub Copilot"]];
+const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"], ["pi", "Pi"], ["gemini", "Gemini"], ["opencode", "OpenCode"], ["copilot", "GitHub Copilot"]];
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
 const also = [1, 2, 3, 4, 5, 6].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [

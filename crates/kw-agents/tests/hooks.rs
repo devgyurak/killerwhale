@@ -107,7 +107,7 @@ fn given_folder_that_the_user_has_set_when_looking_for_the_file_then_it_is_there
     let hooks = Hooks::of(variable, Path::new("/home"), Path::new("/kw"), Path::new("/data"));
 
     // Then
-    assert_eq!(hooks.told(kind).map(|told| told.file), Some(expected.to_owned()));
+    assert_eq!(hooks.told(kind).file, expected);
 }
 
 #[test]
@@ -714,7 +714,7 @@ fn given_deleted_data_folder_when_killerwhale_moved_then_entries_as_we_write_the
     // Given
     let mut s = setup();
     s.hooks.add(kind).unwrap();
-    let path = s.hooks.file(kind).unwrap();
+    let path = s.hooks.file(kind);
     std::fs::write(&path, read(&path).replacen("\"timeout\": 10", &format!("\"timeout\": {seconds}"), 1)).unwrap();
     std::fs::remove_dir_all(s.path("kw")).unwrap();
     s.hooks.cli = "/new/place/kw".into();
@@ -731,7 +731,7 @@ fn given_extension_the_user_has_changed_and_deleted_data_folder_when_killerwhale
     // Given
     let mut s = setup();
     s.hooks.add(AgentKind::Pi).unwrap();
-    let path = s.hooks.file(AgentKind::Pi).unwrap();
+    let path = s.hooks.file(AgentKind::Pi);
     let changed = read(&path) + "// mine\n";
     std::fs::write(&path, &changed).unwrap();
     std::fs::remove_dir_all(s.path("kw")).unwrap();

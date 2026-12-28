@@ -441,10 +441,8 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
-            let installed =
-                Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
-                    .installed();
-            installed.into_iter().filter(|kind| Hooks::SUPPORTED.contains(kind)).collect()
+            Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
+                .installed()
         }
         None => Hooks::SUPPORTED.to_vec(),
     };
@@ -453,7 +451,7 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let mut failed = false;
     for kind in kinds {
         let result = change.map_or(Ok(()), |installed| hooks.set(kind, installed).map(drop));
-        let line = match result.and_then(|()| Ok((hooks.state(kind)?, hooks.file(kind)?))) {
+        let line = match result.and_then(|()| Ok((hooks.state(kind)?, hooks.file(kind)))) {
             Ok((state, file)) => {
                 let text = match state {
                     HookState::Installed => "installed",

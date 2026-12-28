@@ -177,6 +177,7 @@ pub const COMMANDS: &[Command] = commands! {
     Agents continue_with_another_agent: "Continue with another agent\u{2026}", Everywhere [] [] => shell::HandOver;
     Agents hooks: "Hooks of agents: let them report what they do\u{2026}", Everywhere [] [] => shell::ShowHooks;
     Agents costs: "Costs and scores of the agents", Everywhere [] [] => shell::ShowCosts;
+    Agents usage_limits: "Usage limits of the agents", Everywhere [] [] => shell::ShowLimits;
     Agents go_on_after_limits: "Let agents go on after a usage limit", Everywhere [] [] => shell::ToggleComebacks, on if |on| on.has_comebacks;
     Changes review_changes: "Review changes", Everywhere ["cmd+alt+g"] ["ctrl+alt+g"] => shell::ReviewChanges;
     Changes review_branch: "Review the whole branch", Everywhere [] [] => shell::ReviewBranch;

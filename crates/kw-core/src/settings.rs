@@ -242,7 +242,7 @@ const ENTRIES: [Entry; 26] = [
         set: |settings, value| {
             settings.starts_with = read(value, |value| match value.as_str()? {
                 "terminal" => Some(StartsWith::Terminal),
-                id => AgentKind::ALL.into_iter().find(|kind| kind.id() == id).map(StartsWith::Agent),
+                id => AgentKind::from_id(id).map(StartsWith::Agent),
             })?;
             Some(())
         },

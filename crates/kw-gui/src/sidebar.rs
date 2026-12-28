@@ -1,7 +1,6 @@
 //! Projects, their worktrees, and the agents in them.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -15,13 +14,12 @@ use kw_app::api::Request;
 use kw_core::agent::{Activity, Agent, Need};
 use kw_core::graph::NodeState;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::limits::{HOLD, Limits, Untold};
 use kw_core::order::Place;
 use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 use kw_core::pull_request::{PullAnswer, PullRequest};
 use kw_core::source_control::Digest;
 
-use crate::assets::{CREW, FOLDER, PLUS, REFRESH, arrow, icon, icon_of};
+use crate::assets::{CREW, FOLDER, PLUS, arrow, icon, icon_of};
 use crate::checks::{in_words, part};
 use crate::dialogs::Naming;
 use crate::faces::owner_of;
@@ -204,129 +202,6 @@ impl Shell {
             }
         }
         None
-    }
-
-    /// How much of their plans the agents have used, beside each other. Without room only what matters most.
-    pub(crate) fn limits(&self, has_room: bool, cx: &Context<Self>) -> Vec<AnyElement> {
-        let palette = Palette::get(cx);
-        let state = &self.store.read(cx).state;
-        let (all, untold) = (&state.limits, &state.untold_limits);
-        let fullest = |limits: &Limits| limits.current(now()).into_iter().max_by_key(|window| window.used_percent);
-        let most = all.iter().filter_map(fullest).map(|window| window.used_percent).max().unwrap_or_default();
-        let rows = all.iter().map(|limits| {
-            let (now, known) = (now(), limits.current(now()));
-            // The tooltip has all of them.
-            let gauges = if has_room { known.clone() } else { limits.shown(now) };
-            let gauges = gauges.into_iter().map(|window| {
-                let used = f32::from(window.used_percent) / 100.0;
-                let is_urgent = window.used_percent >= 90 && window.used_percent == most;
-                let color = if is_urgent { palette.danger } else { palette.dim };
-                let gauge = div().w(dp(26.0)).h(dp(3.0)).rounded_full().bg(palette.line);
-                let gauge = gauge.child(div().h_full().w(gpui::relative(used)).rounded_full().bg(color));
-                let left = window.left(now).filter(|_| is_urgent).map(|left| t!("{left} left", left = left));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(5.0))
-                    .child(window.label())
-                    .child(gauge)
-                    .child(div().text_color(color).child(format!("{}%", window.used_percent)))
-                    .children(left.map(|left| div().text_color(palette.faint).child(left)))
-            });
-            let about = known.iter().map(|window| {
-                let reset = window
-                    .left(now)
-                    .map(|left| format!(", {}", t!("resets in {left}", left = left)))
-                    .unwrap_or_default();
-                format!("{} {}%{reset}", window.label(), window.used_percent)
-            });
-            let about = about.collect::<Vec<_>>().join(" \u{b7} ");
-            let why = untold.iter().find(|untold| untold.kind == limits.kind);
-            let why =
-                why.map(|untold| format!(" ({})", t!("not asked anew: {why}", why = untold.why))).unwrap_or_default();
-            let plan = limits.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default();
-            let about = format!("{}{plan}: {about}{why}", limits.kind.label());
-            div()
-                .id(limits.kind.label())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(dp(8.0))
-                .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-                .child(icon(icon_of(limits.kind), dp(13.0), palette.text))
-                .children(gauges)
-                .into_any_element()
-        });
-        let is_unknown = |untold: &&Untold| all.iter().all(|limits| limits.kind != untold.kind);
-        let unknown = untold.iter().filter(is_unknown).map(|untold| {
-            let about = t!("{agent}: the limits are not known, {why}", agent = untold.kind.label(), why = untold.why);
-            div()
-                .id(untold.kind.label())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(dp(5.0))
-                .text_color(palette.faint)
-                .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-                .child(icon(icon_of(untold.kind), dp(13.0), palette.faint))
-                .child("\u{2013}")
-                .into_any_element()
-        });
-        rows.chain(unknown).collect()
-    }
-
-    /// Asks the agents for their limits. Nobody may for a while after that, in no window.
-    pub(crate) fn refresh_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let palette = Palette::get(cx);
-        let is_held = self.is_limits_held();
-        let about = if is_held {
-            t!("The agents were asked for their limits just now.")
-        } else {
-            t!("Ask the agents for their limits")
-        };
-        let button = div()
-            .id("refresh-limits")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(dp(18.0))
-            .rounded(theme::ROUND)
-            .tooltip(move |window, cx| Tooltip::new(about).build(window, cx))
-            .child(icon(REFRESH, dp(12.0), if is_held { palette.line } else { palette.dim }));
-        if is_held {
-            return button;
-        }
-        button.cursor_pointer().hover(|style| style.bg(palette.hover)).on_click(cx.listener(|shell, _, _, cx| {
-            // A second click may come before the daemon tells that nobody may ask.
-            if !shell.is_limits_held() {
-                shell.hold_limits(now() + HOLD, cx);
-                shell.ask(Request::RefreshLimits, cx);
-            }
-        }))
-    }
-
-    /// May nobody ask for the limits now?
-    fn is_limits_held(&self) -> bool {
-        // The clock may have been set back since.
-        self.limits_held_until.is_some_and(|until| (1..=HOLD).contains(&until.saturating_sub(now())))
-    }
-
-    /// Nobody may ask for the limits until then. Draws the button anew when it can be used again.
-    pub(crate) fn hold_limits(&mut self, until: Millis, cx: &mut Context<Self>) {
-        let left = until.saturating_sub(now());
-        // The clock may have been set back, and then the time is far away.
-        if !(1..=HOLD).contains(&left) || self.limits_held_until == Some(until) {
-            return;
-        }
-        self.limits_held_until = Some(until);
-        cx.spawn(async move |shell, cx| {
-            cx.background_executor().timer(Duration::from_millis(left + 50)).await;
-            // Fails when the window is closed.
-            let _ = shell.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-        cx.notify();
     }
 
     /// Below all projects. A right click here is about none of them.
