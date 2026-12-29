@@ -277,3 +277,20 @@ fn given_newer_agent_in_front_without_a_title_when_reading_the_tab_then_its_task
     // Then
     assert_eq!((task.as_str(), kind), ("Review the login redirect", kw_core::agent::AgentKind::Codex));
 }
+
+#[test]
+fn given_plain_terminal_title_with_a_mark_when_read_then_it_is_kept() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][1]["title"] = json!("⚠ prod-db");
+
+    // When
+    let desk = desk(selected("ws_2"), value);
+    let title = desk.store.read_with(&desk.cx, |store, _| {
+        let session = store.state.sessions.iter().find(|session| session.id.to_string() == "se_2").unwrap();
+        store.tab_title(session)
+    });
+
+    // Then
+    assert_eq!(title, "⚠ prod-db");
+}

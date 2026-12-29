@@ -1,6 +1,8 @@
 //! Reads the activity of an agent from the title it gives its terminal. Used when it has no hooks.
 //! Rules from Orca `src/shared/agent-status/title/agent-title-status.ts`.
 
+use std::borrow::Cow;
+
 use super::{AgentKind, Need, Signal};
 
 fn is_spinner(c: char) -> bool {
@@ -32,6 +34,9 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
+    if kind == AgentKind::Codex && is_codex_action_required(title) {
+        return Some(Signal::NeedsYou(Need::Permission));
+    }
     // At the end only: a folder or conversation may be called anything.
     if WAITING.iter().any(|word| lower.ends_with(word)) && !matches!(kind, AgentKind::Claude | AgentKind::Pi) {
         return Some(Signal::NeedsYou(Need::Permission));
@@ -58,12 +63,21 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇', '\u{23f2}']) {
         return None;
     }
-    let braille = title.trim_start().chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
+    let leading = title.trim_start().chars().next();
+    let braille = leading.is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
+    let leading_mark = leading.filter(|c| is_activity(*c)).map(|c| c.to_string());
     let stripped = without_activity(title);
     let text = stripped.trim();
     if text.is_empty() {
         return None;
     }
+    let text =
+        if let Some(mark) = leading_mark.as_deref().filter(|mark| text.split_whitespace().any(|word| word == *mark)) {
+            Cow::Owned(text.split_whitespace().filter(|word| *word != mark).collect::<Vec<_>>().join(" "))
+        } else {
+            Cow::Borrowed(text)
+        };
+    let text = text.as_ref();
     let text =
         if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
     if kind == AgentKind::Codex && text.contains('|') {
@@ -272,6 +286,13 @@ fn wrapper_takes_value(wrapper: &str, option: &str) -> bool {
     }
 }
 
+fn is_codex_action_required(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    let first = lower.split('|').next().unwrap_or(&lower).trim();
+    let state = first.trim_start_matches(|c: char| !c.is_alphanumeric());
+    state == "action required" || lower.ends_with(" - action required") || lower.starts_with("action required |")
+}
+
 fn is_agent_word(word: &str, aliases: &[&str]) -> bool {
     let word = word.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';' | '(' | ')'));
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
@@ -314,13 +335,8 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if WAITING.contains(&lower) {
         return true;
     }
-    if kind == AgentKind::Codex {
-        let first = lower.split('|').next().unwrap_or(lower).trim();
-        let state = first.trim_start_matches(|c: char| !c.is_alphanumeric());
-        if state == "action required" || lower.ends_with(" - action required") || lower.starts_with("action required |")
-        {
-            return true;
-        }
+    if kind == AgentKind::Codex && is_codex_action_required(lower) {
+        return true;
     }
     if state_with_context(lower) {
         return true;
@@ -444,6 +460,7 @@ mod tests {
     #[case::real_cursor_word(AgentKind::Grok, "Cursor position bug", Some("Cursor position bug"))]
     #[case::real_python_word(AgentKind::Claude, "Python SDK for Claude", Some("Python SDK for Claude"))]
     #[case::real_scoped_package(AgentKind::Claude, "@types/node: bump version", Some("@types/node: bump version"))]
+    #[case::codex_repeated_frame(AgentKind::Codex, "⠙ renaming... ⠙ | scratch", Some("renaming... | scratch"))]
     #[case::codex_bare_resume(AgentKind::Codex, "codex resume", None)]
     #[case::launch_pnpm_dlx(AgentKind::Claude, "pnpm dlx claude", None)]
     #[case::launch_mise_x(AgentKind::Claude, "mise x -- claude", None)]
@@ -504,6 +521,7 @@ mod tests {
     #[case::folder_and_state("shop | Ready", &["shop"], None)]
     #[case::state_and_name("Working | Codex", &[], None)]
     #[case::real_pipe("Fix login | shop", &["shop"], Some("Fix login | shop"))]
+    #[case::repeated_frame_and_folder("⠙ Working ⠙ | shop", &["shop"], None)]
     fn given_codex_pipe_title_when_reading_with_its_folders_then_only_state_and_folder_is_no_summary(
         #[case] title: &str,
         #[case] folders: &[&str],
@@ -558,6 +576,8 @@ mod tests {
     #[case(AgentKind::Claude, "✳ ask permission", Some(Signal::Resting))]
     #[case(AgentKind::Codex, "⠹ app", Some(Signal::Working))]
     #[case(AgentKind::Codex, "app - Action Required", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case(AgentKind::Codex, "Action Required | shop", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case(AgentKind::Codex, "[ ! ] Action Required | shop", Some(Signal::NeedsYou(Need::Permission)))]
     #[case(AgentKind::Codex, "app", Some(Signal::Resting))]
     #[case(AgentKind::Gemini, "✋ Action required (app)", Some(Signal::NeedsYou(Need::Permission)))]
     #[case(AgentKind::Gemini, "◇ Ready (app)", Some(Signal::Resting))]

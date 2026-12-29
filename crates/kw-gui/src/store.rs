@@ -938,7 +938,10 @@ impl Store {
         if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
             return name.to_owned();
         }
-        let Some(agent) = self.tab_agent(session) else { return crate::panes::title(session) };
+        let Some(agent) = self.tab_agent(session) else {
+            let has_agent = self.state.agents.iter().any(|agent| agent.session.as_ref() == Some(&session.id));
+            return if has_agent { crate::panes::title_without_marks(session) } else { crate::panes::title(session) };
+        };
         self.summary_of(agent).or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 

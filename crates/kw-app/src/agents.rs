@@ -122,6 +122,8 @@ struct Table {
     strays: HashMap<String, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
+    /// Terminal leaders last seen running a shell, so an exec into an agent knows the shell's title is older.
+    shell_leaders: HashSet<u32>,
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
@@ -163,8 +165,11 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        if owns_title && let Some(signal) = read_title(agent.kind, &place.title) {
-            agent.status.apply(signal, Source::Title, now);
+        if owns_title {
+            agent.title_applied_at = place.title_at;
+            if let Some(signal) = read_title(agent.kind, &place.title) {
+                agent.status.apply(signal, Source::Title, now);
+            }
         }
         if let Some(signal) = self.early.remove(&place.session) {
             agent.status.apply(signal, Source::Program, now);
@@ -259,7 +264,14 @@ fn record(agent: &Agent) -> Option<Change> {
     put(
         AGENT,
         agent.id.as_str(),
-        &Agent { task: None, crew: Crew::default(), title_owner: false, in_front: false, ..agent.clone() },
+        &Agent {
+            task: None,
+            crew: Crew::default(),
+            title_owner: false,
+            in_front: false,
+            title_applied_at: 0,
+            ..agent.clone()
+        },
     )
 }
 
@@ -784,7 +796,7 @@ impl Agents {
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
-        if place.is_some_and(|place| place.leader == process.pid) {
+        if place.is_some_and(|place| place.leader == process.pid) && self.table().shell_leaders.contains(&process.pid) {
             began_at = now;
         }
         let mut agent = Agent {
@@ -802,6 +814,7 @@ impl Agents {
             began_at,
             title_owner: false,
             in_front: false,
+            title_applied_at: 0,
             ended_at: None,
             cut_off: false,
             limited: None,
@@ -1023,6 +1036,12 @@ impl Agents {
                 }
             }
         }
+        table.shell_leaders = places
+            .iter()
+            .filter_map(|place| Some((place.leader, by_pid.get(&place.leader)?)))
+            .filter(|(_, process)| is_shell(&process.arguments))
+            .map(|(leader, _)| leader)
+            .collect();
         drop(table);
         if settled {
             self.changes.announce();
@@ -1222,22 +1241,34 @@ impl Agents {
         // The caller announces the new title anyway.
         let mut table = self.table();
         let (chosen, _) = self.choose_title_owner(&mut table, session, now, front);
-        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
-            && let Some(signal) = read_title(agent.kind, title)
-        {
-            agent.status.apply(signal, Source::Title, now);
+        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            agent.in_front = front.is_some_and(|front| {
+                agent.pid.is_some_and(|pid| {
+                    self.ports.processes.group_of(pid) == Some(front)
+                        && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                })
+            });
+        }
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
+            agent.title_applied_at = now;
+            if let Some(signal) = read_title(agent.kind, title) {
+                agent.status.apply(signal, Source::Title, now);
+            }
         }
     }
 
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
     pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
-        let (chosen, changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
-        if changed
-            && let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
-            && let Some(signal) = read_title(agent.kind, title)
+        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
+            && agent.title_applied_at != title_at
         {
-            agent.status.apply(signal, Source::Title, self.ports.clock.now());
+            let now = self.ports.clock.now();
+            if let Some(signal) = read_title(agent.kind, title) {
+                changed |= agent.status.apply(signal, Source::Title, now);
+            }
+            agent.title_applied_at = title_at;
         }
         changed
     }

@@ -1488,3 +1488,55 @@ fn given_agent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_th
     // Then
     assert_eq!(matches!(s.only().status.activity, Activity::NeedsYou(_)), is_open);
 }
+
+#[test]
+fn given_agent_that_is_the_terminal_leader_when_a_title_arrives_before_discovery_then_it_is_shown() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = || {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: "⠂ Fix login".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+
+    // When
+    s.agents.scan(&place, &owner);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!((agent.status.source, agent.status.activity), (kw_core::agent::Source::Title, Activity::Working));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_an_old_title_is_seen_then_it_is_not_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    let title = |text: &str| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title(""), &owner);
+    s.processes.become_program(200, "claude");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title("shop (main)"), &owner);
+
+    // Then
+    assert!(!s.only().title_owner);
+}
