@@ -66,6 +66,10 @@ pub enum Signal {
         outcome: Outcome,
         background: bool,
     },
+    /// A finished report without a list of background work. It does not end waiting for background work.
+    Unlisted {
+        outcome: Outcome,
+    },
     ChildWorking,
     ChildFinished {
         background: bool,
@@ -232,7 +236,7 @@ impl Status {
         }
     }
 
-    /// Work goes on after a question was answered; a finished turn with background work returns to waiting for it.
+    /// A child's question was answered; a finished turn with background work returns to waiting for it.
     fn continue_work(&mut self, now: Millis) {
         if let Some(outcome) = self.pending {
             self.enter(Activity::Background, now);
@@ -240,6 +244,18 @@ impl Status {
         } else {
             self.enter(Activity::Working, now);
         }
+    }
+
+    /// A main agent's work goes on after an answer; only a child's question returns to waiting for background work.
+    fn main_works(&mut self, now: Millis) {
+        self.pending = None;
+        self.enter(Activity::Working, now);
+    }
+
+    /// Did the open question come from a subagent?
+    fn child_asked(&self) -> bool {
+        self.asked.iter().any(|asked| asked.call.agent.is_some())
+            || self.requested.iter().any(|requested| requested.agent.is_some())
     }
 
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
@@ -255,6 +271,11 @@ impl Status {
     fn rest(&mut self, now: Millis) {
         match self.activity {
             Activity::Unknown => self.enter(Activity::Idle, now),
+            Activity::Working if self.pending.is_some() => {
+                let outcome = self.pending;
+                self.enter(Activity::Background, now);
+                self.pending = outcome;
+            }
             Activity::Working | Activity::NeedsYou(_) => self.finish(Outcome::Completed, false, now),
             Activity::Background | Activity::Idle | Activity::Done(_) => {}
         }
@@ -331,7 +352,6 @@ impl Status {
             }
             return false;
         }
-        self.last_real = now;
         if let Activity::NeedsYou(need) = self.activity {
             self.asked.iter_mut().for_each(|asked| asked.need = asked.need.or(Some(need)));
         }
@@ -365,7 +385,11 @@ impl Status {
                 && now.saturating_sub(self.since) >= LATE_FRAME;
             if answered {
                 self.escaped = None;
-                self.continue_work(now);
+                if self.child_asked() {
+                    self.continue_work(now);
+                } else {
+                    self.main_works(now);
+                }
                 return true;
             }
             return self.settle(now, true);
@@ -386,6 +410,7 @@ impl Status {
         }
         self.source = source;
         self.updated = now;
+        self.last_real = now;
         match signal {
             Signal::Started => {
                 self.requested.clear();
@@ -401,15 +426,12 @@ impl Status {
                     self.enter(Activity::Working, now);
                 }
             }
+            Signal::Working if source == Source::Title && self.pending.is_some() => {
+                self.enter(Activity::Working, now);
+            }
             Signal::Working => {
-                let was_asking = matches!(self.activity, Activity::NeedsYou(_));
                 if self.is_answered_by(call) {
-                    if was_asking {
-                        self.continue_work(now);
-                    } else {
-                        self.pending = None;
-                        self.enter(Activity::Working, now);
-                    }
+                    self.main_works(now);
                 } else {
                     self.pending = None;
                 }
@@ -453,6 +475,12 @@ impl Status {
                 } else {
                     // A subagent that goes on asks. The turn is over after that.
                     self.pending = Some(outcome);
+                }
+            }
+            Signal::Unlisted { outcome } => {
+                if self.activity != Activity::Background {
+                    self.requested.retain(|requested| requested.agent.is_some());
+                    self.finish(outcome, false, now);
                 }
             }
             // Children work inside a turn and may outlive it. They never open a new one.
@@ -1217,12 +1245,8 @@ mod tests {
         assert_eq!((rested, status.activity), (Activity::Background, Activity::Background));
     }
 
-    #[rstest]
-    #[case::main(Signal::Working)]
-    #[case::child(Signal::ChildWorking)]
-    fn given_background_work_when_its_question_is_answered_then_it_waits_for_the_background_work_again(
-        #[case] answer: Signal,
-    ) {
+    #[test]
+    fn given_background_work_when_its_child_question_is_answered_then_it_waits_for_the_background_work_again() {
         // Given
         let mut status = after(&[
             (1, Source::Hook, Signal::NewTurn),
@@ -1234,13 +1258,33 @@ mod tests {
         status.apply_call(PERMISSION, &asked, Source::Hook, 5);
 
         // When
-        let changed = status.apply_call(answer, &asked, Source::Hook, 6);
+        let changed = status.apply_call(Signal::ChildWorking, &asked, Source::Hook, 6);
 
         // Then
         assert!(changed);
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
         assert!(!status.settle(6 + SETTLE, true));
         assert_eq!(status.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_background_work_when_the_main_agent_asks_and_is_answered_then_it_works() {
+        // Given
+        let mut status = after(&[
+            (1, Source::Hook, Signal::NewTurn),
+            (2, Source::Title, Signal::Working),
+            (3, Source::Hook, DONE_BUT_BUSY),
+            (4, Source::Title, Signal::Resting),
+        ]);
+        let asked = call("", "q1", "");
+        status.apply_call(PERMISSION, &asked, Source::Hook, 5);
+
+        // When
+        let changed = status.apply_call(Signal::Working, &asked, Source::Hook, 6);
+
+        // Then
+        assert!(changed);
+        assert_eq!((status.activity, status.pending), (Activity::Working, None));
     }
 
     #[test]
@@ -1259,6 +1303,35 @@ mod tests {
         assert_eq!((status.activity, status.pending), (Activity::Working, None));
         assert!(!child_stopped);
         assert_eq!(status.activity, Activity::Working);
+    }
+
+    #[test]
+    fn given_background_work_when_an_unlisted_end_arrives_then_it_keeps_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 3);
+        let after_unlisted = status.activity;
+        status.apply(DONE, Source::Hook, 4);
+
+        // Then
+        assert_eq!((after_unlisted, status.activity), (Activity::Background, Activity::Done(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_work_when_only_the_title_shows_work_and_rests_then_it_keeps_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.apply(Signal::Working, Source::Title, 2 + YIELD + 1);
+        let working = (status.activity, status.pending);
+        status.apply(Signal::Resting, Source::Title, 2 + YIELD + 2);
+
+        // Then
+        assert_eq!((working.0, working.1), (Activity::Working, Some(Outcome::Completed)));
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 
     #[test]
@@ -1317,6 +1390,23 @@ mod tests {
 
         // Then
         assert_eq!((still, early, stale), (false, false, true));
+        assert_eq!(status.activity, Activity::Unknown);
+    }
+
+    #[test]
+    fn given_lost_working_turn_when_lesser_source_reports_then_heartbeat_cap_is_not_extended() {
+        // Given
+        let start = 10;
+        let mut status = after(&[(start, Source::Hook, Signal::NewTurn)]);
+        let end_of_turn = start + LONG_SILENCE;
+
+        // When
+        status.apply(Signal::Resting, Source::Title, start + 1_000);
+        status.apply(Signal::Alive, Source::Hook, end_of_turn + STALE);
+        let stale = status.settle(end_of_turn + STALE, true);
+
+        // Then
+        assert!(stale);
         assert_eq!(status.activity, Activity::Unknown);
     }
 

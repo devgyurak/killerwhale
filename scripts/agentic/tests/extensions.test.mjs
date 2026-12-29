@@ -111,9 +111,14 @@ test("Given a Pi turn When three minutes pass and the turn ends Then heartbeats 
   fake.clock.advance(10 * 60 * 1000);
   fake.tick();
   const after = fake.events.filter((event) => event.event === "heartbeat").length;
+  handlers.get("agent_start")({}, piContext);
+  fake.events.length = 0;
+  fake.clock.advance(3 * 60 * 1000);
+  fake.tick();
+  const next = fake.events.filter((event) => event.event === "heartbeat").length;
 
   // Then
-  assert.deepEqual([early, due, after], [0, 1, 0]);
+  assert.deepEqual([early, due, after, next], [0, 1, 0, 1]);
 });
 
 test("Given a Pi session that shuts down When the extension loads again Then its handlers are registered", () => {

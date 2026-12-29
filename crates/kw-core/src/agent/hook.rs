@@ -376,7 +376,7 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         // The text is that of the error.
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
-        "idleprompt" => Some(Signal::Finished { outcome: Outcome::Completed, background: false }),
+        "idleprompt" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
         _ if ["permission", "approv", "allow", "confirm"].iter().any(|word| message.contains(word)) => {
@@ -391,8 +391,11 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
 
 fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     let child = text(payload, &["agent_id", "agentId"]).is_some();
+    let listed = background_tasks(payload).is_some();
     let goes_on = background_work(payload).unwrap_or(false);
-    let finished = |outcome| Some(Signal::Finished { outcome, background: goes_on });
+    let finished = |outcome| {
+        Some(if listed { Signal::Finished { outcome, background: goes_on } } else { Signal::Unlisted { outcome } })
+    };
     let working = || Some(if child { Signal::ChildWorking } else { Signal::Working });
     let asks = || text(payload, &["tool_name", "toolName", "name"]).is_some_and(asks_the_user);
     match event {
@@ -617,12 +620,12 @@ mod tests {
     #[case(AgentKind::Claude, json!({"hook_event_name": "SessionStart", "source": "compact"}), None)]
     #[case(AgentKind::Claude, json!({"hook_event_name": "PreCompact"}), None)]
     #[case(AgentKind::Codex, json!({"hook_event_name": "PreToolUse", "tool_name": "request_user_input"}), Some(Signal::NeedsYou(Need::Question)))]
-    #[case(AgentKind::Codex, json!({"hook_event_name": "Interrupt"}), Some(Signal::Finished { outcome: Outcome::Interrupted, background: false }))]
+    #[case(AgentKind::Codex, json!({"hook_event_name": "Interrupt"}), Some(Signal::Unlisted { outcome: Outcome::Interrupted }))]
     #[case(AgentKind::Grok, json!({"hookEventName": "post_tool_use"}), Some(Signal::Working))]
     #[case(AgentKind::Grok, json!({"hookEventName": "notification", "notificationType": "permission_prompt", "message": "Tool permission requested"}), None)]
     #[case(AgentKind::Grok, json!({"hookEventName": "notification", "message": "Grok needs your approval"}), Some(Signal::NeedsYou(Need::Permission)))]
-    #[case(AgentKind::Gemini, json!({"hook_event_name": "AfterAgent"}), Some(DONE))]
-    #[case(AgentKind::Pi, json!({"event": "agent_end", "interrupted": true}), Some(Signal::Finished { outcome: Outcome::Interrupted, background: false }))]
+    #[case(AgentKind::Gemini, json!({"hook_event_name": "AfterAgent"}), Some(Signal::Unlisted { outcome: Outcome::Completed }))]
+    #[case(AgentKind::Pi, json!({"event": "agent_end", "interrupted": true}), Some(Signal::Unlisted { outcome: Outcome::Interrupted }))]
     fn given_event_when_reading_then_its_meaning_is_known(
         #[case] kind: AgentKind,
         #[case] payload: Value,
@@ -1021,8 +1024,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::end("Stop", DONE)]
-    #[case::error("ErrorOccurred", Signal::Finished { outcome: Outcome::Failed, background: false })]
+    #[case::end("Stop", Signal::Unlisted { outcome: Outcome::Completed })]
+    #[case::error("ErrorOccurred", Signal::Unlisted { outcome: Outcome::Failed })]
     fn given_end_of_a_turn_in_another_conversation_of_copilot_when_reading_then_it_is_never_the_agents_own(
         #[case] name: &str,
         #[case] of_the_agent: Signal,
@@ -1064,7 +1067,7 @@ mod tests {
 
         // Then
         assert_eq!((late.crew, late.signal), (None, Some(Signal::ChildWorking)));
-        assert_eq!(own.signal, Some(DONE));
+        assert_eq!(own.signal, Some(Signal::Unlisted { outcome: Outcome::Completed }));
         assert!(named.crew.is_some(), "it has begun again");
         assert!(after.crew.is_some(), "the turn of the agent has ended");
     }
@@ -1147,8 +1150,8 @@ mod tests {
     #[case::question(json!({"event": "PermissionRequest", "tool_name": "ask_user"}), Signal::NeedsYou(Need::Question))]
     #[case::question_that_begins(json!({"event": "PreToolUse", "tool_name": "ask_user"}), Signal::NeedsYou(Need::Question))]
     #[case::permission(json!({"event": "Notification", "notification_type": "permission_prompt"}), Signal::Notified)]
-    #[case::error(json!({"event": "ErrorOccurred", "recoverable": false}), Signal::Finished { outcome: Outcome::Failed, background: false })]
-    #[case::end(json!({"event": "agentStop"}), DONE)]
+    #[case::error(json!({"event": "ErrorOccurred", "recoverable": false}), Signal::Unlisted { outcome: Outcome::Failed })]
+    #[case::end(json!({"event": "agentStop"}), Signal::Unlisted { outcome: Outcome::Completed })]
     fn given_event_of_copilot_when_reading_then_it_tells_what_copilot_does(
         #[case] payload: Value,
         #[case] expected: Signal,

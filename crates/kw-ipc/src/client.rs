@@ -71,10 +71,11 @@ pub struct WatchCloser(UnixStream);
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
         let (mut client, welcome) = Self::greet(endpoint)?;
-        if welcome.protocol != PROTOCOL {
+        // Protocol 1 has every request and state this client reads; a daemon of it simply never sends the newer state.
+        if !(1..=PROTOCOL).contains(&welcome.protocol) {
             return Err(ClientError::OtherVersion(welcome.version));
         }
-        client.introduce(PROTOCOL, caller)?;
+        client.introduce(welcome.protocol, caller)?;
         client.daemon_version = welcome.version;
         Ok(client)
     }

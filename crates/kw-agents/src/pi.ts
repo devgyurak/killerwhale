@@ -16,6 +16,7 @@ export default function killerwhale(pi) {
   let latest;
   let active = false;
   let lastAlive = 0;
+  let alive;
 
   // One at a time, so that events arrive in order.
   function next() {
@@ -43,21 +44,28 @@ export default function killerwhale(pi) {
     } catch { /* never in the way of the agent */ }
   }
 
-  const alive = setInterval(() => {
+  function beat() {
     if (active && Date.now() - lastAlive >= HEARTBEAT) {
       lastAlive = Date.now();
       report("heartbeat", latest);
     }
-  }, 30 * 1000);
-  alive.unref?.();
+  }
 
   pi.on("session_start", (_event, ctx) => report("session_start", ctx));
   pi.on("before_agent_start", (event, ctx) => report("before_agent_start", ctx, { prompt: String(event.prompt ?? "").slice(0, 4000) }));
-  pi.on("agent_start", (_event, ctx) => { active = true; lastAlive = Date.now(); report("agent_start", ctx); });
+  pi.on("agent_start", (_event, ctx) => {
+    clearInterval(alive);
+    active = true;
+    lastAlive = Date.now();
+    alive = setInterval(beat, 30 * 1000);
+    alive.unref?.();
+    report("agent_start", ctx);
+  });
   pi.on("tool_execution_start", (event, ctx) => report("tool_execution_start", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
   pi.on("tool_execution_end", (event, ctx) => report("tool_execution_end", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
   pi.on("agent_end", (event, ctx) => {
     active = false;
+    clearInterval(alive);
     const last = [...(event.messages ?? [])].reverse().find((entry) => entry.role === "assistant");
     if (last?.stopReason === "error") report("stop_failure", ctx);
     else report("agent_end", ctx, { interrupted: last?.stopReason === "aborted" });

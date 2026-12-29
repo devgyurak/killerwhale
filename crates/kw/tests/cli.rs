@@ -466,6 +466,30 @@ fn given_daemon_of_another_version_when_stopping_then_it_is_asked_in_its_own_ver
 }
 
 #[test]
+fn given_daemon_of_the_older_protocol_when_connecting_then_it_is_greeted_in_its_own_protocol() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    let lock = endpoint.lock().unwrap().unwrap();
+    let listener = endpoint.listen(&lock).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        send(&mut socket, br#"{"protocol":1,"version":"0.1.2"}"#);
+        let heard = receive(&mut socket);
+        drop(lock);
+        heard
+    });
+
+    // When
+    let client = Client::connect(&endpoint, Caller { session: None, cwd: None }).unwrap();
+
+    // Then
+    let hello = daemon.join().unwrap();
+    assert!(hello.contains(r#""protocol":1"#), "{hello}");
+    assert_eq!(client.daemon_version, "0.1.2");
+}
+
+#[test]
 fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_told_and_not_what_it_knows() {
     // Given
     let world = World::new();
