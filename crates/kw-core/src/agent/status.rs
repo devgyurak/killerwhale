@@ -320,11 +320,16 @@ impl Status {
         }
     }
 
-    /// A child's question was answered; a finished turn with background work returns to waiting for it.
+    /// A child's question was answered; a finished turn with background work returns to waiting for it, or finishes
+    /// when a child already reported that the background work ended.
     fn continue_work(&mut self, now: Millis) {
         if let Some(outcome) = self.pending {
-            self.enter(Activity::Background, now);
-            self.pending = Some(outcome);
+            if self.background_done {
+                self.finish(outcome, false, now);
+            } else {
+                self.enter(Activity::Background, now);
+                self.pending = Some(outcome);
+            }
         } else {
             self.enter(Activity::Working, now);
         }
@@ -420,6 +425,11 @@ impl Status {
         } else {
             false
         }
+    }
+
+    fn interrupt_to_wait(&mut self, now: Millis) -> bool {
+        let outcome = self.saved.as_ref().map_or(Outcome::Interrupted, |saved| saved.outcome);
+        self.cancel_to_wait(outcome, now)
     }
 
     /// Records a Grok background shell as it starts, before any turn end lists it.
@@ -722,9 +732,7 @@ impl Status {
                         if self.activity == Activity::Working {
                             self.wait_or_finish(now);
                         } else {
-                            let outcome = self.pending;
-                            self.enter(Activity::Background, now);
-                            self.pending = outcome;
+                            self.continue_work(now);
                         }
                     } else {
                         self.enter(Activity::Unknown, now);
@@ -965,8 +973,7 @@ impl Status {
             Signal::Resting if is_cancelled => {
                 if self.pending.is_some() && self.activity == Activity::Working {
                     self.wait_or_finish(now);
-                } else if !self.child_asked() && self.restore_saved(now) {
-                    self.pending = Some(Outcome::Interrupted);
+                } else if !self.child_asked() && self.interrupt_to_wait(now) {
                 } else {
                     self.finish(Outcome::Interrupted, false, now);
                 }
@@ -1055,11 +1062,9 @@ impl Status {
             self.escaped = None;
             if self.activity == Activity::Working && self.pending.is_some() {
                 self.wait_or_finish(now);
-            } else if self.child_asked() && self.pending.is_some() && !self.background_done {
-                let outcome = self.pending;
-                self.enter(Activity::Background, now);
-                self.pending = outcome;
-            } else if !self.child_asked() && self.restore_saved(now) {
+            } else if self.child_asked() && self.pending.is_some() {
+                self.continue_work(now);
+            } else if !self.child_asked() && self.interrupt_to_wait(now) {
                 // The newer turn ended while earlier background work still runs.
             } else {
                 self.enter(Activity::Done(Outcome::Interrupted), now);
@@ -2704,5 +2709,55 @@ mod tests {
         proved.apply_call(Signal::ChildWorking, &call("a1", "t1", "make"), Source::Hook, 5);
         proved.settle(5 + 2 * SETTLE, true);
         assert_eq!(proved.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_grok_wait_when_task_completion_names_no_tracked_id_then_it_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+
+        // When
+        let changed = status.grok_task_completed("background task completed", 3);
+
+        // Then
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_last_task_ended_while_child_asks_when_the_question_is_answered_then_it_finishes() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        let asked = call("a1", "q1", "");
+        status.apply_call(PERMISSION, &asked, Source::Hook, 3);
+        status.grok_task_completed("b1 done", 4);
+
+        // When
+        let changed = status.apply_call(Signal::ChildWorking, &asked, Source::Hook, 5);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_started_grok_shell_and_old_wait_when_interrupted_by_title_then_both_ids_remain() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.grok_task_started("b2");
+        let work = 3 + YIELD + 1;
+        status.apply(Signal::Working, Source::Title, work);
+        status.interrupt(work + 1);
+
+        // When
+        status.apply(Signal::Resting, Source::Title, work + 2);
+        status.grok_task_completed("b1 done", work + 3);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 }

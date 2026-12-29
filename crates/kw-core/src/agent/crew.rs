@@ -195,6 +195,16 @@ impl Crew {
         self.members.iter().filter(|member| member.is_alive()).count()
     }
 
+    /// Whether any member was reported as a subagent, not found as another agent program.
+    pub fn has_subagents(&self) -> bool {
+        self.members.iter().any(|member| !member.id.starts_with(PROGRAM))
+    }
+
+    /// Living hook-reported subagents, without separate agent programs.
+    pub fn alive_subagents(&self) -> usize {
+        self.members.iter().filter(|member| member.is_alive() && !member.id.starts_with(PROGRAM)).count()
+    }
+
     fn find(&mut self, id: &str) -> Option<&mut Subagent> {
         self.members.iter_mut().find(|member| member.id == id)
     }

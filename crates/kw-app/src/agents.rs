@@ -524,7 +524,7 @@ impl Agents {
         }
         if agent.kind == AgentKind::Grok
             && matches!(report.signal, Some(Signal::Unlisted { outcome: Outcome::Interrupted }))
-            && agent.crew.alive() > 0
+            && agent.crew.alive_subagents() > 0
         {
             agent.status.mark_waiting_on_subagents();
         }
@@ -555,7 +555,7 @@ impl Agents {
         }
         if let Some(event) = report.crew {
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
-            if agent.kind == AgentKind::Grok && agent.crew.alive() == 0 {
+            if agent.kind == AgentKind::Grok && agent.crew.has_subagents() && agent.crew.alive_subagents() == 0 {
                 changed |= agent.status.subagents_ended(now);
             }
         }

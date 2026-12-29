@@ -678,7 +678,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && event == "notification"
         && topic(payload) == "idleprompt"
         && call.agent.is_none()
-        && origin.crew.is_some_and(|crew| !crew.members().is_empty() && crew.alive() == 0);
+        && origin.crew.is_some_and(|crew| crew.has_subagents() && crew.alive_subagents() == 0);
     let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
         .then(|| grok_started_task(payload))
         .flatten();
