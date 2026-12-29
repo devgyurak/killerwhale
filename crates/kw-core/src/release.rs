@@ -97,12 +97,14 @@ pub struct Versions {
 /// At a start, a few hours since the last answer are enough to ask again.
 const START: Millis = 4 * 60 * 60 * 1000;
 const DAY: Millis = 24 * 60 * 60 * 1000;
+/// The longest a limit of GitHub may hold the question back, and still be told apart from a clock that was far ahead.
+pub const LONGEST_LIMIT: Millis = 60 * 60 * 1000;
 
 impl Versions {
-    /// While the window runs, nobody is asked more than once a day. A clock that was wrong does not stop it for longer
-    /// than that.
+    /// While the window runs, nobody is asked more than once a day, and not within a few hours after a failed try. A
+    /// clock that was wrong does not stop it for longer than that.
     pub fn is_due(&self, now: Millis) -> bool {
-        now.abs_diff(self.asked_at) >= DAY
+        now.abs_diff(self.asked_at) >= DAY && now.abs_diff(self.tried_at) >= START
     }
 
     /// At the start, a few hours since the last answer and the last try are enough to ask again. A failed try is not
@@ -111,9 +113,11 @@ impl Versions {
         now.abs_diff(self.asked_at) >= START && now.abs_diff(self.tried_at) >= START
     }
 
-    /// Whether GitHub has not told us to wait before another request.
+    /// Whether GitHub has not told us to wait before another request. A time far beyond any limit of GitHub is a clock
+    /// that was wrong, and does not hold the question back.
     pub fn is_allowed(&self, now: Millis) -> bool {
-        now >= self.limited_until
+        let wait = self.limited_until.saturating_sub(now);
+        wait == 0 || wait > LONGEST_LIMIT * 2
     }
 
     /// When it was asked last, whether or not there was an answer.
@@ -232,6 +236,37 @@ mod tests {
 
         // Then
         assert_eq!(is_due, expected);
+    }
+
+    #[test]
+    fn given_a_failed_try_a_few_minutes_ago_when_asking_whether_it_is_time_then_a_few_hours_have_to_pass() {
+        // Given
+        let now = 1_800_000_000_000;
+        let versions = Versions { asked_at: now - DAY, tried_at: now - 600_000, ..Versions::default() };
+
+        // When
+        let is_due = versions.is_due(now);
+
+        // Then
+        assert!(!is_due);
+    }
+
+    #[rstest]
+    #[case::no_limit(0, true)]
+    #[case::half_an_hour_ahead(1_800_000_000_000 + 1_800_000, false)]
+    #[case::clock_was_far_ahead(1_900_000_000_000, true)]
+    fn given_last_limit_when_asking_whether_github_allows_then_a_plausible_limit_is_kept(
+        #[case] limited_until: Millis,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let versions = Versions { limited_until, ..Versions::default() };
+
+        // When
+        let is_allowed = versions.is_allowed(1_800_000_000_000);
+
+        // Then
+        assert_eq!(is_allowed, expected);
     }
 
     #[rstest]

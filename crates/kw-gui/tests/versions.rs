@@ -5,7 +5,7 @@
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use gpui::{App, Keystroke, MouseButton, Window};
@@ -496,6 +496,16 @@ fn given_refused_notifications_when_the_user_leaves_it_so_then_it_is_told_again_
     assert_eq!((after_the_click, is_told(&mut desk)), (false, true));
 }
 
+fn shown(desk: &Desk) -> Option<Check> {
+    desk.store.read_with(&desk.cx, |store, _| store.version_check_at(now()).cloned())
+}
+
+fn answered(desk: &mut Desk) {
+    wait_for(&mut desk.cx, "the answer", |cx| {
+        desk.store.read_with(cx, |store, _| store.version_check_at(now()).is_some_and(|check| *check != Check::Asking))
+    });
+}
+
 #[test]
 fn given_a_dismissed_version_and_the_switch_off_when_the_user_asks_now_then_it_is_shown() {
     // Given
@@ -507,14 +517,10 @@ fn given_a_dismissed_version_and_the_switch_off_when_the_user_asks_now_then_it_i
 
     // When
     desk.does(kw_gui::shell::CheckNewVersion);
-    let shell = desk.shell();
-    wait_for(&mut desk.cx, "the answer", |cx| {
-        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
-    });
+    answered(&mut desk);
 
     // Then
-    let check = shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned());
-    assert_eq!(check, Some(Check::Found("99.1.0".into())));
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
@@ -526,13 +532,10 @@ fn given_no_newer_version_when_the_user_asks_now_then_it_says_this_is_the_newest
 
     // When
     desk.does(kw_gui::shell::CheckNewVersion);
-    let shell = desk.shell();
-    wait_for(&mut desk.cx, "the answer", |cx| {
-        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
-    });
+    answered(&mut desk);
 
     // Then
-    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Newest));
+    assert_eq!(shown(&desk), Some(Check::Newest));
 }
 
 #[test]
@@ -543,13 +546,10 @@ fn given_github_limit_when_the_user_asks_now_then_it_says_when_to_try_again() {
 
     // When
     desk.does(kw_gui::shell::CheckNewVersion);
-    let shell = desk.shell();
-    wait_for(&mut desk.cx, "the answer", |cx| {
-        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
-    });
+    answered(&mut desk);
 
     // Then
-    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Limited { until }));
+    assert_eq!(shown(&desk), Some(Check::Limited { until }));
     assert_eq!(
         check_text(&Check::Limited { until }, now()),
         "GitHub has reached its limit of requests. Try again in 30m."
@@ -564,12 +564,106 @@ fn given_no_answer_when_the_user_asks_now_then_it_says_github_did_not_answer() {
 
     // When
     desk.does(kw_gui::shell::CheckNewVersion);
-    let shell = desk.shell();
-    wait_for(&mut desk.cx, "the answer", |cx| {
-        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
+    answered(&mut desk);
+
+    // Then
+    assert_eq!(shown(&desk), Some(Check::Unavailable));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_a_failed_start_five_hours_after_the_last_answer_when_an_hour_passes_then_github_is_asked_again() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now() - 18_000_000), Answer::Failed);
+    desk.settle();
+    let first = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.cx.advance_clock(Duration::from_secs(3601));
+    desk.settle();
+
+    // Then
+    assert_eq!((first, asked.load(Ordering::SeqCst)), (1, 2));
+}
+
+#[test]
+fn given_unreadable_settings_at_start_when_they_are_fixed_then_the_start_question_still_counts() {
+    // Given
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answer::List(NEWER.to_vec())
+    }));
+    let mut value = busy();
+    value["settings"] = json!({"is_readable": false});
+    let mut desk = desk_with_globals(known(now() - 18_000_000), value, move |cx| cx.set_global(releases));
+    desk.settle();
+    let before = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.state.settings.is_readable = true;
+        cx.notify();
+    });
+    desk.cx.advance_clock(Duration::from_secs(3601));
+    desk.settle();
+
+    // Then
+    assert_eq!((before, asked.load(Ordering::SeqCst)), (0, 1));
+}
+
+#[test]
+fn given_a_manual_answer_when_an_automatic_one_arrives_then_the_old_result_is_gone() {
+    // Given
+    let (mut desk, _) = desk_saying(known(now() - 18_000_000), Answer::List(NEWER.to_vec()));
+    desk.settle();
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    desk.press("escape", "escape");
+    let before = shown(&desk);
+
+    // When
+    let old = now() - 172_800_000;
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.ui.versions.asked_at = old;
+        store.ui.versions.tried_at = old;
+        cx.notify();
+    });
+    desk.cx.advance_clock(Duration::from_secs(3601));
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the automatic answer", |cx| {
+        store.read_with(cx, |store, _| store.ui.versions.tried_at > old)
     });
 
     // Then
-    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Unavailable));
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(before, Some(Check::Found("99.1.0".into())));
+    assert_eq!(shown(&desk), None);
+}
+
+#[test]
+fn given_an_automatic_question_underway_when_the_user_asks_now_then_one_question_answers_both() {
+    // Given
+    let (send, answers) = mpsc::channel::<Answer>();
+    let answers = Mutex::new(answers);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        answers.lock().unwrap().recv().unwrap_or(Answer::Failed)
+    }));
+    let mut value = busy();
+    value["settings"] = json!({"is_readable": true});
+    let mut desk = desk_with_globals(known(now() - 18_000_000), value, move |cx| cx.set_global(releases));
+    wait_for(&mut desk.cx, "the automatic question", |_| asked.load(Ordering::SeqCst) == 1);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    desk.settle();
+    let during = asked.load(Ordering::SeqCst);
+    send.send(Answer::List(NEWER.to_vec())).unwrap();
+    answered(&mut desk);
+
+    // Then
+    assert_eq!((during, asked.load(Ordering::SeqCst), shown(&desk)), (1, 1, Some(Check::Found("99.1.0".into()))));
 }

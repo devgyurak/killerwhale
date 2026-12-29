@@ -60,7 +60,7 @@
   "Asked {time} ago": "{time} 전에 확인함",
   "Asking GitHub…": "GitHub에 묻는 중…",
   "Asking the system…": "시스템에 묻는 중…",
-  "Asks GitHub once a day, and a few hours after a start. The question says nothing about you.": "하루에 한 번, 그리고 시작한 지 몇 시간이 지나면 GitHub에 묻습니다. 사용자에 관한 정보는 보내지 않습니다.",
+  "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you.": "하루에 한 번, 그리고 시작할 때 마지막으로 확인한 지 몇 시간이 지났으면 GitHub에 묻습니다. 사용자에 관한 정보는 보내지 않습니다.",
   "Asks for the title and the text first": "제목과 내용을 먼저 묻습니다",
   "At the prices of the API on {date}. A turn that still runs is read every 10 minutes.": "{date}의 API 가격 기준입니다. 진행 중인 턴은 10분마다 읽습니다.",
   "Awake with agents": "에이전트가 일할 때 깨어 있음",

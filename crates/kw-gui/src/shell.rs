@@ -308,8 +308,6 @@ pub struct Shell {
     /// Pictures of the owners of repositories. None while it is looked for, and when there is none.
     pub(crate) faces: HashMap<String, Option<Arc<Image>>>,
     pub(crate) trouble: Option<SharedString>,
-    /// What the last check for a new version that the user asked for answered.
-    pub(crate) version_check: Option<crate::versions::Check>,
     pub(crate) is_zoomed: bool,
     /// Where the tab that is being dragged would go.
     pub(crate) drop_at: Option<(GroupId, Option<Edge>)>,
@@ -526,7 +524,6 @@ impl Shell {
             keys: Keys::default(),
             faces: HashMap::new(),
             trouble: None,
-            version_check: None,
             is_zoomed: false,
             drop_at: None,
             has_sidebar: true,

@@ -88,6 +88,12 @@ pub struct Store {
     pub(crate) attendance: Attendance,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
+    /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
+    pub(crate) version_check: Option<(Millis, crate::versions::Check)>,
+    /// A question to GitHub is underway, automatic or asked by hand.
+    pub(crate) version_asking: bool,
+    /// The question underway was asked by hand, or the user asked to see its answer.
+    pub(crate) version_manual: bool,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -203,6 +209,9 @@ impl Store {
             told: Told::default(),
             attendance: Attendance::default(),
             put_off: None,
+            version_check: None,
+            version_asking: false,
+            version_manual: false,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),

@@ -60,7 +60,7 @@
   "Asked {time} ago": "Asked {time} ago",
   "Asking GitHub…": "Asking GitHub…",
   "Asking the system…": "Asking the system…",
-  "Asks GitHub once a day, and a few hours after a start. The question says nothing about you.": "Asks GitHub once a day, and a few hours after a start. The question says nothing about you.",
+  "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you.": "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you.",
   "Asks for the title and the text first": "Asks for the title and the text first",
   "At the prices of the API on {date}. A turn that still runs is read every 10 minutes.": "At the prices of the API on {date}. A turn that still runs is read every 10 minutes.",
   "Awake with agents": "Awake with agents",

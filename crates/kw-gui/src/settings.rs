@@ -170,7 +170,7 @@ const LINES: &[Line] = lines! {
     Notifications "notifications.failed": "An agent has failed", "" => switch!(notifications.failed);
     Notifications "notifications.decision": "A run needs a decision", "" => switch!(notifications.decision);
     Network "editor.web_pictures": "Load pictures from the web in Markdown", "Whoever has them there learns that you look at them." => switch!(edit.web_pictures);
-    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day, and a few hours after a start. The question says nothing about you." => switch!(window.new_versions);
+    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you." => switch!(window.new_versions);
 };
 
 impl Line {
@@ -739,11 +739,10 @@ impl Shell {
                         shell.check_versions_now(cx);
                     }));
                     let controls = div().flex().flex_none().items_center().gap(dp(8.0)).child(check).child(toggle);
-                    let row =
-                        div().flex().items_center().gap(dp(12.0)).child(Self::named(line, palette)).child(controls);
+                    let row = Self::named(line, palette).child(controls);
                     let now = crate::store::now();
                     let asked = asked_text(self.store.read(cx).ui.versions.last_asked(), now);
-                    let status = self.version_check.as_ref().map(|check| check_text(check, now));
+                    let status = self.store.read(cx).version_check_at(now).map(|check| check_text(check, now));
                     let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
                     div().flex().flex_col().gap(dp(4.0)).child(row).child(small(asked)).children(status.map(small))
                 }
