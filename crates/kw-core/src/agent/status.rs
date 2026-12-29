@@ -116,7 +116,7 @@ impl Call {
             })
     }
 
-    pub(crate) fn is_plugin(&self) -> bool {
+    pub fn is_plugin(&self) -> bool {
         self.id.as_deref().is_some_and(|id| id.starts_with("toolu_plugin_"))
     }
 
@@ -156,6 +156,15 @@ pub const LONG_SILENCE: Millis = 4 * 60 * 60 * 1000;
 
 type BeforeAsk = (Activity, Millis, bool, Option<Outcome>, bool, bool, Vec<String>);
 
+fn message_names(message: &str, id: &str) -> bool {
+    message.match_indices(id).any(|(at, _)| {
+        let before = message[..at].chars().next_back();
+        let after = message[at + id.len()..].chars().next();
+        let boundary = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        boundary(before) && boundary(after)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub activity: Activity,
@@ -187,6 +196,9 @@ pub struct Status {
     /// Ids of Grok shell tasks still running during a background wait.
     #[serde(default)]
     grok_shells: Vec<String>,
+    /// Grok listed a running task that cannot be matched to a completion report.
+    #[serde(default)]
+    grok_unknown: bool,
     /// Number of finished turns, to notice a whole turn between two glances.
     #[serde(default)]
     finishes: u64,
@@ -230,6 +242,7 @@ impl Status {
             background_done: false,
             waiting_on_subagents: false,
             grok_shells: Vec::new(),
+            grok_unknown: false,
             finishes: 0,
             before_ask: None,
             title_worked: false,
@@ -299,7 +312,18 @@ impl Status {
         self.background_done = false;
         self.waiting_on_subagents = false;
         self.grok_shells.clear();
+        self.grok_unknown = false;
         self.enter(Activity::Working, now);
+    }
+
+    fn note_main_work_in_question(&mut self) {
+        if let Some(previous) = self.before_ask.as_mut() {
+            previous.0 = Activity::Working;
+            previous.3 = None;
+            previous.4 = false;
+            previous.5 = false;
+            previous.6.clear();
+        }
     }
 
     /// Work reported while waiting ends the turn if the background work ended meanwhile, otherwise it waits again.
@@ -325,6 +349,7 @@ impl Status {
             self.finishes = self.finishes.saturating_add(1);
         }
         self.grok_shells.clear();
+        self.grok_unknown = false;
         if background {
             self.enter(Activity::Background, now);
             self.pending = Some(outcome);
@@ -398,8 +423,9 @@ impl Status {
     }
 
     /// Records the running Grok tasks from a listed end report.
-    pub fn set_grok_tasks(&mut self, shells: &[String], subagents: bool) {
+    pub fn set_grok_tasks(&mut self, shells: &[String], subagents: bool, unknown: bool) {
         self.grok_shells = shells.to_vec();
+        self.grok_unknown = unknown;
         if subagents {
             self.waiting_on_subagents = true;
         }
@@ -411,13 +437,17 @@ impl Status {
     }
 
     fn finish_wait_if_ready(&mut self, now: Millis) -> bool {
+        if !self.grok_shells.is_empty() || self.waiting_on_subagents || self.grok_unknown {
+            return false;
+        }
         if self.activity == Activity::Background
-            && self.grok_shells.is_empty()
-            && !self.waiting_on_subagents
             && let Some(outcome) = self.pending
         {
             self.finish(outcome, false, now);
             return true;
+        }
+        if self.pending.is_some() {
+            self.background_done = true;
         }
         false
     }
@@ -425,7 +455,7 @@ impl Status {
     /// A Grok task completion names a finished shell; finish only after the last listed task.
     pub fn grok_task_completed(&mut self, message: &str, now: Millis) -> bool {
         let before = self.grok_shells.len();
-        self.grok_shells.retain(|id| !message.contains(id));
+        self.grok_shells.retain(|id| !message_names(message, id));
         if self.grok_shells.len() == before {
             return false;
         }
@@ -470,6 +500,12 @@ impl Status {
             return false;
         }
         if source == Source::Hook && call.is_plugin() && matches!(signal, Signal::Working | Signal::ChildWorking) {
+            if self.activity == Activity::Working {
+                self.source = source;
+                self.updated = now;
+                self.last_real = now;
+                return false;
+            }
             let before = (self.activity, self.open.clone());
             let answered = self.is_answered_by(call);
             if answered
@@ -579,15 +615,19 @@ impl Status {
             // Nothing new, so the better source still stands.
             return false;
         }
-        if matches!(signal, Signal::Unlisted { outcome: Outcome::Completed })
-            && self.pending.is_some()
-            && matches!(self.activity, Activity::Background | Activity::Working)
-        {
+        if matches!(signal, Signal::Unlisted { outcome: Outcome::Completed }) && self.pending.is_some() {
+            if self.activity == Activity::Background {
+                return false;
+            }
             if self.activity == Activity::Working {
                 self.wait_or_finish(now);
                 return true;
             }
-            return false;
+            if matches!(self.activity, Activity::NeedsYou(_))
+                && self.asked.iter().any(|asked| asked.call.agent.is_some())
+            {
+                return false;
+            }
         }
         let is_cancelled = source == Source::Program
             && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
@@ -615,6 +655,8 @@ impl Status {
                 self.background_done = false;
                 self.waiting_on_subagents = false;
                 self.grok_shells.clear();
+                self.grok_unknown = false;
+                self.note_main_work_in_question();
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
                 self.requested.retain(|requested| requested.agent.is_some());
@@ -634,6 +676,8 @@ impl Status {
                     self.background_done = false;
                     self.waiting_on_subagents = false;
                     self.grok_shells.clear();
+                    self.grok_unknown = false;
+                    self.note_main_work_in_question();
                 }
             }
             Signal::NeedsYou(need) => {
@@ -1663,6 +1707,23 @@ mod tests {
     }
 
     #[test]
+    fn given_a_working_turn_when_a_plugin_tool_reports_then_time_refreshes_but_finished_turn_is_not_reopened() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        let plugin = Call { id: Some("toolu_plugin_1".into()), ..Call::default() };
+
+        // When
+        status.apply_call(Signal::Working, &plugin, Source::Hook, 50);
+        let working = (status.activity, status.updated);
+        status.apply(DONE, Source::Hook, 60);
+        status.apply_call(Signal::Working, &plugin, Source::Hook, 70);
+
+        // Then
+        assert_eq!(working, (Activity::Working, 50));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
     fn given_copilot_started_twice_without_an_id_when_one_ends_then_no_tool_stays_open() {
         // Given
         let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
@@ -1731,7 +1792,7 @@ mod tests {
     fn given_a_shell_wait_when_grok_tasks_complete_then_it_is_done_only_after_the_last() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
-        status.set_grok_tasks(&["b1".into(), "b2".into()], false);
+        status.set_grok_tasks(&["b1".into(), "b2".into()], false, false);
 
         // When
         let first = status.grok_task_completed("b1 done", 3);
@@ -1743,6 +1804,49 @@ mod tests {
         assert_eq!(still, Activity::Background);
         assert!(second);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_grok_task_ids_when_one_is_a_prefix_of_another_then_only_the_named_one_ends() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into(), "b10".into()], false, false);
+
+        // When
+        let changed = status.grok_task_completed("b10 done", 3);
+
+        // Then
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_title_work_with_a_grok_shell_wait_when_the_shell_ends_then_the_next_rest_finishes() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.apply(Signal::Working, Source::Title, 2 + YIELD + 1);
+
+        // When
+        status.grok_task_completed("b1 done", 2 + YIELD + 2);
+        status.apply(Signal::Resting, Source::Title, 2 + YIELD + 3);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_a_background_wait_when_a_child_question_is_open_then_unlisted_end_keeps_it() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a1", "", ""), Source::Hook, 3);
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+
+        // Then
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::NeedsYou(Need::Permission));
     }
 
     #[test]

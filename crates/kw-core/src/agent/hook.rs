@@ -71,6 +71,8 @@ pub struct HookReport {
     pub grok_subagents: bool,
     /// Grok's task_complete message, naming the finished task.
     pub grok_task_message: Option<String>,
+    /// Grok listed a running task that cannot be matched to a completion report.
+    pub grok_unknown_tasks: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -222,6 +224,17 @@ fn grok_shell_ids(payload: &Value) -> Vec<String> {
         .filter(|task| !has_ended(task) && grok_task(task) == Some("shell"))
         .filter_map(|task| text(task, &["id"]).map(str::to_owned))
         .collect()
+}
+
+fn grok_unknown_tasks(payload: &Value) -> bool {
+    let Some(tasks) = background_tasks(payload) else { return false };
+    tasks.iter().filter(|task| !has_ended(task)).any(|task| {
+        let monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
+        if monitor {
+            return false;
+        }
+        grok_task(task).is_none() || text(task, &["id"]).is_none()
+    })
 }
 
 fn grok_has_subagent(payload: &Value) -> bool {
@@ -649,6 +662,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         kind == AgentKind::Grok && matches!(signal, Some(Signal::Finished { background: true, .. }));
     let grok_shell_ids = if listed_background { grok_shell_ids(payload) } else { Vec::new() };
     let grok_subagents = listed_background && grok_has_subagent(payload);
+    let grok_unknown_tasks = listed_background && grok_unknown_tasks(payload);
     let grok_task_message = (kind == AgentKind::Grok
         && event == "notification"
         && topic(payload) == "taskcomplete"
@@ -659,11 +673,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && topic(payload) == "idleprompt"
         && call.agent.is_none()
         && origin.crew.is_some_and(|crew| !crew.members().is_empty() && crew.alive() == 0);
-    let tool = if plugin_batch {
-        None
-    } else {
-        tool_change(kind, &event).filter(|_| !(kind == AgentKind::Claude && call.is_plugin()))
-    };
+    let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
     let is_own = match kind {
@@ -682,6 +692,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_shell_ids,
         grok_subagents,
         grok_task_message,
+        grok_unknown_tasks,
         tool,
         call,
     })

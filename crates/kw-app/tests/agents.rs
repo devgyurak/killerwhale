@@ -1497,3 +1497,24 @@ fn given_agent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_th
     // Then
     assert_eq!(matches!(s.only().status.activity, Activity::NeedsYou(_)), is_open);
 }
+
+#[test]
+fn given_grok_shell_wait_when_the_task_completes_then_the_agent_is_done() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(
+        200,
+        &json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "b1", "type": "shell", "status": "running"}
+        ]}),
+    );
+    let waiting = s.only().status.activity;
+
+    // When
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"}));
+
+    // Then
+    assert_eq!((waiting, s.only().status.activity), (Activity::Background, Activity::Done(Outcome::Completed)));
+}
