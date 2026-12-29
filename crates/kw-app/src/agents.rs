@@ -73,24 +73,44 @@ fn front_belongs_to(processes: &dyn Processes, front: u32, agent: &Agent) -> boo
     false
 }
 
-fn dead_group_members(processes: &dyn Processes, front: u32) -> bool {
-    if processes.started(front).is_some() {
+fn agent_descends_from_front_group(processes: &dyn Processes, front: u32, agent: &Agent) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
         return false;
     }
-    let Ok(all) = processes.list() else { return false };
-    all.iter().any(|process| process.pid != front && processes.group_of(process.pid) == Some(front))
+    if processes.session_of(pid) == Some(front) {
+        return false;
+    }
+    let Some(terminal) = processes.terminal_of(pid) else { return false };
+    if !terminal.is_own || terminal.foreground == front {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..64 {
+        let Some(parent) = processes.parent_of(current) else { return false };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        if processes.group_of(parent) == Some(front) {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
-fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent) -> bool {
+fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
     if front_belongs_to(processes, front, agent) {
         return true;
     }
-    let Some(agent_pid) = agent.pid else { return false };
-    if processes.started(front).is_some() {
+    if agent_descends_from_front_group(processes, front, agent) {
+        return true;
+    }
+    if processes.exists(front) {
         return false;
     }
-    let Ok(all) = processes.list() else { return false };
-    for process in all.iter().filter(|process| processes.group_of(process.pid) == Some(front)) {
+    let Some(agent_pid) = agent.pid else { return false };
+    for process in members.iter().filter(|process| processes.group_of(process.pid) == Some(front)) {
         let mut pid = process.pid;
         for _ in 0..64 {
             if pid == agent_pid {
@@ -106,26 +126,12 @@ fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent) -> bool {
     false
 }
 
-fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32) -> bool {
+fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32, members: &[Process]) -> bool {
     let Some(pid) = agent.pid else { return false };
     if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
         return false;
     }
-    if processes.group_of(pid) == Some(front) {
-        return true;
-    }
-    let mut current = front;
-    for _ in 0..64 {
-        if current == pid {
-            return true;
-        }
-        let Some(parent) = processes.parent_of(current) else { return false };
-        if parent == current || parent <= 1 {
-            return false;
-        }
-        current = parent;
-    }
-    false
+    front_touches(processes, front, agent, members)
 }
 
 #[derive(Clone)]
@@ -246,6 +252,7 @@ impl Table {
         session: &SessionId,
         front: Option<u32>,
         processes: &dyn Processes,
+        members: &[Process],
     ) -> Option<&mut Agent> {
         let Some(front) = front else { return self.in_session(session) };
         let living: Vec<_> =
@@ -253,41 +260,21 @@ impl Table {
         if living.is_empty() {
             return None;
         }
-        let same_run = |agent: &Agent, pid: u32| {
-            agent.pid == Some(pid) && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
-        };
         let id = living
             .iter()
-            .filter(|agent| front_touches(processes, front, agent))
+            .filter(|agent| front_touches(processes, front, agent, members))
             .max_by_key(|agent| agent.started_at)
-            .map(|agent| agent.id.clone())
-            .or_else(|| {
-                let alone = living.len() == 1 && dead_group_members(processes, front);
-                if alone {
-                    let mut pid = front;
-                    for _ in 0..64 {
-                        let found = living
-                            .iter()
-                            .filter(|agent| same_run(agent, pid))
-                            .max_by_key(|agent| agent.started_at)
-                            .map(|agent| agent.id.clone());
-                        if found.is_some() {
-                            return found;
-                        }
-                        let Some(parent) = processes.parent_of(pid) else { break };
-                        if parent == pid || parent <= 1 {
-                            break;
-                        }
-                        pid = parent;
-                    }
-                    return Some(living[0].id.clone());
-                }
-                None
-            })?;
+            .map(|agent| agent.id.clone())?;
         self.records.get_mut(&id)
     }
 
-    fn apply_early_if_in_front(&mut self, processes: &dyn Processes, session: &SessionId, now: Millis) -> bool {
+    fn apply_early_if_in_front(
+        &mut self,
+        processes: &dyn Processes,
+        members: &[Process],
+        session: &SessionId,
+        now: Millis,
+    ) -> bool {
         let Some((signal, at_front, at, for_agent, broadcast)) = self.early.get(session).cloned() else {
             return false;
         };
@@ -295,17 +282,12 @@ impl Table {
             self.early.remove(session);
             return false;
         }
-        let alone =
-            self.records.values().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session)).count()
-                == 1;
         let id = self
             .records
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
             .filter(|agent| match (at_front, &for_agent) {
-                (Some(front), _) => {
-                    front_touches(processes, front, agent) || (alone && dead_group_members(processes, front))
-                }
+                (Some(front), _) => front_touches(processes, front, agent, members),
                 (None, Some(expected)) => *expected == agent.id,
                 (None, None) => broadcast,
             })
@@ -327,8 +309,10 @@ impl Table {
         processes: &dyn Processes,
     ) -> Vec<Change> {
         agent.session = Some(place.session.clone());
+        let title_in_front =
+            place.title_front.is_some_and(|front| Some(front) == group || in_front_of(processes, agent, front, &[]));
         let owns_title = !place.title.is_empty()
-            && title_is_owned(agent.kind, &place.title, place.title_at, place.title_front, agent.began_at, group);
+            && title_is_owned(agent.kind, &place.title, place.title_at, title_in_front, agent.began_at);
         if owns_title {
             self.records
                 .values_mut()
@@ -336,10 +320,7 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        let timely = place.title_front.is_some()
-            && place.title_front == group
-            && !place.title.is_empty()
-            && place.title_at >= agent.began_at;
+        let timely = title_in_front && !place.title.is_empty() && place.title_at >= agent.began_at;
         let settled = title_marks_agent(agent.kind, &place.title)
             || place.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY);
         if owns_title || timely && settled {
@@ -350,7 +331,7 @@ impl Table {
         }
         if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
             let belongs = match (at_front, &for_agent) {
-                (Some(front), _) => Some(front) == group || front_touches(processes, front, agent),
+                (Some(front), _) => Some(front) == group || front_touches(processes, front, agent, &[]),
                 (None, Some(expected)) => *expected == agent.id,
                 (None, None) => broadcast,
             };
@@ -444,15 +425,8 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 /// A title written in the first moments after the process began may still be the shell's launch line.
 const OWN_TITLE_DELAY: Millis = 100;
 
-fn title_is_owned(
-    kind: AgentKind,
-    title: &str,
-    title_at: Millis,
-    title_front: Option<u32>,
-    began_at: Millis,
-    group: Option<u32>,
-) -> bool {
-    let matches = title_front.is_some() && title_front == group && title_at >= began_at;
+fn title_is_owned(kind: AgentKind, title: &str, title_at: Millis, in_front: bool, began_at: Millis) -> bool {
+    let matches = in_front && title_at >= began_at;
     let marked = title_marks_agent(kind, title);
     matches
         && !(!marked && looks_like_shell_title(kind, title))
@@ -1237,7 +1211,7 @@ impl Agents {
             if agent.session.as_ref().is_none_or(|session| !changed_titles.contains(session)) {
                 let in_front = place
                     .and_then(|place| place.foreground)
-                    .is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front));
+                    .is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front, &processes));
                 settled |= agent.in_front != in_front;
                 agent.in_front = in_front;
             }
@@ -1256,7 +1230,7 @@ impl Agents {
         }
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
-            settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &session, now);
+            settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &processes, &session, now);
         }
         let registered: HashSet<u32> =
             table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
@@ -1412,6 +1386,14 @@ impl Agents {
         }
     }
 
+    fn dead_group_members(&self, front: Option<u32>) -> Vec<Process> {
+        let Some(front) = front else { return Vec::new() };
+        if self.ports.processes.exists(front) {
+            return Vec::new();
+        }
+        self.ports.processes.list().unwrap_or_default()
+    }
+
     /// The program in a terminal reported its status, or changed the title.
     pub fn heard(&self, session: &SessionId, signal: Signal) {
         self.heard_at(session, signal, None);
@@ -1419,8 +1401,10 @@ impl Agents {
 
     pub fn heard_at(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
         let now = self.ports.clock.now();
+        let members = self.dead_group_members(front);
         let mut table = self.table();
-        let id = table.in_session_at(session, front, self.ports.processes.as_ref()).map(|agent| agent.id.clone());
+        let id =
+            table.in_session_at(session, front, self.ports.processes.as_ref(), &members).map(|agent| agent.id.clone());
         let changed = if let Some(id) = id {
             table.early.remove(session);
             table.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
@@ -1434,13 +1418,26 @@ impl Agents {
         }
     }
 
-    pub fn heard_unsure(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
+    pub fn heard_unsure(&self, session: &SessionId, signal: Signal, front: Option<u32>, after: Option<u32>) {
         let now = self.ports.clock.now();
+        let front_members = self.dead_group_members(front);
+        let after_members = self.dead_group_members(after);
         let mut table = self.table();
-        let mut id = front.and_then(|front| {
-            table.in_session_at(session, Some(front), self.ports.processes.as_ref()).map(|agent| agent.id.clone())
-        });
-        if id.is_none() && front.is_none() {
+        let mut id = None;
+        if let Some(front) = front {
+            id = table
+                .in_session_at(session, Some(front), self.ports.processes.as_ref(), &front_members)
+                .map(|agent| agent.id.clone());
+        }
+        if id.is_none()
+            && let Some(after) = after
+        {
+            id = table
+                .in_session_at(session, Some(after), self.ports.processes.as_ref(), &after_members)
+                .map(|agent| agent.id.clone());
+        }
+        let stored = after.or(front);
+        if id.is_none() && stored.is_none() {
             id = table
                 .records
                 .values()
@@ -1458,8 +1455,8 @@ impl Agents {
                 .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
                 .map(|agent| agent.id.clone())
                 .collect();
-            let for_agent = (front.is_none() && living.len() == 1).then(|| living[0].clone());
-            table.early.insert(session.clone(), (signal, front, now, for_agent, false));
+            let for_agent = (stored.is_none() && living.len() == 1).then(|| living[0].clone());
+            table.early.insert(session.clone(), (signal, stored, now, for_agent, false));
             false
         };
         drop(table);
@@ -1469,8 +1466,9 @@ impl Agents {
     }
 
     pub fn id_at(&self, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
+        let members = self.dead_group_members(front);
         let mut table = self.table();
-        table.in_session_at(session, front, self.ports.processes.as_ref()).map(|agent| agent.id.clone())
+        table.in_session_at(session, front, self.ports.processes.as_ref(), &members).map(|agent| agent.id.clone())
     }
 
     pub fn interrupt_agent(&self, id: &AgentId) {
@@ -1486,8 +1484,11 @@ impl Agents {
     }
 
     pub fn is_asking_at(&self, session: &SessionId, front: Option<u32>) -> bool {
+        let members = self.dead_group_members(front);
         let mut table = self.table();
-        table.in_session_at(session, front, self.ports.processes.as_ref()).is_some_and(|agent| agent.is_asking())
+        table
+            .in_session_at(session, front, self.ports.processes.as_ref(), &members)
+            .is_some_and(|agent| agent.is_asking())
     }
 
     fn choose_title_owner(
@@ -1504,9 +1505,14 @@ impl Agents {
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
             .filter(|agent| {
                 title_front.is_some_and(|front| {
-                    let group = agent.pid.and_then(|pid| self.ports.processes.group_of(pid));
-                    in_front_of(self.ports.processes.as_ref(), agent, front)
-                        && title_is_owned(agent.kind, title, title_at, title_front, agent.began_at, group)
+                    in_front_of(self.ports.processes.as_ref(), agent, front, &[])
+                        && title_is_owned(
+                            agent.kind,
+                            title,
+                            title_at,
+                            in_front_of(self.ports.processes.as_ref(), agent, front, &[]),
+                            agent.began_at,
+                        )
                 })
             })
             .max_by_key(|agent| agent.started_at)
@@ -1538,7 +1544,7 @@ impl Agents {
         *table.title_versions.entry(session.clone()).or_default() += 1;
         let (chosen, _) = self.choose_title_owner(&mut table, session, title, title_at, front);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
-            agent.in_front = front.is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front));
+            agent.in_front = front.is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front, &[]));
         }
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             agent.title_applied_at = title_at;
@@ -1553,7 +1559,7 @@ impl Agents {
                     agent.is_alive()
                         && agent.session.as_ref() == Some(session)
                         && title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
-                        && in_front_of(self.ports.processes.as_ref(), agent, front)
+                        && in_front_of(self.ports.processes.as_ref(), agent, front, &[])
                 })
                 .max_by_key(|agent| agent.started_at);
             if let Some(agent) = known
@@ -1575,7 +1581,7 @@ impl Agents {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
-        let _ = table.apply_early_if_in_front(self.ports.processes.as_ref(), session, now);
+        let _ = table.apply_early_if_in_front(self.ports.processes.as_ref(), &[], session, now);
     }
 
     /// A title whose foreground group changed while it was read names no agent and sets no status.
@@ -1613,10 +1619,7 @@ impl Agents {
                         && agent.session.as_ref() == Some(session)
                         && agent.title_applied_at != title_at
                         && title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
-                        && agent.pid.is_some_and(|pid| {
-                            self.ports.processes.group_of(pid) == Some(front)
-                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                        })
+                        && in_front_of(self.ports.processes.as_ref(), agent, front, &[])
                 })
                 .max_by_key(|agent| agent.started_at);
             if let Some(agent) = known {
@@ -1636,8 +1639,9 @@ impl Agents {
 
     pub fn interrupted_at(&self, session: &SessionId, front: Option<u32>) {
         let now = self.ports.clock.now();
+        let members = self.dead_group_members(front);
         let mut table = self.table();
-        if let Some(agent) = table.in_session_at(session, front, self.ports.processes.as_ref()) {
+        if let Some(agent) = table.in_session_at(session, front, self.ports.processes.as_ref(), &members) {
             agent.status.interrupt(now);
         }
     }
@@ -1645,9 +1649,12 @@ impl Agents {
     /// Is this agent in front in a terminal whose foreground group is `front`? Not when it was suspended or has started
     /// something that took over the terminal.
     pub fn is_in_front(&self, agent: &Agent, front: Option<u32>) -> bool {
-        let processes = &self.ports.processes;
-        let is_same = |pid: &u32| !self.is_reused(*pid) && front.is_some() && processes.group_of(*pid) == front;
-        agent.pid.as_ref().is_some_and(is_same)
+        let Some(front) = front else { return false };
+        if agent.pid.is_some_and(|pid| self.is_reused(pid)) {
+            return false;
+        }
+        let members = self.dead_group_members(Some(front));
+        in_front_of(self.ports.processes.as_ref(), agent, front, &members)
     }
 
     /// The user looked at the result.

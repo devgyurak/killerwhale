@@ -21,6 +21,21 @@ pub fn title_shows_rest(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Pi | AgentKind::Opencode | AgentKind::Gemini)
 }
 
+fn pi_maintenance(title: &str) -> bool {
+    let text = title.trim_start();
+    let Some(first) = text.chars().next() else { return false };
+    if !('\u{2800}'..='\u{28ff}').contains(&first) {
+        return false;
+    }
+    let rest = text[first.len_utf8()..].strip_prefix(' ');
+    rest.is_some_and(|rest| {
+        rest.strip_prefix('π')
+            .or_else(|| rest.strip_prefix("Pi"))
+            .or_else(|| rest.strip_prefix("OMP"))
+            .is_some_and(|rest| rest.starts_with(" ~ "))
+    })
+}
+
 fn pi_marker_status(title: &str) -> Option<Signal> {
     let tokens: Vec<&str> = title.split_whitespace().collect();
     for pair in tokens.windows(2) {
@@ -31,18 +46,43 @@ fn pi_marker_status(title: &str) -> Option<Signal> {
         match *marker {
             ":" => return Some(Signal::Working),
             "!" => return Some(Signal::NeedsYou(Need::Permission)),
-            ">" | "~" => return Some(Signal::Resting),
+            ">" => return Some(Signal::Resting),
             _ => {}
         }
     }
     None
 }
 
+fn opencode_header_len(text: &str) -> Option<usize> {
+    if text.starts_with("OC") {
+        return Some(2);
+    }
+    let first = text.chars().next()?;
+    let glyph = first == '▣' || ('\u{2800}'..='\u{28ff}').contains(&first) || ('◐'..='◓').contains(&first);
+    if !glyph {
+        return None;
+    }
+    let rest = text[first.len_utf8()..].strip_prefix(' ')?;
+    rest.starts_with("OC").then_some(text.len() - rest.len() + 2)
+}
+
+fn opencode_rest(cleaned: &str) -> Option<&str> {
+    let trimmed = cleaned.trim_start();
+    if let Some(header) = opencode_header_len(trimmed) {
+        return trimmed[header..].trim_start().strip_prefix('|').map(str::trim_start);
+    }
+    let (wrapper, rest) = trimmed.split_once(" | ")?;
+    if wrapper.is_empty() || wrapper.chars().next().is_some_and(|c| c == '▣' || is_spinner(c)) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let header = opencode_header_len(rest)?;
+    rest[header..].trim_start().strip_prefix('|').map(str::trim_start)
+}
+
 fn opencode_native(title: &str) -> bool {
     let cleaned = without_activity(title);
-    let trimmed = cleaned.trim_start();
-    let content = trimmed.strip_prefix("OC |").or_else(|| trimmed.split_once(" | OC |").map(|(_, rest)| rest));
-    content.is_some_and(|rest| !rest.trim().is_empty())
+    opencode_rest(&cleaned).is_some_and(|rest| !rest.is_empty())
 }
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
@@ -57,10 +97,13 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
-    if kind == AgentKind::Pi
-        && let Some(signal) = pi_marker_status(title)
-    {
-        return Some(signal);
+    if kind == AgentKind::Pi {
+        if pi_maintenance(title) {
+            return None;
+        }
+        if let Some(signal) = pi_marker_status(title) {
+            return Some(signal);
+        }
     }
     if kind == AgentKind::Opencode && opencode_native(title) {
         return Some(if title.chars().any(is_spinner) { Signal::Working } else { Signal::Resting });
@@ -204,8 +247,17 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
             Cow::Borrowed(text)
         };
     let text = text.as_ref();
-    let text =
-        if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
+    let text = if kind == AgentKind::Opencode {
+        match opencode_rest(text) {
+            Some(rest) => rest,
+            None => text,
+        }
+    } else {
+        text
+    };
+    if text.is_empty() {
+        return None;
+    }
     let mut filtered = None;
     if kind == AgentKind::Codex && text.contains('|') {
         let segments: Vec<_> = text.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
@@ -645,7 +697,7 @@ mod tests {
     #[case::pi_working(AgentKind::Pi, "π : fix-auth - web", Some(Signal::Working))]
     #[case::pi_permission(AgentKind::Pi, "π ! fix-auth - web", Some(Signal::NeedsYou(Need::Permission)))]
     #[case::pi_idle(AgentKind::Pi, "π > fix-auth - web", Some(Signal::Resting))]
-    #[case::pi_maintenance(AgentKind::Pi, "⠂ π ~ fix-auth - web", Some(Signal::Resting))]
+    #[case::pi_maintenance(AgentKind::Pi, "⠂ π ~ fix-auth - web", None)]
     #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
     #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
     fn given_pi_or_opencode_title_when_reading_activity_then_markers_and_spinners_decide(
@@ -681,6 +733,9 @@ mod tests {
     #[case::opencode_native_spinner(AgentKind::Opencode, "OC | ⠋ Fix login", Some("Fix login"))]
     #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
     #[case::opencode_header_glyph(AgentKind::Opencode, "▣ OC | Fix login", Some("Fix login"))]
+    #[case::opencode_wrapped(AgentKind::Opencode, "devbox | OC | Fix login", Some("Fix login"))]
+    #[case::opencode_empty(AgentKind::Opencode, "OC | ", None)]
+    #[case::opencode_empty_spinner(AgentKind::Opencode, "OC | ⠋ ", None)]
     #[case::gemini_silent_working(AgentKind::Gemini, "⏲  Working… (web)", None)]
     #[case::launch_env(AgentKind::Claude, "FOO=1 claude -c", None)]
     #[case::launch_wrapped(AgentKind::Claude, "npx claude --resume", None)]

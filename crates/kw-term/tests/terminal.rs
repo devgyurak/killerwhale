@@ -399,7 +399,7 @@ fn title_at(notice: TerminalNotice) -> (String, bool, Option<u32>) {
 
 fn program_signal(notice: TerminalNotice) -> (Signal, bool, bool) {
     match notice {
-        TerminalNotice::ProgramAt { signal, foreground, stable } => (signal, foreground.is_some(), stable),
+        TerminalNotice::ProgramAt { signal, foreground, stable, .. } => (signal, foreground.is_some(), stable),
         other => panic!("unexpected notice: {other:?}"),
     }
 }

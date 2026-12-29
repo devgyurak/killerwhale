@@ -65,6 +65,7 @@ enum Request {
     Output {
         bytes: Vec<u8>,
         foreground: Option<u32>,
+        after: Option<u32>,
         stable: bool,
         at: Millis,
     },
@@ -263,8 +264,13 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
             Ok(0) => break,
             Ok(size) => {
                 let after = shared.foreground();
-                let request =
-                    Request::Output { bytes: buffer[..size].to_vec(), foreground, stable: foreground == after, at };
+                let request = Request::Output {
+                    bytes: buffer[..size].to_vec(),
+                    foreground,
+                    after,
+                    stable: foreground == after,
+                    at,
+                };
                 if shared.requests.send(request).is_err() {
                     return;
                 }
@@ -345,7 +351,7 @@ impl ScreenLoop {
         });
     }
 
-    fn output(&mut self, bytes: &[u8], foreground: Option<u32>, stable: bool, at: Millis) {
+    fn output(&mut self, bytes: &[u8], foreground: Option<u32>, after: Option<u32>, stable: bool, at: Millis) {
         let (replies, notices) = self.screen.feed(bytes);
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
@@ -358,7 +364,7 @@ impl ScreenLoop {
                 (self.notices)(TerminalNotice::TitleAt { title, foreground, stable, at });
             }
             TerminalNotice::Program(signal) => {
-                (self.notices)(TerminalNotice::ProgramAt { signal, foreground, stable });
+                (self.notices)(TerminalNotice::ProgramAt { signal, foreground, after, stable });
             }
             other => (self.notices)(other),
         });
@@ -398,9 +404,9 @@ impl ScreenLoop {
             };
             let Some(request) = request else { break };
             match request {
-                Request::Output { bytes, foreground, stable, at } => {
+                Request::Output { bytes, foreground, after, stable, at } => {
                     unread -= usize::from(exited.is_some() && unread > 0);
-                    self.output(&bytes, foreground, stable, at);
+                    self.output(&bytes, foreground, after, stable, at);
                 }
                 Request::Resize => {
                     let size = *lock(&self.shared.size);
@@ -654,7 +660,13 @@ mod tests {
             // It arrives right after the look that found nothing more in the kernel.
             (looks.get() == 3).then(|| {
                 sender
-                    .send(Request::Output { bytes: b"last words".to_vec(), foreground: None, stable: true, at: 0 })
+                    .send(Request::Output {
+                        bytes: b"last words".to_vec(),
+                        foreground: None,
+                        after: None,
+                        stable: true,
+                        at: 0,
+                    })
                     .unwrap()
             });
             looks.get() < 3

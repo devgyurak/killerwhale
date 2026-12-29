@@ -437,6 +437,30 @@ impl Sessions {
     }
 
     fn notice(&self, id: &SessionId, notice: TerminalNotice) {
+        if let TerminalNotice::Program(signal) = &notice {
+            let signal = *signal;
+            let front = {
+                let table = self.table();
+                if !table.records.contains_key(id) {
+                    return;
+                }
+                table.live.get(id).and_then(|live| live.terminal.foreground())
+            };
+            self.agents.heard_at(id, signal, front);
+            return;
+        }
+        if let TerminalNotice::ProgramAt { signal, foreground, after, stable } = &notice {
+            let (signal, foreground, after, stable) = (*signal, *foreground, *after, *stable);
+            if !self.table().records.contains_key(id) {
+                return;
+            }
+            if stable {
+                self.agents.heard_at(id, signal, foreground);
+            } else {
+                self.agents.heard_unsure(id, signal, foreground, after);
+            }
+            return;
+        }
         let now = self.ports.clock.now();
         let mut table = self.table();
         if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
@@ -469,18 +493,12 @@ impl Sessions {
                 session.title = title;
                 session.title_at = at;
             }
-            TerminalNotice::Program(signal) => return self.agents.heard_at(id, signal, front),
-            TerminalNotice::ProgramAt { signal, foreground, stable } => {
-                if stable {
-                    return self.agents.heard_at(id, signal, foreground);
-                }
-                return self.agents.heard_unsure(id, signal, foreground);
-            }
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;
             }
             TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
+            TerminalNotice::Program(_) | TerminalNotice::ProgramAt { .. } => return,
             TerminalNotice::Exited { code, .. } => {
                 // One that ends with the daemon can go on in the next one.
                 // Some shells end with an ordinary code when they are stopped, which would look like a result.

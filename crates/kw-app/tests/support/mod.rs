@@ -222,6 +222,10 @@ impl Processes for FakeProcesses {
         self.find(pid, |made| made.process.parent)
     }
 
+    fn exists(&self, pid: u32) -> bool {
+        self.find(pid, |_| ()).is_some()
+    }
+
     fn started(&self, pid: u32) -> Option<u64> {
         self.find(pid, |made| made.started)
     }

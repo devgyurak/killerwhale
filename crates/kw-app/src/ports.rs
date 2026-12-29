@@ -624,6 +624,7 @@ pub enum TerminalNotice {
     ProgramAt {
         signal: Signal,
         foreground: Option<u32>,
+        after: Option<u32>,
         stable: bool,
     },
     /// The last notice. `screen` is the final state, in the same format as `Attachment::snapshot`.
@@ -689,6 +690,8 @@ pub trait Processes: Send + Sync {
     fn group_of(&self, pid: u32) -> Option<u32>;
     /// Parent process. None when it is gone or belongs to somebody else.
     fn parent_of(&self, pid: u32) -> Option<u32>;
+    /// Whether a process with this number exists, also when it belongs to somebody else.
+    fn exists(&self, pid: u32) -> bool;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;
     /// The same as a time, to compare with that of a file. Exact to a second or two.

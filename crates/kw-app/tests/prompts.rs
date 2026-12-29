@@ -119,6 +119,7 @@ fn given_agent_that_would_not_read_it_when_prompting_then_nothing_is_typed(
     // Given
     let s = setup("claude", Some(event));
     s.terminals.front.store(front, Ordering::SeqCst);
+    s.processes.use_terminal(AGENT, front);
 
     // When
     let refused = s.send(true).unwrap_err();

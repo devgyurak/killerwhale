@@ -870,10 +870,43 @@ fn given_unstable_program_report_when_agent_is_suspended_then_it_does_not_receiv
     // When
     send_terminal_notice(
         &s,
-        TerminalNotice::ProgramAt { signal: Signal::NeedsYou(Need::Permission), foreground: Some(999), stable: false },
+        TerminalNotice::ProgramAt {
+            signal: Signal::NeedsYou(Need::Permission),
+            foreground: Some(999),
+            after: None,
+            stable: false,
+        },
     );
 
     // Then
     let after = s.sessions.agents().get(&agent.id).unwrap();
     assert!(!matches!(after.status.activity, Activity::NeedsYou(_)));
+}
+
+#[test]
+fn given_unstable_program_report_when_the_after_group_is_the_agents_then_it_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::ProgramAt {
+            signal: Signal::NeedsYou(Need::Permission),
+            foreground: Some(999),
+            after: Some(200),
+            stable: false,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert_eq!(after.status.activity, Activity::NeedsYou(Need::Permission));
 }
