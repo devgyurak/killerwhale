@@ -1928,3 +1928,27 @@ fn given_agent_under_an_inner_pty_when_its_group_reports_then_the_agent_receives
     assert_eq!(target, Some(agent.id));
     assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Question));
 }
+
+#[test]
+fn given_agent_in_another_app_terminal_when_looking_then_it_is_not_attached_to_our_session() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, "alacritty", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(LEADER),
+            foreground: Some(LEADER),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, None);
+}

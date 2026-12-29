@@ -77,7 +77,13 @@ fn leader_readable(processes: &dyn Processes, front: u32) -> bool {
     processes.group_of(front).is_some() || processes.parent_of(front).is_some()
 }
 
-fn proxy_descendant(processes: &dyn Processes, agent: &Agent, front: u32) -> bool {
+fn is_relay(arguments: &[String]) -> bool {
+    let Some(first) = arguments.first() else { return false };
+    let name = Path::new(first).file_name().and_then(|name| name.to_str()).unwrap_or(first);
+    matches!(name, "script" | "asciinema" | "unbuffer")
+}
+
+fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Agent, front: u32) -> bool {
     let Some(pid) = agent.pid else { return false };
     if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
         return false;
@@ -85,6 +91,11 @@ fn proxy_descendant(processes: &dyn Processes, agent: &Agent, front: u32) -> boo
     let Some(agent_session) = processes.session_of(pid) else { return false };
     let Some(front_session) = processes.session_of(front) else { return false };
     if agent_session == front_session {
+        return false;
+    }
+    let has_relay =
+        snapshot.iter().any(|process| processes.group_of(process.pid) == Some(front) && is_relay(&process.arguments));
+    if !has_relay {
         return false;
     }
     let mut current = pid;
@@ -102,7 +113,7 @@ fn proxy_descendant(processes: &dyn Processes, agent: &Agent, front: u32) -> boo
 }
 
 fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
-    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, agent, front) {
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, members, agent, front) {
         return true;
     }
     if leader_readable(processes, front) {
@@ -167,10 +178,11 @@ fn title_front_matches(
     groups: &HashMap<u32, Vec<u32>>,
     agent: &Agent,
     front: u32,
+    title: &str,
 ) -> bool {
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
-        || proxy_descendant(processes, agent, front)
+        || title_marks_agent(agent.kind, title) && proxy_descendant(processes, snapshot, agent, front)
 }
 
 fn in_front_with_groups(
@@ -184,7 +196,7 @@ fn in_front_with_groups(
     if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
         return false;
     }
-    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, agent, front) {
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, snapshot, agent, front) {
         return true;
     }
     if leader_readable(processes, front) {
@@ -215,24 +227,49 @@ fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32, members: &[
     front_touches(processes, front, agent, members)
 }
 
-fn ancestor_place<'a>(processes: &dyn Processes, pid: u32, places: &'a [Place]) -> Option<&'a Place> {
-    let mut parent = processes.parent_of(pid)?;
-    for _ in 0..64 {
-        if parent <= 1 {
-            return None;
+fn attached_place<'a>(
+    processes: &dyn Processes,
+    by_pid: &HashMap<u32, &Process>,
+    pid: u32,
+    places: &'a [Place],
+) -> Option<&'a Place> {
+    if let Some(leader) = processes.session_of(pid)
+        && let Some(place) = places.iter().find(|place| place.leader == leader)
+    {
+        return Some(place);
+    }
+    for place in places {
+        let Some(front) = place.foreground else { continue };
+        let relay: HashSet<u32> = by_pid
+            .values()
+            .filter(|process| {
+                process.pid != place.leader
+                    && processes.group_of(process.pid) == Some(front)
+                    && is_relay(&process.arguments)
+            })
+            .map(|process| process.pid)
+            .collect();
+        if relay.is_empty() {
+            continue;
         }
-        if let Some(leader) = processes.session_of(parent)
-            && let Some(place) = places.iter().find(|place| place.leader == leader)
-        {
-            return Some(place);
+        let mut parent = processes.parent_of(pid);
+        for _ in 0..64 {
+            let Some(current) = parent else { break };
+            if current <= 1 {
+                break;
+            }
+            if relay.contains(&current) {
+                return Some(place);
+            }
+            parent = processes.parent_of(current);
         }
-        let next = processes.parent_of(parent)?;
-        if next == parent || next <= 1 {
-            return None;
-        }
-        parent = next;
     }
     None
+}
+
+struct Lookup<'a> {
+    places: &'a [Place],
+    by_pid: &'a HashMap<u32, &'a Process>,
 }
 
 #[derive(Clone)]
@@ -416,6 +453,7 @@ impl Table {
         now: Millis,
         group: Option<u32>,
         processes: &dyn Processes,
+        proxy: bool,
     ) -> Vec<Change> {
         agent.session = Some(place.session.clone());
         agent.in_front = place.foreground.is_some_and(|front| {
@@ -424,7 +462,9 @@ impl Table {
         let title_in_front = {
             let snapshot = &self.last_processes;
             let groups = &self.last_groups;
-            place.title_front.is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front))
+            place
+                .title_front
+                .is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front, &place.title))
         };
         let owns_title = !place.title.is_empty()
             && title_is_owned(agent.kind, &place.title, place.title_at, title_in_front, agent.began_at);
@@ -459,7 +499,7 @@ impl Table {
         // Only the last agent of a terminal can be resumed.
         let mut changes = Vec::new();
         self.records.retain(|id, old| {
-            let replaced = !old.is_alive() && old.session == agent.session;
+            let replaced = !proxy && !old.is_alive() && old.session == agent.session;
             changes.extend(replaced.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
             !replaced
         });
@@ -478,9 +518,10 @@ impl Table {
                 .filter(|agent| {
                     let start = agent.began_at.max(self.front_since.get(&agent.id).copied().unwrap_or(0));
                     now >= start.saturating_add(OWN_TITLE_DELAY)
+                        && title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
                         && !title_marks_agent(agent.kind, &title)
                         && !looks_like_shell_title(agent.kind, &title)
-                        && title_front_matches(processes, &self.last_processes, &self.last_groups, agent, front)
+                        && title_front_matches(processes, &self.last_processes, &self.last_groups, agent, front, &title)
                 })
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
@@ -959,7 +1000,11 @@ impl Agents {
         }
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
-        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
+        let met = if self.is_known(root) {
+            Met::Yes
+        } else {
+            self.meet(process, own, kind, said, &Lookup { places: &places, by_pid: &by_pid }, owner)
+        };
         let known = self.table().itself.get(&root).copied();
         // One that was started by the agent may have spoken before it.
         let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
@@ -1109,18 +1154,24 @@ impl Agents {
         own: &Process,
         kind: AgentKind,
         said: Option<PathBuf>,
-        places: &[Place],
+        lookup: &Lookup<'_>,
         owner: Owner<'_>,
     ) -> Met {
+        let (places, by_pid) = (lookup.places, lookup.by_pid);
         // Nobody can talk to it.
         if runs_once(kind, &process.arguments) {
             return Met::No;
         }
         let started = self.ports.processes.started(process.pid);
         let session = self.ports.processes.session_of(process.pid);
-        let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader)).or_else(|| {
-            process.interactive.then(|| ancestor_place(self.ports.processes.as_ref(), process.pid, places)).flatten()
+        let direct = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
+        let place = direct.or_else(|| {
+            process
+                .interactive
+                .then(|| attached_place(self.ports.processes.as_ref(), by_pid, process.pid, places))
+                .flatten()
         });
+        let proxy = direct.is_none() && place.is_some();
         if place.is_none() && !process.interactive {
             return Met::No;
         }
@@ -1175,7 +1226,7 @@ impl Agents {
         table.itself.insert(process.pid, self.body(process, own));
         let group = self.ports.processes.group_of(process.pid);
         let mut changes = place
-            .map(|place| table.enter(&mut agent, place, now, group, self.ports.processes.as_ref()))
+            .map(|place| table.enter(&mut agent, place, now, group, self.ports.processes.as_ref(), proxy))
             .unwrap_or_default();
         changes.extend(record(&agent));
         table.front_since.insert(agent.id.clone(), began_at);
@@ -1187,16 +1238,17 @@ impl Agents {
     }
 
     /// A terminal is known only a moment after its first process runs, and an agent may be found in between.
-    fn settle_in(&self, places: &[Place]) {
+    fn settle_in(&self, places: &[Place], by_pid: &HashMap<u32, &Process>) {
         let outside: Vec<_> = self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| a.pid).collect();
+        let processes = self.ports.processes.as_ref();
         for pid in outside {
-            let leader = self.ports.processes.session_of(pid);
-            let Some(place) = places.iter().find(|place| Some(place.leader) == leader) else { continue };
+            let Some(place) = attached_place(processes, by_pid, pid, places) else { continue };
+            let proxy = processes.session_of(pid) != Some(place.leader);
             let now = self.ports.clock.now();
             let mut table = self.table();
             let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
-            let group = self.ports.processes.group_of(pid);
-            let mut changes = table.enter(&mut agent, place, now, group, self.ports.processes.as_ref());
+            let group = processes.group_of(pid);
+            let mut changes = table.enter(&mut agent, place, now, group, processes, proxy);
             changes.extend(record(&agent));
             let since = agent.began_at;
             table.front_since.entry(agent.id.clone()).or_insert(since);
@@ -1302,7 +1354,7 @@ impl Agents {
 
         let title_versions = self.table().title_versions.clone();
         let places = places();
-        self.settle_in(&places);
+        self.settle_in(&places, &by_pid);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
             let found = match family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid) {
@@ -1326,7 +1378,7 @@ impl Agents {
                     itself(self.ports.processes.as_ref(), &by_pid, root, kind),
                     kind,
                     None,
-                    &places,
+                    &Lookup { places: &places, by_pid: &by_pid },
                     owner,
                 ),
                 None => Met::No,
@@ -1574,9 +1626,6 @@ impl Agents {
 
     fn dead_group_members(&self, session: &SessionId, front: Option<u32>) -> Vec<Process> {
         let Some(front) = front else { return Vec::new() };
-        if leader_readable(self.ports.processes.as_ref(), front) {
-            return Vec::new();
-        }
         let table = self.table();
         let living: Vec<_> = table
             .records
@@ -1589,12 +1638,7 @@ impl Agents {
             return Vec::new();
         }
         let Some(members) = table.last_groups.get(&front) else { return Vec::new() };
-        table
-            .last_processes
-            .iter()
-            .filter(|process| process.pid != front && members.contains(&process.pid))
-            .cloned()
-            .collect()
+        table.last_processes.iter().filter(|process| members.contains(&process.pid)).cloned().collect()
     }
 
     /// The program in a terminal reported its status, or changed the title.
@@ -1713,7 +1757,7 @@ impl Agents {
             .filter(|agent| {
                 title_front.is_some_and(|front| {
                     let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
-                    title_front_matches(processes, snapshot, groups, agent, front)
+                    title_front_matches(processes, snapshot, groups, agent, front, title)
                         && title_is_owned(agent.kind, title, title_at, true, start)
                 })
             })
@@ -1769,7 +1813,14 @@ impl Agents {
                 .filter(|agent| {
                     !title_marks_agent(agent.kind, title)
                         && !looks_like_shell_title(agent.kind, title)
-                        && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front)
+                        && title_front_matches(
+                            processes,
+                            &table.last_processes,
+                            &table.last_groups,
+                            agent,
+                            front,
+                            title,
+                        )
                 })
                 .max_by_key(|agent| agent.started_at)
                 .is_some();
@@ -1798,6 +1849,7 @@ impl Agents {
                                 last_groups,
                                 agent,
                                 front,
+                                title,
                             )
                     })
                     .max_by_key(|agent| agent.started_at)
@@ -1842,7 +1894,7 @@ impl Agents {
                 agent.is_alive()
                     && agent.session.as_ref() == Some(session)
                     && title_marks_agent(agent.kind, title)
-                    && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front)
+                    && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
             })
         };
         if !marked {
@@ -1898,6 +1950,7 @@ impl Agents {
                                 last_groups,
                                 agent,
                                 front,
+                                title,
                             )
                     })
                     .max_by_key(|agent| agent.started_at)
@@ -1933,9 +1986,6 @@ impl Agents {
         let processes = &self.ports.processes;
         let is_same = |pid: &u32| !self.is_reused(*pid) && front.is_some() && processes.group_of(*pid) == front;
         agent.pid.as_ref().is_some_and(is_same)
-            || front.is_some_and(|front| {
-                !agent.pid.is_some_and(|pid| self.is_reused(pid)) && proxy_descendant(&**processes, agent, front)
-            })
     }
 
     /// The user looked at the result.
