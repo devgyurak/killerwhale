@@ -525,8 +525,11 @@ impl Agents {
         if report.background_subagents_only {
             agent.status.mark_waiting_on_subagents();
         }
-        if report.background_has_shell {
-            agent.status.mark_grok_shell_wait();
+        if !report.grok_shell_ids.is_empty() || report.grok_subagents {
+            agent.status.set_grok_tasks(&report.grok_shell_ids, report.grok_subagents);
+        }
+        if let Some(message) = report.grok_task_message.as_deref() {
+            changed |= agent.status.grok_task_completed(message, now);
         }
         if report.subagents_ended {
             changed |= agent.status.subagents_ended(now);

@@ -65,8 +65,12 @@ pub struct HookReport {
     pub background_subagents_only: bool,
     /// Grok reports that its subagents have ended.
     pub subagents_ended: bool,
-    /// Grok's wait includes a shell task.
-    pub background_has_shell: bool,
+    /// Ids of Grok shell tasks that were running when the turn ended.
+    pub grok_shell_ids: Vec<String>,
+    /// Grok's wait includes subagent tasks.
+    pub grok_subagents: bool,
+    /// Grok's task_complete message, naming the finished task.
+    pub grok_task_message: Option<String>,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -211,12 +215,18 @@ fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
 }
 
-fn background_has_shell(kind: AgentKind, payload: &Value) -> bool {
-    if kind != AgentKind::Grok {
-        return false;
-    }
+fn grok_shell_ids(payload: &Value) -> Vec<String> {
+    let Some(tasks) = background_tasks(payload) else { return Vec::new() };
+    tasks
+        .iter()
+        .filter(|task| !has_ended(task) && grok_task(task) == Some("shell"))
+        .filter_map(|task| text(task, &["id"]).map(str::to_owned))
+        .collect()
+}
+
+fn grok_has_subagent(payload: &Value) -> bool {
     let Some(tasks) = background_tasks(payload) else { return false };
-    tasks.iter().any(|task| !has_ended(task) && grok_task(task) == Some("shell"))
+    tasks.iter().any(|task| !has_ended(task) && grok_task(task) == Some("subagent"))
 }
 
 fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
@@ -424,8 +434,7 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
         "idleprompt" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
-        "taskcomplete" if text(payload, &["agent_id"]).is_some() => None,
-        "taskcomplete" => Some(Signal::GrokTaskDone),
+        "taskcomplete" => None,
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
         _ if ["permission", "approv", "allow", "confirm"].iter().any(|word| message.contains(word)) => {
@@ -590,6 +599,13 @@ pub fn shorten(payload: &Value) -> Value {
             running.map(|task| words(task, &["id", "type", "status", "agent_type", "agentType", "description"]));
         short.insert("background_tasks".into(), known.take(MOST_TASKS).collect());
     }
+    if let Some(calls) = payload.get("tool_calls").and_then(Value::as_array) {
+        let ids = calls
+            .iter()
+            .filter_map(|call| Some(json!({"tool_use_id": text(call, &["tool_use_id", "toolUseId"])?})))
+            .take(MOST_TASKS);
+        short.insert("tool_calls".into(), ids.collect());
+    }
     if let Some((kind, task)) = called(payload) {
         short.insert("tool_input".into(), json!({"agent_type": kind, "description": task}));
     }
@@ -597,6 +613,15 @@ pub fn shorten(payload: &Value) -> Value {
         short.insert(INPUT_MARK.into(), mark.into());
     }
     Value::Object(short)
+}
+
+fn plugin_only_batch(payload: &Value) -> bool {
+    let calls = payload.get("tool_calls").and_then(Value::as_array).filter(|calls| !calls.is_empty());
+    calls.is_some_and(|calls| {
+        calls
+            .iter()
+            .all(|call| text(call, &["tool_use_id", "toolUseId"]).is_some_and(|id| id.starts_with("toolu_plugin_")))
+    })
 }
 
 /// None when the payload is not a hook event.
@@ -614,20 +639,31 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
             == Some(true);
     let payload = &*with_subagent(kind, payload, origin);
     let event = event_name(payload)?;
-    let signal = signal(kind, &event, payload);
+    let plugin_batch = kind == AgentKind::Claude && event == "posttoolbatch" && plugin_only_batch(payload);
+    let signal = signal(kind, &event, payload).filter(|_| !plugin_batch);
     let call = call(kind, &event, payload);
     let background_subagents_only = kind == AgentKind::Grok
         && matches!(signal, Some(Signal::Finished { background: true, .. }))
         && background_subagents_only(kind, payload);
-    let background_has_shell = kind == AgentKind::Grok
-        && matches!(signal, Some(Signal::Finished { background: true, .. }))
-        && background_has_shell(kind, payload);
+    let listed_background =
+        kind == AgentKind::Grok && matches!(signal, Some(Signal::Finished { background: true, .. }));
+    let grok_shell_ids = if listed_background { grok_shell_ids(payload) } else { Vec::new() };
+    let grok_subagents = listed_background && grok_has_subagent(payload);
+    let grok_task_message = (kind == AgentKind::Grok
+        && event == "notification"
+        && topic(payload) == "taskcomplete"
+        && call.agent.is_none())
+    .then(|| text(payload, &["message"]).unwrap_or_default().to_owned());
     let subagents_ended = kind == AgentKind::Grok
         && event == "notification"
         && topic(payload) == "idleprompt"
         && call.agent.is_none()
         && origin.crew.is_some_and(|crew| !crew.members().is_empty() && crew.alive() == 0);
-    let tool = tool_change(kind, &event).filter(|_| !(kind == AgentKind::Claude && call.is_plugin()));
+    let tool = if plugin_batch {
+        None
+    } else {
+        tool_change(kind, &event).filter(|_| !(kind == AgentKind::Claude && call.is_plugin()))
+    };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
     let is_own = match kind {
@@ -643,7 +679,9 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
         background_subagents_only,
         subagents_ended,
-        background_has_shell,
+        grok_shell_ids,
+        grok_subagents,
+        grok_task_message,
         tool,
         call,
     })
@@ -1121,7 +1159,22 @@ mod tests {
     }
 
     #[test]
-    fn given_grok_task_complete_when_read_then_only_the_main_agent_has_the_signal() {
+    fn given_plugin_only_tool_batch_when_read_then_it_does_not_report_work() {
+        // Given
+        let plugin = json!({"hook_event_name": "PostToolBatch", "tool_calls": [{"tool_use_id": "toolu_plugin_1"}]});
+        let normal = json!({"hook_event_name": "PostToolBatch", "tool_calls": [{"tool_use_id": "toolu_01"}]});
+
+        // When
+        let plugin = read_hook(AgentKind::Claude, &shorten(&plugin)).unwrap();
+        let normal = read_hook(AgentKind::Claude, &shorten(&normal)).unwrap();
+
+        // Then
+        assert_eq!((plugin.signal, plugin.tool), (None, None));
+        assert_eq!((normal.signal, normal.tool), (Some(Signal::Working), Some(ToolChange::Finished)));
+    }
+
+    #[test]
+    fn given_grok_task_complete_when_read_then_only_the_main_message_is_kept() {
         // Given
         let main = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"});
         let child = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "a1", "agent_id": "a1"});
@@ -1131,7 +1184,8 @@ mod tests {
         let child = read_hook(AgentKind::Grok, &child).unwrap();
 
         // Then
-        assert_eq!((main.signal, child.signal), (Some(Signal::GrokTaskDone), None));
+        assert_eq!((main.signal, main.grok_task_message.as_deref()), (None, Some("b1 done")));
+        assert_eq!((child.signal, child.grok_task_message), (None, None));
     }
 
     #[test]

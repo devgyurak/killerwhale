@@ -183,9 +183,6 @@ impl Glance {
     /// Whether a turn has begun or ended since the last glance. `before` is None for an agent that nobody has seen yet.
     pub fn after(self, before: Option<Self>) -> Option<Moment> {
         if let Some(before) = before {
-            if self.finishes > before.finishes {
-                return Some(Moment::After);
-            }
             let asked_in_wait = matches!(before.activity, Activity::NeedsYou(_)) && before.is_over;
             if asked_in_wait && self.is_busy() && !self.is_over {
                 return Some(Moment::Before);
@@ -194,6 +191,9 @@ impl Glance {
                 return Some(Moment::Before);
             }
             if !before.is_over && self.is_over && self.is_busy() {
+                return Some(Moment::After);
+            }
+            if self.finishes > before.finishes {
                 return Some(Moment::After);
             }
         }
