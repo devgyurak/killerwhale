@@ -190,6 +190,9 @@ pub struct Status {
     /// A child's report without background work arrived while only a title showed main work.
     #[serde(default)]
     background_done: bool,
+    /// Background wait that was running when a newer main turn started, for an interruption to restore.
+    #[serde(default)]
+    wait_after_new_turn: Option<Outcome>,
     /// The wait was caused only by subagents, so Grok's resting notice can end it when the crew is empty.
     #[serde(default)]
     waiting_on_subagents: bool,
@@ -240,6 +243,7 @@ impl Status {
             tools: Vec::new(),
             pending: None,
             background_done: false,
+            wait_after_new_turn: None,
             waiting_on_subagents: false,
             grok_shells: Vec::new(),
             grok_unknown: false,
@@ -345,6 +349,7 @@ impl Status {
     }
 
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
+        self.wait_after_new_turn = None;
         if !matches!(self.activity, Activity::Idle | Activity::Done(_)) {
             self.finishes = self.finishes.saturating_add(1);
         }
@@ -652,7 +657,12 @@ impl Status {
                 self.enter(Activity::Idle, now);
             }
             Signal::NewTurn => {
+                self.wait_after_new_turn = self.pending;
+                self.pending = None;
                 self.background_done = false;
+                self.waiting_on_subagents = false;
+                self.grok_shells.clear();
+                self.grok_unknown = false;
                 self.note_main_work_in_question();
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
@@ -761,7 +771,7 @@ impl Status {
                 if let (false, Some(outcome)) = (background, self.pending) {
                     if self.activity == Activity::Working {
                         self.background_done = true;
-                    } else {
+                    } else if self.grok_shells.is_empty() && !self.grok_unknown {
                         self.finish(outcome, false, now);
                     }
                 }
@@ -857,6 +867,12 @@ impl Status {
             self.escaped = None;
             if self.activity == Activity::Working && self.pending.is_some() {
                 self.wait_or_finish(now);
+            } else if escaped
+                && self.activity == Activity::Working
+                && let Some(outcome) = self.wait_after_new_turn.take()
+            {
+                self.enter(Activity::Background, now);
+                self.pending = Some(outcome);
             } else {
                 self.enter(Activity::Done(Outcome::Interrupted), now);
             }
