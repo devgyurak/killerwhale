@@ -75,6 +75,8 @@ pub struct HookReport {
     pub grok_unknown_tasks: bool,
     /// Grok's post tool event says a background shell just started.
     pub grok_started_task: Option<String>,
+    /// A Claude TaskStop call ended one of its background tasks.
+    pub stops_background: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -500,6 +502,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         }
         // Compacting restarts the session in the middle of a turn.
         "sessionstart" => (text(payload, &["source"]) != Some("compact")).then_some(Signal::Started),
+        "userpromptsubmit" if text(payload, &["prompt"]).is_some_and(is_own) => Some(Signal::OwnTurn),
         "userpromptsubmit" | "beforeagent" | "beforeagentstart" | "agentstart" => Some(Signal::NewTurn),
         // Copilot also sends it for what is allowed without asking, and not for everything it asks about. So every tool
         // that has begun may be the one, except those that only wait for a subagent.
@@ -690,6 +693,10 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
     let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
         .then(|| grok_started_task(payload))
         .flatten();
+    let stops_background = kind == AgentKind::Claude
+        && event == "posttooluse"
+        && call.agent.is_none()
+        && text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "taskstop");
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -711,6 +718,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_task_message,
         grok_unknown_tasks,
         grok_started_task,
+        stops_background,
         tool,
         call,
     })
@@ -805,7 +813,8 @@ mod tests {
         let report = read_hook(AgentKind::Claude, &event).unwrap();
 
         // Then
-        assert_eq!((report.task.as_deref(), report.signal), (expected, Some(Signal::NewTurn)));
+        let signal = expected.map_or(Signal::OwnTurn, |_| Signal::NewTurn);
+        assert_eq!((report.task.as_deref(), report.signal), (expected, Some(signal)));
     }
 
     #[test]
@@ -1232,6 +1241,19 @@ mod tests {
 
         // Then
         assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
+    }
+
+    #[test]
+    fn given_claude_task_stop_when_read_then_it_says_a_background_task_stopped() {
+        // Given
+        let payload =
+            json!({"hook_event_name": "PostToolUse", "tool_name": "TaskStop", "tool_response": {"task_id": "b1"}});
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(report.stops_background);
     }
 
     #[test]

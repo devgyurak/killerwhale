@@ -531,6 +531,9 @@ impl Agents {
         if let Some(task) = report.grok_started_task.as_deref() {
             agent.status.grok_task_started(task);
         }
+        if report.stops_background {
+            agent.status.drop_saved();
+        }
         if let Some(message) = report.grok_task_message.as_deref() {
             changed |= agent.status.grok_task_completed(message, now);
         }
