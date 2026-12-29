@@ -114,7 +114,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 - Projects, their worktrees, and the agents in our terminals, each with the icon of its harness beside its state. <!-- sync: crates/kw-gui/src/assets.rs::icon_of -->
 - The icons have the color of the text, because a color of a brand could be taken for a signal.
-- Rows inside one project sit closer together than one project and the next: <!-- sync: crates/kw-gui/src/sidebar.rs::ROW_GAP --> the gap between a worktree or agent and the next row is smaller than the room above a project, so each project reads as one group with room around it. <!-- sync: crates/kw-gui/src/sidebar.rs::ABOVE_PROJECT -->
+- Worktree and agent rows are taller than their content, so they have room while the whole row stays clickable, and rows inside one project sit closer together than one project and the next: <!-- sync: crates/kw-gui/src/sidebar.rs::ROW_GAP --> the room above a project or group is larger than the added room inside it, so each project reads as one group. <!-- sync: crates/kw-gui/src/sidebar.rs::ABOVE_PROJECT -->
 - A right click renames a session, on its row or on its tab; the name the user gives counts before what the agent or the program tells.
 - Agents in terminals of other applications are not shown in the window; `kw agent list` and the checks before a removal know them. One that works outside of all projects is shown where its terminal belongs, and below all projects when that belongs to none.
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.

@@ -92,8 +92,8 @@ pub fn spans(changes: &[(Millis, NodeState)], now: Millis) -> Vec<(f32, f32, Nod
 
 /// The room above the name of a group.
 const ABOVE_GROUP: Rems = dp(16.0);
-/// The room between rows inside one project, so worktrees and their agents stay apart.
-const ROW_GAP: Rems = dp(4.0);
+/// Extra room in each worktree and agent row inside a project, so the whole row stays clickable.
+const ROW_GAP: f32 = 4.0;
 /// The room above each project, larger than `ROW_GAP` so one project stands apart from the next.
 const ABOVE_PROJECT: Rems = dp(16.0);
 
@@ -147,7 +147,7 @@ impl Shell {
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
             let about = t!("These agents run in terminals of killerwhale, in folders of no project.");
-            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(dp(8.0)).pb(dp(3.0));
+            let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(ABOVE_PROJECT).pb(dp(3.0));
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child(t!("No project")).into_any_element());
             rows.extend(homeless.map(|agent| self.agent_row(agent, cx).into_any_element()));
@@ -555,9 +555,8 @@ impl Shell {
             .flex()
             .flex_col()
             .justify_center()
-            .h(dp(if outcome.is_some() { 40.0 } else { 26.0 }))
+            .h(dp(if outcome.is_some() { 40.0 } else { 26.0 } + ROW_GAP))
             .mx(MARGIN)
-            .mt(ROW_GAP)
             .pl(dp(21.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
@@ -725,9 +724,8 @@ impl Shell {
             .flex()
             .items_center()
             .gap(dp(7.0))
-            .h(dp(24.0))
+            .h(dp(24.0 + ROW_GAP))
             .mx(MARGIN)
-            .mt(ROW_GAP)
             .pl(dp(NAME - 36.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
@@ -792,7 +790,7 @@ impl Shell {
             .id("archives")
             .mx(MARGIN)
             .px(MARGIN)
-            .pt(dp(14.0))
+            .pt(ABOVE_PROJECT)
             .pb(dp(4.0))
             .text_size(theme::SMALL)
             .text_color(palette.dim)
@@ -843,18 +841,6 @@ mod tests {
 
         // Then
         assert_eq!((all, roll_up([])), (Some(NodeState::NeedsYou), None));
-    }
-
-    #[test]
-    fn given_sidebar_when_reading_its_vertical_rhythm_then_projects_stand_further_apart_than_rows_inside_one() {
-        // Given
-        let row = ROW_GAP.0;
-        let project = ABOVE_PROJECT.0;
-
-        // When / Then
-        assert!(row > dp(3.0).0);
-        assert!(project > dp(12.0).0);
-        assert!(project > row);
     }
 
     #[test]

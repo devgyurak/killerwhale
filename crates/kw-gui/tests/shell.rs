@@ -825,7 +825,7 @@ fn renames(request: &Request, wanted: &str, called: Option<&str>) -> bool {
 }
 
 #[rstest]
-#[case::agent_in_the_sidebar(90.0, 135.0)]
+#[case::agent_in_the_sidebar(90.0, 154.0)]
 #[case::tab(360.0, 49.0)]
 fn given_running_session_when_renaming_it_with_a_right_click_then_the_daemon_hears_the_name(
     #[case] x: f32,
@@ -860,7 +860,7 @@ fn given_session_with_a_name_when_emptying_it_then_it_is_called_what_it_was_befo
     shot(&mut desk.cx, desk.window.into(), "renamed");
 
     // When
-    desk.choose(90.0, 135.0, 1);
+    desk.choose(90.0, 154.0, 1);
     desk.press("backspace", "backspace");
     desk.press("enter", "enter");
 
@@ -869,8 +869,8 @@ fn given_session_with_a_name_when_emptying_it_then_it_is_called_what_it_was_befo
 }
 
 /// Where the names of the projects are, without groups.
-const SHOP: (f32, f32) = (80.0, 57.0);
-const NOTES: (f32, f32) = (80.0, 226.0);
+const SHOP: (f32, f32) = (80.0, 63.0);
+const NOTES: (f32, f32) = (80.0, 256.0);
 
 /// Each project in a group, from the top: notes in none, shop in "Work".
 fn grouped() -> Value {
@@ -984,7 +984,7 @@ fn given_group_when_clicking_on_its_name_then_what_is_in_it_is_hidden_the_next_t
     desk.opened("se_4");
 
     // When
-    desk.click(MouseButton::Left, 60.0, 126.0);
+    desk.click(MouseButton::Left, 60.0, 168.0);
     shot(&mut desk.cx, desk.window.into(), "closed-group");
     desk.does(kw_gui::shell::NextWorkspace);
     desk.pass(1000);
@@ -1036,11 +1036,11 @@ fn given_two_projects_when_dragging_one_onto_the_other_then_they_change_places_a
 }
 
 /// The name of the group below notes, which is in none.
-const WORK: (f32, f32) = (60.0, 148.0);
+const WORK: (f32, f32) = (60.0, 168.0);
 /// With an open project of no group on top, a closed one in "Work", and nothing in "Play".
 const NOTES_ON_TOP: (f32, f32) = (80.0, 57.0);
-const ABOVE_PLAY: (f32, f32) = (60.0, 204.0);
-const PLAY: (f32, f32) = (60.0, 214.0);
+const ABOVE_PLAY: (f32, f32) = (60.0, 230.0);
+const PLAY: (f32, f32) = (60.0, 250.0);
 const BELOW_ALL: (f32, f32) = (120.0, 560.0);
 /// The end of a list that is longer than the window.
 const LAST_ROW: f32 = 641.0;
@@ -1354,7 +1354,7 @@ fn given_empty_name_of_a_group_when_pressing_enter_then_the_dialog_still_works(
     // Given
     let mut desk = desk(selected("ws_4"), grouped());
     desk.opened("se_4");
-    let open: [fn(&mut Desk); 2] = [|desk| desk.choose(120.0, 560.0, 1), |desk| desk.choose(60.0, 128.0, 2)];
+    let open: [fn(&mut Desk); 2] = [|desk| desk.choose(120.0, 560.0, 1), |desk| desk.choose(60.0, 168.0, 2)];
     open[which](&mut desk);
     desk.press("cmd-a", "ctrl-a");
     desk.press("backspace", "backspace");
@@ -1431,17 +1431,17 @@ fn given_closed_group_when_renaming_and_then_removing_it_then_the_daemon_hears_b
     // Given
     let mut desk = desk(selected("ws_4"), grouped());
     desk.opened("se_4");
-    desk.click(MouseButton::Left, 60.0, 128.0);
+    desk.click(MouseButton::Left, 60.0, 168.0);
 
     // When
-    desk.choose(60.0, 128.0, 2);
+    desk.choose(60.0, 168.0, 2);
     desk.write("Paid");
     desk.press("enter", "enter");
     desk.asked("the new name", |request| renames_group(request, "Work", Some("Paid")));
     desk.settle();
     let renamed = desk.shelves();
     let is_closed = desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.contains("Paid"));
-    desk.choose(60.0, 128.0, 3);
+    desk.choose(60.0, 168.0, 3);
     desk.asked("no group", |request| renames_group(request, "Paid", None));
     desk.settle();
 
@@ -2697,7 +2697,48 @@ fn part(desk: &mut Desk, [x, y, width, height]: [u32; 4], name: &str) -> image::
     image::imageops::crop_imm(&picture, 2 * x, 2 * y, 2 * width, 2 * height).to_image()
 }
 
-const WORKING: [u32; 4] = [35, 131, 12, 12];
+/// Where the rows of names in the sidebar are, from the top, in points.
+fn sidebar_rows(picture: &image::RgbaImage) -> Vec<(f32, f32)> {
+    let (width, height) = picture.dimensions();
+    let differs = |[x, y]: [u32; 2]| {
+        let ink = picture.get_pixel(x, y).0;
+        let ground = picture.get_pixel(8, y).0;
+        (0..3).map(|at| i32::from(ink[at]) - i32::from(ground[at])).map(i32::abs).sum::<i32>() > 70
+    };
+    let has_ink = |y: u32| (16..460.min(width)).step_by(2).any(|x| differs([x, y]));
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for y in 60..height - 100 {
+        if !has_ink(y) {
+            continue;
+        }
+        match rows.last_mut() {
+            Some((_, end)) if y - *end <= 4 => *end = y,
+            _ => rows.push((y, y)),
+        }
+    }
+    rows.into_iter().map(|(from, to)| (from as f32 / 2.0, to as f32 / 2.0)).collect()
+}
+
+#[test]
+fn given_sidebar_with_two_projects_when_drawn_then_projects_stand_further_apart_than_rows_inside_one() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "sidebar-rhythm");
+    let rows = sidebar_rows(&picture);
+
+    // Then
+    assert_eq!(rows.len(), 9, "{rows:?}");
+    let gaps: Vec<f32> = rows.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
+    let between_projects = gaps[5];
+    let inside: Vec<f32> = gaps.iter().enumerate().filter(|(at, _)| *at != 5).map(|(_, gap)| *gap).collect();
+    let largest_inside = inside.iter().copied().fold(0.0_f32, f32::max);
+    assert!(between_projects > largest_inside + 5.0, "{rows:?} {gaps:?}");
+}
+
+const WORKING: [u32; 4] = [35, 149, 12, 12];
 
 /// The mark is drawn anew at each of them.
 fn tick(desk: &mut Desk, times: u32) {
@@ -2823,7 +2864,7 @@ fn given_width_of_the_sidebar_when_an_agent_waits_then_its_name_goes_before_the_
     desk.opened("se_1");
 
     // When
-    let end_of_row = part(&mut desk, [x, 178, width - x - 10, 16], "waits");
+    let end_of_row = part(&mut desk, [x, 203, width - x - 10, 18], "waits");
 
     // Then
     assert_eq!(has_word(&end_of_row), expected);
