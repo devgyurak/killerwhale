@@ -14,7 +14,7 @@ import Window from "./Window.astro";
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
-const [REWIND, WAITING, NEWS, WORKTREES] = [[1038, 782], [560, 600], [1760, 740], [1240, 928]];
+const [REWIND, WAITING, NEWS, WORKTREES] = [[1038, 782], [560, 680], [1760, 740], [1240, 928]];
 // A little larger than in the window, whose pictures have two pixels for each of its own.
 const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);

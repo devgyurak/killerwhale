@@ -157,6 +157,20 @@ fn is_look(request: &Request, wanted: &Look, place: &str) -> bool {
     matches!(request, Request::Look { workspace, look } if look == wanted && workspace.as_str() == place)
 }
 
+/// How high the ground of the selected worktree row is, in pixels.
+fn selected_height(picture: &image::RgbaImage) -> u32 {
+    let background = *picture.get_pixel(520, 230);
+    let mut top = 230;
+    let mut bottom = 230;
+    while top > 0 && *picture.get_pixel(520, top - 1) == background {
+        top -= 1;
+    }
+    while bottom + 1 < picture.height() && *picture.get_pixel(520, bottom + 1) == background {
+        bottom += 1;
+    }
+    bottom - top + 1
+}
+
 #[test]
 fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tells_its_numbers() {
     // Given
@@ -165,8 +179,7 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
         desk.opened("se_1");
         shot(&mut desk.cx, desk.window.into(), "outcomes-none")
     };
-    let mut desk =
-        desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::Found(pull())));
+    let mut desk = desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::None));
 
     // When
     desk.opened("se_1");
@@ -174,9 +187,101 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
     let after = shot(&mut desk.cx, desk.window.into(), "outcomes");
 
     // Then
-    let row = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 0, 250, 560, 30).to_image();
-    assert!(row(&before) != row(&after), "there is no line below the worktree");
+    let row = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 60, 276, 460, 24).to_image();
+    let ink = |picture: &image::RgbaImage| {
+        let row = row(picture);
+        row.pixels().map(|pixel| pixel.0).collect::<std::collections::HashSet<_>>().len()
+    };
+    assert!(row(&before) != row(&after), "the row did not grow for the line below the worktree");
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the selected row did not grow");
+    assert!(ink(&after) > 4, "there is no line below the worktree");
     asked_for(["ws_1", "ws_2", "ws_3"], |id| desk.daemon.asked(|request| is_look(request, &Look::Digest, id)));
+}
+
+/// Clicks along the second line of a worktree row until the link in it opens, for whichever font the system has.
+fn click_link_along(desk: &mut Desk, opened: &Mutex<Vec<String>>, y: f32) {
+    for x in (40..270).step_by(4) {
+        desk.click(MouseButton::Left, x as f32, y);
+        if !opened.lock().unwrap().is_empty() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn given_worktree_with_numbers_and_a_pull_request_when_looking_then_both_are_there() {
+    // Given
+    let before = {
+        let mut desk = desk(with_changes(), published());
+        desk.opened("se_1");
+        shot(&mut desk.cx, desk.window.into(), "outcomes-both-none")
+    };
+    let mut desk =
+        desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::Found(pull())));
+
+    // When
+    desk.opened("se_1");
+    knows(&mut desk);
+    let after = shot(&mut desk.cx, desk.window.into(), "outcomes-both");
+
+    // Then
+    let ink = image::imageops::crop_imm(&after, 60, 276, 460, 24)
+        .to_image()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for both");
+    assert!(ink > 4, "there are no numbers or link below the worktree");
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    desk.cx.update(|cx| {
+        cx.set_global(kw_gui::outcomes::Opener(Arc::new(move |url: &str| seen.lock().unwrap().push(url.to_owned()))))
+    });
+    click_link_along(&mut desk, &opened, 141.0);
+    assert_eq!(*opened.lock().unwrap(), ["https://github.com/acme/shop/pull/7"]);
+}
+
+#[test]
+fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row() {
+    // Given
+    let before = {
+        let mut desk = desk(with_changes(), published());
+        desk.opened("se_1");
+        shot(&mut desk.cx, desk.window.into(), "outcomes-pull-none")
+    };
+    let mut desk = desk_with(with_changes(), published(), |request| {
+        tells(request, &Digest::default(), &PullAnswer::Found(pull()))
+    });
+
+    // When
+    desk.opened("se_1");
+    knows(&mut desk);
+    let after = shot(&mut desk.cx, desk.window.into(), "outcomes-pull");
+
+    // Then
+    let ink = image::imageops::crop_imm(&after, 60, 276, 460, 24)
+        .to_image()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for the link");
+    assert!(ink > 4, "there is no link below the worktree");
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    desk.cx.update(|cx| {
+        cx.set_global(kw_gui::outcomes::Opener(Arc::new(move |url: &str| seen.lock().unwrap().push(url.to_owned()))))
+    });
+    desk.does(kw_gui::shell::SelectWorkspace(0));
+    desk.settle();
+    desk.click(MouseButton::Left, 30.0, 141.0);
+    desk.settle();
+    assert_eq!(desk.selected(), "ws_1", "the row took the click instead of the link");
+    assert_eq!(*opened.lock().unwrap(), ["https://github.com/acme/shop/pull/7"]);
+    desk.click(MouseButton::Left, 200.0, 112.0);
+    desk.settle();
+    assert_eq!(desk.selected(), "ws_2", "the row did not take the click");
 }
 
 fn asked_for<const N: usize>(ids: [&str; N], is_so: impl Fn(&str) -> bool) {
