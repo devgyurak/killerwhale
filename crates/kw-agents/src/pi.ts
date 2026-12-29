@@ -74,7 +74,7 @@ export default function killerwhale(pi) {
   pi.events?.on("subagents:failed", subagent("subagent_stop"));
   pi.on("session_shutdown", (event, ctx) => {
     clearInterval(alive);
-    if (event.reason === "reload") globalThis[LOADED] = false;
+    globalThis[LOADED] = false;
     if (event.reason === "quit") report("session_end", ctx);
   });
 }

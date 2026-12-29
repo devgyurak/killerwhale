@@ -380,7 +380,7 @@ fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_d
     socket.read_to_end(&mut answer).unwrap();
 
     // Then
-    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":1"#));
+    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":2"#));
     assert!(world.kw("", &["daemon", "status"]).starts_with("running"));
 }
 
@@ -474,7 +474,7 @@ fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_t
     let listener = endpoint.listen(&lock).unwrap();
     let daemon = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        send(&mut socket, br#"{"protocol":1,"version":"0.1.0"}"#);
+        send(&mut socket, br#"{"protocol":2,"version":"0.1.0"}"#);
         let _heard = [receive(&mut socket), receive(&mut socket)];
         let message = "unreadable request: unknown variant `refresh_limits`, expected one of `ping`, `state`";
         let answer = serde_json::json!({"error": {"kind": "invalid", "message": message}});
@@ -538,7 +538,7 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     world.kw("", &["daemon", "start"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     receive(&mut socket);
-    send(&mut socket, br#"{"protocol":1,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
 
     // When
     send(&mut socket, br#"{"do":"no_such_thing"}"#);
@@ -2191,7 +2191,7 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "read x"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    send(&mut socket, br#"{"protocol":1,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
     send(&mut socket, format!(r#"{{"do":"attach","session":"{id}","size":null}}"#).as_bytes());
 
     // When

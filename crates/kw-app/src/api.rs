@@ -37,7 +37,7 @@ use crate::backup::BackUp;
 use crate::rewinds::Changes;
 
 /// Raised on every incompatible change of the types below or of the framing, once a version has been released.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The answer to a look while the same look of the workspace is still running.
 pub const LOOK_BUSY: &str = "another look is still waiting for this workspace";
