@@ -16,7 +16,7 @@ In short:
 
 ## What is noted
 
-- An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. A finished turn that may still have background work is not told as done until that doubt is cleared. <!-- sync: crates/kw-core/src/absence.rs::What -->
+- An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. A finished turn that may still have background work is not told as done until that doubt is cleared, except once the agent has ended since then. <!-- sync: crates/kw-core/src/absence.rs::What -->
 - An agent that is done or has failed is told also when it has ended since then. A turn that ends counts also when the next one begins at once, for agents that report by hooks. One in a folder of no worktree is only in the sidebar and in notifications, because what was looked at is kept by worktree.
 - More output is no news, and neither is a worker that is done, because its coordinator hears of it.
 - Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. The line and the list show only what the daemon has now. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->

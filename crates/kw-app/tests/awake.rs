@@ -146,6 +146,25 @@ fn given_agent_when_asking_whether_it_works_then_long_silence_counts_and_other_a
 }
 
 #[test]
+fn given_working_agent_with_working_title_when_silent_for_long_then_it_stays_awake() {
+    // Given
+    let heard = 1_000_000;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": "ag_1", "kind": "claude", "session": "se_1", "workspace": null, "cwd": "/code", "conversation": null,
+        "pid": 1, "task": null, "started_at": 1, "ended_at": null, "crew": [],
+        "status": {"activity": "working", "source": "title", "since": heard, "seen": true, "updated": heard,
+            "title_worked": true, "title_rested": null},
+    }))
+    .unwrap();
+
+    // When
+    let is_working = is_at_work(&agent, heard + 3 * HOUR);
+
+    // Then
+    assert!(is_working);
+}
+
+#[test]
 fn given_agent_that_has_finished_when_time_passes_then_the_computer_may_sleep_a_moment_later() {
     // Given
     let (awake, power) = opened(AwakeMode::Agents);

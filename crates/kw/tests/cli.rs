@@ -498,7 +498,7 @@ fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_t
     let listener = endpoint.listen(&lock).unwrap();
     let daemon = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        send(&mut socket, br#"{"protocol":2,"version":"0.1.0"}"#);
+        send(&mut socket, br#"{"protocol":1,"version":"0.1.0"}"#);
         let _heard = [receive(&mut socket), receive(&mut socket)];
         let message = "unreadable request: unknown variant `refresh_limits`, expected one of `ping`, `state`";
         let answer = serde_json::json!({"error": {"kind": "invalid", "message": message}});

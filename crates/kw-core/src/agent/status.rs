@@ -1144,17 +1144,34 @@ impl Status {
                 self.asked.retain(|asked| background && asked.call.agent.is_some());
                 self.clear_background_doubt();
                 if self.asked.is_empty() {
-                    if !background {
+                    if !background && outcome == Outcome::Completed && !self.started_background.is_empty() {
+                        let tasks = std::mem::take(&mut self.started_background);
                         self.saved = None;
                         self.pending = None;
-                        self.started_background.clear();
-                        if outcome != Outcome::Failed {
+                        self.grok_shells.clear();
+                        self.grok_unknown = false;
+                        self.waiting_on_subagents = false;
+                        self.background_done = false;
+                        self.background_done_at = None;
+                        if !matches!(self.activity, Activity::Idle | Activity::Done(_)) {
+                            self.finishes = self.finishes.saturating_add(1);
+                        }
+                        self.enter(Activity::Background, now);
+                        self.pending = Some(Outcome::Completed);
+                        self.waiting_tasks = tasks;
+                        self.unconfirmed = true;
+                    } else {
+                        if !background {
+                            self.saved = None;
+                            self.pending = None;
+                            self.started_background.clear();
                             self.grok_shells.clear();
                             self.grok_unknown = false;
                             self.waiting_on_subagents = false;
+                            self.waiting_tasks.clear();
                         }
+                        self.finish(outcome, background, now);
                     }
-                    self.finish(outcome, background, now);
                 } else {
                     // A subagent that goes on asks. The turn is over after that.
                     self.saved = None;
@@ -1229,8 +1246,14 @@ impl Status {
 
     fn unlisted(&mut self, outcome: Outcome, idle: bool, now: Millis) {
         if matches!(self.activity, Activity::Done(_)) && outcome == Outcome::Completed {
-            if !idle && self.interrupt_guess {
+            let replace = matches!(self.activity, Activity::Done(Outcome::Failed | Outcome::Interrupted));
+            if !idle && (self.interrupt_guess || replace) {
+                let tasks = (!self.waiting_tasks.is_empty()).then(|| self.waiting_tasks.clone());
+                let doubt = self.background_maybe;
                 self.finish(Outcome::Completed, false, now);
+                if doubt && let Some(tasks) = tasks {
+                    self.waiting_tasks = tasks;
+                }
             }
         } else if self.activity == Activity::Unknown && self.background_maybe && idle && outcome == Outcome::Completed {
             // An idle report does not lift the doubt left by an unconfirmed background wait.
@@ -1343,6 +1366,11 @@ impl Status {
     pub fn prompted(&mut self) {
         self.asked.clear();
         self.requested.clear();
+    }
+
+    /// The title currently shows work rather than rest.
+    pub fn title_shows_work(&self) -> bool {
+        self.title_worked && self.title_rested.is_none()
     }
 
     /// The user pressed Escape or Ctrl-C in the terminal of the agent. Not every agent reports what that ended.
@@ -3387,6 +3415,57 @@ mod tests {
 
         // Then
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_started_task_when_empty_stop_arrives_then_it_waits_briefly_for_its_notification() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("a"));
+
+        // When
+        status.apply(DONE, Source::Hook, 2);
+        let waiting = (status.activity, status.pending, status.waiting_tasks.clone(), status.unconfirmed);
+        status.settle(2 + SETTLE, true);
+
+        // Then
+        assert_eq!(waiting, (Activity::Background, Some(Outcome::Completed), vec!["a".to_owned()], true));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_failed_turn_when_real_completion_arrives_then_it_is_completed() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        let failed = status.activity;
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 3);
+
+        // Then
+        assert_eq!(failed, Activity::Done(Outcome::Failed));
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_failed_turn_with_a_tracked_task_when_empty_listed_failure_arrives_then_clears_it() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("s1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        let tracked = status.waiting_tasks.clone();
+
+        // When
+        status.apply(Signal::Finished { outcome: Outcome::Failed, background: false }, Source::Hook, 3);
+
+        // Then
+        assert_eq!(tracked, vec!["s1".to_owned()]);
+        assert_eq!(status.activity, Activity::Done(Outcome::Failed));
+        assert!(!status.might_have_background());
+        assert!(status.waiting_tasks.is_empty());
     }
 
     #[test]
