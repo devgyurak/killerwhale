@@ -36,6 +36,7 @@ The repository:
 
 - Nothing is in the AUR yet, because we have no account there. Until there is an `AUR_KEY`, a release makes and tries the package for Arch but leaves out the AUR, and `README.md` sends users of Arch to the archive.
 - `scripts/listings.py` writes `killerwhale-bin` for the AUR and a cask for our own tap, `devgyurak/homebrew-tap`. Both take the packages of the release on GitHub and check them against their checksums. Neither builds anything. <!-- sync: scripts/listings.py -->
+- The package for Arch asks only for what our programs need. Of the libraries of GCC that is `libgcc`, which is in every Arch, and not all of `gcc-libs`, which `base` no longer brings. <!-- sync: scripts/listings.py -->
 - The cask also puts `kw` on the path. The hooks of agents name the one inside of the app, whose place stays the same with every version.
 - Removing leaves `~/.killerwhale` alone. With `--zap` everything in it goes except the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out. The key of the settings backup stays in the keychain under "killerwhale settings backup".
 - After a release its workflow brings both files to where they belong, each with a key that can write nowhere else. The keys of the two servers are in `assets/listings/known_hosts`, and nothing is forced. Versions to try are not listed. <!-- sync: scripts/publish_listing.sh -->

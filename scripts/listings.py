@@ -18,9 +18,9 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 # The names of Arch. Any driver for Vulkan has the name `vulkan-driver`.
 ARCH_NEEDS = (
     "fontconfig",
-    "gcc-libs",
     "git",
     "glibc",
+    "libgcc",
     "libxcb",
     "libxkbcommon",
     "libxkbcommon-x11",
