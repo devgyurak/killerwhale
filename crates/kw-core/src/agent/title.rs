@@ -89,6 +89,35 @@ fn opencode_native(title: &str) -> bool {
     let cleaned = without_activity(title);
     opencode_rest(&cleaned).is_some_and(|rest| !rest.is_empty())
 }
+/// Orca: `GROK_FRAME_RE`. Returns whether action is required and the session label when present.
+fn grok_frame(title: &str) -> Option<(bool, Option<&str>)> {
+    let text = title.trim();
+    let (permission, rest) = if let Some(rest) =
+        text.strip_prefix("⚠ Action required").or_else(|| text.strip_prefix("! Action required"))
+    {
+        let rest = rest.trim_start().strip_prefix('-')?.trim_start();
+        (true, rest)
+    } else {
+        (false, text)
+    };
+    if rest.len() < 4 || !rest.is_char_boundary(rest.len() - 4) || !rest[rest.len() - 4..].eq_ignore_ascii_case("grok")
+    {
+        return None;
+    }
+    let before = rest[..rest.len() - 4].trim_end().strip_suffix('-')?.trim_end();
+    let (spinner, activity) = before.split_once(" - ")?;
+    let spinner_ok = (!spinner.is_empty() && spinner.chars().all(|c| ('\u{2800}'..='\u{28FF}').contains(&c)))
+        || matches!(spinner, "|" | "/" | "\\" | "-");
+    if !spinner_ok || activity.trim().is_empty() {
+        return None;
+    }
+    let (_, session) = match activity.trim().rsplit_once(" - ") {
+        Some((_, session)) if !session.trim().is_empty() => (true, Some(session.trim())),
+        _ => (false, None),
+    };
+    Some((permission, session))
+}
+
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     let title = title.trim();
@@ -102,6 +131,11 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
+    if kind == AgentKind::Grok
+        && let Some((permission, _)) = grok_frame(title)
+    {
+        return Some(if permission { Signal::NeedsYou(Need::Permission) } else { Signal::Working });
+    }
     if kind == AgentKind::Pi {
         if pi_maintenance(title) {
             return None;
@@ -179,7 +213,7 @@ pub fn folder_matches(name: &str, folder: &str) -> bool {
 /// Whether a title carries the agent's own activity mark, which a shell does not write.
 pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
     let text = title.trim_start();
-    if text.chars().take(3).any(is_activity) {
+    if text.chars().next().is_some_and(is_activity) {
         return true;
     }
     kind == AgentKind::Codex && codex_state(text).is_some()
@@ -262,6 +296,11 @@ pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
 pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<String> {
     if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇', '\u{23f2}']) {
         return None;
+    }
+    if kind == AgentKind::Grok
+        && let Some((_, session)) = grok_frame(title)
+    {
+        return session.map(str::to_owned);
     }
     let marked = title_marks_agent(kind, title);
     let leading = title.trim_start().chars().next();
@@ -681,6 +720,18 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn given_a_non_activity_prefix_when_checking_the_agents_mark_then_it_is_not_marked() {
+        // Given
+        let title = "~ ✓ main";
+
+        // When
+        let marked = title_marks_agent(AgentKind::Claude, title);
+
+        // Then
+        assert!(!marked);
+    }
+
     #[rstest]
     #[case::working_pipe("Working | shop", Some(Signal::Working))]
     #[case::waiting_pipe("Waiting | shop", Some(Signal::Working))]
@@ -720,6 +771,12 @@ mod tests {
     #[case::pi_wrapped_spinner(AgentKind::Pi, "devbox | π ⠋ fix-auth - web", Some(Signal::Working))]
     #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
     #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
+    #[case::grok_frame(AgentKind::Grok, "⠋ - Run tests - Fix login - grok", Some(Signal::Working))]
+    #[case::grok_permission(
+        AgentKind::Grok,
+        "⚠ Action required - ⠋ - Bash - Fix login - grok",
+        Some(Signal::NeedsYou(Need::Permission))
+    )]
     fn given_pi_or_opencode_title_when_reading_activity_then_markers_and_spinners_decide(
         #[case] kind: AgentKind,
         #[case] title: &str,
@@ -753,6 +810,8 @@ mod tests {
     #[case::opencode_native_spinner(AgentKind::Opencode, "OC | ⠋ Fix login", Some("Fix login"))]
     #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
     #[case::opencode_header_glyph(AgentKind::Opencode, "▣ OC | Fix login", Some("Fix login"))]
+    #[case::grok_frame(AgentKind::Grok, "⠋ - Run tests - Fix login - grok", Some("Fix login"))]
+    #[case::grok_frame_no_session(AgentKind::Grok, "⠋ - Run tests - grok", None)]
     #[case::opencode_wrapped(AgentKind::Opencode, "devbox | OC | Fix login", Some("Fix login"))]
     #[case::opencode_empty(AgentKind::Opencode, "OC | ", None)]
     #[case::opencode_empty_spinner(AgentKind::Opencode, "OC | ⠋ ", None)]

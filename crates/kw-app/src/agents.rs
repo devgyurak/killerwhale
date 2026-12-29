@@ -77,8 +77,32 @@ fn leader_readable(processes: &dyn Processes, front: u32) -> bool {
     processes.group_of(front).is_some() || processes.parent_of(front).is_some()
 }
 
+fn proxy_descendant(processes: &dyn Processes, agent: &Agent, front: u32) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
+        return false;
+    }
+    let Some(agent_session) = processes.session_of(pid) else { return false };
+    let Some(front_session) = processes.session_of(front) else { return false };
+    if agent_session == front_session {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..64 {
+        let Some(parent) = processes.parent_of(current) else { return false };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        if processes.group_of(parent) == Some(front) {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
 fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
-    if front_belongs_to(processes, front, agent) {
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, agent, front) {
         return true;
     }
     if leader_readable(processes, front) {
@@ -146,6 +170,7 @@ fn title_front_matches(
 ) -> bool {
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
+        || proxy_descendant(processes, agent, front)
 }
 
 fn in_front_with_groups(
@@ -159,7 +184,7 @@ fn in_front_with_groups(
     if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
         return false;
     }
-    if front_belongs_to(processes, front, agent) {
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, agent, front) {
         return true;
     }
     if leader_readable(processes, front) {
@@ -188,6 +213,26 @@ fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32, members: &[
         return false;
     }
     front_touches(processes, front, agent, members)
+}
+
+fn ancestor_place<'a>(processes: &dyn Processes, pid: u32, places: &'a [Place]) -> Option<&'a Place> {
+    let mut parent = processes.parent_of(pid)?;
+    for _ in 0..64 {
+        if parent <= 1 {
+            return None;
+        }
+        if let Some(leader) = processes.session_of(parent)
+            && let Some(place) = places.iter().find(|place| place.leader == leader)
+        {
+            return Some(place);
+        }
+        let next = processes.parent_of(parent)?;
+        if next == parent || next <= 1 {
+            return None;
+        }
+        parent = next;
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -426,10 +471,6 @@ impl Table {
         let mut changed = false;
         for session in sessions {
             let Some((title, title_at, front)) = self.held_titles.get(&session).cloned() else { continue };
-            if now.saturating_sub(title_at) > 5_000 {
-                self.held_titles.remove(&session);
-                continue;
-            }
             let chosen = self
                 .records
                 .values()
@@ -1077,7 +1118,9 @@ impl Agents {
         }
         let started = self.ports.processes.started(process.pid);
         let session = self.ports.processes.session_of(process.pid);
-        let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
+        let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader)).or_else(|| {
+            process.interactive.then(|| ancestor_place(self.ports.processes.as_ref(), process.pid, places)).flatten()
+        });
         if place.is_none() && !process.interactive {
             return Met::No;
         }
@@ -1890,6 +1933,9 @@ impl Agents {
         let processes = &self.ports.processes;
         let is_same = |pid: &u32| !self.is_reused(*pid) && front.is_some() && processes.group_of(*pid) == front;
         agent.pid.as_ref().is_some_and(is_same)
+            || front.is_some_and(|front| {
+                !agent.pid.is_some_and(|pid| self.is_reused(pid)) && proxy_descendant(&**processes, agent, front)
+            })
     }
 
     /// The user looked at the result.

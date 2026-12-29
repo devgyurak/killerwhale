@@ -1899,3 +1899,32 @@ fn given_script_with_job_control_below_the_agent_when_its_child_group_writes_a_t
     assert!(agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Idle);
 }
+
+#[test]
+fn given_agent_under_an_inner_pty_when_its_group_reports_then_the_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&places, &owner);
+    let agent = s.only();
+    assert_eq!(agent.session, Some(session()));
+
+    // When
+    let target = s.agents.id_at(&session(), Some(300));
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Question), Some(300));
+
+    // Then
+    assert_eq!(target, Some(agent.id));
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Question));
+}

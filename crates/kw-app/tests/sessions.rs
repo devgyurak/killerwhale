@@ -962,6 +962,9 @@ fn given_held_title_when_a_newer_title_applies_then_the_old_hold_is_dropped() {
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
     send_terminal_notice(&s, TerminalNotice::Title("Fix one | shop".into()));
 
     // When

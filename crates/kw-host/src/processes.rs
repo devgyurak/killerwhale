@@ -66,15 +66,6 @@ impl Processes for SystemProcesses {
         parent(pid)
     }
 
-    fn exists(&self, pid: u32) -> bool {
-        let Ok(pid) = i32::try_from(pid) else { return false };
-        let Some(pid) = rustix::process::Pid::from_raw(pid) else { return false };
-        match rustix::process::test_kill_process(pid) {
-            Ok(()) => true,
-            Err(e) => e == rustix::io::Errno::PERM,
-        }
-    }
-
     fn started(&self, pid: u32) -> Option<u64> {
         started(pid)
     }
