@@ -128,7 +128,7 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
             });
         }
         if !title.contains('|') && codex_state_of(title).is_some() {
-            return Some(Signal::Resting);
+            return Some(if lower.trim() == "waiting" { Signal::NeedsYou(Need::Permission) } else { Signal::Resting });
         }
     }
     // At the end only: a folder or conversation may be called anything.
@@ -222,6 +222,13 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
         return true;
     }
     if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
+        return true;
+    }
+    if lower
+        .split_whitespace()
+        .next()
+        .is_some_and(|first| matches!(first, "fg" | "bg" | "jobs" | "exit" | "logout" | "disown" | "suspend"))
+    {
         return true;
     }
     if let Some(command) = text.strip_prefix("exec ")
@@ -686,7 +693,7 @@ mod tests {
     #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
     #[case::plain_state_folder("running", Some(Signal::Resting))]
     #[case::plain_starting("Starting", Some(Signal::Resting))]
-    #[case::plain_waiting("Waiting", Some(Signal::Resting))]
+    #[case::plain_waiting("Waiting", Some(Signal::NeedsYou(Need::Permission)))]
     #[case::plain_working("Working", Some(Signal::Resting))]
     #[case::plain_thinking("Thinking", Some(Signal::Resting))]
     #[case::first_state_wins("Ready | running", Some(Signal::Resting))]

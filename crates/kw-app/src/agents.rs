@@ -426,6 +426,10 @@ impl Table {
         let mut changed = false;
         for session in sessions {
             let Some((title, title_at, front)) = self.held_titles.get(&session).cloned() else { continue };
+            if now.saturating_sub(title_at) > 5_000 {
+                self.held_titles.remove(&session);
+                continue;
+            }
             let chosen = self
                 .records
                 .values()
@@ -439,7 +443,16 @@ impl Table {
                 })
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
-            let Some(id) = chosen else { continue };
+            let Some(id) = chosen else {
+                let any_front = self
+                    .records
+                    .values()
+                    .any(|agent| agent.is_alive() && agent.session.as_ref() == Some(&session) && agent.in_front);
+                if !any_front {
+                    self.held_titles.remove(&session);
+                }
+                continue;
+            };
             self.held_titles.remove(&session);
             for agent in self.records.values_mut().filter(|agent| agent.session.as_ref() == Some(&session)) {
                 let owner = agent.id == id;
@@ -1688,6 +1701,7 @@ impl Agents {
         // The caller announces the new title anyway.
         let mut table = self.table();
         *table.title_versions.entry(session.clone()).or_default() += 1;
+        table.held_titles.remove(session);
         {
             let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
             let processes = self.ports.processes.as_ref();
@@ -1799,6 +1813,7 @@ impl Agents {
     pub fn titled_unknown(&self, session: &SessionId) {
         let mut table = self.table();
         *table.title_versions.entry(session.clone()).or_default() += 1;
+        table.held_titles.remove(session);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.title_owner = false;
         }
