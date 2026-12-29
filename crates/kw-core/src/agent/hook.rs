@@ -61,13 +61,17 @@ pub struct HookReport {
     pub tool: Option<ToolChange>,
     /// The turn has ended because the provider allows no more for now.
     pub is_limited: bool,
+    /// Grok's background wait holds only subagents.
+    pub background_subagents_only: bool,
+    /// Grok reports that its subagents have ended.
+    pub subagents_ended: bool,
 }
 
 /// How the event reports a tool that begins or ends.
 fn tool_change(kind: AgentKind, event: &str) -> Option<ToolChange> {
     match event {
         "pretooluse" | "beforetool" | "toolcall" | "toolexecutionstart" => Some(ToolChange::Started),
-        "permissionrequest" if kind == AgentKind::Copilot => Some(ToolChange::Started),
+        "permissionrequest" if kind == AgentKind::Copilot => Some(ToolChange::StartedIfMissing),
         "posttooluse" | "posttoolusefailure" | "posttoolbatch" | "aftertool" | "toolexecutionend" => {
             Some(ToolChange::Finished)
         }
@@ -178,8 +182,15 @@ fn background_tasks(payload: &Value) -> Option<&Vec<Value>> {
 }
 
 /// Work that goes on after the agent has answered. None when the agent does not say.
-fn background_work(payload: &Value) -> Option<bool> {
+fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
+    if kind == AgentKind::Grok {
+        return Some(tasks.iter().any(|task| {
+            !has_ended(task)
+                && text(task, &["type"])
+                    .is_some_and(|kind| matches!(plain(kind).as_str(), "subagent" | "agent" | "localagent" | "shell"))
+        }));
+    }
     let is_ambient = |task: &Value| {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
         is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
@@ -187,6 +198,23 @@ fn background_work(payload: &Value) -> Option<bool> {
     // They are listed as running for as long as the team exists, also when they are done.
     let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
+}
+
+fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
+    if kind != AgentKind::Grok {
+        return false;
+    }
+    let Some(tasks) = background_tasks(payload) else { return false };
+    let mut any = false;
+    for task in tasks.iter().filter(|task| !has_ended(task)) {
+        let subagent = text(task, &["type"])
+            .is_some_and(|kind| matches!(plain(kind).as_str(), "subagent" | "agent" | "localagent"));
+        if !subagent {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Elements that agents put around messages of their own. Others are what the user wrote.
@@ -392,7 +420,7 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
 fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     let child = text(payload, &["agent_id", "agentId"]).is_some();
     let listed = background_tasks(payload).is_some();
-    let goes_on = background_work(payload).unwrap_or(false);
+    let goes_on = background_work(kind, payload).unwrap_or(false);
     let finished = |outcome| {
         Some(if listed { Signal::Finished { outcome, background: goes_on } } else { Signal::Unlisted { outcome } })
     };
@@ -402,7 +430,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         // Some of these are the only event at the end of a subagent. When it does not list what still runs, something may.
         // Orca: `claude-events.ts` and `codex-events.ts`, where children never decide about the turn.
         "stop" | "stopfailure" | "stopcancelled" | "interrupt" | "subagentstop" if child || event == "subagentstop" => {
-            Some(Signal::ChildFinished { background: background_work(payload).unwrap_or(true) })
+            Some(Signal::ChildFinished { background: background_work(kind, payload).unwrap_or(true) })
         }
         "erroroccurred" if child && payload.get("recoverable") != Some(&Value::Bool(true)) => {
             Some(Signal::ChildFinished { background: true })
@@ -567,6 +595,15 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
     let event = event_name(payload)?;
     let signal = signal(kind, &event, payload);
     let call = call(kind, &event, payload);
+    let background_subagents_only = kind == AgentKind::Grok
+        && matches!(signal, Some(Signal::Finished { background: true, .. }))
+        && background_subagents_only(kind, payload);
+    let subagents_ended = kind == AgentKind::Grok
+        && event == "notification"
+        && topic(payload) == "idleprompt"
+        && call.agent.is_none()
+        && origin.crew.is_some_and(|crew| !crew.members().is_empty() && crew.alive() == 0);
+    let tool = tool_change(kind, &event).filter(|_| !(kind == AgentKind::Claude && call.is_plugin()));
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
     let is_own = match kind {
@@ -580,7 +617,9 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         signal,
         crew: crew(kind, &event, payload).filter(|_| !is_late),
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
-        tool: tool_change(kind, &event),
+        background_subagents_only,
+        subagents_ended,
+        tool,
         call,
     })
 }
@@ -1045,6 +1084,36 @@ mod tests {
     }
 
     #[test]
+    fn given_grok_stop_with_only_a_monitor_when_read_then_it_is_done() {
+        // Given
+        let payload = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [{"id": "m", "type": "monitor", "status": "running"}]});
+
+        // When
+        let report = read_hook(AgentKind::Grok, &payload).unwrap();
+
+        // Then
+        assert_eq!(report.signal, Some(DONE));
+    }
+
+    #[test]
+    fn given_grok_stop_with_only_a_subagent_when_read_then_it_says_the_wait_is_on_subagents() {
+        // Given
+        let payload = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "a1", "type": "subagent", "status": "running"}
+        ]});
+        let shell = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "b1", "type": "shell", "status": "running"}
+        ]});
+
+        // When
+        let subagent = read_hook(AgentKind::Grok, &payload).unwrap();
+        let shell = read_hook(AgentKind::Grok, &shell).unwrap();
+
+        // Then
+        assert_eq!((subagent.background_subagents_only, shell.background_subagents_only), (true, false));
+    }
+
+    #[test]
     fn given_grok_when_a_subagent_has_ended_or_shares_the_conversation_then_events_neither_revive_nor_replace_it() {
         // Given
         let mut crew = Crew::default();
@@ -1273,7 +1342,7 @@ mod tests {
         AgentKind::Copilot,
         json!({"event": "PermissionRequest", "tool_name": "bash"}),
         Some(Signal::Pending),
-        Some(ToolChange::Started)
+        Some(ToolChange::StartedIfMissing)
     )]
     #[case::prompt(AgentKind::Claude, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}), Some(Signal::NewTurn), None)]
     fn given_hook_of_a_tool_when_reading_then_it_tells_which_tool_changed(

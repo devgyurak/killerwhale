@@ -169,6 +169,8 @@ pub struct Glance {
     pub activity: Activity,
     /// When that began.
     pub since: Millis,
+    /// The turn is over, even if a subagent asks something while the agent waits.
+    pub is_over: bool,
 }
 
 impl Glance {
@@ -178,9 +180,24 @@ impl Glance {
 
     /// Whether a turn has begun or ended since the last glance. `before` is None for an agent that nobody has seen yet.
     pub fn after(self, before: Option<Self>) -> Option<Moment> {
+        if let Some(before) = before {
+            let asked_in_wait = matches!(before.activity, Activity::NeedsYou(_)) && before.is_over;
+            if asked_in_wait && self.activity == Activity::Background {
+                return Some(Moment::After);
+            }
+            if asked_in_wait && self.is_busy() && !self.is_over {
+                return Some(Moment::Before);
+            }
+            if before.is_over && !self.is_over && self.is_busy() {
+                return Some(Moment::Before);
+            }
+            if !before.is_over && self.is_over && self.is_busy() {
+                return Some(Moment::After);
+            }
+        }
         match (before.is_some_and(Self::is_busy), self.is_busy()) {
-            (false, true) => Some(Moment::Before),
-            (true, false) => Some(Moment::After),
+            (false, true) if before.is_none() => Some(Moment::Before),
+            (true, false) if self.is_over => Some(Moment::After),
             // A whole turn between two glances.
             (false, false) if before.is_some_and(|before| before.since < self.since) => {
                 matches!(self.activity, Activity::Done(_)).then_some(Moment::After)
@@ -239,6 +256,8 @@ mod tests {
     #[case::unknown_agent_that_rests(None, (DONE, 2), None)]
     #[case::goes_on(Some((Activity::Working, 1)), (Activity::Working, 1), None)]
     #[case::asks(Some((Activity::Working, 1)), (Activity::NeedsYou(Need::Permission), 2), None)]
+    #[case::waits_for_background(Some((Activity::Working, 1)), (Activity::Background, 2), Some(Moment::After))]
+    #[case::works_again(Some((Activity::Background, 1)), (Activity::Working, 2), Some(Moment::Before))]
     #[case::has_finished(Some((Activity::Working, 1)), (DONE, 2), Some(Moment::After))]
     #[case::fails_after_a_question(Some((Activity::NeedsYou(Need::Question), 1)), (Activity::Idle, 2), Some(Moment::After))]
     #[case::rests(Some((DONE, 1)), (DONE, 1), None)]
@@ -249,13 +268,30 @@ mod tests {
         #[case] expected: Option<Moment>,
     ) {
         // Given
-        let glance = |(activity, since)| Glance { activity, since };
+        let glance = |(activity, since)| Glance {
+            activity,
+            since,
+            is_over: matches!(activity, Activity::Idle | Activity::Background | Activity::Done(_)),
+        };
 
         // When
         let moment = glance(now).after(before.map(glance));
 
         // Then
         assert_eq!(moment, expected);
+    }
+
+    #[test]
+    fn given_a_question_during_a_wait_when_it_ends_or_work_start_then_the_turn_is_noticed() {
+        // Given
+        let question = Glance { activity: Activity::NeedsYou(Need::Question), since: 1, is_over: true };
+
+        // When
+        let starts = Glance { activity: Activity::Working, since: 2, is_over: false }.after(Some(question));
+        let waits = Glance { activity: Activity::Background, since: 2, is_over: true }.after(Some(question));
+
+        // Then
+        assert_eq!((starts, waits), (Some(Moment::Before), Some(Moment::After)));
     }
 
     #[rstest]

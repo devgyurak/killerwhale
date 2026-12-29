@@ -85,6 +85,8 @@ pub enum Signal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolChange {
     Started,
+    /// Copilot reports the same call again when it asks for permission; keep one entry when it is already open.
+    StartedIfMissing,
     Finished,
 }
 
@@ -112,6 +114,10 @@ impl Call {
             && same(&self.id, &other.id).or_else(same_use).or(same_tool).unwrap_or_else(|| {
                 self.is_vague() || (other.is_vague() && (self.tool.is_some() || self.input.is_some()))
             })
+    }
+
+    pub(crate) fn is_plugin(&self) -> bool {
+        self.id.as_deref().is_some_and(|id| id.starts_with("toolu_plugin_"))
     }
 
     /// Does it name nothing but its agent?
@@ -173,6 +179,12 @@ pub struct Status {
     /// A child's report without background work arrived while only a title showed main work.
     #[serde(default)]
     background_done: bool,
+    /// The wait was caused only by subagents, so Grok's resting notice can end it when the crew is empty.
+    #[serde(default)]
+    waiting_on_subagents: bool,
+    /// Activity before an open question, so a plugin tool answering its own question can restore it.
+    #[serde(default)]
+    before_ask: Option<Activity>,
     /// The title showed work in this turn, and has rested since then.
     #[serde(default)]
     title_worked: bool,
@@ -208,6 +220,8 @@ impl Status {
             tools: Vec::new(),
             pending: None,
             background_done: false,
+            waiting_on_subagents: false,
+            before_ask: None,
             title_worked: false,
             title_rested: None,
             escaped: None,
@@ -223,6 +237,16 @@ impl Status {
     }
 
     fn enter(&mut self, activity: Activity, now: Millis) {
+        if matches!(activity, Activity::NeedsYou(_)) {
+            if !matches!(self.activity, Activity::NeedsYou(_)) {
+                self.before_ask = Some(self.activity);
+            }
+        } else {
+            self.before_ask = None;
+        }
+        if !matches!(activity, Activity::Working | Activity::Background) {
+            self.waiting_on_subagents = false;
+        }
         if self.activity != activity {
             self.since = now;
             self.was_working =
@@ -255,6 +279,7 @@ impl Status {
     fn main_works(&mut self, now: Millis) {
         self.pending = None;
         self.background_done = false;
+        self.waiting_on_subagents = false;
         self.enter(Activity::Working, now);
     }
 
@@ -280,8 +305,10 @@ impl Status {
         if background {
             self.enter(Activity::Background, now);
             self.pending = Some(outcome);
+            self.waiting_on_subagents = false;
         } else {
             self.pending = None;
+            self.waiting_on_subagents = false;
             self.enter(Activity::Done(outcome), now);
         }
     }
@@ -339,6 +366,27 @@ impl Status {
     }
 
     /// Everything the user has to answer, and since when each kind of it is open.
+    pub fn is_turn_over(&self) -> bool {
+        matches!(self.activity, Activity::Idle | Activity::Background | Activity::Done(_))
+            || matches!(self.activity, Activity::NeedsYou(_)) && self.pending.is_some()
+    }
+
+    /// Grok's waiting work was only subagents.
+    pub fn mark_waiting_on_subagents(&mut self) {
+        self.waiting_on_subagents = true;
+    }
+
+    /// Grok's subagents have all ended; finish a wait that only held for them.
+    pub fn subagents_ended(&mut self, now: Millis) -> bool {
+        if self.waiting_on_subagents
+            && let Some(outcome) = self.pending
+        {
+            self.finish(outcome, false, now);
+            return true;
+        }
+        false
+    }
+
     pub fn needs(&self) -> Vec<(Need, Millis)> {
         match self.activity {
             Activity::NeedsYou(need) if self.open.is_empty() => vec![(need, self.since)],
@@ -366,6 +414,26 @@ impl Status {
             }
             return false;
         }
+        if source == Source::Hook && call.is_plugin() && matches!(signal, Signal::Working | Signal::ChildWorking) {
+            if matches!(self.activity, Activity::NeedsYou(_))
+                && self.is_answered_by(call)
+                && let Some(previous) = self.before_ask.take()
+            {
+                match previous {
+                    Activity::Background => {
+                        let outcome = self.pending;
+                        self.enter(Activity::Background, now);
+                        self.pending = outcome;
+                    }
+                    other => self.enter(other, now),
+                }
+                self.source = source;
+                self.updated = now;
+                self.last_real = now;
+                return true;
+            }
+            return false;
+        }
         if let Activity::NeedsYou(need) = self.activity {
             self.asked.iter_mut().for_each(|asked| asked.need = asked.need.or(Some(need)));
         }
@@ -375,7 +443,17 @@ impl Status {
             if self.source == source {
                 (self.source, self.updated, self.escaped) = (Source::Process, now, None);
                 if matches!(self.activity, Activity::Working | Activity::NeedsYou(_)) {
-                    self.enter(Activity::Unknown, now);
+                    if self.pending.is_some() {
+                        if self.activity == Activity::Working {
+                            self.wait_or_finish(now);
+                        } else {
+                            let outcome = self.pending;
+                            self.enter(Activity::Background, now);
+                            self.pending = outcome;
+                        }
+                    } else {
+                        self.enter(Activity::Unknown, now);
+                    }
                 }
             }
             return before != (self.activity, self.pending, self.seen, self.open.clone());
@@ -408,6 +486,9 @@ impl Status {
             }
             return self.settle(now, true);
         }
+        if signal == Signal::Resting && self.activity == Activity::Background {
+            return false;
+        }
         if source < self.source
             && signal == Signal::Resting
             && matches!(self.activity, Activity::Idle | Activity::Done(_))
@@ -429,6 +510,12 @@ impl Status {
         if !(is_cancelled && signal == Signal::Working) {
             self.escaped = None;
         }
+        if source == Source::Hook
+            && matches!(signal, Signal::Working | Signal::ChildWorking)
+            && self.activity != Activity::Working
+        {
+            (self.title_worked, self.title_rested) = (false, None);
+        }
         self.source = source;
         self.updated = now;
         self.last_real = now;
@@ -440,6 +527,7 @@ impl Status {
             Signal::NewTurn => {
                 self.pending = None;
                 self.background_done = false;
+                self.waiting_on_subagents = false;
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
                 self.requested.retain(|requested| requested.agent.is_some());
@@ -457,6 +545,7 @@ impl Status {
                 } else {
                     self.pending = None;
                     self.background_done = false;
+                    self.waiting_on_subagents = false;
                 }
             }
             Signal::NeedsYou(need) => {
@@ -551,8 +640,22 @@ impl Status {
     pub fn note_tool(&mut self, change: ToolChange, call: &Call, now: Millis) {
         let is_vague = call.is_vague();
         match change {
+            ToolChange::StartedIfMissing if !is_vague => {
+                if self.tools.iter().any(|(open, _)| open.is_same(call)) {
+                    if let Some((_, at)) = self.tools.iter_mut().find(|(open, _)| open.is_same(call)) {
+                        *at = now;
+                    }
+                } else {
+                    if self.tools.len() >= MAX_ASKED {
+                        self.tools.remove(0);
+                    }
+                    self.tools.push((call.clone(), now));
+                }
+            }
             ToolChange::Started if !is_vague => {
-                if let Some((_, at)) = self.tools.iter_mut().find(|(open, _)| open.is_same(call)) {
+                if call.id.is_some()
+                    && let Some((_, at)) = self.tools.iter_mut().find(|(open, _)| open.is_same(call))
+                {
                     *at = now;
                 } else {
                     if self.tools.len() >= MAX_ASKED {
@@ -564,8 +667,13 @@ impl Status {
             ToolChange::Finished if is_vague => {
                 self.tools.retain(|(open, _)| open.agent != call.agent);
             }
-            ToolChange::Finished => self.tools.retain(|(open, _)| !open.is_same(call)),
-            ToolChange::Started => {}
+            ToolChange::Finished if call.id.is_some() => self.tools.retain(|(open, _)| !open.is_same(call)),
+            ToolChange::Finished => {
+                if let Some(at) = self.tools.iter().position(|(open, _)| open.is_same(call)) {
+                    self.tools.remove(at);
+                }
+            }
+            ToolChange::Started | ToolChange::StartedIfMissing => {}
         }
     }
 
@@ -618,7 +726,11 @@ impl Status {
             _ => false,
         };
         if is_stale && now.saturating_sub(self.updated.max(self.since)) >= STALE {
-            self.enter(Activity::Unknown, now);
+            if self.activity == Activity::Working && self.pending.is_some() {
+                self.wait_or_finish(now);
+            } else {
+                self.enter(Activity::Unknown, now);
+            }
             return true;
         }
         false
@@ -1418,6 +1530,93 @@ mod tests {
     }
 
     #[test]
+    fn given_background_work_when_a_resting_title_arrives_then_the_wait_is_not_extended() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        let changed = status.apply(Signal::Resting, Source::Title, 100);
+
+        // Then
+        assert!(!changed);
+        assert_eq!((status.activity, status.updated), (Activity::Background, 2));
+    }
+
+    #[test]
+    fn given_a_title_work_frame_without_a_hook_when_interrupted_and_resting_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let work = 2 + YIELD + 1;
+        status.apply(Signal::Working, Source::Title, work);
+        status.interrupt(work + 1);
+
+        // When
+        status.apply(Signal::Resting, Source::Title, work + 2);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_work_when_a_plugin_tool_reports_then_the_wait_is_untouched() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let plugin = Call { id: Some("toolu_plugin_1".into()), tool: Some("Read".into()), ..Call::default() };
+
+        // When
+        let changed = status.apply_call(Signal::Working, &plugin, Source::Hook, 3);
+
+        // Then
+        assert!(!changed);
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_copilot_started_twice_without_an_id_when_one_ends_then_no_tool_stays_open() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let tool = call("", "", "bash");
+        status.apply_call(Signal::Working, &tool, Source::Hook, 1);
+        status.note_tool(ToolChange::StartedIfMissing, &tool, 1);
+        status.note_tool(ToolChange::StartedIfMissing, &tool, 2);
+
+        // When
+        status.note_tool(ToolChange::Finished, &tool, 3);
+        let stale = status.settle(3 + STALE, true);
+
+        // Then
+        assert_eq!(status.tools.len(), 0);
+        assert!(stale);
+    }
+
+    #[test]
+    fn given_background_work_when_a_terminal_report_withdraws_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply(Signal::Working, Source::Program, 2 + YIELD + 1);
+
+        // When
+        status.apply(Signal::Withdrawn, Source::Program, 2 + YIELD + 2);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_a_subagent_only_wait_when_its_subagents_end_then_it_is_done() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.mark_waiting_on_subagents();
+
+        // When
+        let changed = status.subagents_ended(3);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
     fn given_background_work_when_an_unlisted_failure_arrives_then_it_fails() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
@@ -1664,6 +1863,25 @@ mod tests {
         // Then
         assert!(stale);
         assert_eq!(status.activity, Activity::Unknown);
+    }
+
+    #[test]
+    fn given_two_alike_tools_without_an_id_when_one_ends_then_the_other_stays_open() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let tool = call("", "", "make");
+        status.apply_call(Signal::Working, &tool, Source::Hook, 1);
+        status.note_tool(ToolChange::Started, &tool, 1);
+        status.note_tool(ToolChange::Started, &tool, 2);
+
+        // When
+        status.note_tool(ToolChange::Finished, &tool, 3);
+        let stale = status.settle(3 + STALE, true);
+
+        // Then
+        assert_eq!(status.tools.len(), 1);
+        assert!(!stale);
+        assert_eq!(status.activity, Activity::Working);
     }
 
     #[test]

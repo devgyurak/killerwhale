@@ -522,6 +522,12 @@ impl Agents {
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
+        if report.background_subagents_only {
+            agent.status.mark_waiting_on_subagents();
+        }
+        if report.subagents_ended {
+            changed |= agent.status.subagents_ended(now);
+        }
         if let Some(change) = report.tool {
             agent.status.note_tool(change, &report.call, now);
         }
