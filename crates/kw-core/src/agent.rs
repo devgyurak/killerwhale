@@ -15,7 +15,8 @@ pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
 pub use title::{
-    plain_title, read_title, summary, summary_with, title_marks_agent, title_shows_questions, title_shows_rest,
+    looks_like_shell_title, plain_title, read_title, summary, summary_with, title_marks_agent, title_shows_questions,
+    title_shows_rest,
 };
 
 use crate::id::{AgentId, SessionId, WorkspaceId};

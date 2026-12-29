@@ -76,6 +76,41 @@ pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
         })
 }
 
+/// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
+pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
+    let text = title.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let aliases = agent_aliases(kind);
+    if matches!(
+        lower.as_str(),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu" | "-zsh" | "-bash" | "-sh"
+    ) || lower
+        .strip_prefix("terminal ")
+        .is_some_and(|nth| !nth.is_empty() && nth.chars().all(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
+    if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
+        return true;
+    }
+    let path = lower.as_bytes();
+    if (path.get(1) == Some(&b':') && matches!(path.get(2), Some(b'\\' | b'/')))
+        || lower.split_whitespace().next().is_some_and(|token| {
+            token.contains('@') && token.contains(':') && !token.starts_with('@') && !token.contains('/')
+        })
+    {
+        return true;
+    }
+    let lower_parts = lower.split("&&").flat_map(|part| part.split(';'));
+    let original_parts = text.split("&&").flat_map(|part| part.split(';'));
+    lower_parts
+        .zip(original_parts)
+        .any(|(part, source)| starts_with_launch_command(part.trim(), source.trim(), aliases))
+}
+
 /// What a harness wrote in its terminal title about its work, without the mark of what it does. None when the title
 /// says nothing about the work, such as the name of the agent, its state, or a folder.
 pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
@@ -105,20 +140,31 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     let text = text.as_ref();
     let text =
         if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
+    let mut filtered = None;
     if kind == AgentKind::Codex && text.contains('|') {
         let segments: Vec<_> = text.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
-        let states = ["ready", "idle", "done", "working", "thinking", "running", "waiting", "starting"];
+        let states =
+            ["ready", "idle", "done", "working", "thinking", "running", "waiting", "starting", "action required"];
         let aliases = agent_aliases(AgentKind::Codex);
-        let only_state_identity_or_folder = segments.iter().all(|segment| {
-            let lower = segment.to_lowercase();
-            states.contains(&lower.as_str())
-                || aliases.contains(&lower.as_str())
-                || folders.iter().any(|folder| folder.eq_ignore_ascii_case(segment))
-        });
-        if !segments.is_empty() && only_state_identity_or_folder {
+        let keep: Vec<_> = segments
+            .iter()
+            .copied()
+            .filter(|segment| {
+                let lower = segment.to_lowercase();
+                let state = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
+                !states.contains(&state)
+                    && !aliases.contains(&state)
+                    && !folders.iter().any(|folder| folder.eq_ignore_ascii_case(segment))
+            })
+            .collect();
+        if keep.is_empty() {
             return None;
         }
+        if keep.len() != segments.len() {
+            filtered = Some(keep.join(" | "));
+        }
     }
+    let text = filtered.as_deref().unwrap_or(text);
     if kind == AgentKind::Pi
         && let Some(parsed) = pi_summary(text, folders, braille)
     {
@@ -498,8 +544,8 @@ mod tests {
     #[case::gemini_working(AgentKind::Gemini, "✦  Working… (web)", None)]
     #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
     #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
-    #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", None)]
-    #[case::codex_permission_bracketed(AgentKind::Codex, "[ ! ] Action Required | shop", None)]
+    #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", Some("shop"))]
+    #[case::codex_permission_bracketed(AgentKind::Codex, "[ ! ] Action Required | shop", Some("shop"))]
     #[case::opencode_native(AgentKind::Opencode, "OC | Fix login", Some("Fix login"))]
     #[case::opencode_native_spinner(AgentKind::Opencode, "OC | ⠋ Fix login", Some("Fix login"))]
     #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
@@ -563,6 +609,7 @@ mod tests {
     #[case::marked_at_word(AgentKind::Claude, "✳ react@19: drop forwardRef", Some("react@19: drop forwardRef"))]
     #[case::marked_leading_slash(AgentKind::Claude, "✳ /compact fails on resume", Some("/compact fails on resume"))]
     #[case::marked_leading_tilde(AgentKind::Codex, "✳ ~/.codex config is ignored", Some("~/.codex config is ignored"))]
+    #[case::launch_exec(AgentKind::Codex, "exec codex", None)]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,
@@ -606,7 +653,11 @@ mod tests {
     #[case::state_and_folder("Working | shop", &["shop"], None)]
     #[case::folder_and_state("shop | Ready", &["shop"], None)]
     #[case::state_and_name("Working | Codex", &[], None)]
-    #[case::real_pipe("Fix login | shop", &["shop"], Some("Fix login | shop"))]
+    #[case::real_pipe("Fix login | shop", &["shop"], Some("Fix login"))]
+    #[case::state_then_work("Working | Fix login", &[], Some("Fix login"))]
+    #[case::ready_then_work("Ready | Fix login", &[], Some("Fix login"))]
+    #[case::action_then_work("Action Required | Fix login", &[], Some("Fix login"))]
+    #[case::state_work_folder("Working | Fix login | shop", &["shop"], Some("Fix login"))]
     #[case::repeated_frame_and_folder("⠙ Working ⠙ | shop", &["shop"], None)]
     #[case::waiting_pipe("Waiting | shop", &["shop"], None)]
     #[case::starting_pipe("Starting | shop", &["shop"], None)]

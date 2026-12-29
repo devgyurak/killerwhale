@@ -51,12 +51,12 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 
 ## Status
 
-- Four sources, best first: hooks, reports through the terminal (OSC 7501), the terminal title, and the fact that it runs. <!-- sync: crates/kw-core/src/agent/status.rs::Source -->
+- Four sources, best first: hooks, reports through the terminal (OSC 7501), the terminal title, and the fact that it runs. <!-- sync: crates/kw-core/src/agent/status.rs::Source --> Reports and interrupts apply to the agent in the terminal's foreground group; a report whose group is not known waits briefly for that group to be seen in front.
 - A lesser source is believed after two minutes of silence of the better one.
 
 ### Names from the title
 
-- An agent row and the tab of a living agent show the user's name for the session when there is one, otherwise the summary the harness put in the terminal title after the agent's process started, at least 100 ms later unless it starts with the agent's own activity mark, and without its activity mark, otherwise the agent's task or its kind. Only the agent in front of the terminal when the title was written uses it, and a title that only names the agent, its state, a folder, a path, a shell prompt, or an agent launch command is not a summary, though a title that starts with the agent's own activity mark keeps words that would otherwise look like a shell prompt or launch command; a later title never replaces a name the user gave. Folders outside every workspace reach up to their repository root when it has one. A title the shell wrote does not change an agent's status. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
+- An agent row and the tab of a living agent show the user's name for the session when there is one, otherwise the summary the harness put in the terminal title after the agent's process started, at least 100 ms later unless it starts with the agent's own activity mark, and without its activity mark, otherwise the agent's task or its kind. Only the agent in front of the terminal when the title was written uses it, and a title that only names the agent, its state, a folder, a path, a shell prompt, or an agent launch command is not a summary, though a title that starts with the agent's own activity mark keeps words that would otherwise look like a shell prompt or launch command; a later title never replaces a name the user gave. Codex pipe segments that are only state, identity or folder are dropped. Folders outside every workspace reach up to their repository root when it has one. A title the shell wrote does not change an agent's status, and a shell-like title after exec waits for the agent's own title. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
 
 ### Open questions
 

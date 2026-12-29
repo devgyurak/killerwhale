@@ -945,11 +945,15 @@ impl Store {
             .as_ref()
             .or(session.workspace.as_ref())
             .and_then(|id| self.state.workspaces.iter().find(|workspace| workspace.id == *id));
-        let root = workspace.map(|workspace| workspace.path.as_path());
         let mut folders = Vec::new();
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
-            let limit = root
+            let limit = self
+                .state
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.path.as_path())
                 .filter(|root| path.starts_with(root))
+                .max_by_key(|root| root.components().count())
                 .or_else(|| self.repo_roots.get(path).and_then(|(root, _)| root.as_deref()));
             let mut current = Some(path);
             while let Some(folder) = current {
@@ -1001,8 +1005,9 @@ impl Store {
         living
             .iter()
             .copied()
-            .find(|agent| agent.in_front)
-            .or_else(|| living.iter().copied().find(|agent| agent.title_owner))
+            .filter(|agent| agent.in_front)
+            .max_by_key(|agent| (agent.title_owner, agent.started_at))
+            .or_else(|| living.iter().copied().filter(|agent| agent.title_owner).max_by_key(|agent| agent.started_at))
             .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at))
     }
 

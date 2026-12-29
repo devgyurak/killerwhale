@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
-    recognize, runs_once, title_marks_agent,
+    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, looks_like_shell_title,
+    read_hook, read_title, recognize, runs_once, title_marks_agent,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -330,7 +330,10 @@ fn title_is_owned(
     group: Option<u32>,
 ) -> bool {
     let matches = title_front.is_some() && title_front == group && title_at >= began_at;
-    matches && (title_marks_agent(kind, title) || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
+    let marked = title_marks_agent(kind, title);
+    matches
+        && !(!marked && looks_like_shell_title(kind, title))
+        && (marked || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
 }
 
 /// Without the prompts, which stay in memory.
@@ -875,7 +878,8 @@ impl Agents {
         {
             let (title, title_at) = place.map_or(("", 0), |place| (place.title.as_str(), place.title_at));
             let marked = title_marks_agent(kind, title);
-            let old = !marked && (title == shell.title || title_at <= shell.seen_at);
+            let old =
+                !marked && (title == shell.title || title_at <= shell.seen_at || looks_like_shell_title(kind, title));
             began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
         let mut agent = Agent {
