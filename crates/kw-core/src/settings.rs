@@ -47,7 +47,7 @@ impl Default for AgentCare {
 pub struct Presence {
     /// An icon in the menu bar of macOS tells about the agents, also while the window is closed.
     pub menu_bar: bool,
-    /// The window asks GitHub once a day whether there is a newer version.
+    /// The window asks GitHub by itself whether there is a newer version, and a check by hand may ask, too.
     pub new_versions: bool,
 }
 

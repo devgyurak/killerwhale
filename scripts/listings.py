@@ -109,6 +109,7 @@ cask "killerwhale" do
     "~/.killerwhale/computer",
     "~/.killerwhale/daemon.log",
     "~/.killerwhale/extensions",
+    "~/.killerwhale/release-limit",
     "~/.killerwhale/screens",
     "~/.killerwhale/settings.toml",
     "~/.killerwhale/state.db*",
