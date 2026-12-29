@@ -224,6 +224,11 @@ fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row()
         .len();
     assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for the link");
     assert!(ink > 4, "there is no link below the worktree");
+    desk.does(kw_gui::shell::SelectWorkspace(0));
+    desk.settle();
+    desk.click(MouseButton::Left, 30.0, 141.0);
+    desk.settle();
+    assert_eq!(desk.selected(), "ws_1", "the link took the click instead of the row");
 }
 
 fn asked_for<const N: usize>(ids: [&str; N], is_so: impl Fn(&str) -> bool) {

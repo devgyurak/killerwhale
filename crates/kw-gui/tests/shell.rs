@@ -2738,6 +2738,54 @@ fn given_sidebar_with_two_projects_when_drawn_then_projects_stand_further_apart_
     assert!(between_projects > largest_inside + 10.0, "{rows:?} {gaps:?}");
 }
 
+#[test]
+fn given_sidebar_with_named_groups_when_drawn_then_room_stands_above_the_group_header() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["group"] = json!("Work");
+    value["projects"][1]["group"] = json!("Play");
+    let ui = Ui { groups: vec!["Work".to_owned(), "Play".to_owned()], ..selected("ws_2") };
+    let mut desk = desk(ui, value);
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "sidebar-groups");
+    let rows = sidebar_rows(&picture);
+    let gaps: Vec<f32> = rows.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
+    // Then
+    assert_eq!(rows.len(), 11, "{rows:?}");
+    assert!(gaps[6] >= 30.0, "{rows:?} {gaps:?}");
+}
+
+fn with_archive_and_no_project() -> Value {
+    let mut value = busy();
+    value["sessions"][2]["workspace"] = Value::Null;
+    value["agents"][1]["workspace"] = Value::Null;
+    let workspace = value["workspaces"][0].clone();
+    value["archives"] = json!([{
+        "id": "ar_1", "repo": "/code/shop", "workspace": workspace,
+        "snapshot": {"head": "a".repeat(40), "index": "b".repeat(40), "work": "c".repeat(40)},
+        "archived_at": now(), "kept": false,
+    }]);
+    value
+}
+
+#[test]
+fn given_sidebar_with_no_project_and_archives_when_drawn_then_both_headings_have_room() {
+    // Given
+    let mut desk = desk(selected("ws_2"), with_archive_and_no_project());
+    desk.opened("se_1");
+
+    // When
+    let picture = shot(&mut desk.cx, desk.window.into(), "sidebar-headings");
+    let rows = sidebar_rows(&picture);
+    let gaps: Vec<f32> = rows.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
+    // Then
+    assert_eq!(rows.len(), 11, "{rows:?}");
+    assert!(gaps[7] >= 30.0, "{rows:?} {gaps:?}");
+    assert!(gaps[9] >= 27.5, "{rows:?} {gaps:?}");
+}
+
 fn active_terminal(desk: &Desk) -> String {
     desk.store.read_with(&desk.cx, |store, _| {
         match store.layout().and_then(|layout| layout.current()).map(|tab| &tab.content) {
