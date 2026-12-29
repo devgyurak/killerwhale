@@ -94,6 +94,8 @@ pub struct Store {
     pub(crate) version_asking: bool,
     /// The question underway was asked by hand, or the user asked to see its answer.
     pub(crate) version_manual: bool,
+    /// The user asked for a check before the stored look was loaded; it starts as soon as it is there.
+    pub(crate) version_pending: bool,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -212,6 +214,7 @@ impl Store {
             version_check: None,
             version_asking: false,
             version_manual: false,
+            version_pending: false,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -291,9 +294,18 @@ impl Store {
         match reply {
             Ok(Reply::Ui(ui)) => {
                 let mut ui = *ui;
+                let before = ui.versions.clone();
                 crate::versions::merge_runtime(&mut ui.versions, &self.ui.versions);
+                let changed = ui.versions != before;
                 self.ui = ui;
                 self.is_ready = true;
+                if changed {
+                    self.save(cx);
+                }
+                if std::mem::take(&mut self.version_pending) {
+                    let releases = cx.try_global::<crate::versions::Releases>().cloned();
+                    self.check_versions_now(releases, cx);
+                }
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
                 self.attendance.resume(self.ui.last_input, now());

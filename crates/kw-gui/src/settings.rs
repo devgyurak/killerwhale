@@ -183,6 +183,8 @@ impl Line {
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
     Line(&'static Line),
+    /// The button beside a setting that asks GitHub now.
+    CheckVersion,
     /// Not a setting: opens a dialog of its own.
     Backup,
     /// The shortcuts of a command.
@@ -193,6 +195,7 @@ impl Row {
     fn part(self) -> Part {
         match self {
             Self::Line(line) => line.part,
+            Self::CheckVersion => Part::Network,
             Self::Backup => Part::Backup,
             Self::Keys(_) => Part::Shortcuts,
         }
@@ -202,6 +205,7 @@ impl Row {
     fn group(self) -> (Part, Option<&'static str>) {
         match self {
             Self::Line(line) => (line.part, None),
+            Self::CheckVersion => (Part::Network, None),
             Self::Backup => (Part::Backup, None),
             Self::Keys(command) => (Part::Shortcuts, Some(command.place.name())),
         }
@@ -210,6 +214,7 @@ impl Row {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Line(line) => line.id,
+            Self::CheckVersion => "check-version",
             Self::Backup => "backup",
             Self::Keys(command) => command.id,
         }
@@ -261,14 +266,19 @@ fn found_lines(text: &str) -> Vec<&'static Line> {
 
 /// Where each row is in the list, in which the names of groups are lines, too.
 fn places(rows: &[Row]) -> Vec<usize> {
-    let (mut heads, mut last) = (0, None);
-    let place = |(at, row): (usize, &Row)| {
-        if last.replace(row.group()) != Some(row.group()) {
-            heads += 1;
-        }
-        at + heads
-    };
-    rows.iter().enumerate().map(place).collect()
+    let (mut heads, mut last, mut lines): (usize, Option<(Part, Option<&'static str>)>, usize) = (0, None, 0);
+    rows.iter()
+        .map(|row| {
+            if matches!(row, Row::CheckVersion) {
+                return lines.saturating_sub(1) + heads;
+            }
+            if last.replace(row.group()) != Some(row.group()) {
+                heads += 1;
+            }
+            lines += 1;
+            lines - 1 + heads
+        })
+        .collect()
 }
 
 /// One further in this direction, or the same at the end.
@@ -388,7 +398,11 @@ impl Shell {
         let text = form.query.input.read(cx).value();
         let commands = self.found_keys(&text);
         let backup = finds_backup(&text).then_some(Row::Backup);
-        found_lines(&text).into_iter().map(Row::Line).chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
+        let lines = found_lines(&text).into_iter().flat_map(|line| {
+            let check = (line.id == "window.new_versions").then_some(Row::CheckVersion);
+            std::iter::once(Row::Line(line)).chain(check)
+        });
+        lines.chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
     }
 
     fn go_to_part(&mut self, part: Part, cx: &mut Context<Self>) {
@@ -479,6 +493,7 @@ impl Shell {
         match self.chosen_setting(cx) {
             Some(Row::Keys(command)) => self.accept_piece(command.id, window, cx),
             Some(Row::Line(line)) => self.next_value(line, window, cx),
+            Some(Row::CheckVersion) => self.check_versions_now(cx),
             Some(Row::Backup) => self.show_backups(window, cx),
             None => {}
         }
@@ -488,12 +503,8 @@ impl Shell {
         let settings = &self.store.read(cx).settings;
         match line.control {
             Control::Switch(is_on, set) => {
-                if line.id == "window.new_versions" {
-                    self.check_versions_now(cx);
-                } else {
-                    let is_on = !is_on(settings);
-                    self.set(|settings| set(settings, is_on), cx);
-                }
+                let is_on = !is_on(settings);
+                self.set(|settings| set(settings, is_on), cx);
             }
             Control::Choice(names, now, set) => {
                 let next = now(settings).map_or(0, |now| (now + 1) % names.len().max(1));
@@ -531,7 +542,7 @@ impl Shell {
                 self.step_piece(command.id, step, cx);
                 return true;
             }
-            Some(Row::Backup) | None => return false,
+            Some(Row::Backup | Row::CheckVersion) | None => return false,
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
@@ -576,14 +587,21 @@ impl Shell {
         let mut lines = Vec::new();
         let mut group = None;
         for (at, row) in rows.iter().enumerate() {
+            if matches!(row, Row::CheckVersion) {
+                continue;
+            }
             if group != Some(row.group()) {
                 let is_first = group.is_none_or(|(part, _)| part != row.part());
                 group = Some(row.group());
                 lines.push(self.setting_head(*row, is_first, palette).into_any_element());
             }
             let is_chosen = has_choice && at == form.at;
+            let check_chosen = has_choice && matches!(rows.get(at + 1), Some(Row::CheckVersion)) && at + 1 == form.at;
             lines.push(match row {
-                Row::Line(line) => self.setting_line(line, is_chosen, form, cx).into_any_element(),
+                Row::Line(line) => {
+                    self.setting_line(line, is_chosen || check_chosen, check_chosen, form, cx).into_any_element()
+                }
+                Row::CheckVersion => continue,
                 Row::Backup => self.backup_line(is_chosen, cx).into_any_element(),
                 Row::Keys(command) => self.keys_row(command, is_chosen, form, cx).into_any_element(),
             });
@@ -632,9 +650,6 @@ impl Shell {
                 Piece::Reset => t!("Enter: the usual keys"),
             },
             Some(Row::Line(line)) => match line.control {
-                Control::Switch(..) if line.id == "window.new_versions" => {
-                    t!("Enter: check now, \u{2190} \u{2192}: on or off")
-                }
                 Control::Switch(..) => t!("Enter: on or off"),
                 Control::Choice(..) | Control::FirstAgent => t!("Enter, \u{2190} \u{2192}: another choice"),
                 Control::TextSize => t!("\u{2190} \u{2192}: smaller or larger, Enter: the usual size"),
@@ -644,6 +659,7 @@ impl Shell {
                     t!("\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"")
                 }
             },
+            Some(Row::CheckVersion) => t!("Enter: check now"),
             Some(Row::Backup) => t!("Enter: back up or restore"),
             None => t!("\u{2191} \u{2193}: a setting, or type what you look for"),
         };
@@ -724,6 +740,7 @@ impl Shell {
         &self,
         line: &'static Line,
         is_chosen: bool,
+        check_chosen: bool,
         form: &SettingsForm,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -741,6 +758,7 @@ impl Shell {
                 } else {
                     let check =
                         self.button("check-version", t!("Check for a new version"), false, cx).bg(palette.panel);
+                    let check = check.when(check_chosen, |button| button.border_color(palette.text));
                     let check = check.on_click(cx.listener(|shell, _, _, cx| {
                         cx.stop_propagation();
                         shell.check_versions_now(cx);

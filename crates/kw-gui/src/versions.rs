@@ -13,7 +13,7 @@ use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId};
 use kw_core::project::Millis;
-use kw_core::release::{LONGEST_LIMIT, Source, Versions, is_after, newest, read};
+use kw_core::release::{LONGEST_LIMIT, Source, Versions, is_after, limited_in_body, newest, read};
 use kw_core::session::Session;
 
 use crate::dialogs::{Modal, NOTICED};
@@ -74,12 +74,13 @@ pub fn from_github() -> Releases {
 fn fetch_releases() -> Answer {
     let mut pages = Vec::new();
     let mut address = format!("{RELEASES}{PAGE}");
-    for _ in 0..MOST_PAGES {
+    for page in 0..MOST_PAGES {
         let Some(response) = web::fetch_response(&address, LARGEST) else { return Answer::Failed };
         let next = if response.status == 200 { next_page(&response) } else { None };
         pages.push(response);
         match next {
-            Some(url) => address = url,
+            Some(url) if page + 1 < MOST_PAGES => address = url,
+            Some(_) => return Answer::Failed,
             None => break,
         }
     }
@@ -136,13 +137,9 @@ fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
     let reset = seconds("x-ratelimit-reset").map(|seconds| seconds.saturating_mul(1000));
     let retry = seconds("retry-after").map(after);
     let exhausted = response.header("x-ratelimit-remaining").is_some_and(|value| value.trim() == "0");
-    let says_limit = || {
-        let text = String::from_utf8_lossy(&response.body).to_ascii_lowercase();
-        text.contains("rate") && text.contains("limit")
-    };
     let is_limit = match response.status {
         429 => true,
-        403 => exhausted || retry.is_some() || says_limit(),
+        403 => exhausted || retry.is_some() || limited_in_body(&response.body),
         _ => false,
     };
     if !is_limit {
@@ -162,8 +159,16 @@ fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
 }
 
 /// What to show for the last check asked by hand. None after a newer automatic answer, or once a limit has passed.
-pub fn check_shown<'a>(check: Option<&'a (Millis, Check)>, versions: &Versions, now: Millis) -> Option<&'a Check> {
+pub fn check_shown<'a>(
+    check: Option<&'a (Millis, Check)>,
+    versions: &Versions,
+    now: Millis,
+    is_asking: bool,
+) -> Option<&'a Check> {
     let (at, check) = check?;
+    if matches!(check, Check::Asking) && is_asking {
+        return Some(check);
+    }
     if *at != versions.tried_at {
         return None;
     }
@@ -183,8 +188,10 @@ pub fn merge_runtime(loaded: &mut Versions, current: &Versions) {
     loaded.tried_at = current.tried_at;
     if got_answer {
         loaded.newest = current.newest.clone();
+        loaded.limited_until = current.limited_until;
+    } else {
+        loaded.limited_until = loaded.limited_until.max(current.limited_until);
     }
-    loaded.limited_until = loaded.limited_until.max(current.limited_until);
 }
 
 /// What a check says, for the window.
@@ -339,12 +346,19 @@ impl Store {
 
     /// What the settings show about the last check that the user asked for.
     pub fn version_check_at(&self, now: Millis) -> Option<&Check> {
-        check_shown(self.version_check.as_ref(), &self.ui.versions, now)
+        check_shown(self.version_check.as_ref(), &self.ui.versions, now, self.version_asking || self.version_pending)
     }
 
     /// Asks GitHub now, whatever the setting says, and shows what came of it. A request that is already underway
     /// answers this one, too, instead of a second one.
     pub(crate) fn check_versions_now(&mut self, releases: Option<Releases>, cx: &mut Context<Self>) {
+        if !self.is_ready() {
+            self.version_pending = true;
+            let stamp = self.ui.versions.tried_at;
+            self.version_check = Some((stamp, Check::Asking));
+            cx.notify();
+            return;
+        }
         let at = now();
         if self.version_asking {
             self.version_manual = true;
@@ -358,6 +372,16 @@ impl Store {
             let until = versions.limited_until;
             self.version_check = Some((versions.tried_at, Check::Limited { until }));
             self.refresh_at_limit(until, cx);
+            cx.notify();
+            return;
+        }
+        if versions.tried_at > 0 && at.saturating_sub(versions.tried_at) < 60_000 {
+            let outcome = if versions.tried_at <= versions.asked_at {
+                versions.newest.clone().map_or(Check::Newest, Check::Found)
+            } else {
+                Check::Unavailable
+            };
+            self.version_check = Some((versions.tried_at, outcome));
             cx.notify();
             return;
         }
@@ -717,12 +741,25 @@ mod tests {
         let check = Some((10, Check::Newest));
 
         // When
-        let during = check_shown(check.as_ref(), &versions, 30).cloned();
+        let during = check_shown(check.as_ref(), &versions, 30, false).cloned();
         versions.tried_at = 20;
-        let after = check_shown(check.as_ref(), &versions, 30).cloned();
+        let after = check_shown(check.as_ref(), &versions, 30, false).cloned();
 
         // Then
         assert_eq!((during, after), (Some(Check::Newest), None));
+    }
+
+    #[test]
+    fn given_a_question_underway_when_the_stored_look_changes_the_try_then_it_is_still_asking() {
+        // Given
+        let versions = Versions { tried_at: 20, ..Versions::default() };
+        let check = Some((0, Check::Asking));
+
+        // When
+        let shown = check_shown(check.as_ref(), &versions, 30, true).cloned();
+
+        // Then
+        assert_eq!(shown, Some(Check::Asking));
     }
 
     #[test]
@@ -744,14 +781,20 @@ mod tests {
     #[test]
     fn given_a_successful_check_while_the_look_was_loading_when_it_arrives_then_the_answer_is_kept() {
         // Given
-        let mut loaded = Versions { asked_at: 10, tried_at: 10, newest: Some("99.0.0".into()), ..Versions::default() };
-        let current = Versions { asked_at: 20, tried_at: 20, newest: None, ..Versions::default() };
+        let mut loaded = Versions {
+            asked_at: 10,
+            tried_at: 10,
+            newest: Some("99.0.0".into()),
+            limited_until: 90,
+            ..Versions::default()
+        };
+        let current = Versions { asked_at: 20, tried_at: 20, newest: None, limited_until: 0, ..Versions::default() };
 
         // When
         merge_runtime(&mut loaded, &current);
 
         // Then
-        assert_eq!((loaded.asked_at, loaded.tried_at, loaded.newest), (20, 20, None));
+        assert_eq!((loaded.asked_at, loaded.tried_at, loaded.newest, loaded.limited_until), (20, 20, None, 0));
     }
 
     #[test]
@@ -761,8 +804,8 @@ mod tests {
         let check = Some((10, Check::Limited { until: 20 }));
 
         // When
-        let during = check_shown(check.as_ref(), &versions, 15).cloned();
-        let after = check_shown(check.as_ref(), &versions, 20).cloned();
+        let during = check_shown(check.as_ref(), &versions, 15, false).cloned();
+        let after = check_shown(check.as_ref(), &versions, 20, false).cloned();
 
         // Then
         assert_eq!((during, after), (Some(Check::Limited { until: 20 }), None));

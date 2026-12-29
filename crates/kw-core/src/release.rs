@@ -32,6 +32,28 @@ pub fn read(answer: &[u8]) -> Option<Vec<Released>> {
     serde_json::from_slice(answer).ok()
 }
 
+/// Whether GitHub's answer says that its limit of requests was reached, not merely that something was refused.
+pub fn limited_in_body(answer: &[u8]) -> bool {
+    let message = serde_json::from_slice::<serde_json::Value>(answer)
+        .ok()
+        .and_then(|value| value.get("message")?.as_str().map(str::to_owned));
+    message.is_some_and(|message| {
+        let bytes = message.to_ascii_lowercase().into_bytes();
+        bytes.windows(10).any(|window| {
+            window[0] == b'r'
+                && window[1] == b'a'
+                && window[2] == b't'
+                && window[3] == b'e'
+                && window[4] == b' '
+                && window[5] == b'l'
+                && window[6] == b'i'
+                && window[7] == b'm'
+                && window[8] == b'i'
+                && window[9] == b't'
+        })
+    })
+}
+
 /// The newest version after this one. Versions such as `1.0.0-rc.1` count only for those who run one.
 pub fn newest(own: &str, released: &[Released]) -> Option<String> {
     let own = Version::parse(own).ok()?;
@@ -292,5 +314,29 @@ mod tests {
 
         // Then
         assert_eq!(is_due, expected);
+    }
+
+    #[test]
+    fn given_a_proxy_page_with_the_letters_when_reading_then_it_is_not_a_limit() {
+        // Given
+        let body = br#"{"message": "Corporate policy limits access"}"#;
+
+        // When
+        let says = limited_in_body(body);
+
+        // Then
+        assert!(!says);
+    }
+
+    #[test]
+    fn given_a_secondary_limit_message_when_reading_then_it_says_so() {
+        // Given
+        let body = br#"{"message": "You have exceeded a secondary rate limit"}"#;
+
+        // When
+        let says = limited_in_body(body);
+
+        // Then
+        assert!(says);
     }
 }

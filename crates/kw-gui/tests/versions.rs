@@ -4,12 +4,12 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use gpui::{App, Keystroke, MouseButton, Window};
-use kw_app::api::{Failure, FailureKind};
+use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::release::{Source, Versions};
 use kw_core::settings::Notices;
 use kw_core::ui::Ui;
@@ -20,7 +20,7 @@ use kw_gui::versions::{Answer, Check, Releases, VERSION, check_text, source};
 use rstest::rstest;
 use serde_json::json;
 
-use support::desk::{Desk, busy, desk_with_globals, selected};
+use support::desk::{Desk, busy, desk_with_globals, opening, selected};
 use support::{shot, wait_for};
 
 const NEWER: &[u8] = br#"[{"tag_name": "v99.1.0"}, {"tag_name": "v99.2.0-rc.1", "prerelease": true}]"#;
@@ -506,6 +506,31 @@ fn answered(desk: &mut Desk) {
     });
 }
 
+/// The first look fails, so the stored look arrives a little later.
+fn look_after_a_failure(ui: Ui) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    let first = AtomicBool::new(true);
+    move |request| match request {
+        Request::Ui if first.swap(false, Ordering::SeqCst) => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "too busy")))
+        }
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => None,
+    }
+}
+
+/// The last saved versions of the window.
+fn saved_versions(desk: &Desk) -> Option<Versions> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    requests.iter().rev().find_map(|request| match request {
+        Request::SaveUi { ui } => Some(ui.versions.clone()),
+        _ => None,
+    })
+}
+
+fn has_newer_saved(request: &Request) -> bool {
+    matches!(request, Request::SaveUi { ui } if ui.versions.newest.as_deref() == Some("99.1.0"))
+}
+
 #[test]
 fn given_a_dismissed_version_and_the_switch_off_when_the_user_asks_now_then_it_is_shown() {
     // Given
@@ -647,6 +672,7 @@ fn given_a_failed_check_by_hand_while_a_retry_waits_when_an_hour_passes_then_the
     let (mut desk, asked) = desk_saying(known(now() - 18_000_000), Answer::Failed);
     desk.settle();
     let first = asked.load(Ordering::SeqCst);
+    desk.store.update(&mut desk.cx, |store, _| store.ui.versions.tried_at = now() - 120_000);
 
     // When
     desk.does(kw_gui::shell::CheckNewVersion);
@@ -661,7 +687,7 @@ fn given_a_failed_check_by_hand_while_a_retry_waits_when_an_hour_passes_then_the
 }
 
 #[test]
-fn given_update_setting_chosen_when_pressing_enter_then_it_checks_now_and_the_arrows_keep_the_switch() {
+fn given_update_setting_chosen_when_pressing_enter_then_it_switches_and_its_own_row_checks_now() {
     // Given
     let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
     desk.settle();
@@ -672,16 +698,70 @@ fn given_update_setting_chosen_when_pressing_enter_then_it_checks_now_and_the_ar
 
     // When
     desk.press("enter", "enter");
-    answered(&mut desk);
-    let after_enter = asked.load(Ordering::SeqCst);
-    desk.press("down", "down");
-    desk.press("left", "left");
     let off = desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions);
+    let after_switch = asked.load(Ordering::SeqCst);
+    desk.press("down", "down");
+    desk.press("enter", "enter");
+    answered(&mut desk);
+    let after_check = asked.load(Ordering::SeqCst);
+    desk.press("up", "up");
     desk.press("right", "right");
     let on = desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions);
 
     // Then
-    assert_eq!((before, after_enter, asked.load(Ordering::SeqCst), off, on), (0, 1, 1, false, true));
+    assert_eq!((before, off, after_switch, after_check, on), (0, false, 0, 1, true));
+}
+
+#[test]
+fn given_a_check_just_answered_when_the_user_asks_again_then_github_is_not_asked_again() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    desk.press("escape", "escape");
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+
+    // Then
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
+}
+
+#[test]
+fn given_a_check_asked_before_the_look_arrives_when_it_loads_then_it_is_queued_and_saved() {
+    // Given
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answer::List(NEWER.to_vec())
+    }));
+    let mut desk = opening(look_after_a_failure(known(now())), busy(), |_| {});
+    desk.cx.update(|cx| cx.set_global(releases));
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let before = asked.load(Ordering::SeqCst);
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the look", |cx| {
+        cx.advance_clock(Duration::from_millis(100));
+        store.read_with(cx, |store, _| store.is_ready())
+    });
+    answered(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the saved versions", |cx| {
+        cx.advance_clock(Duration::from_millis(100));
+        daemon.asked(has_newer_saved)
+    });
+
+    // Then
+    assert_eq!(before, 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
+    let saved = saved_versions(&desk);
+    assert!(saved.is_some_and(|versions| versions.newest.as_deref() == Some("99.1.0") && versions.asked_at > 0));
 }
 
 #[test]
