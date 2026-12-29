@@ -460,7 +460,7 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         // The text is that of the error.
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
-        "idleprompt" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
+        "idleprompt" => Some(Signal::Idle),
         "taskcomplete" => None,
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
