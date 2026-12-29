@@ -1725,7 +1725,7 @@ fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then
     let later = s.only();
     assert_eq!(
         ((first.title_owner, first.status.activity), (later.title_owner, later.status.activity)),
-        ((false, Activity::Unknown), (false, Activity::Unknown))
+        ((false, Activity::Unknown), (false, Activity::Idle))
     );
 }
 
@@ -1757,4 +1757,61 @@ fn given_title_changed_during_a_slow_look_when_the_snapshot_is_claimed_then_it_i
     // Then
     let agent = s.only();
     assert_eq!((claimed, agent.title_owner, agent.status.activity), (false, true, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_codex_folder_named_like_its_program_when_its_title_rests_then_it_is_done() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let work = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: "⠋ codex".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&work, &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex", Some(200), Some(LEADER), 100_200);
+
+    // Then
+    assert_eq!((working, s.only().status.activity), (Activity::Working, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_codex_permission_title_when_the_folder_title_returns_then_it_is_done() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let ask = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: "Action Required | codex".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&ask, &owner);
+    let asking = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex", Some(200), Some(LEADER), 100_200);
+
+    // Then
+    assert_eq!(
+        (asking, s.only().status.activity),
+        (Activity::NeedsYou(Need::Permission), Activity::Done(Outcome::Completed))
+    );
 }

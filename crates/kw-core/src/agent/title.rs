@@ -304,7 +304,7 @@ fn starts_with_launch_command(lower: &str, original: &str, aliases: &[&str]) -> 
     let lowercase = source.get(at).is_some_and(|word| *word == first);
     if is_wrapper(first)
         && lowercase
-        && let Some(offset) = wrapper_agent_index(first, &words[at + 1..], aliases)
+        && let Some(offset) = wrapper_agent_index(first, &words[at + 1..], &source[at + 1..], aliases)
     {
         let alias_at = at + 1 + offset;
         let alias_is_lowercase = source.get(alias_at).is_some_and(|word| *word == words[alias_at]);
@@ -342,10 +342,13 @@ fn command_arguments(rest: &[&str]) -> bool {
     quote.is_some_and(|quote| rest.last().is_some_and(|last| last.ends_with(quote)))
 }
 
-fn wrapper_agent_index(wrapper: &str, args: &[&str], aliases: &[&str]) -> Option<usize> {
+fn wrapper_agent_index(wrapper: &str, args: &[&str], original_args: &[&str], aliases: &[&str]) -> Option<usize> {
     let mut at = 0;
     if wrapper == "mise" && args.get(at).is_some_and(|word| matches!(*word, "exec" | "x" | "run" | "env")) {
         at += 1;
+        if let Some(after) = args[at..].iter().position(|word| *word == "--") {
+            at += after + 1;
+        }
     }
     if wrapper == "pnpm" && args.get(at).is_some_and(|word| matches!(*word, "dlx" | "exec")) {
         at += 1;
@@ -357,7 +360,9 @@ fn wrapper_agent_index(wrapper: &str, args: &[&str], aliases: &[&str]) -> Option
         }
         if word.starts_with('-') {
             at += 1;
-            if wrapper_takes_value(wrapper, word) && args.get(at).is_some_and(|next| !next.starts_with('-')) {
+            if wrapper_takes_value(wrapper, original_args.get(at - 1).copied().unwrap_or(word))
+                && args.get(at).is_some_and(|next| !next.starts_with('-'))
+            {
                 at += 1;
             }
             continue;
@@ -365,6 +370,10 @@ fn wrapper_agent_index(wrapper: &str, args: &[&str], aliases: &[&str]) -> Option
         if is_env_assignment(word) {
             at += 1;
             continue;
+        }
+        if is_wrapper(word) {
+            let offset = wrapper_agent_index(word, &args[at + 1..], &original_args[at + 1..], aliases)?;
+            return Some(at + 1 + offset);
         }
         break;
     }
@@ -610,6 +619,9 @@ mod tests {
     #[case::marked_leading_slash(AgentKind::Claude, "✳ /compact fails on resume", Some("/compact fails on resume"))]
     #[case::marked_leading_tilde(AgentKind::Codex, "✳ ~/.codex config is ignored", Some("~/.codex config is ignored"))]
     #[case::launch_exec(AgentKind::Codex, "exec codex", None)]
+    #[case::launch_exec_env(AgentKind::Codex, "exec env FOO=1 codex", None)]
+    #[case::launch_exec_env_workdir(AgentKind::Codex, "exec env -C /srv/app codex", None)]
+    #[case::launch_mise_tool(AgentKind::Claude, "mise exec node@22 -- claude", None)]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

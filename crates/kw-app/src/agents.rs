@@ -224,7 +224,13 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        if owns_title {
+        let timely = place.title_front.is_some()
+            && place.title_front == group
+            && !place.title.is_empty()
+            && place.title_at >= agent.began_at;
+        let settled =
+            title_marks_agent(agent.kind, &place.title) || now >= agent.began_at.saturating_add(OWN_TITLE_DELAY);
+        if owns_title || timely && settled {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_title(agent.kind, &place.title) {
                 agent.status.apply(signal, Source::Title, now);
@@ -1363,7 +1369,27 @@ impl Agents {
             if let Some(signal) = read_title(agent.kind, title) {
                 agent.status.apply(signal, Source::Title, now);
             }
-        } else if front.is_none() {
+        } else if let Some(front) = front {
+            let known = table
+                .records
+                .values_mut()
+                .filter(|agent| {
+                    agent.is_alive()
+                        && agent.session.as_ref() == Some(session)
+                        && now >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && agent.pid.is_some_and(|pid| {
+                            self.ports.processes.group_of(pid) == Some(front)
+                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                        })
+                })
+                .max_by_key(|agent| agent.started_at);
+            if let Some(agent) = known
+                && let Some(signal) = read_title(agent.kind, title)
+            {
+                agent.title_applied_at = now;
+                agent.status.apply(signal, Source::Title, now);
+            }
+        } else {
             // Without a foreground group, as when the terminal cannot say, trust the title as before.
             let newest = table
                 .records
@@ -1389,13 +1415,35 @@ impl Agents {
         }
         let now = self.ports.clock.now();
         let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title, title_at, title_front);
-        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
-            && agent.title_applied_at != title_at
-        {
-            if let Some(signal) = read_title(agent.kind, title) {
-                changed |= agent.status.apply(signal, Source::Title, now);
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
+            if agent.title_applied_at != title_at {
+                if let Some(signal) = read_title(agent.kind, title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                agent.title_applied_at = title_at;
             }
-            agent.title_applied_at = title_at;
+        } else if let Some(front) = title_front {
+            let known = table
+                .records
+                .values_mut()
+                .filter(|agent| {
+                    agent.is_alive()
+                        && agent.session.as_ref() == Some(session)
+                        && agent.title_applied_at != title_at
+                        && title_at >= agent.began_at
+                        && now >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && agent.pid.is_some_and(|pid| {
+                            self.ports.processes.group_of(pid) == Some(front)
+                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                        })
+                })
+                .max_by_key(|agent| agent.started_at);
+            if let Some(agent) = known {
+                if let Some(signal) = read_title(agent.kind, title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                agent.title_applied_at = title_at;
+            }
         }
         changed
     }
