@@ -221,7 +221,8 @@ fn grok_shell_ids(payload: &Value) -> Vec<String> {
     let Some(tasks) = background_tasks(payload) else { return Vec::new() };
     tasks
         .iter()
-        .filter(|task| !has_ended(task) && grok_task(task) == Some("shell"))
+        .filter(|task| !has_ended(task) && grok_task(task) != Some("subagent"))
+        .filter(|task| !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor"))
         .filter_map(|task| text(task, &["id"]).map(str::to_owned))
         .collect()
 }
@@ -230,10 +231,7 @@ fn grok_unknown_tasks(payload: &Value) -> bool {
     let Some(tasks) = background_tasks(payload) else { return false };
     tasks.iter().filter(|task| !has_ended(task)).any(|task| {
         let monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
-        if monitor {
-            return false;
-        }
-        grok_task(task).is_none() || text(task, &["id"]).is_none()
+        !monitor && text(task, &["id"]).is_none()
     })
 }
 

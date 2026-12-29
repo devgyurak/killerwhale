@@ -526,6 +526,7 @@ impl Status {
                         self.background_done = current_bg;
                         self.waiting_on_subagents = current_wait;
                         self.grok_shells = current_shells;
+                        (self.since, self.seen) = (since, seen);
                     }
                 } else {
                     match activity {
@@ -541,8 +542,8 @@ impl Status {
                     self.background_done = saved_bg;
                     self.waiting_on_subagents = saved_wait;
                     self.grok_shells = saved_shells;
+                    (self.since, self.seen) = (since, seen);
                 }
-                (self.since, self.seen) = (since, seen);
                 self.source = source;
                 self.updated = now;
                 self.last_real = now;
@@ -651,11 +652,7 @@ impl Status {
                 self.enter(Activity::Idle, now);
             }
             Signal::NewTurn => {
-                self.pending = None;
                 self.background_done = false;
-                self.waiting_on_subagents = false;
-                self.grok_shells.clear();
-                self.grok_unknown = false;
                 self.note_main_work_in_question();
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
@@ -722,7 +719,19 @@ impl Status {
                 }
             }
             Signal::Unlisted { outcome } => {
-                if self.activity != Activity::Background || outcome != Outcome::Completed {
+                if self.activity == Activity::Background {
+                    if outcome != Outcome::Completed {
+                        self.requested.retain(|requested| requested.agent.is_some());
+                        self.finish(outcome, false, now);
+                    }
+                } else if matches!(self.activity, Activity::NeedsYou(_))
+                    && self.pending.is_some()
+                    && outcome == Outcome::Completed
+                {
+                    let outcome = self.pending;
+                    self.enter(Activity::Background, now);
+                    self.pending = outcome;
+                } else {
                     self.requested.retain(|requested| requested.agent.is_some());
                     self.finish(outcome, false, now);
                 }
@@ -1804,6 +1813,53 @@ mod tests {
         assert_eq!(still, Activity::Background);
         assert!(second);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_background_plugin_question_when_child_ends_before_answer_then_done_is_unseen() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let plugin = Call { id: Some("toolu_plugin_1".into()), ..Call::default() };
+        status.apply_call(Signal::NeedsYou(Need::Question), &plugin, Source::Hook, 3);
+        status.apply_call(Signal::ChildFinished { background: false }, &call("a1", "", ""), Source::Hook, 4);
+
+        // When
+        let changed = status.apply_call(Signal::Working, &plugin, Source::Hook, 5);
+
+        // Then
+        assert!(changed);
+        assert_eq!((status.activity, status.since, status.seen), (Activity::Done(Outcome::Completed), 5, false));
+    }
+
+    #[test]
+    fn given_background_work_when_a_new_turn_is_interrupted_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply(DONE_BUT_BUSY, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.interrupt(4);
+
+        // When
+        status.apply(Signal::Resting, Source::Title, 5);
+        status.settle(5 + SETTLE, true);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_grok_wait_when_main_question_receives_unlisted_end_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.apply_call(PERMISSION, &call("", "", ""), Source::Hook, 3);
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+
+        // Then
+        assert!(changed);
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 
     #[test]

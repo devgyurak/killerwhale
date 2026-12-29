@@ -535,7 +535,9 @@ impl Agents {
             changed |= agent.status.subagents_ended(now);
         }
         if let Some(change) = report.tool
-            && (!report.call.is_plugin() || agent.status.activity == Activity::Working)
+            && (!report.call.is_plugin()
+                || agent.status.activity == Activity::Working
+                || matches!(change, kw_core::agent::ToolChange::Finished))
         {
             agent.status.note_tool(change, &report.call, now);
         }
