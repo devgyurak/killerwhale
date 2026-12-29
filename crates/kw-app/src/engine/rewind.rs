@@ -20,7 +20,7 @@ impl Engine {
         // The turn of one that has ended is over, whatever it did last.
         let glance = |agent: &Agent| {
             let Status { activity, since, .. } = agent.status;
-            let is_cut = matches!(activity, Activity::Working | Activity::NeedsYou(_));
+            let is_cut = matches!(activity, Activity::Working | Activity::Background | Activity::NeedsYou(_));
             let ended = agent.ended_at.filter(|_| is_cut);
             (
                 agent.id.clone(),
@@ -64,9 +64,9 @@ impl Engine {
         let busy = |what: &str| Failure::new(FailureKind::Conflict, format!("{what} in this worktree; stop it first"));
         let agents = self.sessions.agents().all();
         let own = || agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(id));
-        if let Some(agent) =
-            own().find(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
-        {
+        if let Some(agent) = own().find(|agent| {
+            matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+        }) {
             return Err(busy(&format!("{} works", agent.kind.label())));
         }
         if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown).filter(|_| !is_sure) {

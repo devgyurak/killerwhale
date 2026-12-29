@@ -1010,6 +1010,7 @@
   "use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1": "cmd+1처럼 cmd, ctrl, alt와 1부터 9까지의 숫자를 함께 쓰세요",
   "use a shortcut like cmd+k or ctrl+shift+p": "cmd+k나 ctrl+shift+p 같은 단축키를 쓰세요",
   "use at least one of cmd, ctrl, and alt": "cmd, ctrl, alt 중 하나 이상을 쓰세요",
+  "waiting for background work": "백그라운드 작업을 기다리는 중",
   "week": "주간",
   "with the files as they are": "지금 파일 그대로",
   "working": "일하는 중",

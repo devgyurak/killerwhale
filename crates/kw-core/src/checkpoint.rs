@@ -173,7 +173,7 @@ pub struct Glance {
 
 impl Glance {
     fn is_busy(self) -> bool {
-        matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
+        matches!(self.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
     }
 
     /// Whether a turn has begun or ended since the last glance. `before` is None for an agent that nobody has seen yet.

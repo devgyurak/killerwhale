@@ -54,6 +54,19 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 - Four sources, best first: hooks, reports through the terminal (OSC 7501), the terminal title, and the fact that it runs. <!-- sync: crates/kw-core/src/agent/status.rs::Source -->
 - A lesser source is believed after two minutes of silence of the better one.
 
+### Long silence
+
+- A report only keeps a state that was told. A sign of life never begins a turn, answers a question, or makes a finished turn look at work.
+- A tool that has begun and not ended keeps the working state for up to four hours after it was heard of. <!-- sync: crates/kw-core/src/agent/status.rs::LONG_SILENCE --> After that, or when its end was lost, 30 minutes of silence make the agent unknown.
+- Work in the background after a turn ends is its own state, waiting for background work. Silence does not turn it into unknown after 30 minutes, and after four hours without a report it becomes unknown because its end may have been lost. <!-- sync: crates/kw-core/src/agent/status.rs::LONG_SILENCE -->
+- OpenCode: our plugin repeats a report every three minutes while the turn runs. When it hangs or its reports stop, it becomes unknown after 30 minutes.
+- Pi: our extension repeats a report every three minutes while an agent runs. When it hangs or its reports stop, it becomes unknown after 30 minutes.
+- Claude Code: hooks tell every tool that begins and ends, and whether background work goes on after a turn. An open tool keeps it working; a turn without tools and without a working title becomes unknown after 30 minutes.
+- Codex: hooks tell tool begins and ends and the end of a turn, and never list background work. Open tools and a working title keep it known; otherwise 30 minutes of silence make it unknown.
+- Grok: hooks tell tool begins and ends and the end of a turn. Open tools and a working title keep it known; otherwise 30 minutes of silence make it unknown.
+- Gemini: hooks tell before and after tools and agents, and a working title `✦` also keeps it known. Otherwise 30 minutes without a report make it unknown.
+- Copilot: hooks tell tool begins and ends and the end of a turn, and its title does not tell rest. Open tools keep it known; otherwise 30 minutes of silence make it unknown.
+
 ### Open questions
 
 - A question that hooks reported stays open until the tool call or dialog that asked goes on, the turn ends, or the title shows work again after it rested.

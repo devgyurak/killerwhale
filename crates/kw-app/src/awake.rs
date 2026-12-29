@@ -38,7 +38,7 @@ const SILENT: Millis = 2 * 60 * 60 * 1000;
 /// also when nobody would say any more that it does.
 pub fn is_at_work(agent: &Agent, now: Millis) -> bool {
     let is_working = match agent.status.activity {
-        Activity::Working => true,
+        Activity::Working | Activity::Background => true,
         Activity::Unknown => agent.status.was_working && now.saturating_sub(agent.status.updated) < SILENT,
         _ => false,
     };

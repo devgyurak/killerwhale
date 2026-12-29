@@ -212,7 +212,9 @@ impl Outcomes {
         let store = self.store.read(cx);
         let (is_live, selected) = (store.connection == Connection::Live, store.ui.selected.clone());
         let mark = |workspace: &Workspace| {
-            let at_work = store.agents_in(&workspace.id).filter(|agent| agent.status.activity == Activity::Working);
+            let at_work = store
+                .agents_in(&workspace.id)
+                .filter(|agent| matches!(agent.status.activity, Activity::Working | Activity::Background));
             (workspace.head.clone(), at_work.count())
         };
         let marks: HashMap<_, _> = shown.iter().map(|(workspace, _)| (workspace.id.clone(), mark(workspace))).collect();

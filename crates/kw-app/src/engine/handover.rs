@@ -75,6 +75,7 @@ impl Engine {
         let mut losses = Vec::new();
         match agent.status.activity {
             Activity::Working => losses.push(format!("{name} works, and its turn would be cut off")),
+            Activity::Background => losses.push(format!("{name} has work in the background, which would be cut off")),
             Activity::NeedsYou(_) => losses.push(format!("{name} asks something, which would be lost")),
             Activity::Unknown => losses.push(format!("nobody can tell whether {name} is at work")),
             Activity::Idle | Activity::Done(_) => {

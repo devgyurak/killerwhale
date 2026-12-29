@@ -157,7 +157,7 @@ fn describe(agent: &Agent) -> &'static str {
     match agent.status.activity {
         Activity::Unknown => "running",
         Activity::Idle => "idle",
-        Activity::Working if agent.status.background => "in background",
+        Activity::Background => "in background",
         Activity::Working => "working",
         Activity::NeedsYou(Need::Permission) => "needs permission",
         Activity::NeedsYou(Need::Question) => "has a question",

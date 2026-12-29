@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{AgentKind, Call, Crew, CrewEvent, Listed, Need, Outcome, Parent, Signal};
+use super::{AgentKind, Call, Crew, CrewEvent, Listed, Need, Outcome, Parent, Signal, ToolChange};
 
 const TASK_CHARS: usize = 200;
 
@@ -57,8 +57,22 @@ pub struct HookReport {
     pub crew: Option<CrewEvent>,
     /// What the event is about.
     pub call: Call,
+    /// The tool that began or ended, when the event is about one.
+    pub tool: Option<ToolChange>,
     /// The turn has ended because the provider allows no more for now.
     pub is_limited: bool,
+}
+
+/// How the event reports a tool that begins or ends.
+fn tool_change(kind: AgentKind, event: &str) -> Option<ToolChange> {
+    match event {
+        "pretooluse" | "beforetool" | "toolcall" | "toolexecutionstart" => Some(ToolChange::Started),
+        "permissionrequest" if kind == AgentKind::Copilot => Some(ToolChange::Started),
+        "posttooluse" | "posttoolusefailure" | "posttoolbatch" | "aftertool" | "toolexecutionend" => {
+            Some(ToolChange::Finished)
+        }
+        _ => None,
+    }
 }
 
 /// `PreToolUse`, `pre_tool_use` and `preToolUse` are the same event of different agents.
@@ -429,6 +443,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         "stopcancelled" | "interrupt" => finished(Outcome::Interrupted),
         "postcompact" if text(payload, &["trigger"]) == Some("manual") => finished(Outcome::Completed),
         "sessionend" => Some(Signal::Ended),
+        "heartbeat" => Some(Signal::Alive),
         _ => None,
     }
 }
@@ -562,6 +577,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         signal,
         crew: crew(kind, &event, payload).filter(|_| !is_late),
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
+        tool: tool_change(kind, &event),
         call,
     })
 }
@@ -1229,5 +1245,63 @@ mod tests {
 
         // Then
         assert_eq!(report.is_limited, expected);
+    }
+
+    #[rstest]
+    #[case::started(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Started)
+    )]
+    #[case::finished(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Finished)
+    )]
+    #[case::failed(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Finished)
+    )]
+    #[case::copilot_request(
+        AgentKind::Copilot,
+        json!({"event": "PermissionRequest", "tool_name": "bash"}),
+        Some(Signal::Pending),
+        Some(ToolChange::Started)
+    )]
+    #[case::prompt(AgentKind::Claude, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}), Some(Signal::NewTurn), None)]
+    fn given_hook_of_a_tool_when_reading_then_it_tells_which_tool_changed(
+        #[case] kind: AgentKind,
+        #[case] payload: Value,
+        #[case] signal: Option<Signal>,
+        #[case] change: Option<ToolChange>,
+    ) {
+        // Given
+        let payload = payload;
+
+        // When
+        let report = read_hook(kind, &payload);
+
+        // Then
+        assert_eq!(report.map(|report| (report.signal, report.tool)), Some((signal, change)));
+    }
+
+    #[test]
+    fn given_heartbeat_when_reading_then_it_is_only_a_sign_of_life() {
+        // Given
+        let payload = json!({"event": "heartbeat", "session_id": "c1"});
+
+        // When
+        let report = read_hook(AgentKind::Opencode, &payload);
+
+        // Then
+        let report = report.unwrap();
+        assert_eq!(
+            (report.signal, report.task, report.conversation.as_deref()),
+            (Some(Signal::Alive), None, Some("c1"))
+        );
     }
 }

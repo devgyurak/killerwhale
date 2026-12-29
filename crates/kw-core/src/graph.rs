@@ -26,6 +26,8 @@ pub enum NodeState {
     Unknown,
     Idle,
     Working,
+    /// Waiting for work in the background after the turn is over.
+    Background,
     NeedsYou,
     Done,
     Failed,
@@ -75,6 +77,7 @@ fn state_of(agent: &Agent) -> NodeState {
         Activity::Unknown => NodeState::Unknown,
         Activity::Idle => NodeState::Idle,
         Activity::Working => NodeState::Working,
+        Activity::Background => NodeState::Background,
         Activity::NeedsYou(_) => NodeState::NeedsYou,
         Activity::Done(Outcome::Completed) => NodeState::Done,
         Activity::Done(Outcome::Failed) => NodeState::Failed,

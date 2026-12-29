@@ -70,6 +70,7 @@ Decisions are questions only the user can answer. Their task waits, and the firs
 ## Who works for whom
 
 `kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the Agents tab of the window draws it.
+- An agent whose turn is over while background work goes on has the state waiting for background work, and its node says so before the task. <!-- sync: crates/kw-core/src/graph.rs::NodeState -->
 
 Subagents are known from the hooks of all agents that have hooks. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> They differ in what they tell:
 

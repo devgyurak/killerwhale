@@ -27,6 +27,8 @@ pub enum Activity {
     /// Waiting for a first prompt.
     Idle,
     Working,
+    /// The turn is over, and work in the background goes on.
+    Background,
     NeedsYou(Need),
     Done(Outcome),
 }
@@ -57,6 +59,8 @@ pub enum Signal {
     Pending,
     /// The user is asked for a permission, but the report does not say for which tool.
     Notified,
+    /// A sign of life while the agent works. It only keeps a state that was told.
+    Alive,
     /// `background` work goes on after the answer.
     Finished {
         outcome: Outcome,
@@ -71,6 +75,13 @@ pub enum Signal {
     /// It says nothing about itself any more.
     Withdrawn,
     Ended,
+}
+
+/// A tool that has begun or ended, as an agent reports each tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolChange {
+    Started,
+    Finished,
 }
 
 /// The tool call or dialog a report is about, as far as the agent tells.
@@ -129,6 +140,9 @@ const CANCELLED: Millis = 1_500;
 const LATE_FRAME: Millis = 1_000;
 /// Nobody can say what an agent does that has been silent for so long. Orca: `AGENT_STATUS_STALE_AFTER_MS`.
 const STALE: Millis = 30 * 60 * 1000;
+/// A tool that has begun, or work in the background that goes on, keeps a told state this long. After that a lost end
+/// could not be told from work, so it becomes unknown again.
+pub const LONG_SILENCE: Millis = 4 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -143,9 +157,9 @@ pub struct Status {
     /// It worked when it was heard last. Only while nobody knows what it does now.
     #[serde(default)]
     pub was_working: bool,
-    /// The turn is over but background work goes on.
+    /// Tools that have begun and not ended, with the time each was heard of.
     #[serde(default)]
-    pub background: bool,
+    tools: Vec<(Call, Millis)>,
     /// Outcome to show once the background work ends.
     #[serde(default)]
     pending: Option<Outcome>,
@@ -180,7 +194,7 @@ impl Status {
             updated: now,
             seen: true,
             was_working: false,
-            background: false,
+            tools: Vec::new(),
             pending: None,
             title_worked: false,
             title_rested: None,
@@ -199,7 +213,8 @@ impl Status {
     fn enter(&mut self, activity: Activity, now: Millis) {
         if self.activity != activity {
             self.since = now;
-            self.was_working = activity == Activity::Unknown && self.activity == Activity::Working;
+            self.was_working =
+                activity == Activity::Unknown && matches!(self.activity, Activity::Working | Activity::Background);
             self.seen = !matches!(activity, Activity::Done(_));
         }
         self.activity = activity;
@@ -207,16 +222,18 @@ impl Status {
             self.asked.clear();
             self.open.clear();
             if activity != Activity::Working {
-                (self.background, self.pending) = (false, None);
+                self.pending = None;
+                self.tools.clear();
             }
         }
     }
 
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
         if background {
-            self.enter(Activity::Working, now);
-            (self.background, self.pending) = (true, Some(outcome));
+            self.enter(Activity::Background, now);
+            self.pending = Some(outcome);
         } else {
+            self.pending = None;
             self.enter(Activity::Done(outcome), now);
         }
     }
@@ -225,7 +242,7 @@ impl Status {
         match self.activity {
             Activity::Unknown => self.enter(Activity::Idle, now),
             Activity::Working | Activity::NeedsYou(_) => self.finish(Outcome::Completed, false, now),
-            Activity::Idle | Activity::Done(_) => {}
+            Activity::Background | Activity::Idle | Activity::Done(_) => {}
         }
     }
 
@@ -288,10 +305,16 @@ impl Status {
 
     /// Takes in a report. True when something visible changed.
     pub fn apply_call(&mut self, signal: Signal, call: &Call, source: Source, now: Millis) -> bool {
+        if signal == Signal::Alive {
+            if matches!(self.activity, Activity::Working | Activity::Background) {
+                self.updated = now;
+            }
+            return false;
+        }
         if let Activity::NeedsYou(need) = self.activity {
             self.asked.iter_mut().for_each(|asked| asked.need = asked.need.or(Some(need)));
         }
-        let before = (self.activity, self.background, self.seen, self.open.clone());
+        let before = (self.activity, self.pending, self.seen, self.open.clone());
         if signal == Signal::Withdrawn {
             // What somebody else has told still stands.
             if self.source == source {
@@ -300,7 +323,7 @@ impl Status {
                     self.enter(Activity::Unknown, now);
                 }
             }
-            return before != (self.activity, self.background, self.seen, self.open.clone());
+            return before != (self.activity, self.pending, self.seen, self.open.clone());
         }
         let was_resting = self.title_rested.is_some();
         self.hooked |= source == Source::Hook;
@@ -348,7 +371,8 @@ impl Status {
                 self.enter(Activity::Idle, now);
             }
             Signal::NewTurn => {
-                (self.background, self.pending) = (false, None);
+                self.pending = None;
+                self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
                 self.requested.retain(|requested| requested.agent.is_some());
                 // Agents also begin one by themselves, while a question is still open. See `prompted`.
@@ -357,7 +381,7 @@ impl Status {
                 }
             }
             Signal::Working => {
-                (self.background, self.pending) = (false, None);
+                self.pending = None;
                 if self.is_answered_by(call) {
                     self.enter(Activity::Working, now);
                 }
@@ -380,7 +404,7 @@ impl Status {
                 }
                 // It answers nothing that is open.
                 if self.asked.is_empty() && call.agent.is_none() {
-                    (self.background, self.pending) = (false, None);
+                    self.pending = None;
                     self.enter(Activity::Working, now);
                 }
             }
@@ -400,7 +424,7 @@ impl Status {
                     self.finish(outcome, background, now);
                 } else {
                     // A subagent that goes on asks. The turn is over after that.
-                    (self.background, self.pending) = (true, Some(outcome));
+                    self.pending = Some(outcome);
                 }
             }
             // Children work inside a turn and may outlive it. They never open a new one.
@@ -416,7 +440,7 @@ impl Status {
                 if !self.asked.is_empty() {
                     // Another one still asks. The turn ends once it has its answer and is done, too.
                     self.show_need(now);
-                    return before != (self.activity, self.background, self.seen, self.open.clone());
+                    return before != (self.activity, self.pending, self.seen, self.open.clone());
                 }
                 if asked > 0 {
                     self.enter(Activity::Working, now);
@@ -427,10 +451,30 @@ impl Status {
             }
             Signal::Resting if is_cancelled => self.finish(Outcome::Interrupted, false, now),
             Signal::Resting => self.rest(now),
-            Signal::Withdrawn | Signal::Ended => {}
+            Signal::Alive | Signal::Withdrawn | Signal::Ended => {}
         }
         self.show_need(now);
-        before != (self.activity, self.background, self.seen, self.open.clone())
+        before != (self.activity, self.pending, self.seen, self.open.clone())
+    }
+
+    /// Notes a tool that began or ended, so a long tool can keep the working state that was told.
+    pub fn note_tool(&mut self, change: ToolChange, call: &Call, now: Millis) {
+        let is_vague = call.is_vague();
+        match change {
+            ToolChange::Started if !is_vague => {
+                if let Some((_, at)) = self.tools.iter_mut().find(|(open, _)| open.is_same(call)) {
+                    *at = now;
+                } else {
+                    if self.tools.len() >= MAX_ASKED {
+                        self.tools.remove(0);
+                    }
+                    self.tools.push((call.clone(), now));
+                }
+            }
+            ToolChange::Finished if is_vague => self.tools.clear(),
+            ToolChange::Finished => self.tools.retain(|(open, _)| !open.is_same(call)),
+            ToolChange::Started => {}
+        }
     }
 
     /// The user has written a prompt, which they cannot while a dialog is open.
@@ -461,7 +505,7 @@ impl Status {
             return before != (self.activity, self.open.clone());
         }
         let is_over = match self.activity {
-            Activity::Working => !self.background && (rested || (escaped && !shows_work)),
+            Activity::Working => rested || (escaped && !shows_work),
             Activity::NeedsYou(_) => escaped,
             _ => false,
         };
@@ -470,8 +514,10 @@ impl Status {
             self.enter(Activity::Done(Outcome::Interrupted), now);
             return true;
         }
+        let has_tool = self.tools.iter().any(|(_, at)| now.saturating_sub(*at) < LONG_SILENCE);
         let is_stale = match self.activity {
-            Activity::Working => !shows_work,
+            Activity::Working => !shows_work && !has_tool,
+            Activity::Background => now.saturating_sub(self.updated.max(self.since)) >= LONG_SILENCE,
             Activity::NeedsYou(_) => !is_ours,
             _ => false,
         };
@@ -573,7 +619,7 @@ mod tests {
         status.apply(Signal::ChildFinished { background: false }, Source::Hook, 5);
 
         // Then
-        assert_eq!(still, Activity::Working);
+        assert_eq!(still, Activity::Background);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
     }
 
@@ -1093,5 +1139,161 @@ mod tests {
 
         // Then
         assert_eq!(status.activity, Activity::NeedsYou(Need::Permission));
+    }
+
+    #[test]
+    fn given_background_work_when_silent_for_long_then_it_waits_until_the_longest_silence() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let waiting = status.activity;
+
+        // When / Then
+        assert_eq!(waiting, Activity::Background);
+        assert!(!status.settle(2 + LONG_SILENCE - 1, true));
+        assert_eq!(status.activity, Activity::Background);
+        assert!(status.settle(2 + LONG_SILENCE, true));
+        assert_eq!(status.activity, Activity::Unknown);
+    }
+
+    #[test]
+    fn given_background_work_when_a_later_turn_end_has_no_background_then_it_is_done() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let waiting = status.activity;
+
+        // When
+        let changed = status.apply(DONE, Source::Hook, 3);
+
+        // Then
+        assert_eq!(
+            (waiting, changed, status.activity),
+            (Activity::Background, true, Activity::Done(Outcome::Completed))
+        );
+    }
+
+    #[test]
+    fn given_background_work_when_the_title_rests_or_escape_is_pressed_then_it_still_waits() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.apply(Signal::Resting, Source::Title, YIELD * 2);
+        let rested = status.activity;
+        status.interrupt(YIELD * 2 + 1);
+        status.settle(YIELD * 2 + 1 + SETTLE, true);
+
+        // Then
+        assert_eq!((rested, status.activity), (Activity::Background, Activity::Background));
+    }
+
+    #[test]
+    fn given_agent_that_was_never_told_when_alive_then_it_stays_unknown() {
+        // Given
+        let mut status = Status::found(0);
+
+        // When
+        let changed = status.apply(Signal::Alive, Source::Hook, 5_000);
+
+        // Then
+        assert_eq!((changed, status.activity, status.since, status.updated), (false, Activity::Unknown, 0, 0));
+    }
+
+    #[test]
+    fn given_question_when_alive_then_it_stays_open() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, ASKS)]);
+
+        // When
+        let changed = status.apply(Signal::Alive, Source::Hook, 5_000);
+
+        // Then
+        assert_eq!((changed, status.activity), (false, Activity::NeedsYou(Need::Permission)));
+        assert_eq!(status.needs(), [(Need::Permission, 2)]);
+    }
+
+    #[rstest]
+    #[case::idle(Signal::Started, Activity::Idle)]
+    #[case::finished(Signal::Finished { outcome: Outcome::Completed, background: false }, Activity::Done(Outcome::Completed))]
+    #[case::interrupted(Signal::Finished { outcome: Outcome::Interrupted, background: false }, Activity::Done(Outcome::Interrupted))]
+    fn given_idle_or_finished_agent_when_alive_then_it_stays_in_its_state(
+        #[case] report: Signal,
+        #[case] expected: Activity,
+    ) {
+        // Given
+        let mut status = after(&[(1, Source::Hook, report)]);
+
+        // When
+        let changed = status.apply(Signal::Alive, Source::Hook, 5_000);
+
+        // Then
+        assert_eq!((changed, status.activity), (false, expected));
+    }
+
+    #[test]
+    fn given_working_agent_when_alive_then_it_stays_working_past_the_stale_time() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        status.apply(Signal::Alive, Source::Hook, 20 * 60 * 1000);
+        status.apply(Signal::Alive, Source::Hook, 40 * 60 * 1000);
+
+        // When
+        let kept = status.settle(40 * 60 * 1000 + STALE - 1, true);
+        let stale = status.settle(40 * 60 * 1000 + STALE, true);
+
+        // Then
+        assert_eq!((kept, stale), (false, true));
+        assert_eq!(status.activity, Activity::Unknown);
+    }
+
+    #[test]
+    fn given_open_tool_when_silent_when_working_then_it_stays_working_until_the_longest_silence() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let tool = Call { id: Some("t1".into()), tool: Some("Bash".into()), ..Call::default() };
+        status.apply_call(Signal::Working, &tool, Source::Hook, 1);
+        status.note_tool(ToolChange::Started, &tool, 1);
+
+        // When
+        let early = status.settle(LONG_SILENCE - 1, true);
+        let waiting = status.activity;
+        let late = status.settle(LONG_SILENCE + 1, true);
+
+        // Then
+        assert_eq!((early, waiting, late, status.activity), (false, Activity::Working, true, Activity::Unknown));
+    }
+
+    #[test]
+    fn given_tool_finished_when_silent_then_it_becomes_unknown_after_the_stale_time() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let tool = Call { id: Some("t1".into()), tool: Some("Bash".into()), ..Call::default() };
+        status.apply_call(Signal::Working, &tool, Source::Hook, 1);
+        status.note_tool(ToolChange::Started, &tool, 1);
+        status.apply_call(Signal::Working, &tool, Source::Hook, 2);
+        status.note_tool(ToolChange::Finished, &tool, 2);
+
+        // When
+        let stale = status.settle(2 + STALE, true);
+
+        // Then
+        assert!(stale);
+        assert_eq!(status.activity, Activity::Unknown);
+    }
+
+    #[test]
+    fn given_open_tool_when_a_new_turn_begins_then_the_old_tool_is_forgotten() {
+        // Given
+        let mut status = after(&[(0, Source::Hook, Signal::NewTurn)]);
+        let tool = Call { id: Some("t1".into()), tool: Some("Bash".into()), ..Call::default() };
+        status.apply_call(Signal::Working, &tool, Source::Hook, 1);
+        status.note_tool(ToolChange::Started, &tool, 1);
+
+        // When
+        status.apply(Signal::NewTurn, Source::Hook, 2);
+        let stale = status.settle(2 + STALE, true);
+
+        // Then
+        assert!(stale);
+        assert_eq!(status.activity, Activity::Unknown);
     }
 }

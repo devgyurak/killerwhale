@@ -522,6 +522,9 @@ impl Agents {
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
+        if let Some(change) = report.tool {
+            agent.status.note_tool(change, &report.call, now);
+        }
         if report.is_limited {
             agent.limited = Some(agent.status.since);
         }

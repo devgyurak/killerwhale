@@ -35,8 +35,9 @@ impl Engine {
         let is_busy = |id: &WorkspaceId| {
             let own = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(id));
             // One that tells nothing may be at work.
-            let is_at_work =
-                |activity| matches!(activity, Activity::Working | Activity::NeedsYou(_) | Activity::Unknown);
+            let is_at_work = |activity| {
+                matches!(activity, Activity::Working | Activity::Background | Activity::NeedsYou(_) | Activity::Unknown)
+            };
             own.into_iter().any(|agent| is_at_work(agent.status.activity))
         };
         let own = view.workspaces.iter().filter(|w| w.project == *id);

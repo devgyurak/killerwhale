@@ -148,7 +148,7 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
     match own.into_iter().max_by_key(|agent| (agent.is_alive(), agent.started_at)) {
         Some(agent) if !agent.is_alive() => Seen::Gone,
         Some(agent) => match agent.status.activity {
-            Activity::Working => Seen::Works,
+            Activity::Working | Activity::Background => Seen::Works,
             Activity::Done(_) => Seen::Rests { since: agent.status.since, done: true },
             Activity::Idle => Seen::Rests { since: agent.status.since, done: false },
             Activity::NeedsYou(_) | Activity::Unknown => Seen::Alive,

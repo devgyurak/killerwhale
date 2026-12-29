@@ -37,6 +37,7 @@ Which worktrees of a project would not go together, also with what nobody has co
 ### Telling agents
 
 - An agent that works gets one line, in which the worktree is named and the files are only counted: names of files come from others and could look like words of the user.
+- An agent waiting for background work counts as working here, for checks, and for going back, until that work ends or becomes unknown.
 - It is typed only into an empty input line of an agent that keeps prompts for later: Claude Code, Codex, Gemini, OpenCode, and Pi. <!-- sync: crates/kw-core/src/agent/catalog.rs::keeps_prompts -->
 - A conflict is told when two looks have seen it with at least three seconds between, and again only when more files conflict and ten minutes have passed. <!-- sync: crates/kw-core/src/radar.rs::Tidings -->
 - An agent that rests is not woken up for it.

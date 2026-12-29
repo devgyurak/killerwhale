@@ -119,7 +119,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
 - The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
-- An agent that waits says for what, a permission or an answer, and its row has an orange ground. One that is done and was not looked at is bold.
+- An agent whose turn is over while work in the background goes on has its own mark and says that it is waiting for background work in its tooltip and in the agents diagram. It stays that way while silent, and becomes unknown after four hours without a report. <!-- sync: crates/kw-core/src/agent/status.rs::LONG_SILENCE -->
+- An agent that waits for a permission or an answer says for what in its tooltip, and its row has an orange ground. One that is done and was not looked at is bold.
 - The sidebar has the ground of the panel on the right, and its names the color of the text there. On the darker ground of the frame, and with most names dimmed, it looked paler than everything beside it.
 - The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
 

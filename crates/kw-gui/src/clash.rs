@@ -149,7 +149,8 @@ impl Shell {
         let agents = &self.store.read(cx).state.agents;
         let there = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace));
         let states: Vec<_> = there.map(|agent| &agent.status.activity).collect();
-        if states.iter().any(|state| matches!(state, Activity::Working | Activity::NeedsYou(_))) {
+        if states.iter().any(|state| matches!(state, Activity::Working | Activity::Background | Activity::NeedsYou(_)))
+        {
             return Some(t!("An agent can solve it once the one at work there is done."));
         }
         let is_unknown = states.contains(&&Activity::Unknown);
