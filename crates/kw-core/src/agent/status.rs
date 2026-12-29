@@ -170,6 +170,9 @@ pub struct Status {
     /// Outcome to show once the background work ends.
     #[serde(default)]
     pending: Option<Outcome>,
+    /// A child's report without background work arrived while only a title showed main work.
+    #[serde(default)]
+    background_done: bool,
     /// The title showed work in this turn, and has rested since then.
     #[serde(default)]
     title_worked: bool,
@@ -204,6 +207,7 @@ impl Status {
             was_working: false,
             tools: Vec::new(),
             pending: None,
+            background_done: false,
             title_worked: false,
             title_rested: None,
             escaped: None,
@@ -231,6 +235,7 @@ impl Status {
             self.open.clear();
             if activity != Activity::Working {
                 self.pending = None;
+                self.background_done = false;
                 self.tools.clear();
             }
         }
@@ -249,7 +254,20 @@ impl Status {
     /// A main agent's work goes on after an answer; only a child's question returns to waiting for background work.
     fn main_works(&mut self, now: Millis) {
         self.pending = None;
+        self.background_done = false;
         self.enter(Activity::Working, now);
+    }
+
+    /// Work reported while waiting ends the turn if the background work ended meanwhile, otherwise it waits again.
+    fn wait_or_finish(&mut self, now: Millis) {
+        if let Some(outcome) = self.pending {
+            if self.background_done {
+                self.finish(outcome, false, now);
+            } else {
+                self.enter(Activity::Background, now);
+                self.pending = Some(outcome);
+            }
+        }
     }
 
     /// Did the open question come from a subagent?
@@ -271,11 +289,7 @@ impl Status {
     fn rest(&mut self, now: Millis) {
         match self.activity {
             Activity::Unknown => self.enter(Activity::Idle, now),
-            Activity::Working if self.pending.is_some() => {
-                let outcome = self.pending;
-                self.enter(Activity::Background, now);
-                self.pending = outcome;
-            }
+            Activity::Working if self.pending.is_some() => self.wait_or_finish(now),
             Activity::Working | Activity::NeedsYou(_) => self.finish(Outcome::Completed, false, now),
             Activity::Background | Activity::Idle | Activity::Done(_) => {}
         }
@@ -403,9 +417,7 @@ impl Status {
         }
         if matches!(signal, Signal::Unlisted { outcome: Outcome::Completed }) && self.pending.is_some() {
             if self.activity == Activity::Working {
-                let outcome = self.pending;
-                self.enter(Activity::Background, now);
-                self.pending = outcome;
+                self.wait_or_finish(now);
                 return true;
             }
             return false;
@@ -427,6 +439,7 @@ impl Status {
             }
             Signal::NewTurn => {
                 self.pending = None;
+                self.background_done = false;
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
                 self.requested.retain(|requested| requested.agent.is_some());
@@ -443,6 +456,7 @@ impl Status {
                     self.main_works(now);
                 } else {
                     self.pending = None;
+                    self.background_done = false;
                 }
             }
             Signal::NeedsYou(need) => {
@@ -511,13 +525,21 @@ impl Status {
                 if asked > 0 {
                     self.continue_work(now);
                 }
-                if let (false, Some(outcome)) = (background, self.pending)
-                    && self.activity != Activity::Working
-                {
-                    self.finish(outcome, false, now);
+                if let (false, Some(outcome)) = (background, self.pending) {
+                    if self.activity == Activity::Working {
+                        self.background_done = true;
+                    } else {
+                        self.finish(outcome, false, now);
+                    }
                 }
             }
-            Signal::Resting if is_cancelled => self.finish(Outcome::Interrupted, false, now),
+            Signal::Resting if is_cancelled => {
+                if self.pending.is_some() && self.activity == Activity::Working {
+                    self.wait_or_finish(now);
+                } else {
+                    self.finish(Outcome::Interrupted, false, now);
+                }
+            }
             Signal::Resting => self.rest(now),
             Signal::Alive | Signal::Withdrawn | Signal::Ended => {}
         }
@@ -581,11 +603,8 @@ impl Status {
         };
         if is_over && long_ago(self.updated) {
             self.escaped = None;
-            if self.activity == Activity::Working
-                && let Some(outcome) = self.pending
-            {
-                self.enter(Activity::Background, now);
-                self.pending = Some(outcome);
+            if self.activity == Activity::Working && self.pending.is_some() {
+                self.wait_or_finish(now);
             } else {
                 self.enter(Activity::Done(Outcome::Interrupted), now);
             }
@@ -1425,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn given_title_work_with_background_work_when_a_child_ends_then_it_keeps_working() {
+    fn given_title_work_with_background_work_when_a_child_ends_then_it_keeps_working_until_it_rests() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         let work = 2 + YIELD + 1;
@@ -1434,10 +1453,30 @@ mod tests {
         // When
         let changed =
             status.apply_call(Signal::ChildFinished { background: false }, &call("a1", "", ""), Source::Hook, work + 1);
+        let working = (status.activity, status.pending);
+        status.apply(Signal::Resting, Source::Title, work + 2);
+        let rested = status.settle(work + 2 + SETTLE, true);
 
         // Then
         assert!(!changed);
-        assert_eq!((status.activity, status.pending), (Activity::Working, Some(Outcome::Completed)));
+        assert!(rested);
+        assert_eq!(working, (Activity::Working, Some(Outcome::Completed)));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_background_work_when_a_program_cancel_rests_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let work = 2 + YIELD + 1;
+        status.apply(Signal::Working, Source::Program, work);
+        status.interrupt(work + 1);
+
+        // When
+        status.apply(Signal::Resting, Source::Program, work + 10);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 
     #[test]
