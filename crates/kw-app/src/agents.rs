@@ -540,11 +540,11 @@ impl Agents {
                 changed |= agent.status.background_ended(Some(id));
             }
         }
-        if let Some(signal) = report.signal {
-            changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
-        }
         if !report.background_ids.is_empty() {
             agent.status.set_background_tasks(&report.background_ids);
+        }
+        if let Some(signal) = report.signal {
+            changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
         if report.background_subagents_only {
             agent.status.mark_waiting_on_subagents();

@@ -656,6 +656,9 @@ pub fn shorten(payload: &Value) -> Value {
             .take(MOST_TASKS);
         short.insert("tool_calls".into(), ids.collect());
     }
+    if let Some(ids) = text(payload, &["prompt"]).map(notification_tasks).filter(|ids| !ids.is_empty()) {
+        short.insert("background_ended_ids".into(), ids.into());
+    }
     if let Some((kind, task)) = called(payload) {
         short.insert("tool_input".into(), json!({"agent_type": kind, "description": task}));
     }
@@ -740,12 +743,36 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
     }
     while let Some(start) = rest.find("<task-notification>") {
         let after = &rest[start..];
-        let end = after.find("</task-notification>").map_or(after.len(), |at| at + "</task-notification>".len());
-        let block = &after[..end];
+        let body_start = "<task-notification>".len();
+        let mut cursor = body_start;
+        let mut in_result = 0usize;
+        let end = loop {
+            let tail = &after[cursor..];
+            let next = ["<result>", "</result>", "</task-notification>"]
+                .into_iter()
+                .filter_map(|tag| tail.find(tag).map(|at| (at, tag)))
+                .min_by_key(|(at, _)| *at);
+            let Some((at, tag)) = next else {
+                break after.len();
+            };
+            let position = cursor + at;
+            if tag == "<result>" {
+                in_result += 1;
+                cursor = position + tag.len();
+            } else if tag == "</result>" {
+                in_result = in_result.saturating_sub(1);
+                cursor = position + tag.len();
+            } else if in_result == 0 {
+                break position + tag.len();
+            } else {
+                cursor = position + tag.len();
+            }
+        };
+        let block = &after[..end.min(after.len())];
         if let Some((id, true)) = notification_task(block) {
             ids.push(id);
         }
-        rest = &after[end..];
+        rest = &after[end.min(after.len())..];
     }
     ids
 }
@@ -808,12 +835,15 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && background_subagents_only(kind, payload);
     let listed_background =
         kind == AgentKind::Grok && matches!(signal, Some(Signal::Finished { background: true, .. }));
-    let background_ids =
-        if kind == AgentKind::Claude && matches!(signal, Some(Signal::Finished { background: true, .. })) {
-            claude_background_ids(payload)
-        } else {
-            Vec::new()
-        };
+    let background_ids = if kind == AgentKind::Claude
+        && matches!(
+            signal,
+            Some(Signal::Finished { background: true, .. } | Signal::ChildFinished { background: true })
+        ) {
+        claude_background_ids(payload)
+    } else {
+        Vec::new()
+    };
     let grok_shell_ids = if listed_background { grok_shell_ids(payload) } else { Vec::new() };
     let grok_subagents = listed_background && grok_has_subagent(payload);
     let grok_unknown_tasks = listed_background && grok_unknown_tasks(payload);
@@ -837,7 +867,11 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && starts_claude_background(payload);
     let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
     let background_ended_ids = if kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none() {
-        text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default()
+        payload
+            .get("background_ended_ids")
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_else(|| text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default())
     } else {
         Vec::new()
     };
@@ -1445,6 +1479,53 @@ mod tests {
         // Then
         assert!(report.background_ended);
         assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_long_first_notification_when_read_then_the_later_id_survives_truncation() {
+        // Given
+        let long = "x".repeat(5_000);
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": format!("<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>{long}</result></task-notification><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary></task-notification>")
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_notification_quoted_inside_result_when_read_then_the_outer_id_only_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result></task-notification><task-notification><task-id>b</task-id><status>completed</status></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_child_stop_listing_running_work_when_read_then_its_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "SubagentStop",
+            "agent_id": "a1",
+            "background_tasks": [{"id": "s1", "type": "shell", "status": "running"}]
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ids, ["s1"]);
     }
 
     #[test]

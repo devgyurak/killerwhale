@@ -797,7 +797,12 @@ impl Status {
                         self.finish(Outcome::Completed, false, now);
                     }
                 } else if !self.restore_saved(now) {
+                    let tasks = (!self.waiting_tasks.is_empty()).then(|| self.waiting_tasks.clone());
+                    let doubt = self.background_maybe;
                     self.finish(Outcome::Completed, false, now);
+                    if doubt && let Some(tasks) = tasks {
+                        self.waiting_tasks = tasks;
+                    }
                 }
             }
             Activity::Background | Activity::Idle | Activity::Done(_) => {}
@@ -1134,6 +1139,7 @@ impl Status {
                         || self.pending.is_some()
                         || self.saved.is_some()
                         || !self.started_background.is_empty()
+                        || !self.waiting_tasks.is_empty()
                         || self.wait_has_grok_work());
                 self.requested.clear();
                 self.grok_shells.clear();
@@ -3760,6 +3766,40 @@ mod tests {
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
         assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_waiting_subagent_when_it_stops_with_another_running_task_then_that_task_waits() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["a1".into()]);
+
+        // When
+        status.set_background_tasks(&["s1".into()]);
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 3);
+        status.settle(3 + SETTLE, true);
+
+        // Then
+        assert_eq!(status.waiting_tasks, ["s1"]);
+        assert_eq!(status.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_done_with_tracked_doubt_when_session_starts_then_a_turn_keeps_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 2);
+        status.settle(2 + SETTLE, true);
+
+        // When
+        status.apply(Signal::Started, Source::Hook, 10);
+        status.apply(Signal::NewTurn, Source::Hook, 11);
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 12);
+
+        // Then
+        assert!(status.might_have_background());
+        assert!(status.doubt_unknown);
     }
 
     #[test]
