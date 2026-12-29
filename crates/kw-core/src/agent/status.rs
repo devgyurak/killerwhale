@@ -252,6 +252,9 @@ pub struct Status {
     /// Grok listed a running task that cannot be matched to a completion report.
     #[serde(default)]
     grok_unknown: bool,
+    /// Grok completion messages that matched no running id, so a late start can be ignored.
+    #[serde(default)]
+    grok_finished: Vec<String>,
     /// Number of finished turns, to notice a whole turn between two glances.
     #[serde(default)]
     finishes: u64,
@@ -306,6 +309,7 @@ impl Status {
             waiting_on_subagents: false,
             grok_shells: Vec::new(),
             grok_unknown: false,
+            grok_finished: Vec::new(),
             finishes: 0,
             before_ask: None,
             title_worked: false,
@@ -395,7 +399,9 @@ impl Status {
             self.pending = None;
             self.background_done = false;
             self.background_done_at = None;
-            self.waiting_on_subagents = false;
+            if !self.background_maybe {
+                self.waiting_on_subagents = false;
+            }
         }
         self.enter(Activity::Working, now);
     }
@@ -644,6 +650,10 @@ impl Status {
     /// Records a Grok background shell as it starts, before any turn end lists it.
     pub fn grok_task_started(&mut self, id: &str) -> bool {
         if id.is_empty() || self.grok_shells.iter().any(|known| known == id) {
+            return false;
+        }
+        if self.grok_finished.iter().any(|message| message_names(message, id)) {
+            self.grok_finished.retain(|message| !message_names(message, id));
             return false;
         }
         self.grok_shells.push(id.to_owned());
@@ -920,7 +930,12 @@ impl Status {
         let active = self.grok_shells.len() != before;
         let saved = self.saved_task_ended(Some(message), false);
         if !active {
-            let _ = saved;
+            if !saved && !message.is_empty() {
+                self.grok_finished.push(message.to_owned());
+                if self.grok_finished.len() > MAX_ASKED {
+                    self.grok_finished.remove(0);
+                }
+            }
             return false;
         }
         let cleared = self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
@@ -1144,6 +1159,7 @@ impl Status {
                 self.requested.clear();
                 self.grok_shells.clear();
                 self.grok_unknown = false;
+                self.grok_finished.clear();
                 self.waiting_on_subagents = false;
                 if had_background {
                     self.note_background_doubt(true);
@@ -3962,6 +3978,38 @@ mod tests {
         assert_eq!(guessed, Activity::Done(Outcome::Interrupted));
         assert!(changed);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_failed_grok_turn_with_subagent_when_new_turn_uses_a_tool_then_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.mark_waiting_on_subagents();
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "t1", "read"), Source::Hook, 4);
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 5);
+
+        // Then
+        assert_eq!(status.activity, Activity::Background);
+        assert!(status.waiting_on_subagents);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_grok_completion_before_start_when_start_arrives_then_it_is_ignored() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+
+        // When
+        status.grok_task_completed("b2 done", 2);
+        let started = status.grok_task_started("b2");
+
+        // Then
+        assert!(!started);
+        assert!(status.grok_shells.is_empty());
     }
 
     #[test]

@@ -1656,3 +1656,68 @@ fn given_claude_empty_stop_when_notification_and_escape_follow_then_it_is_not_le
     assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
     assert!(!agent.status.might_have_background());
 }
+
+#[test]
+fn given_claude_listed_stop_when_next_prompt_ends_empty_then_it_waits_for_the_notification() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "Stop", "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}),
+    );
+
+    // When
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Again"}));
+    s.report(200, &json!({"hook_event_name": "Stop", "background_tasks": []}));
+    let waiting = s.only().status.activity;
+
+    // Then
+    assert_eq!(waiting, Activity::Background);
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+    s.clock.0.store(300, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(10_500, Ordering::SeqCst);
+    s.scan();
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
+
+#[test]
+fn given_claude_listed_stop_when_task_stops_and_new_turn_is_escaped_then_there_is_no_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "Stop", "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}),
+    );
+
+    // When
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Again"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "PostToolUse", "tool_name": "TaskStop", "tool_response": {"task_id": "b1"}}),
+    );
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(10_500, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}

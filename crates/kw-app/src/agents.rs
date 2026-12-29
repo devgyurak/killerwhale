@@ -540,11 +540,15 @@ impl Agents {
                 changed |= agent.status.background_ended(Some(id));
             }
         }
-        if !report.background_ids.is_empty() {
+        let child_finished = matches!(report.signal, Some(Signal::ChildFinished { .. }));
+        if child_finished && !report.background_ids.is_empty() {
             agent.status.set_background_tasks(&report.background_ids);
         }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
+        }
+        if !child_finished && !report.background_ids.is_empty() {
+            agent.status.set_background_tasks(&report.background_ids);
         }
         if report.background_subagents_only {
             agent.status.mark_waiting_on_subagents();
