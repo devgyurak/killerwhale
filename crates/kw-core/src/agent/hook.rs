@@ -83,8 +83,8 @@ pub struct HookReport {
     pub background_started_id: Option<String>,
     /// A Claude own task notification says background work ended.
     pub background_ended: bool,
-    /// Id named by the Claude task notification, when known.
-    pub background_ended_id: Option<String>,
+    /// Ids named by Claude task notifications with a status, in order.
+    pub background_ended_ids: Vec<String>,
     /// Id named by a successful Claude TaskStop response, when known.
     pub background_stopped_id: Option<String>,
 }
@@ -720,11 +720,8 @@ fn tag_value<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     Some(text[start..end].trim())
 }
 
-fn notification_task(prompt: &str) -> Option<(String, bool)> {
-    let text = prompt.trim_start();
-    if !text.starts_with("<task-notification>") {
-        return None;
-    }
+fn notification_task(block: &str) -> Option<(String, bool)> {
+    let text = block.trim().strip_prefix("<task-notification>").unwrap_or(block.trim());
     let id = tag_value(text, "task-id").or_else(|| tag_value(text, "task_id"))?;
     if id.is_empty() {
         return None;
@@ -733,6 +730,24 @@ fn notification_task(prompt: &str) -> Option<(String, bool)> {
     let status = tag_value(&text[..summary_at], "status")
         .is_some_and(|status| !status.is_empty() && status.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
     Some((id.to_owned(), status))
+}
+
+fn notification_tasks(prompt: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = prompt.trim_start();
+    if !rest.starts_with("<task-notification>") {
+        return ids;
+    }
+    while let Some(start) = rest.find("<task-notification>") {
+        let after = &rest[start..];
+        let end = after.find("</task-notification>").map_or(after.len(), |at| at + "</task-notification>".len());
+        let block = &after[..end];
+        if let Some((id, true)) = notification_task(block) {
+            ids.push(id);
+        }
+        rest = &after[end..];
+    }
+    ids
 }
 
 fn claude_stopped_task(payload: &Value) -> Option<String> {
@@ -821,12 +836,12 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && !plugin_batch
         && starts_claude_background(payload);
     let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
-    let ended = (kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none())
-        .then(|| text(payload, &["prompt"]).and_then(notification_task))
-        .flatten()
-        .filter(|(_, status)| *status);
-    let background_ended = ended.is_some();
-    let background_ended_id = ended.map(|(id, _)| id);
+    let background_ended_ids = if kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none() {
+        text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let background_ended = !background_ended_ids.is_empty();
     let background_stopped_id = (kind == AgentKind::Claude && event == "posttooluse" && call.agent.is_none())
         .then(|| claude_stopped_task(payload))
         .flatten();
@@ -855,7 +870,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         starts_background,
         background_started_id,
         background_ended,
-        background_ended_id,
+        background_ended_ids,
         background_stopped_id,
         tool,
         call,
@@ -1429,7 +1444,22 @@ mod tests {
 
         // Then
         assert!(report.background_ended);
-        assert_eq!(report.background_ended_id.as_deref(), Some("b1"));
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_two_claude_notifications_when_read_then_both_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a done</summary></task-notification><task-notification><task-id>b</task-id><status>failed</status><summary>b done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
     }
 
     #[rstest]
@@ -1448,7 +1478,7 @@ mod tests {
 
         // Then
         assert!(!report.background_ended);
-        assert!(report.background_ended_id.is_none());
+        assert!(report.background_ended_ids.is_empty());
     }
 
     #[rstest]

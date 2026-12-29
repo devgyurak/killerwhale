@@ -536,7 +536,9 @@ impl Agents {
             changed |= agent.status.background_ended(Some(id));
         }
         if report.background_ended {
-            changed |= agent.status.background_ended(report.background_ended_id.as_deref());
+            for id in &report.background_ended_ids {
+                changed |= agent.status.background_ended(Some(id));
+            }
         }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
