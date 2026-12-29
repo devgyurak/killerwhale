@@ -311,9 +311,11 @@ impl Store {
             Ok(Reply::Ui(ui)) => {
                 let mut ui = *ui;
                 let before = ui.versions.clone();
-                if let Some(saved) = self.home().and_then(|home| crate::versions::read_limit(&home))
+                if let Some(saved) = self
+                    .home()
+                    .and_then(|home| crate::versions::read_limit(&home))
+                    .and_then(|saved| crate::versions::plausible_limit(saved, now()))
                     && saved > ui.versions.limited_until
-                    && saved > now()
                 {
                     ui.versions.limited_until = saved;
                 }

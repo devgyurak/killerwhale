@@ -221,6 +221,12 @@ pub fn write_limit(home: &Path, until: Millis) {
     }
 }
 
+/// A deadline that is still in the future and close enough to be from GitHub, not from a clock that was far ahead.
+pub fn plausible_limit(until: Millis, now: Millis) -> Option<Millis> {
+    let wait = until.saturating_sub(now);
+    (wait > 0 && wait <= LONGEST_LIMIT + 60_000).then_some(until)
+}
+
 /// The last answer of this build, when it is recent enough to answer another check by hand without asking again.
 fn cached_check(versions: &Versions, at: Millis) -> Option<Check> {
     if versions.tried_at == 0
@@ -521,7 +527,7 @@ impl Store {
             if answered {
                 write_limit(&home, 0);
             } else {
-                let saved = read_limit(&home).unwrap_or(0);
+                let saved = read_limit(&home).and_then(|saved| plausible_limit(saved, now())).unwrap_or(0);
                 let until = self.ui.versions.limited_until.max(saved);
                 self.ui.versions.limited_until = until;
                 if until > 0 {
@@ -873,6 +879,19 @@ mod tests {
 
         // Then
         assert_eq!(shown, Some(Check::Asking));
+    }
+
+    #[test]
+    fn given_a_saved_limit_far_in_the_future_when_reading_then_it_is_ignored() {
+        // Given
+        let now = 1_800_000_000_000;
+        let far = now + 365 * 24 * 60 * 60 * 1000;
+
+        // When
+        let plausible = plausible_limit(far, now);
+
+        // Then
+        assert_eq!(plausible, None);
     }
 
     #[test]

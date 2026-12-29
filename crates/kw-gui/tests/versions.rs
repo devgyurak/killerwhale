@@ -13,6 +13,7 @@ use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::release::{Source, Versions};
 use kw_core::settings::Notices;
 use kw_core::ui::Ui;
+use kw_core::words::Language;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::{ShowSettings, ToggleNewVersions};
 use kw_gui::store::{Connection, now};
@@ -849,6 +850,25 @@ fn given_the_check_label_searched_when_pressing_enter_then_it_checks_not_switche
     desk.does(ShowSettings);
     desk.settle();
     desk.write("check for a new version");
+
+    // When
+    desk.press("enter", "enter");
+    answered(&mut desk);
+
+    // Then
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
+}
+
+#[test]
+fn given_korean_ui_when_searching_the_check_label_then_enter_checks_not_switches() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.chooses(|settings| settings.language = Some(Language::Korean));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("새 버전 확인");
 
     // When
     desk.press("enter", "enter");

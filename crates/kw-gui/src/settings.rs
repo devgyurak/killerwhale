@@ -270,6 +270,22 @@ fn check_button_matches(text: &str) -> bool {
     !words.is_empty() && words.iter().all(|word| own.contains(word))
 }
 
+fn first_row(rows: &[Row], text: &str) -> usize {
+    if !check_button_matches(text) {
+        return 0;
+    }
+    let exact = || {
+        let trimmed = text.trim();
+        trimmed.eq_ignore_ascii_case(later!("Check for a new version")) || trimmed == t!("Check for a new version")
+    };
+    rows.iter()
+        .position(|row| {
+            matches!(row, Row::Line(line) if line.id == "window.new_versions"
+                && (exact() || !line_matches(line, text, false)))
+        })
+        .map_or(0, |at| at + 1)
+}
+
 fn found_lines(text: &str) -> Vec<&'static Line> {
     let mut found: Vec<_> =
         LINES.iter().filter(|line| line.is_here()).filter(|line| line_matches(line, text, true)).collect();
@@ -355,10 +371,17 @@ impl Shell {
     pub(crate) fn show_settings(&mut self, part: Option<Part>, window: &mut Window, cx: &mut Context<Self>) {
         let query =
             self.field(later!("Search settings, commands, or keys such as cmd+d"), window, cx, |shell, _, cx| {
+                let at = shell
+                    .settings_form()
+                    .map(|form| {
+                        let text = form.query.input.read(cx).value();
+                        first_row(&shell.setting_rows(cx), &text)
+                    })
+                    .unwrap_or(0);
                 if let Some(form) = shell.settings_form_mut() {
-                    form.go_to(0);
+                    form.go_to(at);
                     form.is_on_row = false;
-                    form.scroll.scroll_to_item(0);
+                    form.scroll.scroll_to_item(at);
                     shell.modal_scroll.set_offset(Point::default());
                     cx.notify();
                 }
@@ -413,11 +436,7 @@ impl Shell {
         let backup = finds_backup(&text).then_some(Row::Backup);
         let lines = found_lines(&text).into_iter().flat_map(|line| {
             let check = (line.id == "window.new_versions").then_some(Row::CheckVersion);
-            if line.id == "window.new_versions" && check_button_matches(&text) && !line_matches(line, &text, false) {
-                check.into_iter().chain(std::iter::once(Row::Line(line))).collect::<Vec<_>>()
-            } else {
-                std::iter::once(Row::Line(line)).chain(check).collect()
-            }
+            std::iter::once(Row::Line(line)).chain(check)
         });
         lines.chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
     }
@@ -431,7 +450,7 @@ impl Shell {
         form.recording = None;
         form.go_to(at);
         // With the name of the part above it.
-        form.scroll.scroll_to_top_of_item(places.get(at).map_or(0, |place| place - 1));
+        form.scroll.scroll_to_top_of_item(places.get(at).map_or(0, |place| place.saturating_sub(1)));
         cx.notify();
     }
 
