@@ -431,10 +431,13 @@ impl Store {
             let stamp = self.ui.versions.tried_at;
             self.version_check = Some((stamp, Check::Asking));
             self.version_pending = true;
+            self.version_wait = self.version_wait.wrapping_add(1);
+            let wait = self.version_wait;
             cx.spawn(async move |store, cx| {
                 cx.background_executor().timer(WAIT_FOR_LOOK).await;
                 let _ = store.update(cx, |store, cx| {
-                    if store.version_pending {
+                    if store.version_pending && store.version_wait == wait {
+                        store.version_pending = false;
                         let stamp = store.ui.versions.tried_at;
                         store.version_check = Some((stamp, Check::Daemon));
                         cx.notify();
@@ -489,6 +492,10 @@ impl Store {
     /// answer that ends the automatic questions for now.
     fn took_version_answer(&mut self, answer: Answer, is_automatic: bool, cx: &mut Context<Self>) -> bool {
         let at = now();
+        let saved_limit =
+            self.home().and_then(|home| read_limit(&home)).and_then(|saved| plausible_limit(saved, at)).unwrap_or(0);
+        let own_is_prerelease = VERSION.contains('-');
+        let stored_ok = |version: &String| own_is_prerelease || !version.contains('-');
         let had_answer = self.ui.versions.tried_at <= self.ui.versions.asked_at;
         let question_due = self.ui.versions.is_due(at) || (self.version_start && self.ui.versions.is_due_at_start(at));
         let mut refresh = None;
@@ -513,18 +520,20 @@ impl Store {
             Answer::Partial { bytes, until } => {
                 self.ui.versions.tried_at = at;
                 self.ui.versions.last_was_answer = false;
+                let until = until.map(|until| until.max(saved_limit));
                 if let Some(until) = until {
                     self.ui.versions.limited_until = until;
                     refresh = Some(until);
                 }
+                let stored = self.ui.versions.newest.as_ref().filter(|version| stored_ok(version)).cloned();
                 let found = read(&bytes).and_then(|released| newest(VERSION, &released));
                 if let Some(version) = &found
-                    && self.ui.versions.newest.as_ref().is_none_or(|old| is_after(version, old))
+                    && stored.as_ref().is_none_or(|old| is_after(version, old))
                 {
                     self.ui.versions.newest = Some(version.clone());
                 }
-                let reported = found.map(|version| match &self.ui.versions.newest {
-                    Some(stored) if is_after(stored, &version) => stored.clone(),
+                let reported = found.map(|version| match &stored {
+                    Some(old) if is_after(old, &version) => old.clone(),
                     _ => version,
                 });
                 let outcome = match (reported, until) {
@@ -535,6 +544,7 @@ impl Store {
                 (false, outcome)
             }
             Answer::Limited { until } => {
+                let until = until.max(saved_limit);
                 self.ui.versions.tried_at = at;
                 self.ui.versions.limited_until = until;
                 self.ui.versions.last_was_answer = false;
@@ -595,8 +605,8 @@ impl Store {
     }
 
     /// Tells the window again when a limit of GitHub has passed, so the countdown does not stay on the screen.
-    fn refresh_at_limit(&self, until: Millis, cx: &mut Context<Self>) {
-        cx.spawn(async move |store, cx| {
+    fn refresh_at_limit(&mut self, until: Millis, cx: &mut Context<Self>) {
+        self.version_refresh = Some(cx.spawn(async move |store, cx| {
             loop {
                 let left = until.saturating_sub(now());
                 let wait = Duration::from_millis(left.clamp(1, 60_000));
@@ -612,8 +622,7 @@ impl Store {
                     return;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     /// Does the user want to hear about new versions? Not known from a file that cannot be read, or from an old daemon,

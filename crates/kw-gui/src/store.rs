@@ -103,6 +103,10 @@ pub struct Store {
     pub(crate) version_retry_at: Option<Instant>,
     /// Whether the automatic loop has still to evaluate its question at a start.
     pub(crate) version_start: bool,
+    /// Which press of the check button is waiting for the stored look.
+    pub(crate) version_wait: u64,
+    /// The task that redraws the limit countdown, replaced by a newer one.
+    pub(crate) version_refresh: Option<Task<()>>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -226,6 +230,8 @@ impl Store {
             version_pause: crate::versions::LOOK,
             version_retry_at: None,
             version_start: true,
+            version_wait: 0,
+            version_refresh: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),

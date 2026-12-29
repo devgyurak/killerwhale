@@ -539,6 +539,19 @@ fn has_newer_saved(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.versions.newest.as_deref() == Some("99.1.0"))
 }
 
+fn slow_look(
+    ui: Ui,
+    failed: Arc<AtomicUsize>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| match request {
+        Request::Ui if failed.fetch_add(1, Ordering::SeqCst) < 15 => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "too busy")))
+        }
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => None,
+    }
+}
+
 fn daemon_never_answers(request: &Request) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Ui => Some(Err(Failure::new(FailureKind::Unavailable, "too busy"))),
@@ -801,6 +814,35 @@ fn given_a_check_asked_before_the_look_arrives_when_the_daemon_does_not_answer_t
 
     // Then
     assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_a_check_that_timed_out_when_the_look_arrives_later_then_github_is_not_asked() {
+    // Given
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answer::List(NEWER.to_vec())
+    }));
+    let mut desk = opening(slow_look(known(now()), Arc::new(AtomicUsize::new(0))), busy(), |_| {});
+    desk.cx.update(|cx| cx.set_global(releases));
+    let store = desk.store.clone();
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    wait_for(&mut desk.cx, "the timeout", |cx| {
+        cx.advance_clock(Duration::from_secs(1));
+        store.read_with(cx, |store, _| store.version_check_at(now()) == Some(&Check::Daemon))
+    });
+    wait_for(&mut desk.cx, "the late look", |cx| {
+        cx.advance_clock(Duration::from_secs(1));
+        store.read_with(cx, |store, _| store.is_ready())
+    });
+
+    // Then
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(shown(&desk), None);
 }
 
 #[test]
