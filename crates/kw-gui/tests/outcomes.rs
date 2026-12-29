@@ -198,6 +198,50 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
     asked_for(["ws_1", "ws_2", "ws_3"], |id| desk.daemon.asked(|request| is_look(request, &Look::Digest, id)));
 }
 
+/// Clicks along the second line of a worktree row until the link in it opens, for whichever font the system has.
+fn click_link_along(desk: &mut Desk, opened: &Mutex<Vec<String>>, y: f32) {
+    for x in (40..270).step_by(4) {
+        desk.click(MouseButton::Left, x as f32, y);
+        if !opened.lock().unwrap().is_empty() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn given_worktree_with_numbers_and_a_pull_request_when_looking_then_both_are_there() {
+    // Given
+    let before = {
+        let mut desk = desk(with_changes(), published());
+        desk.opened("se_1");
+        shot(&mut desk.cx, desk.window.into(), "outcomes-both-none")
+    };
+    let mut desk =
+        desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::Found(pull())));
+
+    // When
+    desk.opened("se_1");
+    knows(&mut desk);
+    let after = shot(&mut desk.cx, desk.window.into(), "outcomes-both");
+
+    // Then
+    let ink = image::imageops::crop_imm(&after, 60, 276, 460, 24)
+        .to_image()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for both");
+    assert!(ink > 4, "there are no numbers or link below the worktree");
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    desk.cx.update(|cx| {
+        cx.set_global(kw_gui::outcomes::Opener(Arc::new(move |url: &str| seen.lock().unwrap().push(url.to_owned()))))
+    });
+    click_link_along(&mut desk, &opened, 141.0);
+    assert_eq!(*opened.lock().unwrap(), ["https://github.com/acme/shop/pull/7"]);
+}
+
 #[test]
 fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row() {
     // Given
