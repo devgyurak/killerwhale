@@ -224,11 +224,20 @@ fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row()
         .len();
     assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for the link");
     assert!(ink > 4, "there is no link below the worktree");
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    desk.cx.update(|cx| {
+        cx.set_global(kw_gui::outcomes::Opener(Arc::new(move |url: &str| seen.lock().unwrap().push(url.to_owned()))))
+    });
     desk.does(kw_gui::shell::SelectWorkspace(0));
     desk.settle();
     desk.click(MouseButton::Left, 30.0, 141.0);
     desk.settle();
-    assert_eq!(desk.selected(), "ws_1", "the link took the click instead of the row");
+    assert_eq!(desk.selected(), "ws_1", "the row took the click instead of the link");
+    assert_eq!(*opened.lock().unwrap(), ["https://github.com/acme/shop/pull/7"]);
+    desk.click(MouseButton::Left, 200.0, 112.0);
+    desk.settle();
+    assert_eq!(desk.selected(), "ws_2", "the added room of the row did not take the click");
 }
 
 fn asked_for<const N: usize>(ids: [&str; N], is_so: impl Fn(&str) -> bool) {
