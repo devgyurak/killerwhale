@@ -119,6 +119,8 @@ enum Seen {
     /// Its agent, or its terminal, has ended.
     Gone,
     Works,
+    /// Waiting for background work; mail can reach it, but it is not stalled.
+    Waits,
     Rests {
         since: Millis,
         /// It has finished a turn.
@@ -149,7 +151,7 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
         Some(agent) if !agent.is_alive() => Seen::Gone,
         Some(agent) => match agent.status.activity {
             Activity::Working => Seen::Works,
-            Activity::Background => Seen::Rests { since: agent.status.since, done: false },
+            Activity::Background => Seen::Waits,
             Activity::Done(_) => Seen::Rests { since: agent.status.since, done: true },
             Activity::Idle => Seen::Rests { since: agent.status.since, done: false },
             Activity::NeedsYou(_) | Activity::Unknown => Seen::Alive,
@@ -251,7 +253,7 @@ impl Teams {
                 // Its terminal ended together with the daemon, and can be started again.
                 Seen::Gone if worker.state == WorkerState::CutOff => Ok(()),
                 Seen::Gone | Seen::Removed => self.change(|board, now| board.vanished(id, now)),
-                Seen::Works if worker.stalled || worker.state != WorkerState::Working => confirm(),
+                Seen::Works | Seen::Waits if worker.stalled || worker.state != WorkerState::Working => confirm(),
                 // Its terminal was restarted.
                 Seen::Rests { .. } | Seen::Alive if worker.state == WorkerState::CutOff => confirm(),
                 // A quick turn can begin and end between two looks. One of an agent that ran before may be older.
@@ -267,7 +269,7 @@ impl Teams {
                 {
                     self.change(|board, now| board.stalled(id, now))
                 }
-                Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works => {
+                Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works | Seen::Waits => {
                     let (since, patience) =
                         worker.opened_at.map_or((worker.started_at, OPEN_PATIENCE), |opened| (opened, START_PATIENCE));
                     if now.saturating_sub(since) >= patience && worker.state == WorkerState::Starting {

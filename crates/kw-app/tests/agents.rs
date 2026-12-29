@@ -1546,3 +1546,29 @@ fn given_grok_shell_started_then_cancelled_when_it_completes_then_the_agent_is_i
     assert_eq!(waiting, (Activity::Background, true));
     assert_eq!(s.only().status.activity, Activity::Done(Outcome::Interrupted));
 }
+
+#[test]
+fn given_grok_failed_turn_with_a_started_shell_when_it_completes_then_the_doubt_clears() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "c1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}}),
+    );
+
+    // When
+    s.report(200, &json!({"hookEventName": "stop_failure", "sessionId": "c1"}));
+    let doubt = s.only().status.might_have_background();
+    s.report(
+        200,
+        &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b2 done"}),
+    );
+
+    // Then
+    assert!(doubt);
+    assert!(!s.only().status.might_have_background());
+}

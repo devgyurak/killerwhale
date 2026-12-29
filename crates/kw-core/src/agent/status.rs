@@ -544,6 +544,20 @@ impl Status {
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
         let had_background =
             self.saved.is_some() || self.pending.is_some() || self.background_started || self.wait_has_grok_work();
+        let mut kept_shells = Vec::new();
+        let mut kept_unknown = false;
+        if outcome == Outcome::Failed && !background {
+            kept_shells = self.grok_shells.clone();
+            kept_unknown = self.grok_unknown;
+            if let Some(saved) = self.saved.as_ref() {
+                for id in &saved.grok_shells {
+                    if !kept_shells.contains(id) {
+                        kept_shells.push(id.clone());
+                    }
+                }
+                kept_unknown |= saved.grok_unknown;
+            }
+        }
         self.saved = None;
         self.unconfirmed = false;
         self.background_started = false;
@@ -551,7 +565,7 @@ impl Status {
         if !matches!(self.activity, Activity::Idle | Activity::Done(_)) {
             self.finishes = self.finishes.saturating_add(1);
         }
-        let keep_grok = outcome == Outcome::Failed && !background && self.wait_has_grok_work();
+        let keep_grok = !kept_shells.is_empty() || kept_unknown;
         if !keep_grok {
             self.grok_shells.clear();
             self.grok_unknown = false;
@@ -566,6 +580,10 @@ impl Status {
             self.pending = None;
             self.waiting_on_subagents = false;
             self.enter(Activity::Done(outcome), now);
+            if keep_grok {
+                self.grok_shells = kept_shells;
+                self.grok_unknown = kept_unknown;
+            }
             if outcome == Outcome::Failed && (had_background || keep_grok) {
                 self.background_maybe = true;
             }
@@ -686,10 +704,11 @@ impl Status {
             let _ = saved;
             return false;
         }
-        if self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none() {
+        let cleared = self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
+        if cleared {
             self.background_maybe = false;
         }
-        self.finish_wait_if_ready(now, true)
+        self.finish_wait_if_ready(now, true) || cleared
     }
 
     /// Grok's subagents have all ended; finish once no shell is left.
@@ -700,10 +719,11 @@ impl Status {
         }
         let saved = self.saved_task_ended(None, true);
         let _ = saved;
-        if self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none() {
+        let cleared = self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
+        if cleared {
             self.background_maybe = false;
         }
-        if active { self.finish_wait_if_ready(now, true) } else { false }
+        if active { self.finish_wait_if_ready(now, true) || cleared } else { cleared }
     }
 
     /// Everything the user has to answer, and since when each kind of it is open.
@@ -863,9 +883,10 @@ impl Status {
                 return false;
             }
         }
+        let recently_escaped = self.escaped.is_some_and(|at| now.saturating_sub(at) <= CANCELLED);
         let is_cancelled = source == Source::Program
             && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
-            && self.escaped.is_some_and(|at| now.saturating_sub(at) <= CANCELLED);
+            && recently_escaped;
         // A dialog that is closed can be followed by a moment of work before the rest.
         if !(is_cancelled && signal == Signal::Working) {
             self.escaped = None;
@@ -985,6 +1006,7 @@ impl Status {
                         self.pending = Some(outcome);
                     } else if outcome == Outcome::Completed && self.unconfirmed {
                         self.enter(Activity::Unknown, now);
+                        self.background_maybe = true;
                     } else if outcome == Outcome::Completed
                         && self.background_done
                         && let Some(outcome) = self.pending
@@ -1075,7 +1097,15 @@ impl Status {
                     self.finish(Outcome::Interrupted, false, now);
                 }
             }
-            Signal::Resting => self.rest(now),
+            Signal::Resting => {
+                if recently_escaped
+                    && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
+                    && (self.interrupt_to_wait(now) || self.interrupt_background_started(now))
+                {
+                } else {
+                    self.rest(now);
+                }
+            }
             Signal::Alive | Signal::Withdrawn | Signal::Ended => {}
         }
         self.show_need(now);
@@ -1202,7 +1232,15 @@ impl Status {
             if self.activity == Activity::Working && self.pending.is_some() {
                 self.wait_or_finish(now);
             } else {
+                let lost_background = self.activity == Activity::Background
+                    || self.pending.is_some()
+                    || self.saved.is_some()
+                    || self.background_started
+                    || self.wait_has_grok_work();
                 self.enter(Activity::Unknown, now);
+                if lost_background {
+                    self.background_maybe = true;
+                }
             }
             return true;
         }
@@ -2996,5 +3034,53 @@ mod tests {
 
         // Then
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_started_then_long_silence_and_escape_when_title_rests_then_it_waits_unknown() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started();
+        let now = 1 + YIELD + 1;
+        status.apply(Signal::Working, Source::Title, now);
+        status.interrupt(now + 1);
+
+        // When
+        status.apply(Signal::Resting, Source::Title, now + 2);
+
+        // Then
+        assert_eq!((status.activity, status.unconfirmed), (Activity::Background, true));
+    }
+
+    #[test]
+    fn given_background_wait_when_it_expires_stale_then_it_keeps_background_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.settle(2 + LONG_SILENCE + 1, true);
+
+        // Then
+        assert_eq!(status.activity, Activity::Unknown);
+        assert!(status.might_have_background());
+        status.apply(Signal::Resting, Source::Title, 2 + LONG_SILENCE + YIELD);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_failed_grok_wait_when_the_shell_completes_then_the_doubt_clears() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 4);
+        let doubt = status.might_have_background();
+        status.grok_task_completed("b1 done", 5);
+
+        // Then
+        assert!(doubt);
+        assert!(!status.might_have_background());
     }
 }
