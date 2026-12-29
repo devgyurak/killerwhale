@@ -22,7 +22,7 @@ In short:
 
 ## What a tab is called
 
-- An agent tab shows the user's name, otherwise the summary the harness put in its terminal title after the agent's process started and without its activity mark, otherwise the task of the agent or its kind; only the agent in front of the terminal when the title was written uses it. A plain terminal tab shows the user's name, otherwise the title without its activity mark, then the program or folder. <!-- sync: crates/kw-gui/src/store.rs::tab_title -->
+- An agent tab shows the user's name, otherwise the summary the harness put in its terminal title after the agent's process started and without its activity mark, otherwise the task of the agent or its kind; only the agent in front of the terminal when the title was written uses it. A plain terminal tab shows the user's name, otherwise its title as written, then the program or folder; only a tab whose agent has ended loses the activity mark. <!-- sync: crates/kw-gui/src/store.rs::tab_title -->
 
 ## Tabs that were closed
 

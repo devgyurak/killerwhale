@@ -452,7 +452,7 @@ impl Sessions {
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
             TerminalNotice::Title(title) => {
-                self.agents.titled(id, &title, front);
+                self.agents.titled(id, &title, front, now);
                 session.title = title;
                 session.title_at = now;
                 session.title_front = front;

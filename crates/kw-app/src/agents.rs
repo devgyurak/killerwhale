@@ -122,8 +122,8 @@ struct Table {
     strays: HashMap<String, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
-    /// Terminal leaders last seen running a shell, so an exec into an agent knows the shell's title is older.
-    shell_leaders: HashSet<u32>,
+    /// Terminal leaders last seen running a shell, with when their title was set, so an exec knows old titles.
+    shell_leaders: HashMap<u32, Millis>,
     /// Status a program sent before its agent was found.
     early: HashMap<SessionId, Signal>,
     limits: BTreeMap<AgentKind, Limits>,
@@ -255,8 +255,11 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
     Some(Change::Put { kind, id: id.to_owned(), json: serde_json::to_string(value).ok()? })
 }
 
+/// A title written in the first moments after the process began may still be the shell's launch line.
+const OWN_TITLE_DELAY: Millis = 100;
+
 fn title_is_owned(title_at: Millis, title_front: Option<u32>, began_at: Millis, group: Option<u32>) -> bool {
-    title_front.is_some() && title_front == group && title_at > began_at
+    title_front.is_some() && title_front == group && title_at >= began_at.saturating_add(OWN_TITLE_DELAY)
 }
 
 /// Without the prompts, which stay in memory.
@@ -796,8 +799,10 @@ impl Agents {
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
-        if place.is_some_and(|place| place.leader == process.pid) && self.table().shell_leaders.contains(&process.pid) {
-            began_at = now;
+        if place.is_some_and(|place| place.leader == process.pid)
+            && let Some(shell_title_at) = self.table().shell_leaders.get(&process.pid).copied()
+        {
+            began_at = began_at.max(shell_title_at);
         }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -1038,9 +1043,10 @@ impl Agents {
         }
         table.shell_leaders = places
             .iter()
-            .filter_map(|place| Some((place.leader, by_pid.get(&place.leader)?)))
-            .filter(|(_, process)| is_shell(&process.arguments))
-            .map(|(leader, _)| leader)
+            .filter_map(|place| {
+                let process = by_pid.get(&place.leader)?;
+                is_shell(&process.arguments).then_some((place.leader, place.title_at))
+            })
             .collect();
         drop(table);
         if settled {
@@ -1236,8 +1242,7 @@ impl Agents {
         (chosen, changed)
     }
 
-    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>) {
-        let now = self.ports.clock.now();
+    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>, now: Millis) {
         // The caller announces the new title anyway.
         let mut table = self.table();
         let (chosen, _) = self.choose_title_owner(&mut table, session, now, front);
@@ -1252,6 +1257,17 @@ impl Agents {
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             agent.title_applied_at = now;
             if let Some(signal) = read_title(agent.kind, title) {
+                agent.status.apply(signal, Source::Title, now);
+            }
+        } else {
+            let newest = table
+                .records
+                .values_mut()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .max_by_key(|agent| agent.started_at);
+            if let Some(agent) = newest
+                && let Some(signal) = read_title(agent.kind, title)
+            {
                 agent.status.apply(signal, Source::Title, now);
             }
         }

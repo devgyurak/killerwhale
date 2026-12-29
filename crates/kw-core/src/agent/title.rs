@@ -222,6 +222,38 @@ fn without_segment_spinners(text: &str) -> String {
     out
 }
 
+fn starts_with_launch_command(text: &str, aliases: &[&str]) -> bool {
+    let words: Vec<_> = text.split_whitespace().collect();
+    let mut at = 0;
+    while at < words.len() && is_env_assignment(words[at]) {
+        at += 1;
+    }
+    let Some(first) = words.get(at).copied() else { return false };
+    if is_wrapper(first) && wrapper_invokes_agent(first, &words[at + 1..], aliases) {
+        return true;
+    }
+    if !is_agent_word(first, aliases) {
+        return false;
+    }
+    let rest: Vec<_> = words[at + 1..].to_vec();
+    if rest.is_empty() {
+        return true;
+    }
+    let subcommands = ["resume", "exec", "mcp", "login", "logout", "auth", "config", "serve"];
+    rest.first().is_some_and(|word| {
+        let marker = word.starts_with(['-', '/', '~', '\\', '\'', '"', '`', '('])
+            || word.starts_with("./")
+            || word.starts_with("../")
+            || word.starts_with(".\\")
+            || word.starts_with("..\\");
+        let quote = word.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'));
+        let quoted =
+            quote.is_some_and(|quote| rest.last().is_some_and(|last| last.ends_with(quote))) && rest.len() >= 2;
+        marker && (rest.len() == 1 || quoted)
+            || subcommands.contains(word) && (rest.len() == 1 || rest.get(1).is_some_and(|next| next.starts_with('-')))
+    })
+}
+
 fn is_wrapper(word: &str) -> bool {
     matches!(
         word,
@@ -349,34 +381,8 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if lower.starts_with('-') {
         return true;
     }
-    let words: Vec<_> = lower.split_whitespace().collect();
-    if (lower.contains(" && ") || lower.contains("; ")) && words.iter().any(|word| is_agent_word(word, aliases)) {
+    if lower.split("&&").flat_map(|part| part.split(';')).any(|part| starts_with_launch_command(part.trim(), aliases)) {
         return true;
-    }
-    let mut at = 0;
-    while at < words.len() && is_env_assignment(words[at]) {
-        at += 1;
-    }
-    if let Some(first) = words.get(at).copied() {
-        if is_wrapper(first) && wrapper_invokes_agent(first, &words[at + 1..], aliases) {
-            return true;
-        }
-        if is_agent_word(first, aliases) {
-            let rest: Vec<_> = words[at + 1..].to_vec();
-            let subcommands = ["resume", "exec", "mcp", "login", "logout", "auth", "config", "serve"];
-            let command_like = rest.first().is_some_and(|word| {
-                word.starts_with(['-', '/', '~', '\\', '\'', '"', '`', '('])
-                    || word.starts_with("./")
-                    || word.starts_with("../")
-                    || word.starts_with(".\\")
-                    || word.starts_with("..\\")
-                    || subcommands.contains(word)
-                        && (rest.len() == 1 || rest.get(1).is_some_and(|next| next.starts_with('-')))
-            });
-            if command_like {
-                return true;
-            }
-        }
     }
     let is_identity = |identity: &str| {
         lower == identity
@@ -420,7 +426,7 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if path.get(1) == Some(&b':') && matches!(path.get(2), Some(b'\\' | b'/')) {
         return true;
     }
-    !lower.contains(char::is_whitespace) && (lower.contains('/') || lower.contains('\\'))
+    !lower.contains(char::is_whitespace) && lower.is_ascii() && (lower.contains('/') || lower.contains('\\'))
 }
 
 #[cfg(test)]
@@ -477,6 +483,24 @@ mod tests {
     #[case::real_dot_env(AgentKind::Codex, "Codex .env support", Some("Codex .env support"))]
     #[case::chain_command(AgentKind::Claude, "cd web && claude", None)]
     #[case::semicolon_command(AgentKind::Claude, "cd web; claude", None)]
+    #[case::semicolon_prose(
+        AgentKind::Claude,
+        "Rename hooks; update Claude docs",
+        Some("Rename hooks; update Claude docs")
+    )]
+    #[case::semicolon_cursor(AgentKind::Grok, "Fix paging; move cursor", Some("Fix paging; move cursor"))]
+    #[case::non_latin_slash(AgentKind::Claude, "✳ 修复登录/注册流程", Some("修复登录/注册流程"))]
+    #[case::slash_in_prose(
+        AgentKind::Claude,
+        "Claude /compact fails on resume",
+        Some("Claude /compact fails on resume")
+    )]
+    #[case::tilde_in_prose(
+        AgentKind::Codex,
+        "Codex ~/.codex config is ignored",
+        Some("Codex ~/.codex config is ignored")
+    )]
+    #[case::paren_in_prose(AgentKind::Claude, "Claude (beta) header support", Some("Claude (beta) header support"))]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

@@ -13,6 +13,7 @@ use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
 use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
+use kw_core::agent::Activity;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -779,4 +780,27 @@ fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it()
     // Then
     assert!(s.sessions.agents().get(&older.id).unwrap().title_owner);
     assert!(!s.sessions.agents().get(&newer.id).unwrap().title_owner);
+}
+
+#[test]
+fn given_suspended_codex_when_the_shell_writes_a_title_then_it_rests() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Title("⠹ Fix login".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let working = s.sessions.agents().all().remove(0).status.activity;
+
+    // When
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    send_terminal_notice(&s, TerminalNotice::Title("shop (main)".into()));
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert_eq!(working, Activity::Working);
+    assert!(matches!(after.status.activity, Activity::Done(_)));
 }
