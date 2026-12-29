@@ -15,6 +15,12 @@ echo ready
 while read -r line; do
   tell UserPromptSubmit
   echo "begun $line"
+  if [ "$line" = "background" ]; then
+    echo "$line" > main.ts
+    printf '{"hook_event_name":"Stop","session_id":"talk-1","background_tasks":[{"id":"bg","status":"running"}]}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+    echo "waiting $line"
+    continue
+  fi
   read -r go
   echo "$line" > main.ts
   echo "$line" > "new-$line.ts"
@@ -141,6 +147,26 @@ fn given_agent_at_work_when_going_back_then_it_is_refused() {
     // Then
     assert!(refusal.contains("Claude Code works in this worktree; stop it first"), "{refusal}");
     assert_eq!(desk.text("main.ts").as_deref(), Some("theirs\n"));
+}
+
+#[test]
+fn given_agent_waiting_for_background_work_when_going_back_then_only_force_does_it() {
+    // Given
+    let desk = Desk::new();
+    desk.turn("theirs");
+    desk.world.kw("", &["terminal", "send", &desk.terminal, "background", "--enter"]);
+    desk.world.until_shown(&desk.terminal, "waiting background");
+
+    // When
+    let refusal = desk.world.refusal(WEB, &["rewind", "1"]);
+    let untouched = desk.text("main.ts");
+    let back = desk.world.kw(WEB, &["rewind", "1", "--force"]);
+
+    // Then
+    assert!(refusal.contains("Claude Code has work in the background in this worktree"), "{refusal}");
+    assert_eq!(untouched.as_deref(), Some("background\n"));
+    assert!(back.contains("1 file restored"), "{back}");
+    assert_eq!(desk.text("main.ts").as_deref(), Some("mine\n"));
 }
 
 #[test]

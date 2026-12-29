@@ -38,6 +38,15 @@ fn report(sessions: &Sessions, event: &str) {
     sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| sessions.places(), &|_| Some(None));
 }
 
+fn wait_for_background(sessions: &Sessions) {
+    let event = json!({
+        "hook_event_name": "Stop",
+        "session_id": "c1",
+        "background_tasks": [{"id": "bg", "status": "running"}],
+    });
+    sessions.agents().report(AgentKind::Claude, AGENT, &event, &|| sessions.places(), &|_| Some(None));
+}
+
 /// Ends the program in the only terminal and starts it again.
 fn restart(sessions: &Arc<Sessions>, terminals: &FakeTerminals) {
     let id = sessions.all()[0].id.clone();
@@ -515,4 +524,33 @@ fn given_agent_whose_hooks_are_silent_for_long_when_prompting_then_only_a_workin
 
     // Then
     assert_eq!(sent.is_err_and(|e| e.contains("may be asking something")), is_refused);
+}
+#[test]
+fn given_agent_waiting_for_background_work_when_prompted_as_working_then_it_does_not_start_a_new_turn() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    wait_for_background(&s.sessions);
+
+    // When
+    let refused = Prompts::default().check(&s.sessions, &s.agent, Manner::Working).unwrap_err();
+
+    // Then
+    assert!(refused.message.contains("does not work"), "{}", refused.message);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_taken_for_a_question() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    wait_for_background(&s.sessions);
+    s.clock.0.store(125_000, Ordering::SeqCst);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, "✳ Fix login");
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(sent, Ok(()));
+    assert_eq!(s.typed(), format!("{TYPED}\r"));
 }

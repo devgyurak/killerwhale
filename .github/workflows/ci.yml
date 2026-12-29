@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: 24
       - run: python3 -m unittest discover -s scripts/agentic/tests
-      - run: node --test scripts/agentic/tests/pi-workflow.test.mjs
+      - run: node --test scripts/agentic/tests/*.test.mjs
       - run: python3 scripts/agentic/sync_agent_assets.py --check
       - run: python3 scripts/agentic/lint_tests.py
       - run: python3 scripts/agentic/lint_crates.py

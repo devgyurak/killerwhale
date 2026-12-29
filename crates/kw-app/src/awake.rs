@@ -37,9 +37,10 @@ const SILENT: Millis = 2 * 60 * 60 * 1000;
 /// Those in terminals of other applications are not ours to keep alive. One that worked when it was heard last counts,
 /// also when nobody would say any more that it does.
 pub fn is_at_work(agent: &Agent, now: Millis) -> bool {
+    let is_recent = now.saturating_sub(agent.status.updated) < SILENT;
     let is_working = match agent.status.activity {
-        Activity::Working | Activity::Background => true,
-        Activity::Unknown => agent.status.was_working && now.saturating_sub(agent.status.updated) < SILENT,
+        Activity::Working | Activity::Background => is_recent,
+        Activity::Unknown => agent.status.was_working && is_recent,
         _ => false,
     };
     agent.is_alive() && agent.session.is_some() && is_working

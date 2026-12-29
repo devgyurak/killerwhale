@@ -64,10 +64,14 @@ impl Engine {
         let busy = |what: &str| Failure::new(FailureKind::Conflict, format!("{what} in this worktree; stop it first"));
         let agents = self.sessions.agents().all();
         let own = || agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(id));
-        if let Some(agent) = own().find(|agent| {
-            matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
-        }) {
+        if let Some(agent) =
+            own().find(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
+        {
             return Err(busy(&format!("{} works", agent.kind.label())));
+        }
+        if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Background).filter(|_| !is_sure) {
+            let message = format!("{} has work in the background in this worktree", agent.kind.label());
+            return Err(Failure::new(FailureKind::Blocked, message));
         }
         if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown).filter(|_| !is_sure) {
             let message = format!("nobody can tell whether {} is at work in this worktree", agent.kind.label());

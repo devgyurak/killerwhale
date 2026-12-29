@@ -113,6 +113,9 @@ const HOUR: Millis = 60 * 60 * 1000;
 
 #[rstest]
 #[case::at_work(json!("se_1"), "working", false, 0, true)]
+#[case::working_for_too_long(json!("se_1"), "working", false, 2 * HOUR, false)]
+#[case::background_recent(json!("se_1"), "background", false, HOUR, true)]
+#[case::background_for_too_long(json!("se_1"), "background", false, 2 * HOUR, false)]
 #[case::silent_for_long(json!("se_1"), "unknown", true, HOUR, true)]
 #[case::silent_for_too_long(json!("se_1"), "unknown", true, 2 * HOUR, false)]
 #[case::never_heard(json!("se_1"), "unknown", false, 0, false)]

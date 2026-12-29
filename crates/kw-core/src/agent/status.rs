@@ -402,8 +402,16 @@ impl Status {
                 }
             }
             Signal::Working => {
+                let was_asking = matches!(self.activity, Activity::NeedsYou(_));
                 if self.is_answered_by(call) {
-                    self.continue_work(now);
+                    if was_asking {
+                        self.continue_work(now);
+                    } else {
+                        self.pending = None;
+                        self.enter(Activity::Working, now);
+                    }
+                } else {
+                    self.pending = None;
                 }
             }
             Signal::NeedsYou(need) => {
@@ -1233,6 +1241,24 @@ mod tests {
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
         assert!(!status.settle(6 + SETTLE, true));
         assert_eq!(status.activity, Activity::Background);
+    }
+
+    #[test]
+    fn given_background_work_when_the_main_agent_begins_a_tool_then_it_works_and_keeps_working_after_a_child_stops() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let tool = call("", "t1", "edit");
+
+        // When
+        let began = status.apply_call(Signal::Working, &tool, Source::Hook, 3);
+        let child_stopped =
+            status.apply_call(Signal::ChildFinished { background: false }, &call("a1", "", ""), Source::Hook, 4);
+
+        // Then
+        assert!(began);
+        assert_eq!((status.activity, status.pending), (Activity::Working, None));
+        assert!(!child_stopped);
+        assert_eq!(status.activity, Activity::Working);
     }
 
     #[test]

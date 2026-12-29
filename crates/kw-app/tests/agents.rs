@@ -129,6 +129,22 @@ fn given_running_agent_when_it_moves_to_another_folder_then_it_stays_the_same_ag
 }
 
 #[test]
+fn given_agent_that_began_a_tool_when_it_is_silent_for_thirty_minutes_then_it_still_works() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1"}));
+
+    // When
+    s.clock.0.store(30 * 60 * 1000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Working);
+}
+
+#[test]
 fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_then_it_joins_it() {
     // Given
     let s = setup();

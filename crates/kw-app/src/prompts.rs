@@ -102,7 +102,9 @@ fn may_be_asking(agent: &Agent) -> bool {
         Source::Program | Source::Process => true,
         // Hooks are silent during a long tool call. A question would have ended the spinner, and they would have told.
         Source::Title
-            if agent.status.hooked && agent.status.activity == Activity::Working && title_shows_rest(agent.kind) =>
+            if agent.status.hooked
+                && matches!(agent.status.activity, Activity::Working | Activity::Background)
+                && title_shows_rest(agent.kind) =>
         {
             false
         }
@@ -141,9 +143,7 @@ fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting | Manner::Seen => !rests,
-        Manner::Working => {
-            !matches!(agent.status.activity, Activity::Working | Activity::Background) || !agent.kind.keeps_prompts()
-        }
+        Manner::Working => agent.status.activity != Activity::Working || !agent.kind.keeps_prompts(),
         Manner::Careful | Manner::Unsure => false,
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
@@ -216,7 +216,7 @@ impl Prompts {
                 return Err(conflict("the terminal was restarted"));
             }
             // Enter would begin a turn that nobody has asked for.
-            if manner == Manner::Working && !matches!(agent.status.activity, Activity::Working | Activity::Background) {
+            if manner == Manner::Working && agent.status.activity != Activity::Working {
                 return Err(conflict("the agent has finished meanwhile"));
             }
             match input.submit_untouched(id, untouched, |line| !has_news(shown) && is_ours(line)) {
@@ -242,8 +242,7 @@ impl Prompts {
         };
         // One that works puts the prompt in its queue and tells nothing about it.
         // A command such as `/model` tells nothing either, and may have opened a list whose first entry Enter would take.
-        let may_be_lost = !matches!(agent.status.activity, Activity::Working | Activity::Background)
-            && !pasted(text).trim_start().starts_with('/');
+        let may_be_lost = agent.status.activity != Activity::Working && !pasted(text).trim_start().starts_with('/');
         let Some(wait) = agent.kind.submits_again_after().filter(|_| may_be_lost) else { return Ok(()) };
         let is_silent = || sessions.agents().get(id).is_ok_and(|now| now.status == agent.status);
         let until = Instant::now() + wait;
