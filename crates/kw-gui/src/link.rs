@@ -40,6 +40,10 @@ pub trait Backend: Send + Sync + 'static {
     fn daemon_version(&self) -> Option<String>;
     /// Ends the daemon and starts one of this version. Without `ends_all` it is refused while a program runs in a terminal.
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure>;
+    /// Where the daemon keeps its files, when it can say.
+    fn home(&self) -> Option<PathBuf> {
+        None
+    }
     /// Opens a watch for the paths of the workspace. It ends when the returned value is dropped.
     fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure>;
 }
@@ -257,6 +261,10 @@ impl Backend for Daemon {
 
     fn daemon_version(&self) -> Option<String> {
         self.version.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        Some(self.endpoint.home().to_path_buf())
     }
 
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
