@@ -1,7 +1,7 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -234,6 +234,11 @@ impl Store {
         &self.backend
     }
 
+    /// Where the daemon keeps its files.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        self.backend.home()
+    }
+
     pub fn is_ready(&self) -> bool {
         self.is_ready
     }
@@ -304,6 +309,12 @@ impl Store {
                 let mut ui = *ui;
                 let before = ui.versions.clone();
                 crate::versions::merge_runtime(&mut ui.versions, &self.ui.versions);
+                if let Some(saved) = self.home().and_then(|home| crate::versions::read_limit(&home))
+                    && saved > ui.versions.limited_until
+                    && saved > now()
+                {
+                    ui.versions.limited_until = saved;
+                }
                 let changed = ui.versions != before;
                 self.ui = ui;
                 self.is_ready = true;

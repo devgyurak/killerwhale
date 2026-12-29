@@ -116,6 +116,8 @@ pub struct Versions {
     pub limited_until: Millis,
     /// The build that asked GitHub last, so an answer is not reused after an update.
     pub checked_by: Option<String>,
+    /// Whether the last try brought a complete list of releases, not a failure or a limit.
+    pub last_was_answer: bool,
 }
 
 /// At a start, a few hours since the last answer are enough to ask again.
@@ -127,8 +129,9 @@ pub const LONGEST_LIMIT: Millis = 60 * 60 * 1000;
 const CLOCK_SLACK: Millis = 60 * 1000;
 
 impl Versions {
-    /// While the window runs, nobody is asked more than once a day, and not within a few hours after a failed try. A
-    /// clock that was wrong does not stop it for longer than that.
+    /// While the window runs, an automatic question waits a day after the last answer, and a few hours after a failed
+    /// try. A failed try during this run is retried after an hour through its own backoff before that. A clock that was
+    /// wrong does not stop it for longer than that.
     pub fn is_due(&self, now: Millis) -> bool {
         now.abs_diff(self.asked_at) >= DAY && now.abs_diff(self.tried_at) >= START
     }

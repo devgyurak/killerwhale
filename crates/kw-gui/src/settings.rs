@@ -256,6 +256,11 @@ fn found_lines(text: &str) -> Vec<&'static Line> {
     let is_found = |line: &&Line| {
         let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
         let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
+        let own = if line.id == "window.new_versions" {
+            format!("{own} {}", in_all_languages(&[t!("Check for a new version")]))
+        } else {
+            own
+        };
         let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
         words.iter().all(|word| all.contains(word))
     };
@@ -953,6 +958,7 @@ mod tests {
     #[case::name("wrap long", &["editor.wrap", "changes.wrap"])]
     #[case::in_the_file("notifications.done", &["notifications.done"])]
     #[case::part("network", &["editor.web_pictures", "window.new_versions"])]
+    #[case::check_button("check for a new version", &["window.new_versions"])]
     #[case::choice("show tell agents", &["agents.watch_conflicts"])]
     #[case::nothing("no such thing", &[])]
     fn given_words_when_searching_then_the_settings_that_have_all_of_them_are_found(

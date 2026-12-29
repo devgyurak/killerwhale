@@ -49,7 +49,14 @@ pub(crate) type Ends = Vec<(SessionId, Option<AgentId>)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     List(Vec<u8>),
-    Limited { until: Millis },
+    /// Releases read before a later page failed or the page limit; not a complete list.
+    Partial {
+        bytes: Vec<u8>,
+        until: Option<Millis>,
+    },
+    Limited {
+        until: Millis,
+    },
     Failed,
 }
 
@@ -79,17 +86,30 @@ pub fn from_github() -> Releases {
 fn fetch_releases() -> Answer {
     let mut pages = Vec::new();
     let mut address = format!("{RELEASES}{PAGE}");
+    let mut incomplete = false;
+    let mut until = None;
     for page in 0..MOST_PAGES {
-        let Some(response) = web::fetch_response(&address, LARGEST) else { return Answer::Failed };
-        let next = if response.status == 200 { next_page(&response) } else { None };
+        let Some(response) = web::fetch_response(&address, LARGEST) else {
+            incomplete = true;
+            break;
+        };
+        if response.status != 200 {
+            until = rate_limit_until(&response, now());
+            incomplete = true;
+            break;
+        }
+        let next = next_page(&response);
         pages.push(response);
         match next {
             Some(url) if page + 1 < MOST_PAGES => address = url,
-            Some(_) => return Answer::Failed,
+            Some(_) => {
+                incomplete = true;
+                break;
+            }
             None => break,
         }
     }
-    all_releases(&pages)
+    assemble_releases(&pages, incomplete, until)
 }
 
 fn next_page(response: &web::Fetched) -> Option<String> {
@@ -101,39 +121,33 @@ fn next_page(response: &web::Fetched) -> Option<String> {
     (url.starts_with("https://api.github.com/") && url.contains("/releases?")).then(|| url.to_owned())
 }
 
-fn all_releases(pages: &[web::Fetched]) -> Answer {
+fn join_releases(pages: &[web::Fetched]) -> Option<Vec<u8>> {
     let mut inner = Vec::new();
     for page in pages {
-        match page_releases(page) {
-            Ok(items) => {
-                if !items.trim_ascii().is_empty() {
-                    if !inner.is_empty() {
-                        inner.push(b',');
-                    }
-                    inner.extend_from_slice(items);
-                }
+        let body = page.body.trim_ascii();
+        let items = body.strip_prefix(b"[")?.strip_suffix(b"]")?;
+        if !items.trim_ascii().is_empty() {
+            if !inner.is_empty() {
+                inner.push(b',');
             }
-            Err(answer) => return answer,
+            inner.extend_from_slice(items);
         }
     }
     let mut all = vec![b'['];
     all.extend(inner);
     all.push(b']');
-    Answer::List(all)
+    Some(all)
 }
 
-fn page_releases(page: &web::Fetched) -> Result<&[u8], Answer> {
-    match page.status {
-        200 => {
-            let body = page.body.trim_ascii();
-            body.strip_prefix(b"[").and_then(|inner| inner.strip_suffix(b"]")).ok_or(Answer::Failed)
-        }
-        403 | 429 => match rate_limit_until(page, now()) {
-            Some(until) => Err(Answer::Limited { until }),
-            None => Err(Answer::Failed),
-        },
-        _ => Err(Answer::Failed),
+fn assemble_releases(pages: &[web::Fetched], incomplete: bool, until: Option<Millis>) -> Answer {
+    if pages.is_empty() {
+        return match until {
+            Some(until) => Answer::Limited { until },
+            None => Answer::Failed,
+        };
     }
+    let Some(bytes) = join_releases(pages) else { return Answer::Failed };
+    if incomplete { Answer::Partial { bytes, until } } else { Answer::List(bytes) }
 }
 
 fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
@@ -192,6 +206,7 @@ pub fn merge_runtime(loaded: &mut Versions, current: &Versions) {
     loaded.asked_at = loaded.asked_at.max(current.asked_at);
     loaded.tried_at = current.tried_at;
     loaded.checked_by = current.checked_by.clone();
+    loaded.last_was_answer = current.last_was_answer;
     if got_answer {
         loaded.newest = current.newest.clone();
         loaded.limited_until = current.limited_until;
@@ -200,25 +215,43 @@ pub fn merge_runtime(loaded: &mut Versions, current: &Versions) {
     }
 }
 
+/// Where the deadline of GitHub is kept apart from the stored look, so a daemon of an older version does not lose it.
+const LIMIT_FILE: &str = "release-limit";
+
+pub fn read_limit(home: &Path) -> Option<Millis> {
+    let text = std::fs::read_to_string(home.join(LIMIT_FILE)).ok()?;
+    let until = text.trim().parse::<Millis>().ok()?;
+    (until > 0).then_some(until)
+}
+
+pub fn write_limit(home: &Path, until: Millis) {
+    let path = home.join(LIMIT_FILE);
+    if until == 0 {
+        let _ = std::fs::remove_file(path);
+    } else {
+        let _ = std::fs::write(path, format!("{until}\n"));
+    }
+}
+
 /// The last answer of this build, when it is recent enough to answer another check by hand without asking again.
 fn cached_check(versions: &Versions, at: Millis) -> Option<Check> {
     if versions.tried_at == 0
+        || !versions.last_was_answer
+        || versions.tried_at > versions.asked_at
         || versions.tried_at > at
         || at - versions.tried_at >= SAME_ANSWER
         || versions.checked_by.as_deref() != Some(VERSION)
     {
         return None;
     }
-    Some(if versions.tried_at <= versions.asked_at {
+    Some(
         versions
             .newest
             .as_ref()
             .filter(|version| is_after(version, VERSION))
             .cloned()
-            .map_or(Check::Newest, Check::Found)
-    } else {
-        Check::Unavailable
-    })
+            .map_or(Check::Newest, Check::Found),
+    )
 }
 
 /// What a check says, for the window.
@@ -453,7 +486,7 @@ impl Store {
     /// answer that ends the automatic questions for now.
     fn took_version_answer(&mut self, answer: Answer, is_automatic: bool, cx: &mut Context<Self>) -> bool {
         let at = now();
-        self.ui.versions.checked_by = Some(VERSION.to_owned());
+        let mut refresh = None;
         let (answered, outcome) = match answer {
             Answer::List(bytes) => match read(&bytes) {
                 Some(released) => {
@@ -462,29 +495,50 @@ impl Store {
                     self.ui.versions.tried_at = at;
                     self.ui.versions.newest = newest.clone();
                     self.ui.versions.limited_until = 0;
-                    self.save(cx);
+                    self.ui.versions.last_was_answer = true;
                     let check = newest.map_or(Check::Newest, Check::Found);
                     (true, check)
                 }
                 None => {
                     self.ui.versions.tried_at = at;
-                    self.save(cx);
+                    self.ui.versions.last_was_answer = false;
                     (false, Check::Unavailable)
                 }
             },
+            Answer::Partial { bytes: _, until } => {
+                self.ui.versions.tried_at = at;
+                self.ui.versions.last_was_answer = false;
+                if let Some(until) = until {
+                    self.ui.versions.limited_until = until;
+                    refresh = Some(until);
+                }
+                let outcome = match until {
+                    Some(until) => Check::Limited { until },
+                    None => Check::Unavailable,
+                };
+                (false, outcome)
+            }
             Answer::Limited { until } => {
                 self.ui.versions.tried_at = at;
                 self.ui.versions.limited_until = until;
-                self.save(cx);
-                self.refresh_at_limit(until, cx);
+                self.ui.versions.last_was_answer = false;
+                refresh = Some(until);
                 (false, Check::Limited { until })
             }
             Answer::Failed => {
                 self.ui.versions.tried_at = at;
-                self.save(cx);
+                self.ui.versions.last_was_answer = false;
                 (false, Check::Unavailable)
             }
         };
+        self.ui.versions.checked_by = Some(VERSION.to_owned());
+        self.save(cx);
+        if let Some(home) = self.home() {
+            write_limit(&home, self.ui.versions.limited_until);
+        }
+        if let Some(until) = refresh {
+            self.refresh_at_limit(until, cx);
+        }
         self.version_asking = false;
         if answered {
             self.version_retrying = false;
@@ -921,6 +975,21 @@ mod tests {
     }
 
     #[test]
+    fn given_an_incomplete_list_with_a_limit_when_assembling_then_both_are_kept() {
+        // Given
+        let mut first = response(200, &[]);
+        first.body = br#"[{"tag_name": "v99.1.0"}]"#.to_vec();
+
+        // When
+        let answer = assemble_releases(&[first], true, Some(123_000));
+
+        // Then
+        let Answer::Partial { bytes, until } = answer else { panic!("not a partial list") };
+        let released = read(&bytes).unwrap();
+        assert_eq!((newest(VERSION, &released), until), (Some("99.1.0".into()), Some(123_000)));
+    }
+
+    #[test]
     fn given_a_stable_release_on_the_second_page_when_reading_all_pages_then_it_is_found() {
         // Given
         let mut first = response(200, &[]);
@@ -929,7 +998,7 @@ mod tests {
         second.body = br#"[{"tag_name": "v99.1.0"}]"#.to_vec();
 
         // When
-        let answer = all_releases(&[first, second]);
+        let answer = assemble_releases(&[first, second], false, None);
         let Answer::List(bytes) = answer else { panic!("not a list") };
         let released = read(&bytes).unwrap();
         let newest = newest(VERSION, &released);
@@ -970,6 +1039,19 @@ mod tests {
     }
 
     #[test]
+    fn given_a_failed_try_when_caching_then_it_is_not_reused() {
+        // Given
+        let versions =
+            Versions { asked_at: 90, tried_at: 100, checked_by: Some(VERSION.into()), ..Versions::default() };
+
+        // When
+        let cached = cached_check(&versions, 110);
+
+        // Then
+        assert_eq!(cached, None);
+    }
+
+    #[test]
     fn given_a_recent_answer_of_this_build_when_caching_then_it_is_reused() {
         // Given
         let versions = Versions {
@@ -977,6 +1059,7 @@ mod tests {
             asked_at: 100,
             newest: Some("99.0.0".into()),
             checked_by: Some(VERSION.into()),
+            last_was_answer: true,
             ..Versions::default()
         };
 

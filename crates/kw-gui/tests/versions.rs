@@ -16,7 +16,7 @@ use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::{ShowSettings, ToggleNewVersions};
 use kw_gui::store::{Connection, now};
-use kw_gui::versions::{Answer, Check, Releases, VERSION, check_text, source};
+use kw_gui::versions::{Answer, Check, Releases, VERSION, check_text, read_limit, source, write_limit};
 use rstest::rstest;
 use serde_json::json;
 
@@ -518,6 +518,13 @@ fn look_after_a_failure(ui: Ui) -> impl Fn(&Request) -> Option<Result<Reply, Fai
     }
 }
 
+fn always_the_same_look(ui: Ui) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => None,
+    }
+}
+
 /// The last saved versions of the window.
 fn saved_versions(desk: &Desk) -> Option<Versions> {
     let requests = desk.daemon.requests.lock().unwrap();
@@ -856,6 +863,58 @@ fn given_update_setting_chosen_when_clicking_the_check_button_and_pressing_enter
     // Then
     assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions));
     assert_eq!((after_click, asked.load(Ordering::SeqCst)), (1, 2));
+}
+
+#[test]
+fn given_a_partial_list_with_a_limit_when_the_user_asks_now_then_the_limit_is_kept() {
+    // Given
+    let until = now() + 30 * 60_000;
+    let answer = Answer::Partial { bytes: NEWER.to_vec(), until: Some(until) };
+    let (mut desk, asked) = desk_saying(known(now()), answer);
+    let home = tempfile::tempdir().unwrap();
+    *desk.daemon.home.lock().unwrap() = Some(home.path().to_path_buf());
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+
+    // Then
+    assert_eq!(shown(&desk), Some(Check::Limited { until }));
+    assert_eq!(versions(&desk).limited_until, until);
+    assert_eq!(versions(&desk).newest.as_deref(), Some("99.0.0"));
+    assert_eq!(read_limit(home.path()), Some(until));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_a_saved_limit_when_the_stored_look_has_none_then_the_limit_is_restored() {
+    // Given
+    let home = tempfile::tempdir().unwrap();
+    let until = now() + 30 * 60_000;
+    write_limit(home.path(), until);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answer::List(NEWER.to_vec())
+    }));
+    let path = home.path().to_path_buf();
+    let mut desk =
+        opening(always_the_same_look(known(now())), busy(), move |daemon| *daemon.home.lock().unwrap() = Some(path));
+    desk.cx.update(|cx| cx.set_global(releases));
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the look", |cx| {
+        cx.advance_clock(Duration::from_millis(100));
+        store.read_with(cx, |store, _| store.is_ready())
+    });
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+
+    // Then
+    assert_eq!(versions(&desk).limited_until, until);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(shown(&desk), Some(Check::Limited { until }));
 }
 
 #[test]
