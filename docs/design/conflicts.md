@@ -121,7 +121,7 @@ The daemon keeps the files of a worktree before and after each turn of an agent.
 ### When it looks
 
 - The daemon looks every 300 ms whether a turn has begun or ended.
-- An agent that writes a file sooner than that has it in the checkpoint "before". <!-- sync: crates/kw-core/src/checkpoint.rs::Glance -->
+- An agent that writes a file sooner than that has it in the checkpoint "before". <!-- sync: crates/kw-core/src/checkpoint.rs::Glance --> When a turn ends and another begins between two looks, a "before" checkpoint is kept for the new turn.
 - Files that are the same as in the last checkpoint make no new one.
 - An agent whose turns nobody reports gets none.
 

@@ -172,6 +172,8 @@ struct SavedWait {
     tasks: Vec<String>,
     #[serde(default)]
     unconfirmed: bool,
+    #[serde(default)]
+    grace: bool,
 }
 
 fn message_names(message: &str, id: &str) -> bool {
@@ -217,6 +219,9 @@ pub struct Status {
     /// A restored Claude wait whose work was not confirmed after an interruption.
     #[serde(default)]
     unconfirmed: bool,
+    /// An explicit empty task list opened a short grace wait for owed notifications.
+    #[serde(default)]
+    grace: bool,
     /// Ids of Claude background tasks that started since the last turn end. An empty id stands for one whose id was not
     /// reported.
     #[serde(default)]
@@ -289,6 +294,7 @@ impl Status {
             background_done_at: None,
             saved: None,
             unconfirmed: false,
+            grace: false,
             started_background: Vec::new(),
             waiting_tasks: Vec::new(),
             background_maybe: false,
@@ -342,6 +348,7 @@ impl Status {
         if matches!(activity, Activity::Unknown | Activity::Idle | Activity::Done(_)) {
             self.saved = None;
             self.unconfirmed = false;
+            self.grace = false;
             self.started_background.clear();
             self.background_done_at = None;
             self.grok_shells.clear();
@@ -403,6 +410,7 @@ impl Status {
 
     fn save_wait_for_new_turn(&mut self) {
         let moved = self.pending.is_some();
+        let outside_grace = self.started_background.iter().any(|id| !self.waiting_tasks.contains(id));
         if let Some(outcome) = self.pending {
             if self.background_done {
                 self.saved = None;
@@ -413,6 +421,7 @@ impl Status {
                         tasks.push(id.clone());
                     }
                 }
+                let grace = self.grace && !outside_grace;
                 self.saved = Some(SavedWait {
                     outcome,
                     background_done: self.background_done,
@@ -420,7 +429,8 @@ impl Status {
                     grok_shells: self.grok_shells.clone(),
                     grok_unknown: self.grok_unknown,
                     tasks,
-                    unconfirmed: self.unconfirmed,
+                    unconfirmed: if outside_grace { false } else { self.unconfirmed },
+                    grace,
                 });
             }
         }
@@ -449,6 +459,7 @@ impl Status {
                     grok_unknown: false,
                     tasks: self.started_background.clone(),
                     unconfirmed: false,
+                    grace: false,
                 });
             }
         }
@@ -474,6 +485,7 @@ impl Status {
         self.grok_unknown = saved.grok_unknown;
         self.waiting_tasks = saved.tasks;
         self.unconfirmed = unconfirmed;
+        self.grace = saved.grace;
         true
     }
 
@@ -486,6 +498,7 @@ impl Status {
         let active_unknown = self.grok_unknown;
         let active_subagents = self.waiting_on_subagents;
         let active_tasks = self.waiting_tasks.clone();
+        let active_started = self.started_background.clone();
         if let Some(saved) = self.saved.as_mut() {
             for id in active_shells {
                 if !saved.grok_shells.contains(&id) {
@@ -495,20 +508,44 @@ impl Status {
             saved.grok_unknown |= active_unknown;
             saved.waiting_on_subagents |= active_subagents;
             saved.outcome = outcome;
-            for id in active_tasks {
+            let mut outside = false;
+            for id in active_tasks.into_iter().chain(active_started) {
                 if !saved.tasks.contains(&id) {
+                    if !self.waiting_tasks.contains(&id) {
+                        outside = true;
+                    }
                     saved.tasks.push(id);
                 }
             }
-        } else if !active_shells.is_empty() || active_unknown || active_subagents || !active_tasks.is_empty() {
+            if outside {
+                saved.grace = false;
+                saved.unconfirmed = false;
+            }
+        } else if !active_shells.is_empty()
+            || active_unknown
+            || active_subagents
+            || !active_tasks.is_empty()
+            || self.grace && !active_started.is_empty()
+        {
+            let mut tasks = active_tasks;
+            let mut outside = false;
+            for id in active_started {
+                if !self.waiting_tasks.contains(&id) {
+                    outside = true;
+                }
+                if !tasks.contains(&id) {
+                    tasks.push(id);
+                }
+            }
             self.saved = Some(SavedWait {
                 outcome,
                 background_done: false,
                 waiting_on_subagents: active_subagents,
                 grok_shells: active_shells,
                 grok_unknown: active_unknown,
-                tasks: active_tasks,
-                unconfirmed: self.unconfirmed,
+                tasks,
+                unconfirmed: if outside { false } else { self.unconfirmed },
+                grace: self.grace && !outside,
             });
         }
         if self.restore_saved(now) {
@@ -531,6 +568,7 @@ impl Status {
         self.enter(Activity::Background, now);
         self.pending = Some(Outcome::Interrupted);
         self.unconfirmed = true;
+        self.grace = false;
         true
     }
 
@@ -691,6 +729,7 @@ impl Status {
         }
         self.saved = None;
         self.unconfirmed = false;
+        self.grace = false;
         self.started_background.clear();
         self.waiting_tasks.clear();
         self.background_done_at = None;
@@ -736,6 +775,7 @@ impl Status {
                     self.enter(Activity::Background, now);
                     self.pending = Some(Outcome::Completed);
                     self.unconfirmed = true;
+                    self.grace = false;
                 } else if self.wait_has_grok_work() {
                     if !self.cancel_to_wait(Outcome::Completed, now) {
                         self.finish(Outcome::Completed, false, now);
@@ -901,10 +941,13 @@ impl Status {
     /// Takes in a report. True when something visible changed.
     pub fn apply_call(&mut self, signal: Signal, call: &Call, source: Source, now: Millis) -> bool {
         if signal == Signal::Alive {
-            if self.activity == Activity::Unknown && self.was_working {
-                self.last_real = now;
-                self.updated = now;
+            if self.activity == Activity::Unknown
+                && self.was_working
+                && self.last_real > 0
+                && now < self.last_real.saturating_add(LONG_SILENCE)
+            {
                 self.enter(Activity::Working, now);
+                self.updated = now.min(self.last_real.saturating_add(LONG_SILENCE));
                 return true;
             }
             if matches!(self.activity, Activity::Working | Activity::Background) {
@@ -1068,7 +1111,7 @@ impl Status {
         self.last_real = now;
         match signal {
             Signal::Started => {
-                let grace = self.activity == Activity::Background && self.unconfirmed && !self.waiting_tasks.is_empty();
+                let grace = self.activity == Activity::Background && self.grace;
                 let had_background = !grace
                     && (self.activity == Activity::Background
                         || self.pending.is_some()
@@ -1087,6 +1130,7 @@ impl Status {
             Signal::OwnTurn => {
                 self.save_wait_for_new_turn();
                 self.unconfirmed = false;
+                self.grace = false;
                 self.note_main_work_in_question();
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
@@ -1097,6 +1141,8 @@ impl Status {
             }
             Signal::NewTurn => {
                 self.save_wait_for_new_turn();
+                self.unconfirmed = false;
+                self.grace = false;
                 self.note_main_work_in_question();
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
@@ -1198,6 +1244,7 @@ impl Status {
                         self.pending = Some(Outcome::Completed);
                         self.waiting_tasks = owed;
                         self.unconfirmed = true;
+                        self.grace = true;
                     } else {
                         if !background {
                             self.saved = None;
@@ -1214,13 +1261,15 @@ impl Status {
                     // A subagent that goes on asks. The turn is over after that.
                     self.saved = None;
                     self.pending = Some(outcome);
+                    self.unconfirmed = false;
+                    self.grace = false;
                 }
             }
             Signal::Idle => self.unlisted(Outcome::Completed, true, now),
             Signal::Unlisted { outcome } => self.unlisted(outcome, false, now),
             // Children work inside a turn and may outlive it. They never open a new one.
             Signal::ChildWorking => {
-                if self.waiting_tasks.is_empty() {
+                if !self.grace {
                     self.unconfirmed = false;
                 }
                 if self.is_answered_by(call) && matches!(self.activity, Activity::NeedsYou(_)) {
@@ -1228,7 +1277,7 @@ impl Status {
                 }
             }
             Signal::ChildFinished { background } => {
-                if background && self.waiting_tasks.is_empty() {
+                if background && !self.grace {
                     self.unconfirmed = false;
                 }
                 let asked = self.asked.len();
@@ -1323,6 +1372,7 @@ impl Status {
             self.enter(Activity::Background, now);
             self.pending = Some(Outcome::Completed);
             self.unconfirmed = true;
+            self.grace = false;
         } else if outcome == Outcome::Completed && self.wait_has_grok_work() {
             self.cancel_to_wait(Outcome::Completed, now);
         } else if outcome == Outcome::Completed && self.restore_saved(now) {
@@ -1451,15 +1501,20 @@ impl Status {
         }
         let has_tool = self.tools.iter().any(|(_, at)| now.saturating_sub(*at) < LONG_SILENCE);
         if self.activity == Activity::Background
+            && self.grace
+            && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
+        {
+            let outcome = self.pending.unwrap_or(Outcome::Completed);
+            self.finish(outcome, false, now);
+            return true;
+        }
+        if self.activity == Activity::Background
             && self.unconfirmed
             && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
         {
             let outcome = self.pending.unwrap_or(Outcome::Interrupted);
-            let grace = !self.waiting_tasks.is_empty();
             self.finish(outcome, false, now);
-            if !grace {
-                self.note_background_doubt(true);
-            }
+            self.note_background_doubt(true);
             return true;
         }
         if self.activity == Activity::Background
@@ -3590,6 +3645,50 @@ mod tests {
         assert_eq!(waiting, (Activity::Background, true));
         assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
         assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_grace_wait_when_a_newer_started_task_is_interrupted_then_it_waits_as_confirmed() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(DONE, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.note_background_started(Some("b2"));
+        status.interrupt(4);
+        status.settle(4 + SETTLE, true);
+
+        // When
+        let waiting = (status.activity, status.waiting_tasks.clone(), status.grace, status.unconfirmed);
+        status.settle(4 + 2 * SETTLE, true);
+        let still = status.activity;
+        status.background_ended(Some("b2"));
+        status.background_ended(Some("b1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4 + 3 * SETTLE);
+
+        // Then
+        assert_eq!(waiting, (Activity::Background, vec!["b1".to_owned(), "b2".to_owned()], false, false));
+        assert_eq!(still, Activity::Background);
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_working_when_a_heartbeat_arrives_after_the_long_limit_then_it_stays_unknown() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.last_real = 1;
+        status.updated = 1 + LONG_SILENCE;
+        status.settle(1 + LONG_SILENCE + STALE, true);
+        let lost = status.activity;
+
+        // When
+        let changed = status.apply(Signal::Alive, Source::Hook, 1 + LONG_SILENCE + STALE + 1);
+
+        // Then
+        assert_eq!(lost, Activity::Unknown);
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::Unknown);
     }
 
     #[test]

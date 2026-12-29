@@ -194,6 +194,9 @@ impl Glance {
                 return Some(Moment::After);
             }
             if self.finishes > before.finishes {
+                if self.is_busy() && !self.is_over {
+                    return Some(Moment::Before);
+                }
                 return Some(Moment::After);
             }
         }
@@ -301,6 +304,19 @@ mod tests {
 
         // Then
         assert_eq!((starts, waits), (Some(Moment::Before), None));
+    }
+
+    #[test]
+    fn given_a_turn_ended_and_another_began_between_glances_when_looked_at_then_a_before_is_noticed() {
+        // Given
+        let before = Glance { activity: Activity::Working, since: 1, is_over: false, finishes: 1 };
+        let after = Glance { activity: Activity::Working, since: 2, is_over: false, finishes: 2 };
+
+        // When
+        let moment = after.after(Some(before));
+
+        // Then
+        assert_eq!(moment, Some(Moment::Before));
     }
 
     #[test]
