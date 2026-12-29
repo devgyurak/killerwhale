@@ -1721,3 +1721,30 @@ fn given_claude_listed_stop_when_task_stops_and_new_turn_is_escaped_then_there_i
     assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
     assert!(!agent.status.might_have_background());
 }
+
+#[test]
+fn given_grok_live_subagent_and_unlisted_failure_when_shell_completes_then_doubt_stays() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "talk-1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "subagent_start", "sessionId": "talk-1", "subagentId": "a1", "subagentType": "explore", "description": "help"}),
+    );
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "talk-1", "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b1"}}),
+    );
+    s.report(200, &json!({"hookEventName": "stop_failure", "sessionId": "talk-1"}));
+    let alive = s.only().crew.alive_subagents();
+
+    // When
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "talk-1", "message": "b1 done"}));
+
+    // Then
+    let agent = s.only();
+    assert!(alive > 0, "alive={alive} agent={agent:?}");
+    assert!(agent.status.might_have_background());
+}

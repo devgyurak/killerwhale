@@ -644,6 +644,12 @@ impl Status {
     pub fn set_background_tasks(&mut self, ids: &[String]) {
         if self.activity == Activity::Background || self.pending.is_some() || self.saved.is_some() {
             self.waiting_tasks = ids.to_vec();
+        } else if self.activity == Activity::Working {
+            for id in ids {
+                if !self.started_background.contains(id) {
+                    self.started_background.push(id.clone());
+                }
+            }
         }
     }
 
@@ -1537,6 +1543,18 @@ impl Status {
         let shows_work = self.title_worked && self.title_rested.is_none();
         // A program tells every change through the terminal, and only changes: silence means that it goes on.
         let escaped = self.source != Source::Program && self.escaped.is_some_and(long_ago);
+        if escaped && self.activity == Activity::Background {
+            self.escaped = None;
+            let outcome = self.pending.unwrap_or(Outcome::Interrupted);
+            let tasks = self.waiting_tasks.clone();
+            self.finish(outcome, false, now);
+            let unknown = tasks.iter().all(|id| id.is_empty());
+            if !tasks.is_empty() {
+                self.waiting_tasks = tasks;
+            }
+            self.note_background_doubt(unknown);
+            return true;
+        }
         if escaped && self.asked.len() > 1 && long_ago(self.updated) {
             // One key closes one dialog, and they are shown in the order in which they were opened.
             self.escaped = None;
@@ -2270,7 +2288,7 @@ mod tests {
     }
 
     #[test]
-    fn given_background_work_when_the_title_rests_or_escape_is_pressed_then_it_still_waits() {
+    fn given_background_work_when_the_title_rests_then_it_waits_and_ctrl_c_settles_with_doubt() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
 
@@ -2281,7 +2299,8 @@ mod tests {
         status.settle(YIELD * 2 + 1 + SETTLE, true);
 
         // Then
-        assert_eq!((rested, status.activity), (Activity::Background, Activity::Background));
+        assert_eq!((rested, status.activity), (Activity::Background, Activity::Done(Outcome::Completed)));
+        assert!(status.might_have_background());
     }
 
     #[test]
@@ -3781,6 +3800,40 @@ mod tests {
         // Then
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_subagent_lists_running_shell_while_working_when_escaped_then_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+
+        // When
+        status.set_background_tasks(&["s1".into()]);
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 2);
+        status.interrupt(3);
+        status.settle(3 + SETTLE, true);
+        let waiting = status.activity;
+        status.settle(3 + 2 * SETTLE, true);
+
+        // Then
+        assert_eq!(waiting, Activity::Background);
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_background_wait_when_ctrl_c_comes_then_it_settles_with_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["k1".into()]);
+        status.interrupt(3);
+
+        // When
+        status.settle(3 + SETTLE, true);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
         assert!(status.might_have_background());
     }
 

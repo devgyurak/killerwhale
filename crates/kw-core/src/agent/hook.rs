@@ -757,10 +757,11 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
             };
             let position = cursor + at;
             if tag == "<result>" {
-                in_result += 1;
+                // A result is text: a literal opening tag inside it does not nest another result.
+                in_result = 1;
                 cursor = position + tag.len();
             } else if tag == "</result>" {
-                in_result = in_result.saturating_sub(1);
+                in_result = 0;
                 cursor = position + tag.len();
             } else if in_result == 0 {
                 break position + tag.len();
@@ -1488,6 +1489,21 @@ mod tests {
         let payload = json!({
             "hook_event_name": "UserPromptSubmit",
             "prompt": format!("<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>{long}</result></task-notification><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary></task-notification>")
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_literal_result_tag_in_result_when_read_then_later_notifications_still_count() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>literal <result> tag</result></task-notification><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary></task-notification>"
         });
 
         // When

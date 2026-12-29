@@ -547,6 +547,16 @@ impl Agents {
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
+        if agent.kind == AgentKind::Grok
+            && matches!(
+                report.signal,
+                Some(Signal::Unlisted { outcome: Outcome::Interrupted | Outcome::Failed })
+                    | Some(Signal::Finished { outcome: Outcome::Failed, .. })
+            )
+            && agent.crew.alive_subagents() > 0
+        {
+            agent.status.mark_waiting_on_subagents();
+        }
         if !child_finished && !report.background_ids.is_empty() {
             agent.status.set_background_tasks(&report.background_ids);
         }
