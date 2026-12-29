@@ -916,24 +916,28 @@ impl Store {
             .unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
-    /// What a terminal tab is called: by the user, by the summary of its harness, by its task, or by its program or
-    /// folder. An agent keeps its kind when it has neither a summary nor a task.
-    pub fn tab_title(&self, session: &Session) -> String {
-        if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
-            return name.to_owned();
-        }
+    /// The agent that names and shows a terminal tab: the title owner, otherwise the newest living one.
+    pub fn tab_agent(&self, session: &Session) -> Option<&Agent> {
         let living: Vec<_> = self
             .state
             .agents
             .iter()
             .filter(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive())
             .collect();
-        let agent = living
+        living
             .iter()
             .copied()
             .find(|agent| agent.title_owner)
-            .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at));
-        let Some(agent) = agent else { return crate::panes::title(session) };
+            .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at))
+    }
+
+    /// What a terminal tab is called: by the user, by the summary of its harness, by its task, or by its program or
+    /// folder. An agent keeps its kind when it has neither a summary nor a task.
+    pub fn tab_title(&self, session: &Session) -> String {
+        if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
+            return name.to_owned();
+        }
+        let Some(agent) = self.tab_agent(session) else { return crate::panes::title(session) };
         self.summary_of(agent).or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 

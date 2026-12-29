@@ -405,9 +405,8 @@ impl Shell {
             Content::Review(scope) => (name_of(scope), None),
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
-                let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
-                let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
                 let known = store.state.sessions.iter().find(|known| known.id == *session);
+                let agent = known.and_then(|known| store.tab_agent(known));
                 let label = known.map(|session| store.tab_title(session)).unwrap_or_default();
                 kind = agent.map(|agent| agent.kind);
                 (label, agent.map(state_of))

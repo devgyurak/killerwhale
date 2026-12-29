@@ -194,6 +194,70 @@ fn without_segment_spinners(text: &str) -> String {
     out
 }
 
+fn is_wrapper(word: &str) -> bool {
+    matches!(
+        word,
+        "sudo"
+            | "doas"
+            | "env"
+            | "caffeinate"
+            | "mise"
+            | "npx"
+            | "bunx"
+            | "pnpm"
+            | "yarn"
+            | "uvx"
+            | "pipx"
+            | "exec"
+            | "command"
+            | "nohup"
+            | "xcrun"
+            | "arch"
+    )
+}
+
+fn wrapper_invokes_agent(wrapper: &str, args: &[&str], aliases: &[&str]) -> bool {
+    let mut at = 0;
+    if wrapper == "mise" && args.get(at).is_some_and(|word| matches!(*word, "exec" | "x" | "run" | "env")) {
+        at += 1;
+    }
+    if wrapper == "pnpm" && args.get(at).is_some_and(|word| matches!(*word, "dlx" | "exec")) {
+        at += 1;
+    }
+    while let Some(word) = args.get(at).copied() {
+        if word == "--" {
+            at += 1;
+            break;
+        }
+        if word.starts_with('-') {
+            at += 1;
+            if wrapper_takes_value(wrapper, word) && args.get(at).is_some_and(|next| !next.starts_with('-')) {
+                at += 1;
+            }
+            continue;
+        }
+        if is_env_assignment(word) {
+            at += 1;
+            continue;
+        }
+        break;
+    }
+    args.get(at).is_some_and(|word| is_agent_word(word, aliases))
+}
+
+fn wrapper_takes_value(wrapper: &str, option: &str) -> bool {
+    match wrapper {
+        "sudo" | "doas" => matches!(option, "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-U" | "-T"),
+        "caffeinate" => matches!(option, "-t" | "-w"),
+        "env" => matches!(option, "-u" | "-C" | "-S" | "--unset" | "--chdir" | "--split-string"),
+        "npx" | "bunx" | "pnpm" | "yarn" | "uvx" | "pipx" => {
+            matches!(option, "-p" | "--package" | "-c" | "--call" | "--from" | "--with")
+        }
+        "mise" => matches!(option, "-C" | "--cd" | "-E" | "--env"),
+        _ => false,
+    }
+}
+
 fn is_agent_word(word: &str, aliases: &[&str]) -> bool {
     let word = word.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';' | '(' | ')'));
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
@@ -248,47 +312,25 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     }) {
         return true;
     }
+    if lower.starts_with('-') {
+        return true;
+    }
     let words: Vec<_> = lower.split_whitespace().collect();
     let mut at = 0;
     while at < words.len() && is_env_assignment(words[at]) {
         at += 1;
     }
     if let Some(first) = words.get(at).copied() {
-        let wrappers = [
-            "sudo",
-            "doas",
-            "env",
-            "caffeinate",
-            "mise",
-            "npx",
-            "bunx",
-            "pnpm",
-            "yarn",
-            "uvx",
-            "pipx",
-            "node",
-            "python",
-            "python3",
-            "exec",
-            "command",
-            "nohup",
-            "nice",
-            "time",
-            "xcrun",
-            "arch",
-        ];
-        if wrappers.contains(&first) {
-            let mut next = words[at + 1..].iter().skip_while(|word| {
-                word.starts_with('-') || is_env_assignment(word) || first == "mise" && **word == "exec"
-            });
-            if next.next().is_some_and(|word| is_agent_word(word, aliases)) {
-                return true;
-            }
+        if is_wrapper(first) && wrapper_invokes_agent(first, &words[at + 1..], aliases) {
+            return true;
         }
         if is_agent_word(first, aliases) {
-            let rest = words[at + 1..].join(" ");
-            let command_like =
-                rest.starts_with(['-', '/', '~', '\\', '.', '\'', '"', '`', '(']) || rest.contains(" --");
+            let rest: Vec<_> = words[at + 1..].to_vec();
+            let command_like = rest.first().is_some_and(|word| {
+                word.starts_with(['-', '/', '~', '\\', '.', '\'', '"', '`', '('])
+                    || matches!(*word, "resume" | "exec" | "mcp" | "login" | "logout" | "auth" | "config" | "serve")
+                        && rest.len() == 1
+            }) || rest.join(" ").contains(" --");
             if command_like {
                 return true;
             }
@@ -376,6 +418,14 @@ mod tests {
     #[case::real_cursor_word(AgentKind::Grok, "Cursor position bug", Some("Cursor position bug"))]
     #[case::real_python_word(AgentKind::Claude, "Python SDK for Claude", Some("Python SDK for Claude"))]
     #[case::real_scoped_package(AgentKind::Claude, "@types/node: bump version", Some("@types/node: bump version"))]
+    #[case::codex_bare_resume(AgentKind::Codex, "codex resume", None)]
+    #[case::launch_pnpm_dlx(AgentKind::Claude, "pnpm dlx claude", None)]
+    #[case::launch_mise_x(AgentKind::Claude, "mise x -- claude", None)]
+    #[case::launch_sudo_value(AgentKind::Claude, "sudo -u bob claude", None)]
+    #[case::launch_caffeinate_time(AgentKind::Claude, "caffeinate -t 3600 claude", None)]
+    #[case::launch_login_shell(AgentKind::Claude, "-zsh", None)]
+    #[case::real_python_title(AgentKind::Claude, "Python Claude SDK example", Some("Python Claude SDK example"))]
+    #[case::real_time_title(AgentKind::Claude, "Time Claude startup", Some("Time Claude startup"))]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

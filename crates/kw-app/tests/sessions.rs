@@ -646,6 +646,7 @@ fn given_title_written_after_the_process_started_when_notice_arrives_then_the_ag
     send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
 
     // Then
+    s.sessions.claim_titles();
     let stored = s.sessions.get(&session.id).unwrap();
     let after = s.sessions.agents().get(&agent.id).unwrap();
     assert!(!agent.title_owner);
@@ -666,6 +667,7 @@ fn given_title_written_before_the_agent_was_discovered_when_it_is_found_then_it_
     // When
     send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
 
     // Then
     let agent = s.sessions.agents().all().remove(0);
@@ -685,6 +687,7 @@ fn given_title_written_before_the_process_started_when_the_agent_is_found_then_i
     // When
     send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
 
     // Then
     let agent = s.sessions.agents().all().remove(0);
@@ -724,6 +727,7 @@ fn given_title_written_by_the_shell_before_discovery_when_the_agent_starts_then_
     send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
 
     // Then
     let agent = s.sessions.agents().all().remove(0);
@@ -749,6 +753,7 @@ fn given_agent_owns_the_title_when_the_shell_writes_a_new_one_then_it_loses_owne
     send_terminal_notice(&s, TerminalNotice::Title("vim main.rs".into()));
 
     // Then
+    s.sessions.claim_titles();
     let after = s.sessions.agents().get(&agent.id).unwrap();
     assert!(!after.title_owner);
 }
@@ -769,6 +774,7 @@ fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it()
 
     // When
     send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    s.sessions.claim_titles();
 
     // Then
     assert!(s.sessions.agents().get(&older.id).unwrap().title_owner);

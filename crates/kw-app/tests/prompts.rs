@@ -460,6 +460,7 @@ fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_questi
 ) {
     // Given
     let s = setup(command, None);
+    s.clock.0.store(5_000, Ordering::SeqCst);
     s.sessions.agents().titled(&s.sessions.all()[0].id, title, Some(AGENT));
 
     // When

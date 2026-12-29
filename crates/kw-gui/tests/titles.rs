@@ -226,3 +226,27 @@ fn given_an_older_agent_wrote_the_title_and_a_newer_agent_is_suspended_when_name
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
 }
+
+#[test]
+fn given_an_older_agent_owns_the_title_when_reading_the_tab_then_its_icon_and_state_come_from_the_same_agent() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠂ Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+    value["agents"].as_array_mut().unwrap().push(json!({
+        "id": "ag_4", "kind": "codex", "session": "se_1", "workspace": "ws_2", "cwd": "/code/shop-fix-login",
+        "conversation": null, "pid": 2, "task": "Review the login redirect", "started_at": support::desk::now() - 300_000,
+        "began_at": support::desk::now() - 310_000, "title_owner": false, "ended_at": null, "crew": [],
+        "status": {"activity": "working", "source": "hook", "since": support::desk::now() - 60_000, "seen": false, "updated": support::desk::now()},
+    }));
+    let desk = desk(selected("ws_2"), value);
+
+    // When
+    let kind = desk.store.read_with(&desk.cx, |store, _| {
+        let session = store.state.sessions.iter().find(|session| session.id.to_string() == "se_1").unwrap();
+        store.tab_agent(session).unwrap().kind
+    });
+
+    // Then
+    assert_eq!(kind, kw_core::agent::AgentKind::Claude);
+}

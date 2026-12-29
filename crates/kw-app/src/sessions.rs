@@ -223,19 +223,18 @@ impl Sessions {
 
     /// Re-reads the title of each running terminal, after a scan may have added an agent while a title arrived.
     pub fn claim_titles(&self) {
-        let current: Vec<_> = {
-            let table = self.table();
-            table
-                .records
-                .iter()
-                .filter(|(id, session)| {
-                    session.is_running() && !session.title.is_empty() && table.live.contains_key(*id)
-                })
-                .map(|(id, session)| (id.clone(), session.title_front))
-                .collect()
-        };
-        for (id, front) in current {
-            self.agents.claim_title(&id, front);
+        let table = self.table();
+        let mut changed = false;
+        for (id, session) in table
+            .records
+            .iter()
+            .filter(|(id, session)| session.is_running() && !session.title.is_empty() && table.live.contains_key(*id))
+        {
+            changed |= self.agents.claim_title(id, session.title_at, session.title_front);
+        }
+        drop(table);
+        if changed {
+            self.changes.announce();
         }
     }
 

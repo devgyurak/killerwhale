@@ -152,10 +152,8 @@ impl Table {
     /// Notes that an agent is in this terminal.
     fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, group: Option<u32>) -> Vec<Change> {
         agent.session = Some(place.session.clone());
-        let owns_title = !place.title.is_empty()
-            && place.title_at >= agent.began_at
-            && place.title_front.is_some()
-            && place.title_front == group;
+        let owns_title =
+            !place.title.is_empty() && title_is_owned(place.title_at, place.title_front, agent.began_at, group);
         if owns_title {
             self.records
                 .values_mut()
@@ -163,7 +161,7 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        if let Some(signal) = read_title(agent.kind, &place.title) {
+        if owns_title && let Some(signal) = read_title(agent.kind, &place.title) {
             agent.status.apply(signal, Source::Title, now);
         }
         if let Some(signal) = self.early.remove(&place.session) {
@@ -251,6 +249,10 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 }
 
 /// Without the prompts, which stay in memory.
+fn title_is_owned(title_at: Millis, title_front: Option<u32>, began_at: Millis, group: Option<u32>) -> bool {
+    title_front.is_some() && title_front == group && title_at >= began_at
+}
+
 fn record(agent: &Agent) -> Option<Change> {
     put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), title_owner: false, ..agent.clone() })
 }
@@ -1166,32 +1168,43 @@ impl Agents {
         self.table().in_session(session).is_some_and(|agent| agent.is_asking())
     }
 
-    fn choose_title_owner(&self, table: &mut Table, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
+    fn choose_title_owner(
+        &self,
+        table: &mut Table,
+        session: &SessionId,
+        title_at: Millis,
+        title_front: Option<u32>,
+    ) -> (Option<AgentId>, bool) {
         let chosen = table
             .records
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
             .filter(|agent| {
-                front.is_none_or(|front| {
+                title_front.is_some_and(|front| {
                     agent.pid.is_some_and(|pid| {
-                        self.ports.processes.group_of(pid) == Some(front)
+                        let group = self.ports.processes.group_of(pid);
+                        group == Some(front)
                             && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                            && title_is_owned(title_at, title_front, agent.began_at, group)
                     })
                 })
             })
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone());
+        let mut changed = false;
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
-            agent.title_owner = chosen.as_ref() == Some(&agent.id);
+            let owner = chosen.as_ref() == Some(&agent.id);
+            changed |= agent.title_owner != owner;
+            agent.title_owner = owner;
         }
-        chosen
+        (chosen, changed)
     }
 
     pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>) {
         let now = self.ports.clock.now();
         // The caller announces the new title anyway.
         let mut table = self.table();
-        let chosen = self.choose_title_owner(&mut table, session, front);
+        let (chosen, _) = self.choose_title_owner(&mut table, session, now, front);
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
             && let Some(signal) = read_title(agent.kind, title)
         {
@@ -1200,9 +1213,9 @@ impl Agents {
     }
 
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
-    pub fn claim_title(&self, session: &SessionId, title_front: Option<u32>) {
+    pub fn claim_title(&self, session: &SessionId, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
-        self.choose_title_owner(&mut table, session, title_front);
+        self.choose_title_owner(&mut table, session, title_at, title_front).1
     }
 
     /// The user pressed Escape or Ctrl-C in a terminal.
