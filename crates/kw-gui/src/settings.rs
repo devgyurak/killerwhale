@@ -23,6 +23,7 @@ use crate::look::LookForm;
 use crate::shell::Shell;
 use crate::shortcuts::{Edit, Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
+use crate::versions::{asked_text, check_text};
 use crate::words::name_of_system;
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
@@ -169,7 +170,7 @@ const LINES: &[Line] = lines! {
     Notifications "notifications.failed": "An agent has failed", "" => switch!(notifications.failed);
     Notifications "notifications.decision": "A run needs a decision", "" => switch!(notifications.decision);
     Network "editor.web_pictures": "Load pictures from the web in Markdown", "Whoever has them there learns that you look at them." => switch!(edit.web_pictures);
-    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day. The question says nothing about you." => switch!(window.new_versions);
+    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day, and a few hours after a start. The question says nothing about you." => switch!(window.new_versions);
 };
 
 impl Line {
@@ -724,12 +725,28 @@ impl Shell {
         let content = match line.control {
             Control::Switch(is_on, set) => {
                 let is_on = is_on(settings);
-                Self::named(line, palette).child(
-                    switch(is_on, palette)
-                        .id("switch")
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.set(|settings| set(settings, !is_on), cx))),
-                )
+                let toggle = switch(is_on, palette)
+                    .id("switch")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |shell, _, _, cx| shell.set(|settings| set(settings, !is_on), cx)));
+                if line.id != "window.new_versions" {
+                    Self::named(line, palette).child(toggle)
+                } else {
+                    let check =
+                        self.button("check-version", t!("Check for a new version"), false, cx).bg(palette.panel);
+                    let check = check.on_click(cx.listener(|shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.check_versions_now(cx);
+                    }));
+                    let controls = div().flex().flex_none().items_center().gap(dp(8.0)).child(check).child(toggle);
+                    let row =
+                        div().flex().items_center().gap(dp(12.0)).child(Self::named(line, palette)).child(controls);
+                    let now = crate::store::now();
+                    let asked = asked_text(self.store.read(cx).ui.versions.last_asked(), now);
+                    let status = self.version_check.as_ref().map(|check| check_text(check, now));
+                    let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
+                    div().flex().flex_col().gap(dp(4.0)).child(row).child(small(asked)).children(status.map(small))
+                }
             }
             Control::Choice(names, now, set) => {
                 let now = now(settings);

@@ -365,7 +365,7 @@ Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLE
 
 By itself, killerwhale uses the network for four things, and for a fifth one when you turn it on:
 
-- the list of its own releases on GitHub, about once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
+- the list of its own releases on GitHub, once a day and a few hours after it starts, or when you ask it to, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for

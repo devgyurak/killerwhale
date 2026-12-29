@@ -12,6 +12,7 @@ use kw_app::api::Reply;
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, SessionId};
+use kw_core::project::Millis;
 use kw_core::release::{Source, is_after, newest, read};
 use kw_core::session::Session;
 
@@ -37,7 +38,25 @@ const UNTIL_CONNECTED: Duration = Duration::from_secs(60);
 /// What a restart would end: the terminals in which something runs, and the agent in each.
 pub(crate) type Ends = Vec<(SessionId, Option<AgentId>)>;
 
-type Ask = dyn Fn() -> Option<Vec<u8>> + Send + Sync;
+/// What asking GitHub came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    List(Vec<u8>),
+    Limited { until: Millis },
+    Failed,
+}
+
+/// What asking GitHub now came to, for the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Asking,
+    Found(String),
+    Newest,
+    Unavailable,
+    Limited { until: Millis },
+}
+
+type Ask = dyn Fn() -> Answer + Send + Sync;
 
 /// Asks for the list of releases. Blocks. Without one of these, as in tests, nobody is asked.
 #[derive(Clone)]
@@ -46,7 +65,52 @@ pub struct Releases(pub Arc<Ask>);
 impl Global for Releases {}
 
 pub fn from_github() -> Releases {
-    Releases(Arc::new(|| web::fetch(RELEASES, LARGEST)))
+    Releases(Arc::new(|| {
+        let Some(response) = web::fetch_response(RELEASES, LARGEST) else { return Answer::Failed };
+        match response.status {
+            200 => Answer::List(response.body),
+            403 | 429 => match rate_limit_until(&response, now()) {
+                Some(until) => Answer::Limited { until },
+                None => Answer::Failed,
+            },
+            _ => Answer::Failed,
+        }
+    }))
+}
+
+fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
+    let seconds = |name: &str| response.header(name).and_then(|value| value.trim().parse::<u64>().ok());
+    let reset = seconds("x-ratelimit-reset").map(|seconds| seconds.saturating_mul(1000));
+    let retry = seconds("retry-after").map(|seconds| now.saturating_add(seconds.saturating_mul(1000)));
+    let exhausted = response.header("x-ratelimit-remaining").is_some_and(|value| value.trim() == "0");
+    if response.status == 429 || exhausted {
+        return reset.or(retry).or(Some(now.saturating_add(60_000)));
+    }
+    retry
+}
+
+/// What a check says, for the window.
+pub fn check_text(check: &Check, now: Millis) -> String {
+    match check {
+        Check::Asking => t!("Asking GitHub\u{2026}").to_owned(),
+        Check::Found(version) => t!("Version {version} is out", version = version).to_owned(),
+        Check::Newest => t!("This is the newest version of killerwhale.").to_owned(),
+        Check::Unavailable => t!("GitHub did not answer.").to_owned(),
+        Check::Limited { until } => t!(
+            "GitHub has reached its limit of requests. Try again in {left}.",
+            left = crate::sidebar::left(*until, now)
+        )
+        .to_owned(),
+    }
+}
+
+/// When GitHub was asked last.
+pub fn asked_text(asked: Millis, now: Millis) -> String {
+    if asked == 0 {
+        return t!("Never asked yet").to_owned();
+    }
+    let time = crate::sidebar::ago(asked, now);
+    if time == t!("now") { t!("Asked just now").to_owned() } else { t!("Asked {time} ago", time = time).to_owned() }
 }
 
 /// What brings new versions to this computer. Without one, as in tests, nobody knows.
@@ -102,28 +166,60 @@ fn page(version: &str) -> String {
 }
 
 impl Store {
-    /// Asks at most once a day, as long as the user wants to hear about new versions.
+    /// Asks when it is time: a few hours after the last answer at a start, and one more time a day while it runs, as
+    /// long as the user wants to hear about new versions.
     pub(crate) fn follow_versions(&self, cx: &mut Context<Self>) {
         let Some(releases) = cx.try_global::<Releases>().cloned() else { return };
         cx.spawn(async move |store, cx| {
             let mut pause = LOOK;
+            let mut first = true;
             loop {
+                let at = now();
                 let look = store.update(cx, |store, _| {
-                    (store.connection == Connection::Live, store.may_ask() && store.ui.versions.is_due(now()))
+                    let versions = &store.ui.versions;
+                    let due = if first { versions.is_due_at_start(at) } else { versions.is_due(at) };
+                    (store.connection == Connection::Live, store.may_ask() && versions.is_allowed(at) && due)
                 });
                 // An error means that the application ends.
                 let Ok((is_live, is_due)) = look else { return };
+                if is_live {
+                    first = false;
+                }
                 let mut wait = if is_live { LOOK } else { UNTIL_CONNECTED };
                 if is_due {
-                    let ask = releases.0.clone();
-                    let answer = off_thread(move || ask().and_then(|answer| read(&answer))).recv().await.ok().flatten();
-                    if let Some(released) = answer {
-                        // The next look finds out when the application ends.
-                        let _ = store.update(cx, |store, cx| {
-                            store.ui.versions.asked_at = now();
-                            store.ui.versions.newest = newest(VERSION, &released);
-                            store.save(cx);
-                        });
+                    let releases = releases.clone();
+                    let answer = off_thread(move || (releases.0)()).recv().await.ok().unwrap_or(Answer::Failed);
+                    let answered = store.update(cx, |store, cx| {
+                        let at = now();
+                        match answer {
+                            Answer::List(bytes) => {
+                                let Some(released) = read(&bytes) else {
+                                    store.ui.versions.tried_at = at;
+                                    store.save(cx);
+                                    return false;
+                                };
+                                store.ui.versions.asked_at = at;
+                                store.ui.versions.tried_at = at;
+                                store.ui.versions.newest = newest(VERSION, &released);
+                                store.ui.versions.limited_until = 0;
+                                store.save(cx);
+                                true
+                            }
+                            Answer::Limited { until } => {
+                                store.ui.versions.tried_at = at;
+                                store.ui.versions.limited_until = until;
+                                store.save(cx);
+                                false
+                            }
+                            Answer::Failed => {
+                                store.ui.versions.tried_at = at;
+                                store.save(cx);
+                                false
+                            }
+                        }
+                    });
+                    let Ok(answered) = answered else { return };
+                    if answered {
                         pause = LOOK;
                     } else {
                         wait = pause;
@@ -204,6 +300,82 @@ impl Shell {
         }));
         let item = div().flex().flex_none().items_center().gap(dp(6.0));
         Some(item.child(open.on_click(move |_, _, cx| cx.open_url(&address))).child(close))
+    }
+
+    /// What the last check that the user asked for answered.
+    pub fn version_check(&self) -> Option<&Check> {
+        self.version_check.as_ref()
+    }
+
+    /// Asks GitHub now, whatever the setting says, and shows what came of it.
+    pub(crate) fn check_versions_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.version_check, Some(Check::Asking)) {
+            return;
+        }
+        let at = now();
+        let limited_until = self.store.read(cx).ui.versions.limited_until;
+        if limited_until > at {
+            self.version_check = Some(Check::Limited { until: limited_until });
+            cx.notify();
+            return;
+        }
+        self.version_check = Some(Check::Asking);
+        cx.notify();
+        let Some(releases) = cx.try_global::<Releases>().cloned() else {
+            self.version_check = Some(Check::Unavailable);
+            cx.notify();
+            return;
+        };
+        let releases = releases.clone();
+        let answer = off_thread(move || (releases.0)());
+        cx.spawn(async move |shell, cx| {
+            let answer = answer.recv().await.ok().unwrap_or(Answer::Failed);
+            let _ = shell.update(cx, |shell, cx| shell.took_version_answer(answer, cx));
+        })
+        .detach();
+    }
+
+    fn took_version_answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        let at = now();
+        let outcome = match answer {
+            Answer::List(bytes) => match read(&bytes) {
+                Some(released) => {
+                    let newest = newest(VERSION, &released);
+                    self.store.update(cx, |store, cx| {
+                        store.ui.versions.asked_at = at;
+                        store.ui.versions.tried_at = at;
+                        store.ui.versions.newest = newest.clone();
+                        store.ui.versions.limited_until = 0;
+                        store.save(cx);
+                    });
+                    newest.map_or(Check::Newest, Check::Found)
+                }
+                None => {
+                    self.store.update(cx, |store, cx| {
+                        store.ui.versions.tried_at = at;
+                        store.save(cx);
+                    });
+                    Check::Unavailable
+                }
+            },
+            Answer::Limited { until } => {
+                self.store.update(cx, |store, cx| {
+                    store.ui.versions.tried_at = at;
+                    store.ui.versions.limited_until = until;
+                    store.save(cx);
+                });
+                Check::Limited { until }
+            }
+            Answer::Failed => {
+                self.store.update(cx, |store, cx| {
+                    store.ui.versions.tried_at = at;
+                    store.save(cx);
+                });
+                Check::Unavailable
+            }
+        };
+        self.version_check = Some(outcome);
+        cx.notify();
     }
 
     pub(crate) fn daemon_question(&self, cx: &Context<Self>) -> Option<Div> {
@@ -345,5 +517,21 @@ mod tests {
 
         // Then
         assert_eq!(told, (text.to_owned(), hint.to_owned()));
+    }
+
+    #[test]
+    fn given_rate_limit_answer_when_reading_then_reset_time_is_used() {
+        // Given
+        let response = web::Fetched {
+            status: 403,
+            headers: vec![("x-ratelimit-remaining".into(), "0".into()), ("x-ratelimit-reset".into(), "2".into())],
+            body: Vec::new(),
+        };
+
+        // When
+        let until = rate_limit_until(&response, 1_000);
+
+        // Then
+        assert_eq!(until, Some(2_000));
     }
 }

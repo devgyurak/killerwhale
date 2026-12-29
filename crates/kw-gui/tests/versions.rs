@@ -16,7 +16,7 @@ use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
 use kw_gui::shell::ToggleNewVersions;
 use kw_gui::store::{Connection, now};
-use kw_gui::versions::{Releases, VERSION, source};
+use kw_gui::versions::{Answer, Check, Releases, VERSION, check_text, source};
 use rstest::rstest;
 use serde_json::json;
 
@@ -26,17 +26,21 @@ use support::{shot, wait_for};
 const NEWER: &[u8] = br#"[{"tag_name": "v99.1.0"}, {"tag_name": "v99.2.0-rc.1", "prerelease": true}]"#;
 
 /// The window, with this for an answer of GitHub, and how often it was asked.
-fn desk(ui: Ui, answer: Option<&'static [u8]>) -> (Desk, Arc<AtomicUsize>) {
+fn desk_saying(ui: Ui, answer: Answer) -> (Desk, Arc<AtomicUsize>) {
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     let releases = Releases(Arc::new(move || {
         count.fetch_add(1, Ordering::SeqCst);
-        answer.map(<[u8]>::to_vec)
+        answer.clone()
     }));
     let mut value = busy();
     value["settings"] = json!({"is_readable": true});
     let desk = desk_with_globals(ui, value, move |cx| cx.set_global(releases));
     (desk, asked)
+}
+
+fn desk(ui: Ui, answer: Option<&'static [u8]>) -> (Desk, Arc<AtomicUsize>) {
+    desk_saying(ui, answer.map_or(Answer::Failed, |bytes| Answer::List(bytes.to_vec())))
 }
 
 fn versions(desk: &Desk) -> Versions {
@@ -54,7 +58,7 @@ fn dismiss(desk: &mut Desk) {
 }
 
 fn known(asked_at: u64) -> Ui {
-    let versions = Versions { asked_at, newest: Some("99.0.0".into()), dismissed: None };
+    let versions = Versions { asked_at, newest: Some("99.0.0".into()), dismissed: None, ..Versions::default() };
     Ui { versions, ..selected("ws_2") }
 }
 
@@ -107,8 +111,10 @@ fn given_place_of_the_program_when_asking_what_updates_it_then_only_its_own_pack
 
 #[rstest]
 #[case::asked_an_hour_ago(3_600_000, 0)]
+#[case::asked_three_hours_ago(10_800_000, 0)]
+#[case::asked_five_hours_ago(18_000_000, 1)]
 #[case::asked_two_days_ago(172_800_000, 1)]
-fn given_answer_from_before_when_the_window_starts_then_github_is_asked_only_after_a_day(
+fn given_answer_from_before_when_the_window_starts_then_github_is_asked_again_after_a_few_hours(
     #[case] ago: u64,
     #[case] expected: usize,
 ) {
@@ -146,7 +152,29 @@ fn given_no_network_when_time_passes_then_it_is_tried_less_and_less_often_and_no
 
     // Then
     assert_eq!((after_one, after_two, after_three), (2, 2, 3));
-    assert_eq!(versions(&desk), Versions::default());
+    let versions = versions(&desk);
+    assert_eq!((versions.asked_at, versions.newest, versions.dismissed), (0, None, None));
+    assert!(versions.tried_at > 0);
+}
+
+#[test]
+fn given_a_failed_try_when_the_window_starts_again_soon_then_github_is_not_asked_again() {
+    // Given
+    let (mut first, asked) = desk(selected("ws_2"), None);
+    first.settle();
+    first.pass(1000);
+    first.settle();
+    let stored = versions(&first);
+
+    // When
+    let ui = Ui { versions: stored, ..selected("ws_2") };
+    let (mut again, asked_again) = desk(ui, Some(NEWER));
+    again.settle();
+    again.pass(1000);
+    again.settle();
+
+    // Then
+    assert_eq!((asked.load(Ordering::SeqCst), asked_again.load(Ordering::SeqCst)), (1, 0));
 }
 
 #[test]
@@ -466,4 +494,82 @@ fn given_refused_notifications_when_the_user_leaves_it_so_then_it_is_told_again_
 
     // Then
     assert_eq!((after_the_click, is_told(&mut desk)), (false, true));
+}
+
+#[test]
+fn given_a_dismissed_version_and_the_switch_off_when_the_user_asks_now_then_it_is_shown() {
+    // Given
+    let mut ui = known(now());
+    ui.versions.dismissed = Some("99.1.0".into());
+    let (mut desk, asked) = desk(ui, Some(NEWER));
+    desk.does(ToggleNewVersions);
+    desk.settle();
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the answer", |cx| {
+        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
+    });
+
+    // Then
+    let check = shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned());
+    assert_eq!(check, Some(Check::Found("99.1.0".into())));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_no_newer_version_when_the_user_asks_now_then_it_says_this_is_the_newest() {
+    // Given
+    let older = br#"[{"tag_name": "v0.0.1"}]"#;
+    let (mut desk, _) = desk_saying(known(now()), Answer::List(older.to_vec()));
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the answer", |cx| {
+        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
+    });
+
+    // Then
+    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Newest));
+}
+
+#[test]
+fn given_github_limit_when_the_user_asks_now_then_it_says_when_to_try_again() {
+    // Given
+    let until = now() + 30 * 60_000;
+    let (mut desk, asked) = desk_saying(known(now()), Answer::Limited { until });
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the answer", |cx| {
+        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
+    });
+
+    // Then
+    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Limited { until }));
+    assert_eq!(
+        check_text(&Check::Limited { until }, now()),
+        "GitHub has reached its limit of requests. Try again in 30m."
+    );
+    assert_eq!((asked.load(Ordering::SeqCst), versions(&desk).limited_until), (1, until));
+}
+
+#[test]
+fn given_no_answer_when_the_user_asks_now_then_it_says_github_did_not_answer() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::Failed);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the answer", |cx| {
+        shell.read_with(cx, |shell, _| shell.version_check().is_some_and(|check| *check != Check::Asking))
+    });
+
+    // Then
+    assert_eq!(shell.read_with(&desk.cx, |shell, _| shell.version_check().cloned()), Some(Check::Unavailable));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }

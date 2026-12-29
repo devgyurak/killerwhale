@@ -112,6 +112,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
+| New versions | Asked GitHub at a start once a few hours have passed since the last answer or try, and once a day while it runs. A team behind one address shares 60 requests an hour, so a failed try waits at least as long as a fresh answer at a start. The user can ask by hand at any time, even with `new_versions` off or after dismissing a version, and is told about the limit of GitHub with when to try again |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
 | Changes of all worktrees in the title bar | A fourth view "Worktrees" beside agents, classes, and merges, because it is about the whole project, too. The names of all four give way to their signs in a window below 990 points instead of 900 |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
@@ -125,7 +126,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Whether somebody is at the computer | Only what the window sees itself. The system could tell when the mouse was moved last in any application, but somebody who works elsewhere has not seen the window either |
 | Sound of notifications | The one of the system, as in Orca at first, without a choice of others. A choice can follow when somebody misses it |
 | Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
-| New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
+| New versions | Asked of GitHub periodically and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
 | Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
 | Closed window | On macOS the application stays with its icon in the menu bar, and tells what happens. User decision, because the agents go on. On Linux closing the window ends it as before: GNOME shows such icons only with an extension, and an application nobody can see or end would be worse. An icon where the desktop has a place for one can follow |
 | Icon in the menu bar | The logo, a mark, and one number, on from the beginning. A second number would make it wider than most icons, and the menu has them all |

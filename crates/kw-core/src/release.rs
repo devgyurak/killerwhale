@@ -88,14 +88,37 @@ pub struct Versions {
     pub newest: Option<String>,
     /// The user does not want to hear about it again.
     pub dismissed: Option<String>,
+    /// When GitHub was asked last, also when there was no answer.
+    pub tried_at: Millis,
+    /// Until when GitHub takes no more requests from this address.
+    pub limited_until: Millis,
 }
 
+/// At a start, a few hours since the last answer are enough to ask again.
+const START: Millis = 4 * 60 * 60 * 1000;
 const DAY: Millis = 24 * 60 * 60 * 1000;
 
 impl Versions {
-    /// Nobody is asked more than once a day. A clock that was wrong does not stop it for longer than that.
+    /// While the window runs, nobody is asked more than once a day. A clock that was wrong does not stop it for longer
+    /// than that.
     pub fn is_due(&self, now: Millis) -> bool {
         now.abs_diff(self.asked_at) >= DAY
+    }
+
+    /// At the start, a few hours since the last answer and the last try are enough to ask again. A failed try is not
+    /// repeated after every start.
+    pub fn is_due_at_start(&self, now: Millis) -> bool {
+        now.abs_diff(self.asked_at) >= START && now.abs_diff(self.tried_at) >= START
+    }
+
+    /// Whether GitHub has not told us to wait before another request.
+    pub fn is_allowed(&self, now: Millis) -> bool {
+        now >= self.limited_until
+    }
+
+    /// When it was asked last, whether or not there was an answer.
+    pub fn last_asked(&self) -> Millis {
+        if self.tried_at > 0 { self.tried_at } else { self.asked_at }
     }
 
     /// The version to tell about.
@@ -183,7 +206,7 @@ mod tests {
     ) {
         // Given
         let dismissed = dismissed.map(str::to_owned);
-        let versions = Versions { asked_at: 0, newest: Some("0.1.2".into()), dismissed };
+        let versions = Versions { asked_at: 0, newest: Some("0.1.2".into()), dismissed, ..Versions::default() };
 
         // When
         let news = versions.news(own);
@@ -206,6 +229,27 @@ mod tests {
 
         // When
         let is_due = versions.is_due(1_800_000_000_000);
+
+        // Then
+        assert_eq!(is_due, expected);
+    }
+
+    #[rstest]
+    #[case::never(0, 0, true)]
+    #[case::three_hours_ago(1_800_000_000_000 - 3 * 3_600_000, 1_800_000_000_000 - 3 * 3_600_000, false)]
+    #[case::five_hours_ago(1_800_000_000_000 - 5 * 3_600_000, 1_800_000_000_000 - 5 * 3_600_000, true)]
+    #[case::a_day_ago(1_800_000_000_000 - 86_400_000, 1_800_000_000_000 - 86_400_000, true)]
+    #[case::failed_recently(1_800_000_000_000 - 86_400_000, 1_800_000_000_000 - 1_800_000, false)]
+    fn given_last_try_when_asking_whether_to_ask_at_a_start_then_a_few_hours_have_to_pass(
+        #[case] asked_at: Millis,
+        #[case] tried_at: Millis,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let versions = Versions { asked_at, tried_at, ..Versions::default() };
+
+        // When
+        let is_due = versions.is_due_at_start(1_800_000_000_000);
 
         // Then
         assert_eq!(is_due, expected);
