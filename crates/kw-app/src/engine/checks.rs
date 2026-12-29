@@ -252,6 +252,7 @@ impl Engine {
         let mut alive = own().filter(|agent| agent.is_alive());
         let is_busy = alive.any(|agent| {
             matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+                || agent.status.might_have_background()
         });
         // Some end as soon as they have finished.
         let finished = own().filter(|agent| agent.status.activity == Activity::Done(Outcome::Completed));

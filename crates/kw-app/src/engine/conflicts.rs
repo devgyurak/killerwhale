@@ -38,7 +38,7 @@ impl Engine {
             let is_at_work = |activity| {
                 matches!(activity, Activity::Working | Activity::Background | Activity::NeedsYou(_) | Activity::Unknown)
             };
-            own.into_iter().any(|agent| is_at_work(agent.status.activity))
+            own.into_iter().any(|agent| is_at_work(agent.status.activity) || agent.status.might_have_background())
         };
         let own = view.workspaces.iter().filter(|w| w.project == *id);
         let sides = own.map(|w| Side {

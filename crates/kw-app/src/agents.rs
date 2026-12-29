@@ -523,13 +523,17 @@ impl Agents {
             changed |= agent.status.subagents_ended(now);
         }
         if agent.kind == AgentKind::Grok
-            && matches!(report.signal, Some(Signal::Unlisted { outcome: Outcome::Interrupted }))
+            && matches!(
+                report.signal,
+                Some(Signal::Unlisted { outcome: Outcome::Interrupted | Outcome::Failed })
+                    | Some(Signal::Finished { outcome: Outcome::Failed, .. })
+            )
             && agent.crew.alive_subagents() > 0
         {
             agent.status.mark_waiting_on_subagents();
         }
         if report.background_ended {
-            agent.status.background_ended();
+            agent.status.background_ended(report.background_ended_id.as_deref());
         }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
@@ -541,7 +545,7 @@ impl Agents {
             agent.status.set_grok_tasks(&report.grok_shell_ids, report.grok_subagents, report.grok_unknown_tasks);
         }
         if report.starts_background {
-            agent.status.note_background_started();
+            agent.status.note_background_started(report.background_started_id.as_deref());
         }
         if let Some(task) = report.grok_started_task.as_deref() {
             agent.status.grok_task_started(task);

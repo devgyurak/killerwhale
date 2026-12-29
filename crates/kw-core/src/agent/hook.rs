@@ -77,8 +77,12 @@ pub struct HookReport {
     pub grok_started_task: Option<String>,
     /// A Claude tool event says a background task started.
     pub starts_background: bool,
+    /// Id of the Claude background task that started, when known.
+    pub background_started_id: Option<String>,
     /// A Claude own task notification says background work ended.
     pub background_ended: bool,
+    /// Id named by the Claude task notification, when known.
+    pub background_ended_id: Option<String>,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -642,6 +646,9 @@ pub fn shorten(payload: &Value) -> Value {
     }
     if starts_claude_background(payload) {
         short.insert("starts_background".into(), true.into());
+        if let Some(id) = claude_background_task_id(payload) {
+            short.insert("background_started_id".into(), id.into());
+        }
     }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
@@ -670,6 +677,35 @@ fn starts_claude_background(payload: &Value) -> bool {
     let monitor = text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "monitor")
         && text(response, &["taskId", "task_id"]).is_some();
     is_async && agent || shell || monitor
+}
+
+fn claude_background_task_id(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_started_id"]) {
+        return Some(id.to_owned());
+    }
+    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"))?;
+    let monitor = text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "monitor");
+    text(response, &["backgroundTaskId", "background_task_id"])
+        .or_else(|| text(response, &["agentId", "agent_id"]))
+        .or_else(|| monitor.then(|| text(response, &["taskId", "task_id"])).flatten())
+        .map(str::to_owned)
+}
+
+fn notification_task_id(prompt: &str) -> Option<String> {
+    for tag in ["task-id", "task_id"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let Some(start) = prompt.find(&open) {
+            let rest = &prompt[start + open.len()..];
+            if let Some(end) = rest.find(&close) {
+                let id = rest[..end].trim();
+                if !id.is_empty() {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// None when the payload is not a hook event.
@@ -716,10 +752,13 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && call.agent.is_none()
         && !plugin_batch
         && starts_claude_background(payload);
-    let background_ended = kind == AgentKind::Claude
-        && event == "userpromptsubmit"
-        && call.agent.is_none()
-        && text(payload, &["prompt"]).is_some_and(|prompt| prompt.trim_start().starts_with("<task-notification>"));
+    let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
+    let ended_prompt = (kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none())
+        .then(|| text(payload, &["prompt"]))
+        .flatten()
+        .filter(|prompt| prompt.trim_start().starts_with("<task-notification>"));
+    let background_ended = ended_prompt.is_some();
+    let background_ended_id = ended_prompt.and_then(notification_task_id);
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -742,7 +781,9 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_unknown_tasks,
         grok_started_task,
         starts_background,
+        background_started_id,
         background_ended,
+        background_ended_id,
         tool,
         call,
     })
@@ -1281,6 +1322,23 @@ mod tests {
 
         // Then
         assert!(report.starts_background);
+        assert_eq!(report.background_started_id.as_deref(), Some("b1"));
+    }
+
+    #[test]
+    fn given_claude_task_notification_when_read_then_it_names_the_task() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(report.background_ended);
+        assert_eq!(report.background_ended_id.as_deref(), Some("b1"));
     }
 
     #[test]
