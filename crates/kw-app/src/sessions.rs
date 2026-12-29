@@ -474,7 +474,7 @@ impl Sessions {
                 if stable {
                     return self.agents.heard_at(id, signal, foreground);
                 }
-                return self.agents.heard_unsure(id, signal);
+                return self.agents.heard_unsure(id, signal, foreground);
             }
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;

@@ -46,6 +46,8 @@ const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100)
 /// How long a status report waits for its process group to be seen in front.
 const EARLY_FOR: Millis = 30_000;
 
+type Early = (Signal, Option<u32>, Millis, Option<AgentId>, bool);
+
 #[derive(Clone)]
 struct ShellLeader {
     seen_at: Millis,
@@ -155,8 +157,8 @@ struct Table {
     shell_leaders: HashMap<u32, ShellLeader>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
-    /// Status a program sent before its agent was found.
-    early: HashMap<SessionId, (Signal, Option<u32>, Millis)>,
+    /// Status a program sent before its agent was found, with its group, time and possible sender.
+    early: HashMap<SessionId, Early>,
     limits: BTreeMap<AgentKind, Limits>,
     /// Why the last question about them had no answer.
     untold: BTreeMap<AgentKind, String>,
@@ -232,7 +234,9 @@ impl Table {
     }
 
     fn apply_early_if_in_front(&mut self, processes: &dyn Processes, session: &SessionId, now: Millis) -> bool {
-        let Some((signal, at_front, at)) = self.early.get(session).cloned() else { return false };
+        let Some((signal, at_front, at, for_agent, broadcast)) = self.early.get(session).cloned() else {
+            return false;
+        };
         if now.saturating_sub(at) >= EARLY_FOR {
             self.early.remove(session);
             return false;
@@ -241,7 +245,12 @@ impl Table {
             .records
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
-            .filter(|agent| at_front.is_none_or(|front| front_belongs_to(processes, front, agent)))
+            .filter(|agent| match (at_front, &for_agent) {
+                (Some(front), _) => front_belongs_to(processes, front, agent),
+                (None, Some(expected)) => *expected == agent.id,
+                (None, None) => broadcast,
+            })
+            .filter(|agent| at >= agent.status.updated || agent.status.source == Source::Process)
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone());
         let Some(id) = id else { return false };
@@ -280,11 +289,16 @@ impl Table {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
-        if let Some((signal, at_front, at)) = self.early.remove(&place.session) {
-            if at_front.is_none_or(|front| Some(front) == group || front_belongs_to(processes, front, agent)) {
+        if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
+            let belongs = match (at_front, &for_agent) {
+                (Some(front), _) => Some(front) == group || front_belongs_to(processes, front, agent),
+                (None, Some(expected)) => *expected == agent.id,
+                (None, None) => broadcast,
+            };
+            if belongs && now.saturating_sub(at) < EARLY_FOR {
                 agent.status.apply(signal, Source::Program, now);
-            } else {
-                self.early.insert(place.session.clone(), (signal, at_front, at));
+            } else if now.saturating_sub(at) < EARLY_FOR {
+                self.early.insert(place.session.clone(), (signal, at_front, at, for_agent, broadcast));
             }
         }
         // Only the last agent of a terminal can be resumed.
@@ -1193,7 +1207,9 @@ impl Agents {
             if let Some(process) = by_pid.get(&place.leader)
                 && is_shell(&process.arguments)
             {
-                shell_leaders.insert(place.leader, ShellLeader { seen_at: listed_at, title: place.title.clone() });
+                let known = shell_leaders.get(&place.leader).map(|leader| leader.title.clone());
+                let title = if place.title_at <= listed_at { place.title.clone() } else { known.unwrap_or_default() };
+                shell_leaders.insert(place.leader, ShellLeader { seen_at: listed_at, title });
             }
         }
         table.shell_leaders = shell_leaders;
@@ -1345,12 +1361,13 @@ impl Agents {
     pub fn heard_at(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
         let now = self.ports.clock.now();
         let mut table = self.table();
-        let changed = match table.in_session_at(session, front, self.ports.processes.as_ref()) {
-            Some(agent) => agent.status.apply(signal, Source::Program, now),
-            None => {
-                table.early.insert(session.clone(), (signal, front, now));
-                false
-            }
+        let id = table.in_session_at(session, front, self.ports.processes.as_ref()).map(|agent| agent.id.clone());
+        let changed = if let Some(id) = id {
+            table.early.remove(session);
+            table.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
+        } else {
+            table.early.insert(session.clone(), (signal, front, now, None, front.is_none()));
+            false
         };
         drop(table);
         if changed {
@@ -1358,21 +1375,33 @@ impl Agents {
         }
     }
 
-    pub fn heard_unsure(&self, session: &SessionId, signal: Signal) {
+    pub fn heard_unsure(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
         let now = self.ports.clock.now();
         let mut table = self.table();
-        let id = table
-            .records
-            .values()
-            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
-            .max_by_key(|agent| agent.started_at)
-            .map(|agent| agent.id.clone());
-        let changed = match id.and_then(|id| table.records.get_mut(&id)) {
-            Some(agent) => agent.status.apply(signal, Source::Program, now),
-            None => {
-                table.early.insert(session.clone(), (signal, None, now));
-                false
-            }
+        let mut id = front.and_then(|front| {
+            table.in_session_at(session, Some(front), self.ports.processes.as_ref()).map(|agent| agent.id.clone())
+        });
+        if id.is_none() && front.is_none() {
+            id = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+        }
+        let changed = if let Some(id) = id {
+            table.early.remove(session);
+            table.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
+        } else {
+            let living: Vec<_> = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .map(|agent| agent.id.clone())
+                .collect();
+            let for_agent = (front.is_none() && living.len() == 1).then(|| living[0].clone());
+            table.early.insert(session.clone(), (signal, front, now, for_agent, false));
+            false
         };
         drop(table);
         if changed {

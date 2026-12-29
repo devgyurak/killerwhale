@@ -870,7 +870,7 @@ fn given_unstable_program_report_when_agent_is_suspended_then_it_does_not_receiv
     // When
     send_terminal_notice(
         &s,
-        TerminalNotice::ProgramAt { signal: Signal::NeedsYou(Need::Permission), foreground: Some(200), stable: false },
+        TerminalNotice::ProgramAt { signal: Signal::NeedsYou(Need::Permission), foreground: Some(999), stable: false },
     );
 
     // Then

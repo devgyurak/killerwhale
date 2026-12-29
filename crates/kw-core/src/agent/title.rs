@@ -34,6 +34,9 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
+    if title.chars().take(3).any(is_spinner) {
+        return Some(Signal::Working);
+    }
     if kind == AgentKind::Codex {
         if is_codex_action_required(title) {
             return Some(Signal::NeedsYou(Need::Permission));
@@ -49,9 +52,6 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     // At the end only: a folder or conversation may be called anything.
     if WAITING.iter().any(|word| lower.ends_with(word)) && !matches!(kind, AgentKind::Claude | AgentKind::Pi) {
         return Some(Signal::NeedsYou(Need::Permission));
-    }
-    if title.chars().take(3).any(is_spinner) {
-        return Some(Signal::Working);
     }
     match kind {
         AgentKind::Claude => (first == '✳').then_some(Signal::Resting),
@@ -69,6 +69,9 @@ enum CodexState {
 }
 
 fn codex_state(title: &str) -> Option<CodexState> {
+    if !title.contains('|') {
+        return None;
+    }
     let mut found = None;
     for segment in title.split('|') {
         let state = segment.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
@@ -593,6 +596,9 @@ mod tests {
     #[case::folder_first_working("shop | Working", Some(Signal::Working))]
     #[case::folder_first_waiting("shop | Waiting", Some(Signal::Working))]
     #[case::folder_first_ready("shop | Ready", Some(Signal::Resting))]
+    #[case::spinner_over_folder_state("⠹ ready", Some(Signal::Working))]
+    #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
+    #[case::plain_state_folder("running", Some(Signal::Resting))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,
         #[case] expected: Option<Signal>,
