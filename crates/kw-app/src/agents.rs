@@ -525,6 +525,9 @@ impl Agents {
         if report.background_subagents_only {
             agent.status.mark_waiting_on_subagents();
         }
+        if report.background_has_shell {
+            agent.status.mark_grok_shell_wait();
+        }
         if report.subagents_ended {
             changed |= agent.status.subagents_ended(now);
         }
@@ -536,6 +539,9 @@ impl Agents {
         }
         if let Some(event) = report.crew {
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
+            if agent.kind == AgentKind::Grok && agent.crew.alive() == 0 {
+                changed |= agent.status.subagents_ended(now);
+            }
         }
         let update = record(agent).filter(|_| moved);
         let now_known = agent.clone();

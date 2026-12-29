@@ -70,6 +70,8 @@ pub enum Signal {
     Unlisted {
         outcome: Outcome,
     },
+    /// Grok's task_complete notification; it ends only a shell-only background wait.
+    GrokTaskDone,
     ChildWorking,
     ChildFinished {
         background: bool,
@@ -182,9 +184,15 @@ pub struct Status {
     /// The wait was caused only by subagents, so Grok's resting notice can end it when the crew is empty.
     #[serde(default)]
     waiting_on_subagents: bool,
-    /// Activity, beginning, and seen flag before an open question, so a plugin tool answering its own question can restore them.
+    /// The wait includes a shell task, so Grok's task_complete can end it.
     #[serde(default)]
-    before_ask: Option<(Activity, Millis, bool)>,
+    grok_shell_wait: bool,
+    /// Number of finished turns, to notice a whole turn between two glances.
+    #[serde(default)]
+    finishes: u64,
+    /// Activity, beginning, seen flag, pending outcome and wait flags before an open question.
+    #[serde(default)]
+    before_ask: Option<(Activity, Millis, bool, Option<Outcome>, bool, bool)>,
     /// The title showed work in this turn, and has rested since then.
     #[serde(default)]
     title_worked: bool,
@@ -221,6 +229,8 @@ impl Status {
             pending: None,
             background_done: false,
             waiting_on_subagents: false,
+            grok_shell_wait: false,
+            finishes: 0,
             before_ask: None,
             title_worked: false,
             title_rested: None,
@@ -239,7 +249,14 @@ impl Status {
     fn enter(&mut self, activity: Activity, now: Millis) {
         if matches!(activity, Activity::NeedsYou(_)) {
             if !matches!(self.activity, Activity::NeedsYou(_)) {
-                self.before_ask = Some((self.activity, self.since, self.seen));
+                self.before_ask = Some((
+                    self.activity,
+                    self.since,
+                    self.seen,
+                    self.pending,
+                    self.background_done,
+                    self.waiting_on_subagents,
+                ));
             }
         } else {
             self.before_ask = None;
@@ -280,6 +297,7 @@ impl Status {
         self.pending = None;
         self.background_done = false;
         self.waiting_on_subagents = false;
+        self.grok_shell_wait = false;
         self.enter(Activity::Working, now);
     }
 
@@ -302,6 +320,8 @@ impl Status {
     }
 
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
+        self.finishes = self.finishes.saturating_add(1);
+        self.grok_shell_wait = false;
         if background {
             self.enter(Activity::Background, now);
             self.pending = Some(outcome);
@@ -370,6 +390,15 @@ impl Status {
             || matches!(self.activity, Activity::NeedsYou(_)) && self.pending.is_some()
     }
 
+    pub fn finishes(&self) -> u64 {
+        self.finishes
+    }
+
+    /// Grok's waiting work includes a shell task.
+    pub fn mark_grok_shell_wait(&mut self) {
+        self.grok_shell_wait = true;
+    }
+
     /// Grok's waiting work was only subagents.
     pub fn mark_waiting_on_subagents(&mut self) {
         self.waiting_on_subagents = true;
@@ -414,6 +443,16 @@ impl Status {
             }
             return false;
         }
+        if signal == Signal::GrokTaskDone {
+            if self.activity == Activity::Background
+                && self.grok_shell_wait
+                && let Some(outcome) = self.pending
+            {
+                self.finish(outcome, false, now);
+                return true;
+            }
+            return false;
+        }
         if source == Source::Hook && call.is_plugin() && matches!(signal, Signal::Working | Signal::ChildWorking) {
             let before = (self.activity, self.open.clone());
             let answered = self.is_answered_by(call);
@@ -422,15 +461,19 @@ impl Status {
                 && let Some(previous) = self.before_ask.take()
             {
                 match previous {
-                    (Activity::Background, since, seen) => {
-                        let outcome = self.pending;
+                    (Activity::Background, since, seen, pending, background_done, waiting_on_subagents) => {
                         self.enter(Activity::Background, now);
-                        self.pending = outcome;
                         (self.since, self.seen) = (since, seen);
+                        self.pending = pending;
+                        self.background_done = background_done;
+                        self.waiting_on_subagents = waiting_on_subagents;
                     }
-                    (other, since, seen) => {
+                    (other, since, seen, pending, background_done, waiting_on_subagents) => {
                         self.enter(other, now);
                         (self.since, self.seen) = (since, seen);
+                        self.pending = pending;
+                        self.background_done = background_done;
+                        self.waiting_on_subagents = waiting_on_subagents;
                     }
                 }
                 self.source = source;
@@ -537,6 +580,7 @@ impl Status {
                 self.pending = None;
                 self.background_done = false;
                 self.waiting_on_subagents = false;
+                self.grok_shell_wait = false;
                 self.tools.clear();
                 (self.title_worked, self.title_rested) = (false, None);
                 self.requested.retain(|requested| requested.agent.is_some());
@@ -555,14 +599,16 @@ impl Status {
                     self.pending = None;
                     self.background_done = false;
                     self.waiting_on_subagents = false;
+                    self.grok_shell_wait = false;
                 }
             }
             Signal::NeedsYou(need) => {
                 if source == Source::Hook {
-                    if call.agent.is_none() {
+                    if call.agent.is_none() && !call.is_plugin() {
                         self.pending = None;
                         self.background_done = false;
                         self.waiting_on_subagents = false;
+                        self.grok_shell_wait = false;
                     }
                     self.note(call, need);
                 }
@@ -644,7 +690,7 @@ impl Status {
                 }
             }
             Signal::Resting => self.rest(now),
-            Signal::Alive | Signal::Withdrawn | Signal::Ended => {}
+            Signal::Alive | Signal::Withdrawn | Signal::Ended | Signal::GrokTaskDone => {}
         }
         self.show_need(now);
         before != (self.activity, self.pending, self.seen, self.open.clone())
@@ -1627,6 +1673,37 @@ mod tests {
 
         // When
         let changed = status.subagents_ended(5);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_a_background_wait_when_a_plugin_question_is_answered_then_the_wait_ends_on_child_stop() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let plugin = Call { id: Some("toolu_plugin_1".into()), ..Call::default() };
+        status.apply_call(Signal::NeedsYou(Need::Permission), &plugin, Source::Hook, 3);
+
+        // When
+        status.apply_call(Signal::Working, &plugin, Source::Hook, 4);
+        let answered = (status.activity, status.pending);
+        status.apply_call(Signal::ChildFinished { background: false }, &call("a1", "", ""), Source::Hook, 5);
+
+        // Then
+        assert_eq!(answered, (Activity::Background, Some(Outcome::Completed)));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_a_shell_wait_when_grok_task_completes_then_it_is_done() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.mark_grok_shell_wait();
+
+        // When
+        let changed = status.apply(Signal::GrokTaskDone, Source::Hook, 3);
 
         // Then
         assert!(changed);

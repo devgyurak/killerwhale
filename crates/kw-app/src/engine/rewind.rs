@@ -24,11 +24,15 @@ impl Engine {
             let ended = agent.ended_at.filter(|_| is_cut);
             (
                 agent.id.clone(),
-                ended.map_or(Glance { activity, since, is_over: agent.status.is_turn_over() }, |since| Glance {
-                    activity: Activity::Idle,
-                    since,
-                    is_over: true,
-                }),
+                ended.map_or(
+                    Glance { activity, since, is_over: agent.status.is_turn_over(), finishes: agent.status.finishes() },
+                    |since| Glance {
+                        activity: Activity::Idle,
+                        since,
+                        is_over: true,
+                        finishes: agent.status.finishes(),
+                    },
+                ),
             )
         };
         let is_new = |id: &_| agents.iter().any(|agent| agent.id == *id && agent.started_at >= since);

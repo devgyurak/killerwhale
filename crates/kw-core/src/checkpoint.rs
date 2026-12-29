@@ -171,6 +171,8 @@ pub struct Glance {
     pub since: Millis,
     /// The turn is over, even if a subagent asks something while the agent waits.
     pub is_over: bool,
+    /// How many turns the agent has finished.
+    pub finishes: u64,
 }
 
 impl Glance {
@@ -181,11 +183,7 @@ impl Glance {
     /// Whether a turn has begun or ended since the last glance. `before` is None for an agent that nobody has seen yet.
     pub fn after(self, before: Option<Self>) -> Option<Moment> {
         if let Some(before) = before {
-            if before.is_over
-                && !matches!(before.activity, Activity::NeedsYou(_))
-                && self.activity == Activity::Background
-                && self.since > before.since
-            {
+            if self.finishes > before.finishes {
                 return Some(Moment::After);
             }
             let asked_in_wait = matches!(before.activity, Activity::NeedsYou(_)) && before.is_over;
@@ -260,8 +258,6 @@ mod tests {
     #[case::unknown_asks(Some((Activity::Unknown, 1)), (Activity::NeedsYou(Need::Question), 2), Some(Moment::Before))]
     #[case::working_unknown(Some((Activity::Working, 1)), (Activity::Unknown, 2), Some(Moment::After))]
     #[case::background_unknown(Some((Activity::Background, 1)), (Activity::Unknown, 2), Some(Moment::After))]
-    #[case::whole_turn_into_wait(Some((DONE, 1)), (Activity::Background, 2), Some(Moment::After))]
-    #[case::new_wait_after_wait(Some((Activity::Background, 1)), (Activity::Background, 9), Some(Moment::After))]
     #[case::unknown_agent(None, (Activity::Working, 2), Some(Moment::Before))]
     #[case::unknown_agent_that_rests(None, (DONE, 2), None)]
     #[case::goes_on(Some((Activity::Working, 1)), (Activity::Working, 1), None)]
@@ -282,6 +278,7 @@ mod tests {
             activity,
             since,
             is_over: matches!(activity, Activity::Idle | Activity::Background | Activity::Done(_)),
+            finishes: 0,
         };
 
         // When
@@ -294,14 +291,29 @@ mod tests {
     #[test]
     fn given_a_question_during_a_wait_when_it_ends_or_work_start_then_the_turn_is_noticed() {
         // Given
-        let question = Glance { activity: Activity::NeedsYou(Need::Question), since: 1, is_over: true };
+        let question = Glance { activity: Activity::NeedsYou(Need::Question), since: 1, is_over: true, finishes: 0 };
 
         // When
-        let starts = Glance { activity: Activity::Working, since: 2, is_over: false }.after(Some(question));
-        let waits = Glance { activity: Activity::Background, since: 2, is_over: true }.after(Some(question));
+        let starts =
+            Glance { activity: Activity::Working, since: 2, is_over: false, finishes: 0 }.after(Some(question));
+        let waits =
+            Glance { activity: Activity::Background, since: 2, is_over: true, finishes: 0 }.after(Some(question));
 
         // Then
         assert_eq!((starts, waits), (Some(Moment::Before), None));
+    }
+
+    #[test]
+    fn given_a_whole_turn_between_glances_when_a_background_wait_starts_then_it_is_noticed() {
+        // Given
+        let before = Glance { activity: DONE, since: 1, is_over: true, finishes: 1 };
+        let after = Glance { activity: Activity::Background, since: 2, is_over: true, finishes: 2 };
+
+        // When
+        let moment = after.after(Some(before));
+
+        // Then
+        assert_eq!(moment, Some(Moment::After));
     }
 
     #[rstest]

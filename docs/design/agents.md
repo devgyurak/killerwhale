@@ -63,7 +63,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 - Pi: our extension repeats a report every three minutes while an agent runs. In a working turn those signs of life keep it known for at most four hours from the last real report; then 30 minutes of silence make it unknown. They do not extend waiting for background work.
 - Claude Code: hooks tell every tool that begins and ends, and whether background work goes on after a turn. An open tool keeps it working; a turn without tools and without a working title becomes unknown after 30 minutes.
 - Codex: hooks tell tool begins and ends and the end of a turn, and never list background work. Open tools and a working title keep it known; otherwise 30 minutes of silence make it unknown.
-- Grok: hooks tell tool begins and ends and the end of a turn. Open tools and a working title keep it known; otherwise 30 minutes of silence make it unknown.
+- Grok: hooks tell tool begins and ends and the end of a turn. Open tools and a working title keep it known; otherwise 30 minutes of silence make it unknown. Monitors are not background work; a subagent-only wait ends when its last subagent stops, and `task_complete` ends a shell wait only while the main agent rests with no question. Claude plugin tools whose ids start `toolu_plugin_` are ignored for activity unless they answer their own question.
 - Gemini: hooks tell before and after tools and agents, and a working title `✦` also keeps it known. Otherwise 30 minutes without a report make it unknown.
 - Copilot: hooks tell tool begins and ends and the end of a turn, and its title does not tell rest. Open tools keep it known; otherwise 30 minutes of silence make it unknown.
 

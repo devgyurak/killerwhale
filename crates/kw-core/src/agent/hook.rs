@@ -65,6 +65,8 @@ pub struct HookReport {
     pub background_subagents_only: bool,
     /// Grok reports that its subagents have ended.
     pub subagents_ended: bool,
+    /// Grok's wait includes a shell task.
+    pub background_has_shell: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -191,7 +193,6 @@ fn grok_task(task: &Value) -> Option<&'static str> {
 }
 
 /// Work that goes on after the agent has answered. None when the agent does not say.
-/// Work that goes on after the agent has answered. None when the agent does not say.
 fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
     if kind == AgentKind::Grok {
@@ -208,6 +209,14 @@ fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     // They are listed as running for as long as the team exists, also when they are done.
     let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
+}
+
+fn background_has_shell(kind: AgentKind, payload: &Value) -> bool {
+    if kind != AgentKind::Grok {
+        return false;
+    }
+    let Some(tasks) = background_tasks(payload) else { return false };
+    tasks.iter().any(|task| !has_ended(task) && grok_task(task) == Some("shell"))
 }
 
 fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
@@ -415,7 +424,8 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
         "idleprompt" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
-        "taskcomplete" => None,
+        "taskcomplete" if text(payload, &["agent_id"]).is_some() => None,
+        "taskcomplete" => Some(Signal::GrokTaskDone),
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
         _ if ["permission", "approv", "allow", "confirm"].iter().any(|word| message.contains(word)) => {
@@ -609,6 +619,9 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
     let background_subagents_only = kind == AgentKind::Grok
         && matches!(signal, Some(Signal::Finished { background: true, .. }))
         && background_subagents_only(kind, payload);
+    let background_has_shell = kind == AgentKind::Grok
+        && matches!(signal, Some(Signal::Finished { background: true, .. }))
+        && background_has_shell(kind, payload);
     let subagents_ended = kind == AgentKind::Grok
         && event == "notification"
         && topic(payload) == "idleprompt"
@@ -630,6 +643,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
         background_subagents_only,
         subagents_ended,
+        background_has_shell,
         tool,
         call,
     })
@@ -1104,6 +1118,20 @@ mod tests {
 
         // Then
         assert_eq!(report.signal, Some(DONE));
+    }
+
+    #[test]
+    fn given_grok_task_complete_when_read_then_only_the_main_agent_has_the_signal() {
+        // Given
+        let main = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"});
+        let child = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "a1", "agent_id": "a1"});
+
+        // When
+        let main = read_hook(AgentKind::Grok, &main).unwrap();
+        let child = read_hook(AgentKind::Grok, &child).unwrap();
+
+        // Then
+        assert_eq!((main.signal, child.signal), (Some(Signal::GrokTaskDone), None));
     }
 
     #[test]
