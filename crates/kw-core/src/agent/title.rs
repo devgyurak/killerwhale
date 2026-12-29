@@ -100,7 +100,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
         return parsed;
     }
     let lower = text.to_lowercase();
-    if is_unusable(kind, &lower) {
+    if is_unusable(kind, &lower, text) {
         return None;
     }
     Some(text.to_owned())
@@ -166,7 +166,7 @@ fn pi_summary(text: &str, folders: &[&str], compaction: bool) -> Option<Option<S
             body.strip_suffix(&suffix).map(str::trim).filter(|session| !session.is_empty())
         })
         .unwrap_or(body);
-    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase()) {
+    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase(), label) {
         return Some(None);
     }
     Some(Some(label.to_owned()))
@@ -222,61 +222,56 @@ fn without_segment_spinners(text: &str) -> String {
     out
 }
 
-fn starts_with_launch_command(text: &str, aliases: &[&str]) -> bool {
-    let words: Vec<_> = text.split_whitespace().collect();
+fn starts_with_launch_command(lower: &str, original: &str, aliases: &[&str]) -> bool {
+    let words: Vec<_> = lower.split_whitespace().collect();
+    let source: Vec<_> = original.split_whitespace().collect();
     let mut at = 0;
     while at < words.len() && is_env_assignment(words[at]) {
         at += 1;
     }
     let Some(first) = words.get(at).copied() else { return false };
-    if is_wrapper(first) && wrapper_invokes_agent(first, &words[at + 1..], aliases) {
-        return true;
+    let lowercase = source.get(at).is_some_and(|word| *word == first);
+    if is_wrapper(first)
+        && lowercase
+        && let Some(offset) = wrapper_agent_index(first, &words[at + 1..], aliases)
+    {
+        let alias_at = at + 1 + offset;
+        let alias_is_lowercase = source.get(alias_at).is_some_and(|word| *word == words[alias_at]);
+        if alias_is_lowercase {
+            return command_arguments(&words[alias_at + 1..]);
+        }
     }
-    if !is_agent_word(first, aliases) {
+    if !lowercase || !is_agent_word(first, aliases) {
         return false;
     }
-    let rest: Vec<_> = words[at + 1..].to_vec();
-    if rest.is_empty() {
+    command_arguments(&words[at + 1..])
+}
+
+fn command_arguments(rest: &[&str]) -> bool {
+    let Some(first) = rest.first().copied() else { return true };
+    if first.starts_with('-') {
         return true;
     }
     let subcommands = ["resume", "exec", "mcp", "login", "logout", "auth", "config", "serve"];
-    rest.first().is_some_and(|word| {
-        let marker = word.starts_with(['-', '/', '~', '\\', '\'', '"', '`', '('])
-            || word.starts_with("./")
-            || word.starts_with("../")
-            || word.starts_with(".\\")
-            || word.starts_with("..\\");
-        let quote = word.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'));
-        let quoted =
-            quote.is_some_and(|quote| rest.last().is_some_and(|last| last.ends_with(quote))) && rest.len() >= 2;
-        marker && (rest.len() == 1 || quoted)
-            || subcommands.contains(word) && (rest.len() == 1 || rest.get(1).is_some_and(|next| next.starts_with('-')))
-    })
+    if subcommands.contains(&first) {
+        return true;
+    }
+    let marker = first.starts_with(['/', '~', '\\', '\'', '"', '`', '('])
+        || first.starts_with("./")
+        || first.starts_with("../")
+        || first.starts_with(".\\")
+        || first.starts_with("..\\");
+    if !marker {
+        return false;
+    }
+    if rest.len() == 1 {
+        return true;
+    }
+    let quote = first.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'));
+    quote.is_some_and(|quote| rest.last().is_some_and(|last| last.ends_with(quote)))
 }
 
-fn is_wrapper(word: &str) -> bool {
-    matches!(
-        word,
-        "sudo"
-            | "doas"
-            | "env"
-            | "caffeinate"
-            | "mise"
-            | "npx"
-            | "bunx"
-            | "pnpm"
-            | "yarn"
-            | "uvx"
-            | "pipx"
-            | "exec"
-            | "command"
-            | "nohup"
-            | "xcrun"
-            | "arch"
-    )
-}
-
-fn wrapper_invokes_agent(wrapper: &str, args: &[&str], aliases: &[&str]) -> bool {
+fn wrapper_agent_index(wrapper: &str, args: &[&str], aliases: &[&str]) -> Option<usize> {
     let mut at = 0;
     if wrapper == "mise" && args.get(at).is_some_and(|word| matches!(*word, "exec" | "x" | "run" | "env")) {
         at += 1;
@@ -302,7 +297,30 @@ fn wrapper_invokes_agent(wrapper: &str, args: &[&str], aliases: &[&str]) -> bool
         }
         break;
     }
-    args.get(at).is_some_and(|word| is_agent_word(word, aliases))
+    let word = args.get(at)?;
+    is_agent_word(word, aliases).then_some(at)
+}
+
+fn is_wrapper(word: &str) -> bool {
+    matches!(
+        word,
+        "sudo"
+            | "doas"
+            | "env"
+            | "caffeinate"
+            | "mise"
+            | "npx"
+            | "bunx"
+            | "pnpm"
+            | "yarn"
+            | "uvx"
+            | "pipx"
+            | "exec"
+            | "command"
+            | "nohup"
+            | "xcrun"
+            | "arch"
+    )
 }
 
 fn wrapper_takes_value(wrapper: &str, option: &str) -> bool {
@@ -352,7 +370,7 @@ fn agent_aliases(kind: AgentKind) -> &'static [&'static str] {
     }
 }
 
-fn is_unusable(kind: AgentKind, lower: &str) -> bool {
+fn is_unusable(kind: AgentKind, lower: &str, original: &str) -> bool {
     let aliases = agent_aliases(kind);
     let states = ["ready", "idle", "done", "working", "thinking", "running"];
     let state_with_context = |text: &str| {
@@ -381,7 +399,12 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if lower.starts_with('-') {
         return true;
     }
-    if lower.split("&&").flat_map(|part| part.split(';')).any(|part| starts_with_launch_command(part.trim(), aliases)) {
+    let lower_parts = lower.split("&&").flat_map(|part| part.split(';'));
+    let original_parts = original.split("&&").flat_map(|part| part.split(';'));
+    if lower_parts
+        .zip(original_parts)
+        .any(|(part, source)| starts_with_launch_command(part.trim(), source.trim(), aliases))
+    {
         return true;
     }
     let is_identity = |identity: &str| {
@@ -501,6 +524,11 @@ mod tests {
         Some("Codex ~/.codex config is ignored")
     )]
     #[case::paren_in_prose(AgentKind::Claude, "Claude (beta) header support", Some("Claude (beta) header support"))]
+    #[case::wrapper_prose(AgentKind::Claude, "Env Claude settings override", Some("Env Claude settings override"))]
+    #[case::command_prose(AgentKind::Claude, "Command Claude from a script", Some("Command Claude from a script"))]
+    #[case::subcommand_prose(AgentKind::Claude, "Claude config", Some("Claude config"))]
+    #[case::command_option_value(AgentKind::Claude, "claude --model opus", None)]
+    #[case::command_resume_id(AgentKind::Codex, "codex resume abc123", None)]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

@@ -916,7 +916,7 @@ impl Store {
             .unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
-    /// The agent that names and shows a terminal tab: the title owner, otherwise the newest living one.
+    /// The agent that names and shows a terminal tab: the one in front, otherwise the title owner, otherwise the newest.
     pub fn tab_agent(&self, session: &Session) -> Option<&Agent> {
         let living: Vec<_> = self
             .state
