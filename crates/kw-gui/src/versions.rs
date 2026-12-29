@@ -84,12 +84,16 @@ pub fn from_github() -> Releases {
 }
 
 fn fetch_releases() -> Answer {
+    fetch_releases_from(|address| web::fetch_response(address, LARGEST))
+}
+
+fn fetch_releases_from(mut fetch: impl FnMut(&str) -> Option<web::Fetched>) -> Answer {
     let mut pages = Vec::new();
     let mut address = format!("{RELEASES}{PAGE}");
     let mut incomplete = false;
     let mut until = None;
     for page in 0..MOST_PAGES {
-        let Some(response) = web::fetch_response(&address, LARGEST) else {
+        let Some(response) = fetch(&address) else {
             incomplete = true;
             break;
         };
@@ -426,21 +430,18 @@ impl Store {
         if !self.is_ready() {
             let stamp = self.ui.versions.tried_at;
             self.version_check = Some((stamp, Check::Asking));
-            if !self.version_pending {
-                self.version_pending = true;
-                cx.spawn(async move |store, cx| {
-                    cx.background_executor().timer(WAIT_FOR_LOOK).await;
-                    let _ = store.update(cx, |store, cx| {
-                        if std::mem::take(&mut store.version_pending) {
-                            let stamp = store.ui.versions.tried_at;
-                            store.version_check = Some((stamp, Check::Daemon));
-                            store.version_manual = false;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
+            self.version_pending = true;
+            cx.spawn(async move |store, cx| {
+                cx.background_executor().timer(WAIT_FOR_LOOK).await;
+                let _ = store.update(cx, |store, cx| {
+                    if store.version_pending {
+                        let stamp = store.ui.versions.tried_at;
+                        store.version_check = Some((stamp, Check::Daemon));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             cx.notify();
             return;
         }
@@ -595,14 +596,22 @@ impl Store {
 
     /// Tells the window again when a limit of GitHub has passed, so the countdown does not stay on the screen.
     fn refresh_at_limit(&self, until: Millis, cx: &mut Context<Self>) {
-        let wait = Duration::from_millis(until.saturating_sub(now()).max(1));
         cx.spawn(async move |store, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = store.update(cx, |store, cx| {
-                if store.ui.versions.limited_until == until {
-                    cx.notify();
+            loop {
+                let left = until.saturating_sub(now());
+                let wait = Duration::from_millis(left.clamp(1, 60_000));
+                cx.background_executor().timer(wait).await;
+                let keep = store.update(cx, |store, cx| {
+                    let same = store.ui.versions.limited_until == until;
+                    if same {
+                        cx.notify();
+                    }
+                    same && now() < until
+                });
+                if !keep.unwrap_or(false) {
+                    return;
                 }
-            });
+            }
         })
         .detach();
     }
@@ -1038,8 +1047,13 @@ mod tests {
     #[test]
     fn given_a_try_in_the_future_when_caching_then_it_is_not_reused() {
         // Given
-        let versions =
-            Versions { tried_at: 200, asked_at: 100, checked_by: Some(VERSION.into()), ..Versions::default() };
+        let versions = Versions {
+            tried_at: 200,
+            asked_at: 200,
+            checked_by: Some(VERSION.into()),
+            last_was_answer: true,
+            ..Versions::default()
+        };
 
         // When
         let cached = cached_check(&versions, 120);
@@ -1078,5 +1092,72 @@ mod tests {
 
         // Then
         assert_eq!(cached, Some(Check::Found("99.0.0".into())));
+    }
+
+    fn page(body: &str, next: Option<&str>) -> web::Fetched {
+        let mut response = response(200, &[]);
+        if let Some(url) = next {
+            response.headers.push(("link".into(), format!("<{url}>; rel=\"next\"")));
+        }
+        response.body = body.as_bytes().to_vec();
+        response
+    }
+
+    fn first_then_second(first: &web::Fetched, second: &web::Fetched, calls: &mut usize) -> Option<web::Fetched> {
+        *calls += 1;
+        if *calls == 1 { Some(first.clone()) } else { Some(second.clone()) }
+    }
+
+    #[test]
+    fn given_two_release_pages_when_fetching_then_both_are_read() {
+        // Given
+        let next = "https://api.github.com/repos/x/releases?page=2";
+        let first = page(r#"[{"tag_name": "v99.2.0-rc.1", "prerelease": true}]"#, Some(next));
+        let second = page(r#"[{"tag_name": "v99.1.0"}]"#, None);
+        let mut calls = 0;
+
+        // When
+        let answer = fetch_releases_from(|_| first_then_second(&first, &second, &mut calls));
+
+        // Then
+        let Answer::List(bytes) = answer else { panic!("not a list") };
+        assert_eq!(newest(VERSION, &read(&bytes).unwrap()).as_deref(), Some("99.1.0"));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn given_a_second_page_that_fails_when_fetching_then_the_first_page_is_kept() {
+        // Given
+        let next = "https://api.github.com/repos/x/releases?page=2";
+        let first = page(r#"[{"tag_name": "v99.1.0"}]"#, Some(next));
+        let mut calls = 0;
+
+        // When
+        let answer = fetch_releases_from(|_| {
+            calls += 1;
+            (calls == 1).then(|| first.clone())
+        });
+
+        // Then
+        let Answer::Partial { bytes, until } = answer else { panic!("not a partial list") };
+        assert_eq!((newest(VERSION, &read(&bytes).unwrap()).as_deref(), until), (Some("99.1.0"), None));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn given_more_pages_than_the_limit_when_fetching_then_the_pages_read_are_kept() {
+        // Given
+        let next = "https://api.github.com/repos/x/releases?page=2";
+        let mut calls = 0;
+
+        // When
+        let answer = fetch_releases_from(|_| {
+            calls += 1;
+            Some(page(r#"[{"tag_name": "v99.1.0"}]"#, Some(next)))
+        });
+
+        // Then
+        assert!(matches!(answer, Answer::Partial { until: None, .. }));
+        assert_eq!(calls, MOST_PAGES);
     }
 }

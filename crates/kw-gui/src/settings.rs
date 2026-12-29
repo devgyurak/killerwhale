@@ -264,6 +264,12 @@ fn line_matches(line: &Line, text: &str, with_button: bool) -> bool {
     words.iter().all(|word| all.contains(word))
 }
 
+fn line_name_matches(line: &Line, text: &str) -> bool {
+    let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
+    let own = in_all_languages(&[line.name]);
+    words.iter().all(|word| own.contains(word))
+}
+
 fn check_button_matches(text: &str) -> bool {
     let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
     let own = in_all_languages(&[later!("Check for a new version")]).to_lowercase();
@@ -280,7 +286,7 @@ fn first_row(rows: &[Row], text: &str) -> usize {
     let line_at = rows.iter().position(|row| matches!(row, Row::Line(line) if line.id == "window.new_versions"));
     let Some(at) = line_at else { return 0 };
     let Row::Line(line) = rows[at] else { return 0 };
-    if exact || at == 0 && !line_matches(line, text, false) { at + 1 } else { 0 }
+    if exact || at == 0 && !line_name_matches(line, text) { at + 1 } else { 0 }
 }
 
 fn found_lines(text: &str) -> Vec<&'static Line> {
@@ -375,7 +381,7 @@ impl Shell {
                         let rows = shell.setting_rows(cx);
                         let at = first_row(&rows, &text);
                         let place = places(&rows).get(at).copied().unwrap_or(at);
-                        (at, place)
+                        (at, if place == 1 { 0 } else { place })
                     })
                     .unwrap_or((0, 0));
                 if let Some(form) = shell.settings_form_mut() {

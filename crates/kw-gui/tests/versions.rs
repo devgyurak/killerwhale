@@ -869,7 +869,7 @@ fn given_korean_ui_when_searching_the_check_label_then_enter_checks_not_switches
     desk.chooses(|settings| settings.language = Some(Language::Korean));
     desk.does(ShowSettings);
     desk.settle();
-    desk.write("새 버전 확인");
+    desk.write("버전 확인");
 
     // When
     desk.press("enter", "enter");
