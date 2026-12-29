@@ -174,6 +174,8 @@ struct SavedWait {
     unconfirmed: bool,
     #[serde(default)]
     grace: bool,
+    #[serde(default)]
+    confirmed: bool,
 }
 
 fn message_names(message: &str, id: &str) -> bool {
@@ -431,14 +433,15 @@ impl Status {
                     tasks,
                     unconfirmed: if outside_grace { false } else { self.unconfirmed },
                     grace,
+                    confirmed: outside_grace,
                 });
             }
         }
         self.pending = None;
         self.background_done = false;
         self.background_done_at = None;
-        self.waiting_on_subagents = false;
         if moved {
+            self.waiting_on_subagents = false;
             self.grok_shells.clear();
             self.grok_unknown = false;
             self.waiting_tasks.clear();
@@ -460,6 +463,7 @@ impl Status {
                     tasks: self.started_background.clone(),
                     unconfirmed: false,
                     grace: false,
+                    confirmed: false,
                 });
             }
         }
@@ -471,11 +475,11 @@ impl Status {
         if saved.background_done {
             return false;
         }
-        let unconfirmed = saved.unconfirmed
-            || (saved.grok_shells.is_empty()
-                && saved.tasks.is_empty()
-                && !saved.waiting_on_subagents
-                && !saved.grok_unknown);
+        let unconfirmed = !saved.confirmed
+            && (saved.unconfirmed
+                || saved.grace
+                || !saved.tasks.is_empty()
+                || (saved.grok_shells.is_empty() && !saved.waiting_on_subagents && !saved.grok_unknown));
         self.enter(Activity::Background, now);
         self.pending = Some(saved.outcome);
         self.background_done = false;
@@ -520,6 +524,7 @@ impl Status {
             if outside {
                 saved.grace = false;
                 saved.unconfirmed = false;
+                saved.confirmed = true;
             }
         } else if !active_shells.is_empty()
             || active_unknown
@@ -546,6 +551,7 @@ impl Status {
                 tasks,
                 unconfirmed: if outside { false } else { self.unconfirmed },
                 grace: self.grace && !outside,
+                confirmed: outside,
             });
         }
         if self.restore_saved(now) {
@@ -3394,16 +3400,13 @@ mod tests {
 
         // When
         status.settle(3 + SETTLE, true);
+        let restored = (status.activity, status.pending, status.waiting_tasks.clone(), status.unconfirmed);
         status.settle(3 + 2 * SETTLE, true);
-        let waiting = (status.activity, status.pending, status.waiting_tasks.clone());
-        let ended = status.background_ended(Some("b2"));
-        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 3 + 3 * SETTLE);
 
         // Then
-        assert_eq!(waiting, (Activity::Background, Some(Outcome::Interrupted), vec!["b2".to_owned()]));
-        assert!(ended);
+        assert_eq!(restored, (Activity::Background, Some(Outcome::Interrupted), vec!["b2".to_owned()], true));
         assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
-        assert!(!status.might_have_background());
+        assert!(status.might_have_background());
     }
 
     #[test]

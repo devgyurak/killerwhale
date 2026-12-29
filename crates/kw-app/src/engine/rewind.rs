@@ -91,7 +91,7 @@ impl Engine {
                 })
             })
         {
-            let message = format!("{} has work in the background in this worktree", agent.kind.label());
+            let message = format!("{} may have subagents at work in this worktree", agent.kind.label());
             return Err(Failure::new(FailureKind::Blocked, message));
         }
         if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown).filter(|_| !is_sure) {
