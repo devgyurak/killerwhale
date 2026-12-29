@@ -73,11 +73,15 @@ fn front_belongs_to(processes: &dyn Processes, front: u32, agent: &Agent) -> boo
     false
 }
 
+fn leader_readable(processes: &dyn Processes, front: u32) -> bool {
+    processes.group_of(front).is_some() || processes.parent_of(front).is_some()
+}
+
 fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
     if front_belongs_to(processes, front, agent) {
         return true;
     }
-    if processes.exists(front) {
+    if leader_readable(processes, front) {
         return false;
     }
     let Some(agent_pid) = agent.pid else { return false };
@@ -158,7 +162,7 @@ fn in_front_with_groups(
     if front_belongs_to(processes, front, agent) {
         return true;
     }
-    if processes.exists(front) {
+    if leader_readable(processes, front) {
         return false;
     }
     let Some(members) = groups.get(&front) else { return false };
@@ -274,6 +278,8 @@ struct Table {
     last_groups: HashMap<u32, Vec<u32>>,
     /// When an agent last moved into the foreground, to hold unmarked titles after a shell-to-agent change.
     front_since: HashMap<AgentId, Millis>,
+    /// Unmarked title held for 100 ms after a return to the foreground, by session: title, title time, front group.
+    held_titles: HashMap<SessionId, (String, Millis, u32)>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
     /// Status a program sent before its agent was found, with its group, time and possible sender.
@@ -413,6 +419,41 @@ impl Table {
             !replaced
         });
         changes
+    }
+
+    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis) -> bool {
+        let sessions: Vec<_> = self.held_titles.keys().cloned().collect();
+        let mut changed = false;
+        for session in sessions {
+            let Some((title, title_at, front)) = self.held_titles.get(&session).cloned() else { continue };
+            let chosen = self
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(&session) && agent.in_front)
+                .filter(|agent| {
+                    let start = agent.began_at.max(self.front_since.get(&agent.id).copied().unwrap_or(0));
+                    now >= start.saturating_add(OWN_TITLE_DELAY)
+                        && !title_marks_agent(agent.kind, &title)
+                        && !looks_like_shell_title(agent.kind, &title)
+                        && title_front_matches(processes, &self.last_processes, &self.last_groups, agent, front)
+                })
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+            let Some(id) = chosen else { continue };
+            self.held_titles.remove(&session);
+            for agent in self.records.values_mut().filter(|agent| agent.session.as_ref() == Some(&session)) {
+                let owner = agent.id == id;
+                changed |= agent.title_owner != owner;
+                agent.title_owner = owner;
+            }
+            if let Some(agent) = self.records.get_mut(&id) {
+                agent.title_applied_at = title_at;
+                if let Some(signal) = read_title(agent.kind, &title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+            }
+        }
+        changed
     }
 
     /// Forgets processes that lead to an agent without a living record, or it would never be found again.
@@ -1304,6 +1345,7 @@ impl Agents {
                 }
             }
         }
+        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now);
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
             settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &processes, &session, now);
@@ -1476,7 +1518,7 @@ impl Agents {
 
     fn dead_group_members(&self, session: &SessionId, front: Option<u32>) -> Vec<Process> {
         let Some(front) = front else { return Vec::new() };
-        if self.ports.processes.exists(front) {
+        if leader_readable(self.ports.processes.as_ref(), front) {
             return Vec::new();
         }
         let table = self.table();
@@ -1659,6 +1701,25 @@ impl Agents {
             }
         }
         let (chosen, _) = self.choose_title_owner(&mut table, session, title, title_at, front);
+        if chosen.is_none()
+            && let Some(front) = front
+        {
+            let processes = self.ports.processes.as_ref();
+            let held = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .filter(|agent| {
+                    !title_marks_agent(agent.kind, title)
+                        && !looks_like_shell_title(agent.kind, title)
+                        && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front)
+                })
+                .max_by_key(|agent| agent.started_at)
+                .is_some();
+            if held {
+                table.held_titles.insert(session.clone(), (title.to_owned(), title_at, front));
+            }
+        }
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             agent.title_applied_at = title_at;
             if let Some(signal) = read_title(agent.kind, title) {
@@ -1834,6 +1895,7 @@ impl Agents {
         let mut table = self.table();
         table.early.remove(session);
         table.title_versions.remove(session);
+        table.held_titles.remove(session);
         let (mut changes, mut lost) = (Vec::new(), Vec::new());
         table.records.retain(|id, agent| {
             let theirs = agent.session.as_ref() == Some(session);

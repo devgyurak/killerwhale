@@ -128,7 +128,7 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
             });
         }
         if !title.contains('|') && codex_state_of(title).is_some() {
-            return None;
+            return Some(Signal::Resting);
         }
     }
     // At the end only: a folder or conversation may be called anything.
@@ -195,7 +195,26 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     let aliases = agent_aliases(kind);
     if matches!(
         lower.as_str(),
-        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu" | "-zsh" | "-bash" | "-sh"
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "-zsh"
+            | "-bash"
+            | "-sh"
+            | "fg"
+            | "bg"
+            | "jobs"
+            | "exit"
+            | "logout"
+            | "disown"
+            | "suspend"
+            | "history"
+            | "wait"
     ) || lower
         .strip_prefix("terminal ")
         .is_some_and(|nth| !nth.is_empty() && nth.chars().all(|c| c.is_ascii_digit()))
@@ -665,11 +684,11 @@ mod tests {
     #[case::folder_first_ready("shop | Ready", Some(Signal::Resting))]
     #[case::spinner_over_folder_state("⠹ ready", Some(Signal::Working))]
     #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
-    #[case::plain_state_folder("running", None)]
-    #[case::plain_starting("Starting", None)]
-    #[case::plain_waiting("Waiting", None)]
-    #[case::plain_working("Working", None)]
-    #[case::plain_thinking("Thinking", None)]
+    #[case::plain_state_folder("running", Some(Signal::Resting))]
+    #[case::plain_starting("Starting", Some(Signal::Resting))]
+    #[case::plain_waiting("Waiting", Some(Signal::Resting))]
+    #[case::plain_working("Working", Some(Signal::Resting))]
+    #[case::plain_thinking("Thinking", Some(Signal::Resting))]
     #[case::first_state_wins("Ready | running", Some(Signal::Resting))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,

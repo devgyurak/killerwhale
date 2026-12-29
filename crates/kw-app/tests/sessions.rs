@@ -928,6 +928,31 @@ fn given_unstable_title_with_marked_before_group_when_it_arrives_then_ownership_
 }
 
 #[test]
+fn given_unmarked_title_after_returning_to_the_foreground_when_scanned_later_then_it_is_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("Fix login | shop".into()));
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Idle);
+}
+
+#[test]
 fn given_unstable_program_report_when_agent_is_suspended_then_it_does_not_receive_it() {
     // Given
     let s = setup();
