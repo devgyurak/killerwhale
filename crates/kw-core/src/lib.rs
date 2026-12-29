@@ -1,8 +1,15 @@
 //! Rules and state transitions of killerwhale. Never calls time, randomness, files or processes itself.
 
+// First, because the others use its macros.
+#[macro_use]
+pub mod words;
+
+pub mod absence;
 pub mod agent;
 pub mod archive;
+pub mod attendance;
 pub mod awake;
+pub mod backup;
 pub mod buffer;
 pub mod checkpoint;
 pub mod classes;
@@ -29,6 +36,7 @@ pub mod name;
 pub mod notes;
 pub mod orchestration;
 pub mod order;
+pub mod overlay;
 pub mod path;
 pub mod prices;
 pub mod project;

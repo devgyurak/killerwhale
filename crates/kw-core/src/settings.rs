@@ -11,6 +11,7 @@ use crate::agent::AgentKind;
 use crate::awake::AwakeMode;
 use crate::radar::RadarMode;
 use crate::ui::{EditStyle, ReviewStyle, StartsWith, TerminalLook, or_none};
+use crate::words::Language;
 
 pub const FILE: &str = "settings.toml";
 const HEAD: &str = "# Settings of killerwhale. A change counts as soon as the file is saved.\n";
@@ -56,12 +57,59 @@ impl Default for Presence {
     }
 }
 
+/// What notifications of the system are about. The window shows all of it anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    Permission,
+    Question,
+    Done,
+    Failed,
+    Decision,
+}
+
+/// Which kinds of notifications are sent.
+#[expect(clippy::struct_excessive_bools, reason = "each is a choice of its own")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notices {
+    pub permission: bool,
+    pub question: bool,
+    pub done: bool,
+    pub failed: bool,
+    pub decision: bool,
+}
+
+impl Default for Notices {
+    fn default() -> Self {
+        Self { permission: true, question: true, done: true, failed: true, decision: true }
+    }
+}
+
+impl Notices {
+    pub fn has(&self, kind: NoticeKind) -> bool {
+        match kind {
+            NoticeKind::Permission => self.permission,
+            NoticeKind::Question => self.question,
+            NoticeKind::Done => self.done,
+            NoticeKind::Failed => self.failed,
+            NoticeKind::Decision => self.decision,
+        }
+    }
+
+    pub fn has_any(&self) -> bool {
+        *self != Self { permission: false, question: false, done: false, failed: false, decision: false }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Of the text in the window, in percent, as far as the user has chosen it.
     #[serde(deserialize_with = "or_none")]
     pub text: Option<u16>,
+    /// Of the window. None: that of the system.
+    #[serde(deserialize_with = "or_none")]
+    pub language: Option<Language>,
     /// None: the user has not chosen, and gets a terminal.
     #[serde(deserialize_with = "or_none")]
     pub starts_with: Option<StartsWith>,
@@ -75,6 +123,8 @@ pub struct Settings {
     pub agents: AgentCare,
     #[serde(deserialize_with = "or_none")]
     pub window: Presence,
+    #[serde(deserialize_with = "or_none")]
+    pub notifications: Notices,
     /// Shortcuts by command, for those the user has changed. Without one the command has none.
     #[serde(deserialize_with = "or_none")]
     pub keys: BTreeMap<String, Vec<String>>,
@@ -156,7 +206,7 @@ fn named<T: Copy + Default>(names: &[(&str, T)], value: Option<&Value>) -> Optio
     read(value, find).map(Option::unwrap_or_default)
 }
 
-const ENTRIES: [Entry; 20] = [
+const ENTRIES: [Entry; 26] = [
     Entry {
         table: None,
         name: "text_size",
@@ -164,6 +214,18 @@ const ENTRIES: [Entry; 20] = [
         get: |settings| Some(i64::from(settings.text?).into()),
         set: |settings, value| {
             settings.text = read(value, |value| u16::try_from(value.as_integer()?).ok())?;
+            Some(())
+        },
+    },
+    Entry {
+        table: None,
+        name: "language",
+        wanted: "\"system\", \"en\", or \"ko\"",
+        get: |settings| Some(settings.language?.code().into()),
+        set: |settings, value| {
+            let value = value.filter(|value| value.as_str() != Some("system"));
+            let find = |value: &Value| Language::ALL.into_iter().find(|own| value.as_str() == Some(own.code()));
+            settings.language = read(value, find)?;
             Some(())
         },
     },
@@ -180,7 +242,7 @@ const ENTRIES: [Entry; 20] = [
         set: |settings, value| {
             settings.starts_with = read(value, |value| match value.as_str()? {
                 "terminal" => Some(StartsWith::Terminal),
-                id => AgentKind::ALL.into_iter().find(|kind| kind.id() == id).map(StartsWith::Agent),
+                id => AgentKind::from_id(id).map(StartsWith::Agent),
             })?;
             Some(())
         },
@@ -259,7 +321,21 @@ const ENTRIES: [Entry; 20] = [
     switch!("agents", "add_hooks", agents.adds_hooks),
     switch!("window", "menu_bar", window.menu_bar),
     switch!("window", "new_versions", window.new_versions),
+    switch!("notifications", "permission", notifications.permission),
+    switch!("notifications", "question", notifications.question),
+    switch!("notifications", "done", notifications.done),
+    switch!("notifications", "failed", notifications.failed),
+    switch!("notifications", "decision", notifications.decision),
 ];
+
+fn full_name(table: Option<&str>, name: &str) -> String {
+    table.map_or(name.to_owned(), |table| format!("{table}.{name}"))
+}
+
+/// Everything the file can have, such as `editor.wrap`. The shortcuts are one of them.
+pub fn names() -> Vec<String> {
+    ENTRIES.iter().map(|entry| full_name(entry.table, entry.name)).chain([KEYS.to_owned()]).collect()
+}
 
 /// One shortcut, or a list of them. An empty list takes them all away.
 fn shortcuts(value: &Value) -> Option<Vec<String>> {
@@ -302,7 +378,7 @@ impl Settings {
                 MOST_PROBLEMS => problems.push(Problem { line: None, why: "there is more that does not count".into() }),
                 _ => {}
             };
-            let full = table.map_or(name.to_owned(), |table| format!("{table}.{name}"));
+            let full = full_name(table, name);
             if table == Some(KEYS) {
                 match item.as_value().and_then(shortcuts) {
                     Some(own) => drop(self.keys.insert(name.to_owned(), own)),
@@ -370,6 +446,30 @@ fn changed_keys<'a>(from: &'a Settings, to: &'a Settings) -> impl Iterator<Item 
     names.map(|name| (name.as_str(), to.keys.get(name))).filter(|(name, own)| from.keys.get(*name) != *own)
 }
 
+/// An entry that two settings have different values for, as the file has them. None where the usual one counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub name: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+pub fn differences(from: &Settings, to: &Settings) -> Vec<Difference> {
+    let written = |value: Option<Value>| value.map(|value| value.to_string().trim().to_owned());
+    let entries = ENTRIES.iter().map(|entry| Difference {
+        name: full_name(entry.table, entry.name),
+        from: written((entry.get)(from)),
+        to: written((entry.get)(to)),
+    });
+    let keys = |keys: Option<&Vec<String>>| keys.map(|keys| keys.join(", "));
+    let shortcuts = changed_keys(from, to).map(|(name, to)| Difference {
+        name: full_name(Some(KEYS), name),
+        from: keys(from.keys.get(name)),
+        to: keys(to),
+    });
+    entries.chain(shortcuts).filter(|it| it.from != it.to).collect()
+}
+
 /// The text of the file with what differs between two settings. Everything else in it stays, also how its lines end.
 pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
     let (mark, text) = text.strip_prefix(BYTE_ORDER).map_or(("", text), |rest| (BYTE_ORDER, rest));
@@ -380,6 +480,80 @@ pub fn edited(text: &str, from: &Settings, to: &Settings) -> Result<String, Prob
     let is_windows = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
     let new = if is_windows { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
     Ok(format!("{mark}{new}"))
+}
+
+/// What an entry says, by the names of all that is in it. Neither the order nor remarks nor the way it is written count.
+fn told(item: &Item, path: String, all: &mut BTreeMap<String, String>) {
+    if let Some(table) = item.as_table_like() {
+        // One that is known says nothing without entries.
+        let is_known = || path.is_empty() || ENTRIES.iter().any(|it| it.table.is_some_and(|it| path[1..] == *it));
+        if table.is_empty() && !is_known() && path[1..] != *KEYS {
+            all.insert(path, "nothing in it".into());
+            return;
+        }
+        return table.iter().for_each(|(name, item)| told(item, format!("{path}\n{name}"), all));
+    }
+    let list: Option<Vec<Item>> = match item {
+        Item::ArrayOfTables(list) => Some(list.iter().cloned().map(Item::Table).collect()),
+        Item::Value(Value::Array(list)) => Some(list.iter().cloned().map(Item::Value).collect()),
+        _ => None,
+    };
+    match (list, item.as_value()) {
+        (Some(list), _) => {
+            all.insert(path.clone(), format!("{} in a list", list.len()));
+            list.iter().enumerate().for_each(|(at, item)| told(item, format!("{path}\n{at}"), all));
+        }
+        (None, Some(value)) => drop(all.insert(path, value.clone().decorated("", "").to_string())),
+        (None, None) => {}
+    }
+}
+
+/// The remarks in a text that can be read, wherever they are. The one that every file of killerwhale begins with is none.
+fn remarks(text: &str) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['#', '"', '\'']) {
+        rest = &rest[at..];
+        let quote = &rest[..1];
+        let long = quote.repeat(3);
+        rest = if quote == "#" {
+            let (remark, below) = rest.split_once('\n').unwrap_or((rest, ""));
+            all.push(remark.trim_end());
+            below
+        } else if rest.starts_with(&long) {
+            // Up to two more of them belong to the text.
+            behind(&rest[3..], &long, quote == "\"").trim_start_matches(quote)
+        } else {
+            behind(&rest[1..], quote, quote == "\"")
+        };
+    }
+    all.retain(|remark| *remark != HEAD.trim_end());
+    all.sort_unstable();
+    all
+}
+
+/// What is left behind the end of a text in quotes.
+fn behind<'a>(text: &'a str, end: &str, has_escapes: bool) -> &'a str {
+    let mut from = 0;
+    while let Some(rest) = text.get(from..).filter(|rest| !rest.is_empty()) {
+        if let Some(rest) = rest.strip_prefix(end) {
+            return rest;
+        }
+        let is_escape = has_escapes && rest.starts_with('\\');
+        from += rest.chars().take(if is_escape { 2 } else { 1 }).map(char::len_utf8).sum::<usize>();
+    }
+    ""
+}
+
+/// Do two files say the same, also in remarks and in entries that are not known here? Their order does not count.
+pub fn is_alike(one: &str, other: &str) -> bool {
+    let read = |text: &str| {
+        let document: DocumentMut = text.trim_start_matches(BYTE_ORDER).parse().ok()?;
+        let mut all = BTreeMap::new();
+        told(document.as_item(), String::new(), &mut all);
+        Some(all)
+    };
+    one == other || remarks(one) == remarks(other) && read(one).is_some_and(|one| Some(one) == read(other))
 }
 
 fn changed(text: &str, from: &Settings, to: &Settings) -> Result<String, Problem> {
@@ -503,6 +677,43 @@ toggle-panel = []
         // Then
         assert_eq!(settings, written());
         assert_eq!(problems.iter().map(ToString::to_string).collect::<Vec<_>>(), ["line 4: nothing is called later"]);
+    }
+
+    #[rstest]
+    #[case::own_heading_at_another_entry(&[HEAD, "[agents]\nawake = \"off\"\n"].concat(), "[agents]\nawake = \"off\"\n", true)]
+    #[case::order("a = 1\n# mine\nb = 2\n", "b = 2\na = 1 # mine\n", true)]
+    #[case::other_way_to_write_a_table("a.b = 1\n", "[a]\nb = 1\n", true)]
+    #[case::remark_behind_a_table("[agents] # mine\n", "[agents]\n", false)]
+    #[case::remark_in_a_list("[[later]]\n# mine\nof = 1\n", "[[later]]\nof = 1\n", false)]
+    #[case::value_in_a_list("[[later]]\nof = 1\n", "[[later]]\nof = 2\n", false)]
+    #[case::longer_list("later = [1]\n", "later = [1, 1]\n", false)]
+    #[case::no_remark_in_quotes("a = \"\\\"# one\"\nb = '# two'\n", "b = '# two'\na = \"\\\"# one\"\n", true)]
+    #[case::remark_behind_long_quotes("a = \"\"\"# \"one\"\"\"\" # mine\n", "a = \"\"\"# \"one\"\"\"\"\n", false)]
+    fn given_two_files_when_comparing_them_then_only_what_they_say_counts(
+        #[case] one: &str,
+        #[case] other: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let files = (one, other);
+
+        // When
+        let found = is_alike(files.0, files.1);
+
+        // Then
+        assert_eq!((found, is_alike(other, one)), (expected, expected));
+    }
+
+    #[test]
+    fn given_first_agent_by_its_name_of_earlier_versions_when_reading_then_it_is_grok_without_a_problem() {
+        // Given
+        let text = "start_with = \"cursor\"";
+
+        // When
+        let (settings, problems) = Settings::read(text).unwrap();
+
+        // Then
+        assert_eq!((settings.starts_with, problems.len()), (Some(StartsWith::Agent(AgentKind::Grok)), 0));
     }
 
     #[rstest]
@@ -661,6 +872,44 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
         assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
     }
 
+    #[rstest]
+    #[case::one("language = \"ko\"\n", Some(Language::Korean), 0)]
+    #[case::of_the_system("language = \"system\"\n", None, 0)]
+    #[case::one_we_do_not_have("language = \"tlh\"\n", None, 1)]
+    #[case::not_chosen("", None, 0)]
+    fn given_language_in_the_file_when_reading_then_it_counts_or_is_that_of_the_system(
+        #[case] text: &str,
+        #[case] expected: Option<Language>,
+        #[case] problems: usize,
+    ) {
+        // Given
+        let told = "language must be \"system\", \"en\", or \"ko\"";
+
+        // When
+        let (settings, wrong) = Settings::read(text).unwrap();
+
+        // Then
+        assert_eq!((settings.language, wrong.len()), (expected, problems));
+        assert!(wrong.iter().all(|problem| problem.why == told), "{wrong:?}");
+    }
+
+    #[test]
+    fn given_kinds_of_notifications_that_are_off_when_writing_and_reading_them_then_just_these_are_off() {
+        // Given
+        let notifications = Notices { done: false, decision: false, ..Notices::default() };
+        let to = Settings { notifications, ..Settings::default() };
+
+        // When
+        let text = edited("", &Settings::default(), &to).unwrap();
+
+        // Then
+        assert!(text.ends_with("[notifications]\ndone = false\ndecision = false\n"), "{text}");
+        assert_eq!(Settings::read(&text).unwrap(), (to, vec![]));
+        let kinds =
+            [NoticeKind::Permission, NoticeKind::Question, NoticeKind::Done, NoticeKind::Failed, NoticeKind::Decision];
+        assert_eq!(kinds.map(|kind| notifications.has(kind)), [true, true, false, true, false]);
+    }
+
     #[test]
     fn given_no_file_when_choosing_something_then_only_that_is_written() {
         // Given
@@ -743,5 +992,27 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
 
         // Then
         assert_eq!(settings.map(|settings| settings.text), expected.map(Some));
+    }
+
+    #[test]
+    fn given_settings_when_comparing_them_then_each_difference_has_its_name_in_the_file() {
+        // Given
+        let read = |text: &str| Settings::read(text).unwrap().0;
+        let here = read("text_size = 115\n[agents]\nstay_awake = \"always\"\n[keys]\nzoom = [\"cmd-j\"]");
+        let there = read("text_size = 130\n[agents]\nstay_awake = \"always\"\n[keys]\nsearch = []");
+
+        // When
+        let found = differences(&here, &there);
+
+        // Then
+        let found: Vec<_> = found.iter().map(|it| (it.name.as_str(), it.from.as_deref(), it.to.as_deref())).collect();
+        assert_eq!(
+            found,
+            [
+                ("text_size", Some("115"), Some("130")),
+                ("keys.zoom", Some("cmd-j"), None),
+                ("keys.search", None, Some(""))
+            ]
+        );
     }
 }

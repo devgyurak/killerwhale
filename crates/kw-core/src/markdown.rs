@@ -235,11 +235,11 @@ impl Places {
 /// Why a text has no preview. Whoever draws one goes down with every level, and a text that is too deep ends the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Obstacle {
-    #[error("The file is larger than 1 MiB or has more than 20,000 lines")]
+    #[error("{}", t!("The file is larger than 1 MiB or has more than 20,000 lines"))]
     Large,
-    #[error("One of its parts is too long, or has too much in it")]
+    #[error("{}", t!("One of its parts is too long, or has too much in it"))]
     Long,
-    #[error("Its parts lie too deep in each other")]
+    #[error("{}", t!("Its parts lie too deep in each other"))]
     Deep,
 }
 

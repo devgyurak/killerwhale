@@ -1,9 +1,10 @@
 //! The files of a workspace for the editor: listing, reading, searching, and changing them.
 
-use std::collections::HashMap;
-use std::path::{Component, Path};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kw_core::files::{Entry, sort};
 use kw_core::id::WorkspaceId;
@@ -12,11 +13,15 @@ use kw_core::source_control::stamp;
 use kw_core::text::{Document, LARGEST_FILE};
 use kw_core::toolchain;
 
-use crate::api::{Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Seen};
+use crate::api::{Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, LOOK_BUSY, Seen};
 use crate::ports::{FileError, FileRead, FileTree, SourceControl, Written};
 
 /// More files than this are not offered by name.
 const MOST_NAMES: usize = 100_000;
+/// How long a look waits for another look of the same workspace before answering that it is busy.
+const LOOK_WAIT: Duration = Duration::from_secs(2);
+/// How many looks may wait on one workspace's disk at once.
+const MOST_LOOKS: usize = 4;
 
 /// A file that tells how a project is tested is not larger.
 const LARGEST_MANIFEST: u64 = 1024 * 1024;
@@ -38,6 +43,42 @@ pub struct WorkFiles {
     searches: Mutex<HashMap<WorkspaceId, Arc<AtomicBool>>>,
     /// The same for what is copied into one.
     copies: Mutex<Vec<(WorkspaceId, Arc<AtomicBool>)>>,
+    /// Looks in flight, keyed by their paths, and how many wait on each workspace.
+    looks: Mutex<LookState>,
+    look_done: Condvar,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LookKey {
+    workspace: WorkspaceId,
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct LookState {
+    keys: HashSet<LookKey>,
+    counts: HashMap<WorkspaceId, usize>,
+}
+
+struct LookGuard<'a> {
+    looks: &'a Mutex<LookState>,
+    look_done: &'a Condvar,
+    key: LookKey,
+}
+
+impl Drop for LookGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.looks.lock().unwrap_or_else(PoisonError::into_inner);
+        state.keys.remove(&self.key);
+        if let Some(count) = state.counts.get_mut(&self.key.workspace) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.counts.remove(&self.key.workspace);
+            }
+        }
+        self.look_done.notify_all();
+    }
 }
 
 impl From<FileError> for Failure {
@@ -66,7 +107,46 @@ fn check(path: &Path) -> Result<(), FileError> {
 
 impl WorkFiles {
     pub fn new(disk: Arc<dyn FileTree>, git: Arc<dyn SourceControl>) -> Self {
-        Self { disk, git, searches: Mutex::default(), copies: Mutex::default() }
+        Self {
+            disk,
+            git,
+            searches: Mutex::default(),
+            copies: Mutex::default(),
+            looks: Mutex::default(),
+            look_done: Condvar::new(),
+        }
+    }
+
+    fn begin_look(
+        &self,
+        workspace: WorkspaceId,
+        mut folders: Vec<PathBuf>,
+        mut files: Vec<PathBuf>,
+    ) -> Result<LookGuard<'_>, Failure> {
+        folders.sort();
+        folders.dedup();
+        files.sort();
+        files.dedup();
+        let key = LookKey { workspace, folders, files };
+        let deadline = Instant::now() + LOOK_WAIT;
+        let mut state = self.looks.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let count = state.counts.get(&key.workspace).copied().unwrap_or(0);
+            if !state.keys.contains(&key) && count < MOST_LOOKS {
+                state.keys.insert(key.clone());
+                *state.counts.entry(key.workspace.clone()).or_default() += 1;
+                return Ok(LookGuard { looks: &self.looks, look_done: &self.look_done, key });
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(Failure::new(FailureKind::Unavailable, LOOK_BUSY));
+            }
+            let (next, _) = self
+                .look_done
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(PoisonError::into_inner);
+            state = next;
+        }
     }
 
     /// The command that tests the project in a folder, when its files tell exactly one.
@@ -83,6 +163,14 @@ impl WorkFiles {
     }
 
     pub fn answer(&self, place: &Place, ask: FileAsk) -> Result<FileAnswer, Failure> {
+        let _look = match &ask {
+            FileAsk::Look { folders, files } => Some(self.begin_look(
+                place.workspace.clone(),
+                folders.iter().map(|seen| seen.path.clone()).collect(),
+                files.iter().map(|seen| seen.path.clone()).collect(),
+            )?),
+            _ => None,
+        };
         let root = &place.root;
         Ok(match ask {
             FileAsk::Look { folders, files } => FileAnswer::Look {

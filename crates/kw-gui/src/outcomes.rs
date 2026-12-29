@@ -1,18 +1,19 @@
 //! What the worktrees in the sidebar have come to: how much they changed, and what became of their pull requests.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Hsla, Subscription, Task};
 use kw_app::api::{Look, Reply, Request};
+use kw_app::ports::PullError;
 use kw_core::agent::Activity;
 use kw_core::forge::Forge;
 use kw_core::id::WorkspaceId;
-use kw_core::project::{Project, ProjectKind, Workspace};
+use kw_core::project::{Millis, Project, ProjectKind, Workspace};
 use kw_core::pull_request::{Checks, PullAnswer, PullRequest, PullState, Review};
 use kw_core::source_control::{Digest, short_ref};
 
-use crate::store::{Connection, Store};
+use crate::store::{Connection, Store, now};
 use crate::theme::Palette;
 use crate::trees::pause;
 
@@ -34,6 +35,8 @@ struct Pull {
     /// None when it could not be read yet.
     answer: Option<PullAnswer>,
     asked: Instant,
+    /// Why GitHub did not answer about it the last time.
+    refused: Option<String>,
 }
 
 /// A worktree whose numbers could not be read.
@@ -69,6 +72,13 @@ pub struct Outcomes {
     /// The user waits for this one.
     urgent: Option<WorkspaceId>,
     selected: Option<WorkspaceId>,
+    /// There are some that only a user who was away wants to know of.
+    has_unheard: bool,
+    /// When the user came back the last time, and which of those were asked about since then.
+    back: Option<Millis>,
+    asked_since: HashSet<WorkspaceId>,
+    /// Those with an open pull request at that time. A late answer from before may say that it is not open any more.
+    awaited: Vec<WorkspaceId>,
     is_window_active: bool,
     is_live: bool,
     looking: Option<Task<()>>,
@@ -113,6 +123,10 @@ impl Outcomes {
             rests_until: None,
             urgent: None,
             selected: None,
+            has_unheard: false,
+            back: None,
+            asked_since: HashSet::new(),
+            awaited: Vec::new(),
             is_window_active: true,
             is_live: false,
             looking: None,
@@ -134,6 +148,12 @@ impl Outcomes {
     /// Why nobody knows about pull requests.
     pub fn trouble(&self) -> Option<&str> {
         self.trouble.as_deref()
+    }
+
+    /// Why nobody knows about this one. What was wrong with another one may have nothing to do with it.
+    pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<String> {
+        let own = self.pulls.get(workspace).and_then(|pull| pull.refused.clone());
+        own.or_else(|| Some(t!("not asked yet, because another question failed: {why}", why = self.trouble()?)))
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
@@ -167,6 +187,26 @@ impl Outcomes {
         projects.filter(is_open).flat_map(own).collect()
     }
 
+    /// Also those of which the daemon has heard, but with an answer from before the user came back.
+    pub(crate) fn pulls_to_hear_of(&self, store: &Store) -> Vec<WorkspaceId> {
+        let open = &store.state.news.open_pulls;
+        open.iter().chain(self.awaited.iter().filter(|id| !open.contains(id))).cloned().collect()
+    }
+
+    /// Those with a pull request about which nobody knows yet what has happened while the user was away.
+    fn unheard(&self, shown: &[(Workspace, Project)], cx: &Context<Self>) -> Vec<(Workspace, Project)> {
+        let store = self.store.read(cx);
+        let pulls = self.pulls_to_hear_of(store);
+        let unheard = store.attendance.unheard(&pulls).into_iter();
+        let hidden = unheard.filter(|id| !shown.iter().any(|(workspace, _)| workspace.id == **id));
+        let whole = |id: &WorkspaceId| {
+            let workspace = store.state.workspaces.iter().find(|workspace| workspace.id == *id && workspace.present)?;
+            let project = store.state.projects.iter().find(|project| project.id == workspace.project)?;
+            Some((workspace.clone(), project.clone()))
+        };
+        hidden.filter_map(whole).collect()
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown(cx);
         let store = self.store.read(cx);
@@ -180,6 +220,7 @@ impl Outcomes {
         self.digests.retain(|id, _| !is_gone(id));
         self.pulls.retain(|id, _| !is_gone(id));
         self.unread.retain(|id, _| !is_gone(id));
+        self.awaited.retain(|id| !is_gone(id));
         for (id, mark) in &marks {
             if self.marks.get(id).is_some_and(|before| before != mark) && !self.soon.contains(id) {
                 self.soon.push_back(id.clone());
@@ -192,8 +233,22 @@ impl Outcomes {
             // Nothing that failed before says anything about the daemon that is there now.
             self.unread.clear();
             (self.fails, self.trouble, self.rests_until) = (0, None, None);
+            self.pulls.values_mut().for_each(|pull| pull.refused = None);
         }
-        let is_other = self.selected != selected;
+        let has_unheard = !self.unheard(&shown, cx).is_empty();
+        let back = self.store.read(cx).attendance.back();
+        let is_return = back.is_some() && back != self.back;
+        if is_return {
+            self.asked_since.clear();
+            self.awaited.clone_from(&self.store.read(cx).state.news.open_pulls);
+            if self.fails > 0 {
+                // The network may be back as well. The next failure is a first one again.
+                (self.fails, self.rests_until) = (0, None);
+            }
+        }
+        self.back = back;
+        let is_other = self.selected != selected || is_return || (has_unheard && !self.has_unheard);
+        self.has_unheard = has_unheard;
         (self.is_live, self.selected) = (is_live, selected);
         if has_changed {
             self.look_on(cx);
@@ -280,20 +335,20 @@ impl Outcomes {
                     Next::End => return,
                 };
                 let request = Request::Look { workspace: workspace.clone(), look: Look::PullRequest };
-                let Ok(reply) = outcomes.update(cx, |outcomes, cx| {
+                let Ok((reply, back)) = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = true;
-                    outcomes.store.read(cx).request(request, cx)
+                    (outcomes.store.read(cx).request(request, cx), outcomes.back)
                 }) else {
                     return;
                 };
                 let answer = match reply.await {
                     Ok(Reply::PullRequest(answer)) => Ok(answer),
-                    Ok(_) => Err("the daemon gave an unexpected answer".to_owned()),
+                    Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                     Err(failure) => Err(failure.message),
                 };
                 let is_heard = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = false;
-                    outcomes.receive(workspace, answer, cx);
+                    outcomes.receive(workspace, answer, back, cx);
                 });
                 if is_heard.is_err() {
                     return;
@@ -332,8 +387,11 @@ impl Outcomes {
         }
         let now = cx.background_executor().now();
         let shown = self.shown(cx);
+        // Also those that nobody can see, as long as the user is told what has become of them.
+        let hidden = self.unheard(&shown, cx);
         let own: Vec<_> = shown
             .iter()
+            .chain(&hidden)
             .filter(|(workspace, project)| {
                 workspace.branch.is_some() && project.forge.as_ref().is_some_and(Forge::is_github)
             })
@@ -346,16 +404,21 @@ impl Outcomes {
         if !rest.is_zero() {
             return Next::Wait(rest);
         }
+        let store = self.store.read(cx);
+        let pulls = self.pulls_to_hear_of(store);
+        let unheard = store.attendance.unheard(&pulls);
+        // An answer from before the user went away does not say what has happened meanwhile.
+        let is_awaited = |id: &WorkspaceId| unheard.contains(&id) && !self.asked_since.contains(id);
         let wait = |id: &WorkspaceId| {
-            let Some(pull) = self.pulls.get(id) else { return Duration::ZERO };
+            let Some(pull) = self.pulls.get(id).filter(|_| !is_awaited(id)) else { return Duration::ZERO };
             let is_selected = self.selected.as_ref() == Some(id);
             keeps(pull.answer.as_ref(), is_selected).saturating_sub(now.saturating_duration_since(pull.asked))
         };
-        // The one the user looks at comes first when several are due.
+        // When several are due, first those that the user is told about, and then the one they look at.
         let next = own
             .iter()
-            .map(|id| (wait(id), self.selected.as_ref() != Some(id), *id))
-            .min_by_key(|(wait, other, _)| (*wait, *other));
+            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), *id))
+            .min_by_key(|(wait, turn, _)| (*wait, *turn));
         match next {
             Some((Duration::ZERO, _, id)) => Next::Ask(id.clone()),
             Some((wait, ..)) => Next::Wait(wait),
@@ -363,14 +426,33 @@ impl Outcomes {
         }
     }
 
-    fn receive(&mut self, workspace: WorkspaceId, answer: Result<PullAnswer, String>, cx: &mut Context<Self>) {
+    /// `back` is the return after which it was asked.
+    fn receive(
+        &mut self,
+        workspace: WorkspaceId,
+        answer: Result<PullAnswer, String>,
+        back: Option<Millis>,
+        cx: &mut Context<Self>,
+    ) {
+        // Somebody who does not want to be told is still there.
+        let is_since = self.store.read(cx).attendance.back().is_none_or(|now| Some(now) == back);
         let asked = cx.background_executor().now();
         let before = (self.pull(&workspace).cloned(), self.trouble.clone());
         let is_first = !self.pulls.contains_key(&workspace);
-        let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked });
+        // While GitHub takes no more questions, nobody has asked it.
+        let is_limited = answer.as_ref().is_err_and(|why| *why == PullError::RateLimited.to_string());
+        if is_since && !is_limited {
+            self.asked_since.insert(workspace.clone());
+        }
+        let known = self.pulls.entry(workspace.clone()).or_insert(Pull { answer: None, asked, refused: None });
         known.asked = asked;
+        let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
+        let has_changed = had != known.refused;
         let rest = match answer {
             Ok(answer) => {
+                if is_since {
+                    self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
+                }
                 let was_asked = matches!(answer, PullAnswer::None | PullAnswer::Found(_));
                 known.answer = Some(answer);
                 if was_asked {
@@ -382,6 +464,8 @@ impl Outcomes {
                     (true, false) => GAP,
                 }
             }
+            // The network may be back since then, as the user is.
+            Err(_) if !is_since => FIRST_GAP,
             Err(why) => {
                 self.fails += 1;
                 self.trouble = Some(why);
@@ -389,7 +473,7 @@ impl Outcomes {
             }
         };
         self.rests_until = Some(asked + rest);
-        if before != (self.pull(&workspace).cloned(), self.trouble.clone()) {
+        if has_changed || before != (self.pull(&workspace).cloned(), self.trouble.clone()) {
             cx.notify();
         }
     }
@@ -426,12 +510,8 @@ fn short(count: u32) -> String {
     if count < 10_000 { count.to_string() } else { format!("{}k", count / 1000) }
 }
 
-fn some(count: u32, one: &str, several: &str) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        count => Some(format!("{count} {several}")),
-    }
+fn some(count: u32, text: impl FnOnce(u32) -> String) -> Option<String> {
+    (count > 0).then(|| text(count))
 }
 
 /// Commits that nobody but this computer has.
@@ -448,8 +528,11 @@ pub fn parts(digest: &Digest) -> Vec<Part> {
     let line = |count: u32, sign: &str, tone| (count > 0).then(|| (format!("{sign}{}", short(count)), tone));
     let state = match (digest.conflicts, digest.operation) {
         (0, Some(operation)) => Some((operation.label().to_owned(), Tone::Danger)),
-        (0, None) => (digest.uncommitted > 0).then(|| (format!("{} uncommitted", digest.uncommitted), Tone::Plain)),
-        (conflicts, _) => some(conflicts, "conflict", "conflicts").map(|text| (text, Tone::Danger)),
+        (0, None) => {
+            (digest.uncommitted > 0).then(|| (t!("{count} uncommitted", count = digest.uncommitted), Tone::Plain))
+        }
+        (conflicts, _) => some(conflicts, |count| tn!(count, "{count} conflict", "{count} conflicts"))
+            .map(|text| (text, Tone::Danger)),
     };
     let parts = [
         line(lines.added, "+", Tone::Added),
@@ -465,9 +548,9 @@ pub fn parts(digest: &Digest) -> Vec<Part> {
 pub fn pull_part(pull: &PullRequest) -> Part {
     let number = pull.number;
     match (pull.state, pull.checks) {
-        (PullState::Merged, _) => (format!("#{number} merged"), Tone::Plain),
-        (PullState::Closed, _) => (format!("#{number} closed"), Tone::Plain),
-        _ if pull.has_conflicts => (format!("#{number} conflicts"), Tone::Danger),
+        (PullState::Merged, _) => (t!("#{number} merged", number = number), Tone::Plain),
+        (PullState::Closed, _) => (t!("#{number} closed", number = number), Tone::Plain),
+        _ if pull.has_conflicts => (t!("#{number} conflicts", number = number), Tone::Danger),
         (_, Checks::Failed) => (format!("#{number} \u{2717}"), Tone::Danger),
         (_, Checks::Passed) => (format!("#{number} \u{2713}"), Tone::Added),
         (_, Checks::Pending) => (format!("#{number} \u{2026}"), Tone::Plain),
@@ -483,42 +566,57 @@ pub fn describe(digest: Option<&Digest>, pull: Option<&PullRequest>) -> Vec<Stri
             let base = short_ref(&distance.base);
             if distance.lines.added + distance.lines.removed > 0 {
                 let lines_changed = distance.lines;
-                lines.push(format!(
-                    "{} lines added, {} removed since {base}",
-                    lines_changed.added, lines_changed.removed
+                lines.push(t!(
+                    "{added} lines added, {removed} removed since {base}",
+                    added = lines_changed.added,
+                    removed = lines_changed.removed,
+                    base = base
                 ));
             }
-            lines.extend(some(distance.behind, "new commit", "new commits").map(|new| format!("{new} in {base}")));
+            lines.extend(some(distance.behind, |count| {
+                tn!(count, "{count} new commit in {base}", "{count} new commits in {base}", base = base)
+            }));
         }
-        lines.extend(some(digest.uncommitted, "file not committed", "files not committed"));
-        lines.extend(some(digest.conflicts, "file with conflicts", "files with conflicts"));
-        lines.extend(digest.operation.map(|operation| format!("{} in progress", operation.label())));
-        lines.extend(some(unpushed(digest), "commit not pushed", "commits not pushed"));
-        lines.extend(some(digest.behind, "commit to pull", "commits to pull"));
+        lines.extend(some(digest.uncommitted, |count| {
+            tn!(count, "{count} file not committed", "{count} files not committed")
+        }));
+        lines.extend(some(digest.conflicts, |count| {
+            tn!(count, "{count} file with conflicts", "{count} files with conflicts")
+        }));
+        lines.extend(digest.operation.map(|operation| t!("{operation} in progress", operation = operation.label())));
+        lines.extend(some(unpushed(digest), |count| {
+            tn!(count, "{count} commit not pushed", "{count} commits not pushed")
+        }));
+        lines.extend(some(digest.behind, |count| tn!(count, "{count} commit to pull", "{count} commits to pull")));
     }
     if let Some(pull) = pull {
         let state = match pull.state {
-            PullState::Open => "open",
-            PullState::Draft => "a draft",
-            PullState::Merged => "merged",
-            PullState::Closed => "closed",
+            PullState::Open => t!("open|pull request"),
+            PullState::Draft => t!("a draft"),
+            PullState::Merged => t!("merged|pull request"),
+            PullState::Closed => t!("closed|pull request"),
         };
-        lines.push(format!("Pull request #{} is {state}: {}", pull.number, pull.title));
+        lines.push(t!(
+            "Pull request #{number} is {state}: {title}",
+            number = pull.number,
+            state = state,
+            title = pull.title
+        ));
         if pull.is_open() {
             let checks = match pull.checks {
                 Checks::None => None,
-                Checks::Failed => Some("Its checks have failed"),
-                Checks::Cancelled => Some("Its checks were cancelled"),
-                Checks::Pending => Some("Its checks run"),
-                Checks::Passed => Some("Its checks have passed"),
-                Checks::Neutral => Some("Its checks have ended"),
+                Checks::Failed => Some(t!("Its checks have failed")),
+                Checks::Cancelled => Some(t!("Its checks were cancelled")),
+                Checks::Pending => Some(t!("Its checks run")),
+                Checks::Passed => Some(t!("Its checks have passed")),
+                Checks::Neutral => Some(t!("Its checks have ended")),
             };
             let review = pull.review.map(|review| match review {
-                Review::Approved => "It is approved",
-                Review::ChangesRequested => "A reviewer asks for changes",
-                Review::Required => "It waits for a review",
+                Review::Approved => t!("It is approved"),
+                Review::ChangesRequested => t!("A reviewer asks for changes"),
+                Review::Required => t!("It waits for a review"),
             });
-            let conflicts = pull.has_conflicts.then_some("It has conflicts with its base");
+            let conflicts = pull.has_conflicts.then_some(t!("It has conflicts with its base"));
             lines.extend([checks, review, conflicts].into_iter().flatten().map(str::to_owned));
         }
     }

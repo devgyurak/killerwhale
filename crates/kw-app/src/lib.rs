@@ -3,8 +3,10 @@
 pub mod agents;
 pub mod api;
 pub mod awake;
+pub mod backup;
 pub mod changes;
 pub mod checks;
+pub mod chronicle;
 pub mod comebacks;
 pub mod computer;
 pub mod engine;

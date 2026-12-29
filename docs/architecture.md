@@ -29,9 +29,13 @@ Begin with this page, then read the one about what you change. Each begins with 
 | [Conflicts, checks, and going back](design/conflicts.md) | Merges that are tried out, tests the daemon runs, and files as they were before a turn |
 | [Costs and scores](design/costs.md) | What agents have used, and how good their work was |
 | [Classes](design/classes.md) | The class diagram |
+| [All worktrees](design/overlay.md) | What all worktrees have changed, in one view |
 | [Window](design/window.md) | Layout, settings, shortcuts, sidebar, dialogs, and measurements |
+| [Languages of the window](design/languages.md) | Which language it has, what stays English, and how texts are added |
+| [While you were away](design/absence.md) | What has happened while the user was away, and how they are told |
 | [Terminals in the window](design/window-terminals.md) | Drawing, input methods, keys, search, and links |
 | [Files, editor, and review](design/editor.md) | Files, language servers, unsaved text, and notes about changes |
+| [Backup of the settings](design/backup.md) | Encrypted copies in a git repository |
 | [Computer use](design/computer-use.md) | Reading and operating other applications |
 | [Packages](design/packages.md) | What users get, and how releases are made |
 | [Open decisions](decisions.md) | What was chosen while building, and why |
@@ -63,6 +67,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-agents` | adapter | The agent programs: which run and where, starting them through the login shell, their hooks, and their plan limits |
 | `kw-desktop` | adapter | Reads and operates the windows of other applications, in a program of its own |
 | `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
+| `kw-vault` | adapter | Encrypts the settings with a password, and keeps the key of automatic backups in the keychain of the system |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
 | `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
@@ -76,10 +81,13 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
 - The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
-- The film in `README.md` and on the site is the window itself with a made-up project, drawn without a screen. `cargo run -p kw-gui --example film -- <folder>` draws its pictures, and `node scripts/film.mjs <folder>` in `site/` makes `film.mp4`, `film.webp` for GitHub, and `film.jpg` from them. It needs ffmpeg, `img2webp`, and `playwright-core` with its Chromium, which is no dependency of the site (the script says how to install both). Make it anew when the window looks different.
-- `merges`, `waiting`, `conflict`, and `rewind-dark` in `assets/readme/` come from the pictures of the same example. All of them follow one made-up change, so what one shows has to fit the others.
+- The film in `README.md` and on the site is the window itself with a made-up project, drawn without a screen. `cargo run -p kw-gui --example film -- <folder>` draws its pictures, and `node scripts/film.mjs <folder>` in `site/` makes `film.mp4`, `film.webm` for browsers without H.264, `film.webp` for GitHub, and `film.jpg` from them. It needs ffmpeg, `img2webp`, and `playwright-core` with its Chromium, which is no dependency of the site (the script says how to install both). Make it anew when the window looks different.
+- The four files of the film belong together, and `assets/readme/.film.json` has the checksum of each. When `film.mjs` is interrupted while it puts them in place, or only some of them are taken back from git, `npm run sync` says so and stops. The next run of `film.mjs` puts it right. Runs that end at the same time leave the film of one of them.
+- A browser that has neither format gets the picture and a sentence, and no button.
+- `news`, `worktrees`, `merges`, `waiting`, `conflict`, and `rewind-dark` in `assets/readme/` are cut from the pictures of the same example. All of them follow one made-up change, so what one shows has to fit the others.
+- `agents`, `classes`, `editor`, `pull-request`, and `review` are cut from what tests of `kw-gui` leave with `KW_GUI_SHOTS` and `KW_GUI_DARK`: `graph`, `classes`, `problems`, `pull-request`, and `note`.
 - A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. Take them again when the logo, the colors or the first line of the landing page, or the picture of the merge order changes.
-- The stop gate does not build the site. Run `npm run check` and `npm run build` in `site/` after changing it. The build fails when a link of the site to itself leads nowhere, also after a heading of `README.md` got another name. CI does both.
+- The stop gate does not build the site. Run `npm test`, `npm run check`, and `npm run build` in `site/` after changing it. The build fails when a link of the site to itself leads nowhere, also after a heading of `README.md` got another name. CI does all three.
 - A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does by itself, so the site always describes a version that people can download. The way by hand in [Releasing](releasing.md) is only for when that job fails.
 
 ## Workspace settings

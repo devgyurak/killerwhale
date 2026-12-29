@@ -93,8 +93,6 @@ pub(crate) const EVENTS: &[(&[AgentKind], &str, Option<&str>)] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum HookError {
-    #[error("{0} has no hooks killerwhale can use")]
-    Unsupported(&'static str),
     #[error("{0} is not in the expected form, so it was not changed: {1}")]
     Unreadable(PathBuf, String),
     #[error("{0} was not written by killerwhale, so it was not changed")]
@@ -396,8 +394,8 @@ impl Hooks {
         }
     }
 
-    pub fn file(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
-        Ok(match kind {
+    pub fn file(&self, kind: AgentKind) -> PathBuf {
+        match kind {
             AgentKind::Claude => self.claude.join("settings.json"),
             AgentKind::Codex => self.codex.join("hooks.json"),
             AgentKind::Grok => self.grok.join("hooks/killerwhale.json"),
@@ -406,8 +404,7 @@ impl Hooks {
             AgentKind::Copilot => self.copilot.join("hooks/killerwhale.json"),
             // The program of the terminal takes only folders, and the server skips one that has nothing but this file.
             AgentKind::Opencode => self.opencode.join("plugins/killerwhale/tui.js"),
-            _ => return Err(HookError::Unsupported(kind.label())),
-        })
+        }
     }
 
     /// Nobody else has a reason to write to this file.
@@ -427,7 +424,7 @@ impl Hooks {
     /// Content of the file with or without our entries. None when nothing else is left in it. Settings other than the
     /// hooks keep their text to the letter.
     fn edited(&self, kind: AgentKind, before: Option<&[u8]>, installed: bool) -> Result<Option<Vec<u8>>, HookError> {
-        let path = self.file(kind)?;
+        let path = self.file(kind);
         if let Some(own) = self.own_file(kind) {
             return match before {
                 Some(before) if !before.starts_with(SCRIPT_MARK) && installed => Err(HookError::Foreign(path)),
@@ -485,7 +482,7 @@ impl Hooks {
             let is_own = content.starts_with(SCRIPT_MARK) && content != empty(kind);
             return Ok(is_own.then(|| String::from_utf8_lossy(content).into()));
         }
-        let refuse = |e: serde_json::Error| HookError::Unreadable(self.file(kind).unwrap_or_default(), e.to_string());
+        let refuse = |e: serde_json::Error| HookError::Unreadable(self.file(kind), e.to_string());
         let text = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content).trim_ascii();
         let settings = if text.is_empty() { Map::new() } else { serde_json::from_slice(text).map_err(refuse)? };
         let own = ours(&settings);
@@ -494,7 +491,7 @@ impl Hooks {
 
     /// What is ours in the file now, and what it would be after an installation.
     fn own_parts(&self, kind: AgentKind) -> Result<Option<(Value, Option<Value>)>, HookError> {
-        let Some(content) = read(&self.file(kind)?)? else { return Ok(None) };
+        let Some(content) = read(&self.file(kind))? else { return Ok(None) };
         let Some(own) = self.own_part(kind, &content)? else { return Ok(None) };
         let new = self.edited(kind, Some(&content), true)?.unwrap_or_default();
         Ok(Some((own, self.own_part(kind, &new)?)))
@@ -508,27 +505,27 @@ impl Hooks {
         })
     }
 
-    /// The same for somebody who has to decide about it. None when the agent has no hooks we can use.
-    pub fn told(&self, kind: AgentKind) -> Option<AgentHooks> {
-        let file = self.file(kind).ok()?.display().to_string();
-        Some(AgentHooks { kind, file, state: self.state(kind).map_err(|e| e.to_string()) })
+    /// The same for somebody who has to decide about it.
+    pub fn told(&self, kind: AgentKind) -> AgentHooks {
+        let file = self.file(kind).display().to_string();
+        AgentHooks { kind, file, state: self.state(kind).map_err(|e| e.to_string()) }
     }
 
     /// What the file was before we first changed it. An agent can have several folders, as with `CLAUDE_CONFIG_DIR`.
-    fn backup(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
-        Ok(self.backups.join(format!("{}-hooks-{}", kind.id(), short_name(&resolved(&self.file(kind)?)))))
+    fn backup(&self, kind: AgentKind) -> PathBuf {
+        self.backups.join(format!("{}-hooks-{}", kind.id(), short_name(&resolved(&self.file(kind)))))
     }
 
     /// What we wrote last, after a line that says whether there was a file before.
-    fn note(&self, kind: AgentKind) -> Result<PathBuf, HookError> {
-        Ok(self.backup(kind)?.with_extension(NOTED))
+    fn note(&self, kind: AgentKind) -> PathBuf {
+        self.backup(kind).with_extension(NOTED)
     }
 
     /// What we keep about the file is under one of these names. The user may make it a link, or let it lead elsewhere.
     fn names(&self, kind: AgentKind) -> Result<[PathBuf; 2], HookError> {
-        let file = self.file(kind)?;
+        let file = self.file(kind);
         let own = self.backups.join(format!("{}-hooks-{}", kind.id(), short_name(&file)));
-        Ok([self.backup(kind)?, own])
+        Ok([self.backup(kind), own])
     }
 
     /// Held while files change, so that two of us do not take each other's result for that of the user.
@@ -544,7 +541,7 @@ impl Hooks {
     /// Whether the file is new, and what we wrote.
     fn noted(&self, kind: AgentKind) -> Option<(bool, Vec<u8>)> {
         // Without the note the entries are taken out one by one.
-        let note = read(&self.note(kind).ok()?).ok()??;
+        let note = read(&self.note(kind)).ok()??;
         let end = note.iter().position(|b| *b == b'\n')?;
         Some((note.starts_with(b"new"), note.get(end + 1..)?.to_vec()))
     }
@@ -633,7 +630,7 @@ impl Hooks {
 
     /// Nothing is written when the file is already as it should be. The lock must be held.
     fn change(&self, kind: AgentKind, installed: bool) -> Result<PathBuf, HookError> {
-        let path = self.file(kind)?;
+        let path = self.file(kind);
         let before = read(&path)?;
         let after = self.edited(kind, before.as_deref(), installed)?;
         if after == before {
@@ -655,12 +652,12 @@ impl Hooks {
             write_file(&path, after, Some(before.as_deref()))?;
             // Afterwards, because they say that our entries have been there.
             if let Some(original) = backup {
-                write_file(&self.backup(kind)?, &original, None)?;
+                write_file(&self.backup(kind), &original, None)?;
             }
-            write_file(&self.note(kind)?, &note, None)?;
+            write_file(&self.note(kind), &note, None)?;
             return Ok(path);
         }
-        let original = if is_untouched && !is_new { read(&self.backup(kind)?)? } else { None };
+        let original = if is_untouched && !is_new { read(&self.backup(kind))? } else { None };
         let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         match (original.or(after), &before) {
             (Some(after), _) => write_file(&path, &after, Some(before.as_deref()))?,
@@ -675,7 +672,7 @@ impl Hooks {
             (None, _) => write_file(&path, &empty(kind), Some(before.as_deref()))?,
         }
         // It only saves work.
-        let _ = std::fs::remove_file(self.note(kind)?);
+        let _ = std::fs::remove_file(self.note(kind));
         Ok(path)
     }
 }

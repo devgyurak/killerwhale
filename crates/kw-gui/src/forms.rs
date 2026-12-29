@@ -24,6 +24,7 @@ use crate::shell::Shell;
 use crate::sidebar::ago;
 use crate::store::now;
 use crate::theme::{self, Palette, dp};
+use crate::words::Hinted;
 
 const MOST_BRANCHES: usize = 6;
 
@@ -114,7 +115,7 @@ impl PullForm {
             Some(PullPlan::Blocked { why }) => Some(why.clone()),
             // One in another project has its owner in the name, so it is never the same.
             Some(PullPlan::Possible { from, .. }) if is_into_itself(base, "origin", from) => {
-                Some("A branch cannot be merged into itself. Make a worktree for the changes.".to_owned())
+                Some(t!("A branch cannot be merged into itself. Make a worktree for the changes.").to_owned())
             }
             _ => None,
         }
@@ -201,7 +202,7 @@ impl Shell {
 
     pub(crate) fn text(
         &self,
-        placeholder: &'static str,
+        hint: &'static str,
         lines: (usize, usize),
         on_enter: OnEnter,
         window: &mut Window,
@@ -209,7 +210,7 @@ impl Shell {
     ) -> Text {
         let accepts = on_enter == OnEnter::Accept;
         let input = cx.new(|cx| {
-            let input = TextareaState::new(window, cx).auto_grow(lines.0, lines.1).placeholder(placeholder);
+            let input = TextareaState::new(window, cx).auto_grow(lines.0, lines.1).hinted(hint, window, cx);
             input.submit_on_enter(accepts)
         });
         let events = cx.subscribe_in(&input, window, move |shell, _, event, window, cx| match event {
@@ -224,7 +225,7 @@ impl Shell {
         let is_git = |id: &ProjectId| store.state.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let current = store.selected().map(|workspace| workspace.project.clone());
         let Some(project) = project.or(current).filter(is_git) else {
-            self.trouble = Some("worktrees need a project with a git repository".into());
+            self.trouble = Some(t!("worktrees need a project with a git repository").into());
             cx.notify();
             return;
         };
@@ -232,7 +233,7 @@ impl Shell {
         let any = store.workspaces_of(&project).find(|workspace| workspace.present).map(|own| own.id.clone());
         let name = self.field("fix-login", window, cx, |_, _, cx| cx.notify());
         let base = Self::base_field(window, cx);
-        let prompt = self.text("What should it do? (optional)", (3, 12), OnEnter::Accept, window, cx);
+        let prompt = self.text(later!("What should it do? (optional)"), (3, 12), OnEnter::Accept, window, cx);
         let [own_name, own_prompt] = self.kept.trees.remove(&project).unwrap_or_default();
         name.input.update(cx, |input, cx| {
             input.set_value(own_name, window, cx);
@@ -299,7 +300,7 @@ impl Shell {
     }
 
     fn base_field(window: &mut Window, cx: &mut Context<Self>) -> Field {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("main branch of the remote"));
+        let input = cx.new(|cx| InputState::new(window, cx).hinted(later!("main branch of the remote"), window, cx));
         let events = cx.subscribe_in(&input, window, |shell, input, event, window, cx| {
             let Some(Modal::Worktree(open)) = &mut shell.modal else { return };
             match event {
@@ -433,7 +434,7 @@ impl Shell {
             .items_center()
             .gap(dp(6.0))
             .children(kind.map(|kind| icon(icon_of(kind), dp(14.0), color)))
-            .child(kind.map_or("Terminal", AgentKind::label))
+            .child(kind.map_or(t!("Terminal"), AgentKind::label))
     }
 
     pub(crate) fn worktree_question(&self, open: &NewTree, cx: &Context<Self>) -> AnyElement {
@@ -441,7 +442,8 @@ impl Shell {
         let is_ready = !open.is_busy && !open.name.input.read(cx).value().trim().is_empty();
         let store = self.store.read(cx);
         let project = store.state.projects.iter().find(|project| project.id == open.project);
-        let title = project.map_or_else(|| "New worktree".to_owned(), |own| format!("New worktree of {}", own.name));
+        let title =
+            project.map_or_else(|| t!("New worktree").to_owned(), |own| t!("New worktree of {name}", name = own.name));
         let found = if open.is_choosing { open.found() } else { Vec::new() };
         let first = open.at.map_or(0, |at| (at + 1).saturating_sub(MOST_BRANCHES));
         let more = found.len().saturating_sub(first + MOST_BRANCHES);
@@ -475,7 +477,7 @@ impl Shell {
         let branches: Vec<_> = branches.collect();
         let more = (more > 0).then(|| {
             let more = div().px(dp(10.0)).py(dp(3.0)).text_size(theme::SMALL).text_color(palette.dim);
-            more.child(format!("{} more", found.len() - first - MOST_BRANCHES))
+            more.child(t!("{count} more", count = found.len() - first - MOST_BRANCHES))
         });
         let branches = (!branches.is_empty()).then(|| {
             let list = div()
@@ -515,31 +517,31 @@ impl Shell {
             .flex_wrap()
             .gap(dp(6.0))
             .children(choices);
-        let label = div().text_size(theme::SMALL).text_color(palette.dim).child("Then start");
+        let label = div().text_size(theme::SMALL).text_color(palette.dim).child(t!("Then start"));
         let choices = div().flex().flex_col().gap(dp(2.0)).child(label).child(choices);
         let has_agent = matches!(open.starts, StartsWith::Agent(_));
         Self::sheet(title)
-            .child(self.labelled("Name, also of the branch", &open.name, cx))
-            .child(self.labelled("Start from", &open.base, cx))
+            .child(self.labelled(t!("Name, also of the branch"), &open.name, cx))
+            .child(self.labelled(t!("Start from"), &open.base, cx))
             .children(branches)
             .child(choices)
             .when(open.is_busy && has_agent, |sheet| {
-                sheet.child(Self::hint("The agent starts also when this is closed now.", cx))
+                sheet.child(Self::hint(t!("The agent starts also when this is closed now."), cx))
             })
             .when(has_agent, |sheet| {
-                let hint = Self::hint("Enter creates it. Shift+Enter begins a new line.", cx);
-                sheet.child(self.text_field("Prompt", &open.prompt, cx)).child(hint)
+                let hint = Self::hint(t!("Enter creates it. Shift+Enter begins a new line."), cx);
+                sheet.child(self.text_field(t!("Prompt"), &open.prompt, cx)).child(hint)
             })
             .children(Self::problem(open.error.as_deref(), palette))
-            .child(self.buttons(if open.is_busy { "Creating\u{2026}" } else { "Create" }, is_ready, cx))
+            .child(self.buttons(if open.is_busy { t!("Creating\u{2026}") } else { t!("Create") }, is_ready, cx))
             .into_any_element()
     }
 
     /// Asks what a new pull request says. Nothing is sent before the user presses the button.
     pub(crate) fn ask_pull(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.field("What it does", window, cx, |_, _, cx| cx.notify());
+        let title = self.field(later!("What it does"), window, cx, |_, _, cx| cx.notify());
         let base = self.field("main", window, cx, |_, _, cx| cx.notify());
-        let body = self.text("Why, and what to look at (optional)", (6, 14), OnEnter::NewLine, window, cx);
+        let body = self.text(later!("Why, and what to look at (optional)"), (6, 14), OnEnter::NewLine, window, cx);
         let [own_title, own_body, own_base] = self.kept.pulls.remove(&workspace).unwrap_or_default();
         title.input.update(cx, |input, cx| {
             input.set_value(own_title, window, cx);
@@ -624,28 +626,30 @@ impl Shell {
         let palette = Palette::get(cx);
         let blocked = open.blocked(open.base.input.read(cx).value().trim());
         let way = match &open.plan {
-            Some(PullPlan::Possible { into, from, .. }) => Some(format!("From {from} into {into}")),
+            Some(PullPlan::Possible { into, from, .. }) => {
+                Some(t!("From {from} into {into}", from = from, into = into))
+            }
             _ => None,
         };
         let way = way.map(|way| div().text_size(theme::SMALL).text_color(palette.dim).child(way));
         let tick = div().size(dp(13.0)).flex_none().border_1().rounded(dp(3.0)).border_color(palette.dim);
         let tick = tick.when(open.is_draft, |tick| tick.bg(palette.text));
         let draft = div().id("draft").flex().items_center().gap(dp(8.0)).cursor_pointer().child(tick);
-        let draft = draft.child("Create as draft").on_click(cx.listener(|shell, _, _, cx| {
+        let draft = draft.child(t!("Create as draft")).on_click(cx.listener(|shell, _, _, cx| {
             if let Some(Modal::Pull(open)) = &mut shell.modal {
                 open.is_draft = !open.is_draft;
                 cx.notify();
             }
         }));
         let action = match (open.is_busy, open.needs_push()) {
-            (true, _) => "Creating\u{2026}",
-            (false, true) => "Push and create",
-            (false, false) => "Create",
+            (true, _) => t!("Creating\u{2026}"),
+            (false, true) => t!("Push and create"),
+            (false, false) => t!("Create"),
         };
-        Self::sheet("New pull request")
-            .child(self.labelled("Title", &open.title, cx))
-            .child(self.text_field("Description", &open.body, cx))
-            .child(self.labelled("Merge into", &open.base, cx))
+        Self::sheet(t!("New pull request"))
+            .child(self.labelled(t!("Title"), &open.title, cx))
+            .child(self.text_field(t!("Description"), &open.body, cx))
+            .child(self.labelled(t!("Merge into"), &open.base, cx))
             .children(way)
             .child(draft)
             .children(Self::problem(open.error.as_deref().or(blocked.as_deref()), palette))

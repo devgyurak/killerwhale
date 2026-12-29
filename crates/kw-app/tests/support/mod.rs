@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -18,7 +18,7 @@ use kw_core::project::Millis;
 use kw_core::session::GridSize;
 
 #[derive(Default)]
-pub struct MemoryStore(Mutex<HashMap<(String, String), String>>);
+pub struct MemoryStore(Mutex<HashMap<(String, String), String>>, pub AtomicBool);
 
 impl Store for MemoryStore {
     fn load(&self, kind: &str) -> Result<Vec<(String, String)>, StoreError> {
@@ -27,6 +27,9 @@ impl Store for MemoryStore {
     }
 
     fn commit(&self, changes: &[Change]) -> Result<(), StoreError> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(StoreError::Unavailable("the disk is full".into()));
+        }
         let mut all = self.0.lock().unwrap();
         for change in changes {
             match change {
@@ -250,11 +253,14 @@ pub struct FakeTerminals {
     pub front: Arc<AtomicU32>,
     /// Runs the next time somebody asks which program is in front.
     pub while_looking: Arc<Mutex<Option<Hook>>>,
+    /// How much the programs have written.
+    pub output: Arc<AtomicU64>,
 }
 
 struct FakeTerminal {
     front: Arc<AtomicU32>,
     while_looking: Arc<Mutex<Option<Hook>>>,
+    output: Arc<AtomicU64>,
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
@@ -275,6 +281,7 @@ impl Terminals for FakeTerminals {
             typed: self.typed.clone(),
             front: self.front.clone(),
             while_looking: self.while_looking.clone(),
+            output: self.output.clone(),
         }))
     }
 
@@ -298,6 +305,10 @@ impl Terminal for FakeTerminal {
         Ok(())
     }
 
+    fn press(&self, key: u8) -> Result<(), TerminalError> {
+        self.write(&[key])
+    }
+
     fn resize(&self, _: GridSize) -> Result<(), TerminalError> {
         Ok(())
     }
@@ -314,7 +325,7 @@ impl Terminal for FakeTerminal {
     }
 
     fn output_count(&self) -> u64 {
-        1
+        1 + self.output.load(Ordering::SeqCst)
     }
 
     fn leader(&self) -> Option<u32> {

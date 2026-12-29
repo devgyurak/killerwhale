@@ -1165,7 +1165,7 @@ fn given_status_reported_through_the_terminal_when_its_agent_is_found_later_then
 #[case(AgentKind::Pi, "node /opt/bin/pi")]
 #[case(AgentKind::Gemini, "node /usr/lib/node_modules/@google/gemini-cli/dist/index.js")]
 #[case(AgentKind::Opencode, "opencode")]
-#[case(AgentKind::Cursor, "/x/cursor-agent/versions/1/node /x/cursor-agent/versions/1/index.js")]
+#[case(AgentKind::Grok, "/x/cursor-agent/versions/1/node /x/cursor-agent/versions/1/index.js")]
 #[case(AgentKind::Copilot, "copilot")]
 fn given_each_agent_in_a_subfolder_without_hooks_when_looking_then_it_belongs_to_the_worktree(
     #[case] kind: AgentKind,

@@ -236,21 +236,21 @@ impl Palette {
 /// What a state is called, for tooltips and those who do not see the marks.
 pub fn name(state: NodeState) -> &'static str {
     match state {
-        NodeState::NeedsYou => "needs you",
-        NodeState::Working => "working",
-        NodeState::Done => "done, not seen yet",
-        NodeState::Idle => "idle",
-        NodeState::Failed => "failed",
-        NodeState::Stopped => "stopped",
-        NodeState::Unknown => "has not told what it does",
+        NodeState::NeedsYou => t!("needs you"),
+        NodeState::Working => t!("working"),
+        NodeState::Done => t!("done, not seen yet"),
+        NodeState::Idle => t!("idle"),
+        NodeState::Failed => t!("failed"),
+        NodeState::Stopped => t!("stopped"),
+        NodeState::Unknown => t!("has not told what it does"),
     }
 }
 
 /// What an agent does, in words. Also whether it waits for a permission or for an answer.
 pub fn doing(agent: &Agent) -> &'static str {
     match (state_of(agent), agent.status.activity) {
-        (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => "asks for permission",
-        (NodeState::NeedsYou, Activity::NeedsYou(Need::Question)) => "asks a question",
+        (NodeState::NeedsYou, Activity::NeedsYou(Need::Permission)) => t!("asks for permission"),
+        (NodeState::NeedsYou, Activity::NeedsYou(Need::Question)) => t!("asks a question"),
         (state, _) => name(state),
     }
 }

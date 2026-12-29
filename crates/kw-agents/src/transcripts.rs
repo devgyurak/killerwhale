@@ -112,7 +112,7 @@ impl Folders<'_> {
                 };
                 entries(&self.home.join(".gemini/tmp")).find_map(|one| below(&one.join("chats"), 0, &is_it))
             }
-            AgentKind::Grok | AgentKind::Cursor => {
+            AgentKind::Grok => {
                 let grok = self.own("GROK_HOME", ".grok");
                 let hosts = [
                     grok.join("agent-host/projects"),
@@ -327,7 +327,7 @@ mod tests {
     #[case::gemini(AgentKind::Gemini, ".gemini/tmp/app/chats/session-2026-talk-1.json", GEMINI)]
     #[case::grok(AgentKind::Grok, ".grok/sessions/%2Fw/talk-1/chat_history.jsonl", GROK)]
     #[case::grok_of_today(AgentKind::Grok, ".grok/agent-host/projects/w/agent-transcripts/talk-1/talk-1.jsonl", GROK)]
-    #[case::cursor(AgentKind::Cursor, ".cursor/projects/w/agent-transcripts/talk-1.jsonl", GROK)]
+    #[case::grok_that_was_cursor(AgentKind::Grok, ".cursor/projects/w/agent-transcripts/talk-1.jsonl", GROK)]
     fn given_conversation_among_others_when_reading_it_then_it_is_found_where_the_agent_keeps_it(
         #[case] kind: AgentKind,
         #[case] name: &str,

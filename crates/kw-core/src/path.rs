@@ -186,6 +186,24 @@ pub mod any_path {
             Ok(Option::<Path>::deserialize(deserializer)?.map(PathBuf::from))
         }
     }
+
+    pub mod list {
+        use super::{Deserialize, Deserializer, Path, PathBuf, Serializer};
+        use serde::ser::SerializeSeq;
+
+        pub fn serialize<S: Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
+            let mut list = serializer.serialize_seq(Some(paths.len()))?;
+            for path in paths {
+                list.serialize_element(&Path::from(path.clone()))?;
+            }
+            list.end()
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+            let paths = Vec::<Path>::deserialize(deserializer)?;
+            Ok(paths.into_iter().map(PathBuf::from).collect())
+        }
+    }
 }
 
 impl std::fmt::Display for CanonicalPath {

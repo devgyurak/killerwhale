@@ -21,6 +21,7 @@ use crate::file_icons::file_icon;
 use crate::files::Files;
 use crate::store::Store;
 use crate::theme::{self, Palette, dp};
+use crate::words::Hinted;
 
 const ROW: f32 = 22.0;
 const WAIT: Duration = Duration::from_millis(300);
@@ -85,11 +86,11 @@ fn goal(line: &FoundLine) -> Goal {
 impl Finder {
     pub fn new(store: Entity<Store>, files: Entity<Files>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+            cx.new(|cx| InputState::new(window, cx).hinted(hint, window, cx))
         };
-        let text = field("Search", window, cx);
-        let include = field("Files to include, e.g. *.ts, src/**", window, cx);
-        let exclude = field("Files to exclude", window, cx);
+        let text = field(later!("Search"), window, cx);
+        let include = field(later!("Files to include, e.g. *.ts, src/**"), window, cx);
+        let exclude = field(later!("Files to exclude"), window, cx);
         let mut subscriptions = vec![cx.observe(&store, |finder, _, cx| {
             let shown = finder.store.read(cx).selected().map(|workspace| workspace.id.clone());
             if finder.shown != shown {
@@ -172,7 +173,7 @@ impl Finder {
                 finder.folded.clear();
                 finder.state = match answer {
                     Ok(FileAnswer::Found(found)) => State::Found(Rc::new(found)),
-                    Ok(_) => State::Failed("the daemon gave an answer to something else".to_owned()),
+                    Ok(_) => State::Failed(t!("the daemon gave an answer to something else").to_owned()),
                     Err(why) => State::Failed(why),
                 };
                 cx.notify();
@@ -304,9 +305,9 @@ impl Render for Finder {
         let options = div()
             .flex()
             .gap(dp(4.0))
-            .child(self.option(MATCH_CASE, "Aa", "Match case", cx))
-            .child(self.option(WHOLE_WORD, "ab|", "Whole words", cx))
-            .child(self.option(REGEX, ".*", "Regular expression", cx));
+            .child(self.option(MATCH_CASE, "Aa", t!("Match case"), cx))
+            .child(self.option(WHOLE_WORD, "ab|", t!("Whole words"), cx))
+            .child(self.option(REGEX, ".*", t!("Regular expression"), cx));
         let form = div().flex_none().flex().flex_col().gap(dp(6.0)).p(dp(10.0));
         let form = form.border_b_1().border_color(palette.line).child(field(&self.text)).child(options);
         let form = form.child(field(&self.include)).child(field(&self.exclude));
@@ -314,18 +315,21 @@ impl Render for Finder {
         let mut remark = None;
         let content = match &self.state {
             State::Nothing => quiet(String::new()),
-            State::Searching => quiet("Searching\u{2026}".to_owned()),
+            State::Searching => quiet(t!("Searching\u{2026}").to_owned()),
             State::Failed(why) => quiet(why.clone()),
             State::Found(found) => {
                 let count: usize =
                     found.files.iter().flat_map(|file| &file.lines).map(|line| line.matches.len().max(1)).sum();
-                let more = if found.cut.is_some() { "+" } else { "" };
                 let files = found.files.len();
                 let text = match (count, found.cut) {
-                    (_, Some(Cut::TooLong)) => "The search took too long. There may be more.".to_owned(),
-                    (0, _) => "Nothing found".to_owned(),
-                    (1, None) => "1 match in 1 file".to_owned(),
-                    _ => format!("{count}{more} matches in {files}{more} files"),
+                    (_, Some(Cut::TooLong)) => t!("The search took too long. There may be more.").to_owned(),
+                    (0, _) => t!("Nothing found").to_owned(),
+                    (_, Some(_)) => t!("The first {count} matches, in {files} files", count = count, files = files),
+                    _ => t!(
+                        "{matches} in {files}",
+                        matches = tn!(count, "{count} match", "{count} matches"),
+                        files = tn!(files, "{count} file", "{count} files")
+                    ),
                 };
                 remark = Some(
                     div()

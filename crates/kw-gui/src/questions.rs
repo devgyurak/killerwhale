@@ -63,7 +63,7 @@ impl Shell {
     pub(crate) fn ask_decision(&mut self, id: &DecisionId, window: &mut Window, cx: &mut Context<Self>) {
         let decisions = &self.store.read(cx).state.teams.decisions;
         let Some(decision) = decisions.iter().find(|decision| decision.id == *id).cloned() else { return };
-        let own = self.field("Your own answer", window, cx, |_, _, cx| cx.notify());
+        let own = self.field(later!("Your own answer"), window, cx, |_, _, cx| cx.notify());
         let input = own.input.clone();
         let run = Some(decision.run.clone());
         let question = Question { decision, chosen: None, own, is_busy: true, is_over: false, error: None };
@@ -106,7 +106,7 @@ impl Shell {
         let is_open = store.state.teams.decisions.iter().any(|decision| decision.id == open.decision.id);
         if store.connection == Connection::Live && !is_open && !open.is_busy {
             open.is_over = true;
-            open.error = Some("This question needs no answer any more.".to_owned());
+            open.error = Some(t!("This question needs no answer any more.").to_owned());
         }
     }
 
@@ -147,13 +147,13 @@ impl Shell {
         let options = div().flex().flex_col().gap(dp(6.0)).children(options);
         let text = div().id("question").max_h(dp(280.0)).overflow_y_scroll().child(decision.question.clone());
         let is_ready = open.is_ready() && open.answer(cx).is_some();
-        Self::sheet("Your agents need a decision")
+        Self::sheet(t!("Your agents need a decision"))
             .children(task.map(|task| div().text_size(theme::SMALL).text_color(palette.dim).child(task)))
             .child(text)
             .child(div().id("options").max_h(dp(240.0)).overflow_y_scroll().child(options))
-            .child(self.labelled("Or in your own words", &open.own, cx))
+            .child(self.labelled(t!("Or in your own words"), &open.own, cx))
             .children(Self::problem(open.error.as_deref(), palette))
-            .child(self.buttons("Answer", is_ready, cx))
+            .child(self.buttons(t!("Answer"), is_ready, cx))
             .into_any_element()
     }
 }

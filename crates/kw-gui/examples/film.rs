@@ -11,15 +11,17 @@ mod support;
 use std::path::PathBuf;
 
 use kw_app::api::{Failure, Look, Reply, Request};
+use kw_core::absence::Sign;
 use kw_core::agent::AgentKind;
 use kw_core::classes::{
     Amount, Change, Class, ClassAnswer, ClassChange, ClassChanges, ClassKind, ClassReport, Member, MemberChange,
     MemberKind, Place, Relation, RelationChange, RelationKind, Visibility,
 };
 use kw_core::radar::MergeOrder;
-use kw_core::source_control::{Content, Versions, WorkingTree};
+use kw_core::source_control::{ChangeSet, Comparison, Content, Versions, WorkingTree};
+use kw_core::ui::Ui;
 use kw_gui::link::Output;
-use kw_gui::shell::{ReviewChanges, SelectWorkspace, ShowTurns};
+use kw_gui::shell::{ReviewChanges, SelectWorkspace, ShowAllWorktrees, ShowNews, ShowTurns};
 use kw_gui::theme::{self, Palette};
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected};
@@ -28,7 +30,14 @@ use support::wait_for;
 const FILE: &str = "packages/web/login.ts";
 const BEFORE: &str = "import { Session } from \"./session\";\n\nexport class Login {\n  constructor(private session: Session) {}\n\n  redirect(wanted?: string): string {\n    return wanted ?? \"/\";\n  }\n}\n";
 const AFTER: &str = "import { Session } from \"./session\";\nimport { SameSite } from \"./same-site\";\n\nexport class Login {\n  private rule = new SameSite();\n\n  constructor(private session: Session) {}\n\n  redirect(wanted?: string): string {\n    return wanted && this.rule.allows(wanted) ? wanted : \"/\";\n  }\n\n  leave(): void {\n    this.session.clear();\n  }\n}\n";
+const BASE: &str = "refs/remotes/origin/main";
+/// How long the user was away, in minutes.
+const AWAY: u64 = 42;
 const OTHERS: &str = "import { Session } from \"./session\";\n\nexport class Login {\n  constructor(private session: Session) {}\n\n  redirect(wanted?: string): string {\n    if (this.session.cart) return \"/checkout\";\n    return wanted ?? \"/\";\n  }\n}\n";
+/// The button in the tab with the changes of all worktrees.
+const CLASSES: (f32, f32) = (1125.0, 92.0);
+/// How much lower everything stands below the line that tells what has happened.
+const LINE: f32 = 41.0;
 const TASK: &str = "Fix the login redirect";
 const NOTE: &str = "Also refuse //other.example";
 
@@ -68,6 +77,10 @@ const NOTES: &[&str] = &[
     "\r\n\x1b[32m●\x1b[0m All 48 notes are in a folder for their month.\r\n",
 ];
 
+fn ago(minutes: u64) -> u64 {
+    kw_gui::store::now() - minutes * 60_000
+}
+
 /// What the projects look like when so many agents were started and this has happened.
 fn world(agents: usize, activities: [Value; 3], has_conflict: bool, has_failed: bool) -> Value {
     let mut value = busy();
@@ -76,13 +89,22 @@ fn world(agents: usize, activities: [Value; 3], has_conflict: bool, has_failed: 
     value["sessions"].as_array_mut().unwrap().retain(|session| started[..agents].contains(&session["id"]));
     let all = value["agents"].as_array_mut().unwrap();
     all.truncate(agents);
-    for (agent, activity) in all.iter_mut().zip(activities) {
+    // So long ago as the news tells it, in minutes.
+    for ((agent, activity), done) in all.iter_mut().zip(activities).zip([4, 1, 20]) {
+        let minutes = if activity.get("done").is_some() {
+            done
+        } else if activity == "working" {
+            2
+        } else {
+            12
+        };
+        agent["status"]["since"] = json!(ago(minutes));
         agent["status"]["activity"] = activity;
         agent["crew"] = json!([]);
     }
     if has_conflict {
         value["conflicts"] = json!([{
-            "project": "pr_1", "base": "refs/remotes/origin/main", "looked_at": ["ws_2", "ws_3"], "blind": [],
+            "project": "pr_1", "base": BASE, "looked_at": ["ws_2", "ws_3"], "blind": [],
             "clashes": [{"one": "ws_2", "other": "ws_3", "conflict": {"files": [FILE], "count": 1}, "since": 0}],
         }]);
     }
@@ -100,6 +122,33 @@ fn world(agents: usize, activities: [Value; 3], has_conflict: bool, has_failed: 
 
 fn working() -> Value {
     json!("working")
+}
+
+/// What the user comes back to: one agent waits, and what the others have done has a failed check and a conflict.
+fn eventful() -> Value {
+    let done = || json!({"done": "completed"});
+    let mut value = world(3, [done(), json!({"needs_you": "permission"}), done()], true, true);
+    value["news"] = news(&[]);
+    value
+}
+
+/// What has happened meanwhile, without that of the worktrees that were opened since.
+fn news(opened: &[&str]) -> Value {
+    let event = |workspace: &str, subject: Value, what: Value, minutes| json!({"workspace": workspace, "subject": subject, "what": what, "at": ago(minutes)});
+    let mut events = vec![
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 12),
+        event("ws_2", json!("check"), json!("check_failed"), 3),
+        event("ws_2", json!({"conflict": "ws_3"}), json!("conflict"), 13),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), 4),
+        event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 20),
+    ];
+    events.retain(|event| !opened.iter().any(|opened| event["workspace"] == *opened));
+    json!({"events": events})
+}
+
+fn with_news(mut value: Value, opened: &[&str]) -> Value {
+    value["news"] = news(opened);
+    value
 }
 
 /// Only a worktree at rest whose check has passed is ready, so that the first place in the order is true.
@@ -144,6 +193,7 @@ fn class(name: &str, kind: ClassKind, change: Change, members: &[(&str, &str, Ch
     ClassChange {
         class,
         change,
+        origin: None,
         moved_from: None,
         members: members.iter().map(member).collect(),
         has_other_outline: false,
@@ -171,12 +221,19 @@ fn report() -> ClassReport {
         relation("SameSite", RelationKind::Implements, "Rule", None, Added),
         relation("AnySite", RelationKind::Implements, "Rule", None, Removed),
     ];
-    ClassReport { changes: ClassChanges { classes, relations, unresolved: vec![] }, ..ClassReport::default() }
+    ClassReport { changes: ClassChanges { classes, relations, ..ClassChanges::default() }, ..ClassReport::default() }
+}
+
+/// Of the worktree "checkout", which has changed the same method in its own way.
+fn others_report() -> ClassReport {
+    let mut login = class("Login", ClassKind::Class, Change::Changed, &[("redirect", "string", Change::Changed)]);
+    login.members[0].member.text = 2;
+    ClassReport { changes: ClassChanges { classes: vec![login], ..ClassChanges::default() }, ..ClassReport::default() }
 }
 
 fn order() -> MergeOrder {
     serde_json::from_value(json!({
-        "base": "refs/remotes/origin/main", "blind": [],
+        "base": BASE, "blind": [],
         "steps": [
             {"workspace": "ws_3", "missing": [], "files": 2, "conflict": null, "with": []},
             {"workspace": "ws_2", "missing": ["commit", "check"], "files": 3, "conflict": {"files": [FILE], "count": 1},
@@ -200,10 +257,15 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
             let own = sessions.as_array().unwrap().iter().find(|session| Some(&session["workspace"]) == there.as_ref());
             Reply::Session(serde_json::from_value(own.unwrap().clone()).unwrap())
         }
+        Request::DefaultBranch { .. } => Reply::DefaultBranch(BASE.to_owned()),
+        Request::FindConflicts { .. } => {
+            let found = world(3, [working(), working(), working()], true, false)["conflicts"][0].take();
+            Reply::Conflicts(serde_json::from_value(found).unwrap())
+        }
         Request::OrderMerges { .. } => Reply::MergeOrder(order()),
         Request::ShowTurns { workspace } => {
             let turn = |number: u32, moment: &str, files: u32, minutes: u64| {
-                json!({"number": number, "at": kw_gui::store::now() - minutes * 60_000, "moment": moment,
+                json!({"number": number, "at": ago(minutes), "moment": moment,
                        "agent": "claude", "files": files, "saved": {"head": "h", "tree": "t"}})
             };
             let turns =
@@ -230,10 +292,17 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
                 Reply::WorkingTree(Box::new(WorkingTree { head, branch, files, ..WorkingTree::default() }))
             }
             Look::Since { .. } => {
-                let (added, removed) = if workspace.as_str() == "ws_3" { (1, 0) } else { (8, 1) };
-                let files = serde_json::from_value(json!([file(FILE, "modified", added, removed)])).unwrap();
-                let since = kw_core::source_control::Comparison::Since("a".repeat(40));
-                Reply::ChangeSet(Box::new(kw_core::source_control::ChangeSet::new(since, files)))
+                let files = match workspace.as_str() {
+                    "ws_2" => json!([
+                        file(FILE, "modified", 8, 1),
+                        file("packages/web/same-site.ts", "added", 5, 0),
+                        file("packages/web/any-site.ts", "deleted", 0, 5),
+                    ]),
+                    "ws_3" => json!([file(FILE, "modified", 1, 0), file("apps/web/checkout.ts", "modified", 2, 1)]),
+                    _ => json!([]),
+                };
+                let files = serde_json::from_value(files).unwrap();
+                Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))
             }
             Look::Versions { path, .. } if path.ends_with("same-site.ts") => Reply::Versions(Box::new(Versions {
                 before: Content::Missing,
@@ -251,6 +320,9 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
                 let after = if workspace.as_str() == "ws_3" { OTHERS } else { AFTER };
                 Reply::Versions(Box::new(Versions { before: text(BEFORE), after: text(after) }))
             }
+            Look::Classes { .. } if workspace.as_str() == "ws_3" => {
+                Reply::Classes(ClassAnswer::Report(Box::new(others_report())))
+            }
             Look::Classes { .. } => Reply::Classes(ClassAnswer::Report(Box::new(report()))),
             _ => return None,
         },
@@ -265,8 +337,13 @@ struct Film {
 
 impl Film {
     fn open(value: Value, folder: PathBuf, is_dark: bool) -> Self {
+        Self::open_again(selected("ws_2"), value, folder, is_dark)
+    }
+
+    /// As it was left.
+    fn open_again(ui: Ui, value: Value, folder: PathBuf, is_dark: bool) -> Self {
         let has_terminal = value["sessions"].as_array().is_some_and(|all| !all.is_empty());
-        let mut desk = desk_with(selected("ws_2"), value, answer);
+        let mut desk = desk_with(ui, value, answer);
         if has_terminal {
             desk.opened("se_1");
         }
@@ -290,6 +367,20 @@ impl Film {
         }
         picture.save(self.folder.join(format!("{name}.png"))).unwrap();
         println!("{name}");
+    }
+
+    /// The user comes to the window after a long time.
+    fn comes_back(&mut self) {
+        self.desk.store.update(&mut self.desk.cx, |store, cx| store.note(Sign::Front, kw_gui::store::now(), cx));
+        self.desk.settle();
+    }
+
+    /// The tab with the classes of all worktrees. Each answer leads to the next question.
+    fn shows_all_worktrees(&mut self, lower: f32) {
+        self.desk.does(ShowAllWorktrees);
+        (0..4).for_each(|_| self.desk.settle());
+        self.desk.click(gpui::MouseButton::Left, CLASSES.0, CLASSES.1 + lower);
+        (0..4).for_each(|_| self.desk.settle());
     }
 
     fn print(&mut self, session: &str, text: &str) {
@@ -367,13 +458,23 @@ fn works(folder: PathBuf) {
     film.runs("se_4", NOTES, "notes");
 }
 
+/// The window as the user has left it.
+fn left() -> Ui {
+    Ui { last_input: Some(ago(AWAY)), ..selected("ws_2") }
+}
+
 /// The user is back.
 fn returns(folder: PathBuf) {
     let done = || json!({"done": "completed"});
-    let waits = world(3, [done(), json!({"needs_you": "permission"}), done()], true, true);
-    let mut film = Film::open(waits, folder, true);
+    let mut film = Film::open_again(left(), eventful(), folder, true);
     film.print("se_1", &CLAUDE.concat());
+    film.take("failed");
+    film.comes_back();
     film.take("back");
+    film.desk.does(ShowNews);
+    film.desk.settle();
+    film.take("told");
+    film.desk.press("escape", "escape");
     film.desk.does(ShowTurns);
     film.desk.settle();
     film.take("rewind");
@@ -382,15 +483,13 @@ fn returns(folder: PathBuf) {
     film.desk.opened("se_3");
     film.print("se_3", &CODEX.concat());
     film.take("asks");
-    film.desk.learns(world(3, [done(), working(), done()], true, true));
+    film.desk.learns(with_news(world(3, [done(), working(), done()], true, true), &["ws_3"]));
     film.runs("se_3", ANSWERED, "answered");
 
     film.desk.does(SelectWorkspace(1));
-    film.desk.chooses(|settings| settings.review.shows_classes = true);
+    film.shows_all_worktrees(LINE);
+    film.take("shape");
     film.desk.does(ReviewChanges);
-    film.desk.settle();
-    film.take("classes");
-    film.desk.chooses(|settings| settings.review.shows_classes = false);
     // Colors of the code come from another thread.
     film.desk.pass(1000);
     film.desk.settle();
@@ -404,7 +503,7 @@ fn returns(folder: PathBuf) {
     film.desk.press("enter", "enter");
     film.desk.settle();
     film.take("noted");
-    film.desk.learns(ready());
+    film.desk.learns(with_news(ready(), &["ws_2", "ws_3"]));
     film.desk.press("cmd-shift-m", "ctrl-shift-m");
     film.desk.settle();
     film.take("order");
@@ -435,6 +534,20 @@ fn stills(folder: PathBuf, is_dark: bool) {
     });
     film.desk.pass(1000);
     film.take(&format!("conflict{end}"));
+
+    let mut film = Film::open_again(left(), eventful(), film.folder, is_dark);
+    film.print("se_1", &CLAUDE.concat());
+    film.comes_back();
+    film.desk.does(ShowNews);
+    film.desk.settle();
+    film.take(&format!("news{end}"));
+    film.desk.press("escape", "escape");
+    film.desk.learns(ready());
+    film.desk.does(ShowAllWorktrees);
+    (0..4).for_each(|_| film.desk.settle());
+    film.take(&format!("worktree-files{end}"));
+    film.shows_all_worktrees(0.0);
+    film.take(&format!("worktrees{end}"));
 }
 
 fn main() {

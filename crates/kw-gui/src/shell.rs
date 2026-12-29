@@ -13,6 +13,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
+use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
@@ -24,6 +25,7 @@ use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
+use kw_core::words::text;
 
 use crate::changes::{ChangesPanel, ChangesSignal};
 use crate::clash::Clash;
@@ -35,7 +37,7 @@ use crate::files::Files;
 use crate::finder::{Finder, FinderSignal};
 use crate::forms::Kept;
 use crate::ghostty::{BACKGROUND, Places, Settings};
-use crate::glance::{STANDINGS, counted};
+use crate::glance::{STANDINGS, decisions};
 use crate::ground::Ground;
 use crate::hooks::Reports;
 use crate::languages::{Languages, Starter, touched};
@@ -45,11 +47,13 @@ use crate::motion;
 use crate::notices::Permission;
 use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
+use crate::overlay::{OpenChange, Overlay};
 use crate::pane::{Link, PaneSignal, TerminalPane};
 use crate::review::{Review, ReviewSignal};
+use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
-use crate::store::{Connection, Store, Trouble, state_of};
+use crate::store::{Connection, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
@@ -97,13 +101,17 @@ actions!(
         OpenPalette,
         NextWaiting,
         GoBack,
+        ShowNews,
         NextWorkspace,
         PreviousWorkspace,
         ShowAgents,
         ShowMerges,
+        ShowAllWorktrees,
         CheckWorktree,
         ShowTurns,
         ShowCosts,
+        /// All usage limits, in a panel above the status bar.
+        ShowLimits,
         HandOver,
         SetCheck,
         AddProject,
@@ -114,6 +122,8 @@ actions!(
         ShowPermissions,
         ShowHooks,
         ShowKeys,
+        ShowSettings,
+        ShowBackups,
         OpenSettings,
         ToggleChanges,
         ReviewChanges,
@@ -135,6 +145,9 @@ actions!(
         NextChoice,
         PreviousChoice,
         NextRow,
+        /// To the right.
+        NextValue,
+        PreviousValue,
         PreviousRow,
         Quit,
     ]
@@ -157,7 +170,7 @@ const LEAST_CONTENT: f32 = 354.0;
 const OVER: gpui::DefiniteLength = gpui::DefiniteLength::Fraction(0.95);
 /// In a narrower window the numbers in the status bar stand without words.
 const ROOM_FOR_WORDS: f32 = 480.0;
-/// Below it the status bar shows only the limits that stop an agent next.
+/// In a narrower window the usage limits in the status bar are only numbers.
 const ROOM_FOR_LIMITS: f32 = 900.0;
 
 /// Widths are kept as they are at the usual size of the text, and grow with it.
@@ -173,6 +186,8 @@ struct Followed {
     wraps: bool,
     review: ReviewStyle,
     problems: Vec<String>,
+    /// Why the settings are not backed up, when that does not pass by itself.
+    backup: Option<String>,
 }
 
 /// Which panels have room beside the content. The others lie over it.
@@ -245,6 +260,8 @@ pub struct Shell {
     pub(crate) stops: Vec<Stop>,
     /// Until when nobody may ask for the limits, and a timer is set for it.
     pub(crate) limits_held_until: Option<Millis>,
+    /// The panel with all limits is open.
+    pub(crate) shows_limits: bool,
     /// A project that was just added, and is opened when its folder is known here.
     pub(crate) awaited: Option<ProjectId>,
     /// Was added, to a group or none, and is not there in the list yet.
@@ -254,6 +271,7 @@ pub struct Shell {
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
+    pub(crate) overlay: Entity<Overlay>,
     /// Shown instead of the order.
     pub(crate) clash: Option<Clash>,
     pub(crate) changes: Entity<ChangesPanel>,
@@ -328,7 +346,10 @@ impl Focusable for Shell {
 
 /// Some desktops on Linux have no dialog to choose a folder.
 pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
-    format!("The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.")
+    t!(
+        "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
+        error = error
+    )
 }
 
 impl Shell {
@@ -355,6 +376,7 @@ impl Shell {
         });
         let outcomes = cx.new(|cx| Outcomes::new(store.clone(), cx));
         let merges = cx.new(|cx| Merges::new(store.clone(), cx));
+        let overlay = cx.new(|cx| Overlay::new(store.clone(), cx));
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
@@ -369,6 +391,7 @@ impl Shell {
             }),
             cx.observe(&outcomes, |_, _, cx| cx.notify()),
             cx.observe(&merges, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&overlay, window, |shell, _, change, window, cx| shell.show_change(change, window, cx)),
             cx.subscribe_in(&explorer, window, |shell, _, signal, window, cx| shell.explored(signal, window, cx)),
             // Other folders may be open now.
             cx.observe(&explorer, |shell, _, cx| shell.watch_files(cx)),
@@ -390,10 +413,14 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
-                shell.store.update(cx, |store, cx| store.watch(is_active, cx));
+                shell.store.update(cx, |store, cx| {
+                    store.watch(is_active, cx);
+                    store.note(if is_active { Sign::Front } else { Sign::Back }, now(), cx);
+                });
                 shell.trees.update(cx, |trees, cx| trees.set_active(is_active, cx));
                 shell.outcomes.update(cx, |outcomes, cx| outcomes.set_active(is_active, cx));
                 shell.files.update(cx, |files, cx| files.set_active(is_active, cx));
+                shell.overlay.update(cx, |all, cx| all.set_active(is_active, cx));
                 if is_active {
                     shell.ask_motion(cx);
                     shell.read_ghostty(Palette::get(cx).is_dark, cx);
@@ -412,7 +439,13 @@ impl Shell {
             }),
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
             // The application can go on without a window.
-            cx.on_release(|shell, cx| shell.store.update(cx, |store, cx| store.watch(false, cx))),
+            cx.on_release(|shell, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.watch(false, cx);
+                    store.note(Sign::Closed, now(), cx);
+                });
+            }),
+            Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
@@ -420,12 +453,18 @@ impl Shell {
                 for open in &shell.files_open {
                     open.view.update(cx, FileView::keep_draft);
                 }
-                shell.store.update(cx, |store, _| store.save_now());
+                shell.store.update(cx, |store, cx| {
+                    store.note(Sign::Closed, now(), cx);
+                    store.save_now();
+                });
                 std::future::ready(())
             }),
         ];
         let is_active = window.is_window_active();
-        store.update(cx, |store, cx| store.watch(is_active, cx));
+        store.update(cx, |store, cx| {
+            store.watch(is_active, cx);
+            store.note(if is_active { Sign::Front } else { Sign::Back }, now(), cx);
+        });
         cx.defer_in(window, Self::look_at_notices);
         // Times go on while nothing else changes.
         cx.spawn(async move |shell, cx| {
@@ -449,6 +488,7 @@ impl Shell {
             spots: Spots::default(),
             stops: Vec::new(),
             limits_held_until: None,
+            shows_limits: false,
             awaited: None,
             added: None,
             projects_scroll: ScrollHandle::new(),
@@ -456,6 +496,7 @@ impl Shell {
             trees,
             outcomes,
             merges,
+            overlay,
             clash: None,
             changes,
             files,
@@ -528,9 +569,10 @@ impl Shell {
             }
         }
         let groups = self.store.read(cx).layout().into_iter().flat_map(Layout::groups);
-        let mut shown = groups.filter_map(|group| Some(&group.visible()?.content));
-        let shows_merges = shown.any(|content| *content == Content::Merges);
+        let shown: Vec<_> = groups.filter_map(|group| Some(&group.visible()?.content)).collect();
+        let (shows_merges, shows_all) = (shown.contains(&&Content::Merges), shown.contains(&&Content::Overlay));
         self.merges.update(cx, |merges, cx| merges.show(shows_merges, cx));
+        self.overlay.update(cx, |all, cx| all.show(shows_all, cx));
         // A view without a tab is not kept in memory.
         let layouts = &self.store.read(cx).ui.layouts;
         let has_tab = |open: &OpenReview| {
@@ -576,6 +618,27 @@ impl Shell {
         self.store.update(cx, |store, cx| store.change_settings(|settings| change(&mut settings.edit), cx));
     }
 
+    fn wear_style(&self, style: ReviewStyle, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            open.view.update(cx, |view, cx| view.style(|own| *own = style, cx));
+        }
+        self.follow_clash_style(style, cx);
+    }
+
+    /// A view of changes has its new style already. When that was refused, it would be written with the next change.
+    /// Whether it shows lines or classes stays, because a click on a line of a file must lead there all the same.
+    pub(crate) fn keep_style(&self, cx: &mut Context<Self>) {
+        if self.may_set(cx) {
+            return;
+        }
+        let saved = self.store.read(cx).settings.review;
+        for open in &self.reviews {
+            let keep = |own: &mut ReviewStyle| *own = ReviewStyle { shows_classes: own.shows_classes, ..saved };
+            open.view.update(cx, |view, cx| view.style(keep, cx));
+        }
+        self.follow_clash_style(saved, cx);
+    }
+
     /// Somebody may have changed them in the file, too.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_keys(cx);
@@ -585,6 +648,7 @@ impl Shell {
             wraps: settings.edit.wraps,
             review: settings.review,
             problems: store.state.settings.problems.iter().chain(&self.keys.problems).cloned().collect(),
+            backup: store.state.backup.trouble.clone().filter(|_| store.state.backup.needs_user),
         };
         if now == self.followed {
             return;
@@ -596,15 +660,17 @@ impl Shell {
             }
         }
         if before.review != now.review {
-            for open in &self.reviews {
-                open.view.update(cx, |view, cx| view.style(|style| *style = now.review, cx));
-            }
-            self.follow_clash_style(now.review, cx);
+            self.wear_style(now.review, cx);
         }
         if before.problems != now.problems
             && let Some(first) = now.problems.first()
         {
             self.trouble = Some(format!("{FILE}: {first}").into());
+        }
+        if before.backup != now.backup
+            && let Some(why) = now.backup
+        {
+            self.trouble = Some(t!("The settings are not backed up any more: {why}", why = why).into());
         }
     }
 
@@ -618,7 +684,7 @@ impl Shell {
         let shown =
             store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
                 Content::Terminal(session) => Some(session),
-                Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
+                Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
@@ -681,8 +747,9 @@ impl Shell {
     }
 
     /// Finished work counts as seen when its terminal is in front of the user.
-    fn notice(&self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() {
+    pub(crate) fn notice(&self, window: &Window, cx: &mut Context<Self>) {
+        // One that is in front of a locked screen, or of nobody, has shown it to nobody.
+        if !window.is_window_active() || !self.store.read(cx).attendance.is_there(now()) {
             return;
         }
         let store = self.store.read(cx);
@@ -766,6 +833,9 @@ impl Shell {
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
         let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
             shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
+            shell.keep_style(cx);
+            // The title bar says what is in front.
+            cx.notify();
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -822,11 +892,22 @@ impl Shell {
         }
     }
 
-    /// The changes as a diagram of classes.
+    /// What another worktree did to a file, in the review of that worktree, where notes go to its agent.
+    fn show_change(&mut self, change: &OpenChange, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenChange { workspace, base, path, line, is_gone } = change;
+        self.store.update(cx, |store, cx| store.select(workspace, cx));
+        let scope = Scope::Since(Some(base.clone()));
+        self.review(scope.clone(), None, window, cx);
+        if let Some(view) = self.review_of(&scope, cx) {
+            view.update(cx, |view, cx| view.go_to(path.clone(), *line, *is_gone, cx));
+        }
+    }
+
     pub(crate) fn review_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Since(None), None, window, cx);
     }
 
+    /// The changes as a diagram of classes.
     pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
@@ -891,13 +972,28 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents | Content::Merges | Content::Review(_) | Content::File(_) => None,
+            Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
         }
     }
 
     pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
         let content = self.store.read(cx).layout()?.current()?.content.clone();
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
+    }
+
+    /// Are changes in front, and as a class diagram? The settings do not tell: a refused change of them stays in the view.
+    pub fn shows_classes(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        let (Some(Content::Review(scope)), Some(workspace)) = (front, store.selected()) else { return false };
+        let is_it = |open: &&OpenReview| open.workspace == workspace.id && open.scope == *scope;
+        let open = self.reviews.iter().find(is_it);
+        // One that is not made yet begins with the settings.
+        open.map_or(store.settings.review.shows_classes, |open| open.view.read(cx).shows_classes())
+    }
+
+    pub fn overlay(&self) -> &Entity<Overlay> {
+        &self.overlay
     }
 
     /// Is a dialog open that waits for the user?
@@ -933,6 +1029,8 @@ impl Shell {
                 },
             },
         };
+        // Without the keyboard it could not be closed with Escape.
+        self.shows_limits = false;
         window.focus(&handle, cx);
         self.notice(window, cx);
         cx.notify();
@@ -958,13 +1056,15 @@ impl Shell {
         if let Some(session) = &agent.session {
             self.show_session(session, window, cx);
         }
+        // Its terminal can be in another worktree than the one it works in.
+        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
     }
 
     pub(crate) fn show_session(&mut self, session: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let owner = store.state.sessions.iter().find(|s| s.id == *session).and_then(|s| s.workspace.clone());
         let Some(workspace) = owner else {
-            self.trouble = Some("this terminal belongs to no workspace; add its folder as a project".into());
+            self.trouble = Some(t!("this terminal belongs to no workspace; add its folder as a project").into());
             cx.notify();
             return;
         };
@@ -1035,8 +1135,12 @@ impl Shell {
 
     /// Asks for folders, which go into a group when there is one.
     pub(crate) fn add_project(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add project".into()) };
+        let options = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some(t!("Add project").into()),
+        };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |shell, cx| {
             let Ok(chosen) = chosen.await else { return };
@@ -1061,7 +1165,7 @@ impl Shell {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
                 let own = path.clone();
                 if cx.background_spawn(async move { own.is_file() }).await {
-                    failed.push(format!("{name} is not a folder"));
+                    failed.push(t!("{name} is not a folder", name = name));
                     continue;
                 }
                 // The daemon takes the repository the folder is in, and says so when there is none.
@@ -1253,7 +1357,8 @@ impl Shell {
         let palette = Palette::get(cx);
         let tab = |own: Side, id: &'static str, label: &'static str| {
             let is_shown = own == side;
-            let tab = div().id(id).h_full().flex().items_center().cursor_pointer().text_color(palette.dim);
+            let tab =
+                div().id(id).h(dp(30.0)).flex_none().flex().items_center().cursor_pointer().text_color(palette.dim);
             let tab = tab.when(is_shown, |tab| tab.text_color(palette.text).font_weight(gpui::FontWeight::SEMIBOLD));
             tab.hover(|style| style.text_color(palette.text))
                 .on_click(cx.listener(move |shell, _, _, cx| shell.show_side(own, cx)))
@@ -1264,13 +1369,14 @@ impl Shell {
             Side::Search => Empty.into_any_element(),
             Side::Changes => ChangesPanel::tools(&self.changes, cx).into_any_element(),
         };
-        // With wide letters the names are cut and not the tools, which are nowhere else.
-        let names = div().flex().flex_1().min_w_0().h_full().overflow_hidden().gap(dp(14.0));
+        // With wide letters or long names the tools get a line of their own: neither is anywhere else.
+        let names = div().flex().flex_wrap().flex_grow(1.0).max_w_full().gap_x(dp(14.0));
         let names = names
-            .child(tab(Side::Files, "side-files", "Files"))
-            .child(tab(Side::Search, "side-search", "Search"))
-            .child(tab(Side::Changes, "side-changes", "Changes"));
-        let bar = div().flex().flex_none().items_center().gap(dp(8.0)).h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
+            .child(tab(Side::Files, "side-files", t!("Files")))
+            .child(tab(Side::Search, "side-search", t!("Search")))
+            .child(tab(Side::Changes, "side-changes", t!("Changes")));
+        let bar = div().flex().flex_none().flex_wrap().justify_end().items_center().gap_x(dp(8.0));
+        let bar = bar.min_h(dp(30.0)).pl(dp(12.0)).pr(dp(8.0));
         bar.text_size(theme::BODY).child(names).child(div().flex_none().child(tools))
     }
 
@@ -1383,10 +1489,10 @@ impl Shell {
         let kinds: Vec<_> = kinds.filter(|(_, count)| *count > 0).collect();
         let questions = store.state.teams.decisions.len();
         let has_words = width >= theme::pixels(ROOM_FOR_WORDS, cx);
-        let limits = self.limits(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
+        let usage = self.usage(width >= theme::pixels(ROOM_FOR_LIMITS, cx), cx);
         let connection = match &store.connection {
             Connection::Live => None,
-            Connection::Opening => Some("connecting\u{2026}".to_owned()),
+            Connection::Opening => Some(t!("connecting\u{2026}").to_owned()),
             Connection::Lost(why) => Some(why.clone()),
         };
         div()
@@ -1400,26 +1506,25 @@ impl Shell {
             .text_color(palette.dim)
             .children(connection.map(|text| div().flex_none().text_color(palette.danger).child(text)))
             .children(kinds.into_iter().map(|(standing, count)| {
-                let (one, several, state) = (standing.one, standing.several, standing.state);
-                let about = format!("Go to the next one that {}", standing.about);
+                let (about, state) = (text(standing.about), standing.state);
                 div()
-                    .id(standing.one)
+                    .id(standing.about)
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(dp(6.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.text))
-                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(about).build(window, cx))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.next_like(standing.is_like, window, cx)))
                     .child(palette.mark(state))
                     .child(match (has_words, count) {
                         (false, count) => count.to_string(),
-                        (true, count) => counted(count, one, several),
+                        (true, count) => (standing.counted)(count),
                     })
             }))
             .children((questions > 0).then(|| {
-                let text = counted(questions, "decision", "decisions");
+                let text = decisions(questions);
                 let item = div().id("questions").flex().flex_none().items_center().gap(dp(6.0)).cursor_pointer();
                 item.on_click(cx.listener(|shell, _, window, cx| shell.next_decision(window, cx)))
                     .child(palette.mark(NodeState::NeedsYou))
@@ -1435,11 +1540,7 @@ impl Shell {
                     .items_center()
                     .gap(dp(16.0))
                     .child(self.spots.mark(Stop::Status))
-                    // They may be cut off when the window is narrow, and nothing else may.
-                    .children((!limits.is_empty()).then(|| {
-                        div().flex().min_w_0().overflow_hidden().items_center().gap(dp(14.0)).children(limits)
-                    }))
-                    .child(self.refresh_button(cx))
+                    .child(usage)
                     .child(self.awake(cx)),
             )
     }
@@ -1449,19 +1550,24 @@ impl Shell {
         let palette = Palette::get(cx);
         let awake = self.store.read(cx).state.awake;
         let (text, about, next) = match awake.mode {
-            AwakeMode::Off => ("Sleep allowed", "The computer may fall asleep while agents work.", AwakeMode::Agents),
-            AwakeMode::Agents => {
-                ("Awake with agents", "The computer does not fall asleep while an agent works.", AwakeMode::Always)
+            AwakeMode::Off => {
+                (t!("Sleep allowed"), t!("The computer may fall asleep while agents work."), AwakeMode::Agents)
             }
+            AwakeMode::Agents => (
+                t!("Awake with agents"),
+                t!("The computer does not fall asleep while an agent works."),
+                AwakeMode::Always,
+            ),
             AwakeMode::Always => {
-                ("Always awake", "The computer does not fall asleep while killerwhale runs.", AwakeMode::Off)
+                (t!("Always awake"), t!("The computer does not fall asleep while killerwhale runs."), AwakeMode::Off)
             }
         };
-        let lid = if cfg!(target_os = "macos") { " Closing the lid still lets it sleep." } else { "" };
+        let lid = if cfg!(target_os = "macos") { t!("Closing the lid still lets it sleep.") } else { "" };
         // The other mode holds nothing while no agent works.
         let is_refused = awake.mode == AwakeMode::Always && !awake.is_held;
-        let refusal = if is_refused { " The system does not allow it at the moment." } else { "" };
-        let about = format!("{about}{refusal}{lid} Click to change.");
+        let refusal = if is_refused { t!("The system does not allow it at the moment.") } else { "" };
+        let about = [about, refusal, lid, t!("Click to change.")];
+        let about = about.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         div()
             .id("awake")
             .flex_none()
@@ -1478,14 +1584,14 @@ impl Shell {
         let store = self.store.read(cx);
         let (text, action) = match (&store.connection, &self.trouble) {
             (Connection::Lost(why), _) => {
-                let start = Self::answer("banner-action", "Start", cx, |shell, _, cx| {
+                let start = Self::answer("banner-action", t!("Start"), cx, |shell, _, cx| {
                     shell.store.read(cx).start_daemon();
                     shell.trouble = None;
                 });
-                (format!("Not connected: {why}").into(), start)
+                (t!("Not connected: {why}", why = why).into(), start)
             }
             (_, Some(trouble)) => {
-                (trouble.clone(), Self::answer("banner-action", "Dismiss", cx, |shell, _, _| shell.trouble = None))
+                (trouble.clone(), Self::answer("banner-action", t!("Dismiss"), cx, |shell, _, _| shell.trouble = None))
             }
             _ => {
                 let question = self.daemon_question(cx).or_else(|| self.comeback_question(cx));
@@ -1533,12 +1639,13 @@ impl Shell {
         let first = state.unasked_comebacks.first()?;
         let agent = state.agents.iter().find(|agent| agent.id == first.agent)?;
         let when = match first.at.saturating_sub(crate::store::now()) {
-            0 => "It is over now".to_owned(),
-            _ => format!("It ends in {}", crate::sidebar::left(first.at, crate::store::now())),
+            0 => t!("It is over now").to_owned(),
+            _ => t!("It ends in {left}", left = crate::sidebar::left(first.at, crate::store::now())),
         };
-        let text = format!(
-            "A usage limit has stopped {}. {when}. Should agents go on by themselves after a limit? That uses your plan.",
-            agent.kind.label()
+        let text = t!(
+            "A usage limit has stopped {agent}. {when}. Should agents go on by themselves after a limit? That uses your plan.",
+            agent = agent.kind.label(),
+            when = when
         );
         let choose = |is_on: bool| {
             move |shell: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -1546,8 +1653,8 @@ impl Shell {
             }
         };
         let strip = Self::strip(NodeState::NeedsYou, text.into(), cx);
-        let no = Self::answer("comebacks-off", "Never by themselves", cx, choose(false));
-        Some(strip.child(no).child(Self::answer("comebacks-on", "Go on by themselves", cx, choose(true))))
+        let no = Self::answer("comebacks-off", t!("Never by themselves"), cx, choose(false));
+        Some(strip.child(no).child(Self::answer("comebacks-on", t!("Go on by themselves"), cx, choose(true))))
     }
 }
 
@@ -1661,13 +1768,21 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextWaiting, window, cx| shell.next_waiting(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowNews, window, cx| shell.show_news(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowLimits, _, cx| {
+                shell.shows_limits = !shell.shows_limits;
+                cx.notify();
+            }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowTurns, window, cx| shell.show_turns(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &SetCheck, window, cx| shell.set_check(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowMerges, window, cx| {
                 shell.open_tab(Content::Merges, window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowAllWorktrees, window, cx| {
+                shell.open_tab(Content::Overlay, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowAgents, window, cx| {
                 shell.open_tab(Content::Agents, window, cx);
@@ -1746,7 +1861,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &UsualText, _, cx| shell.resize_text(|_| None, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowHooks, window, cx| shell.show_hooks(window, cx)))
-            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| shell.show_keys(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowKeys, window, cx| {
+                shell.show_settings(Some(Part::Shortcuts), window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowSettings, window, cx| {
+                shell.show_settings(None, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &ShowBackups, window, cx| shell.show_backups(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowPermissions, window, cx| {
                 shell.show_permissions(window, cx)
@@ -1779,7 +1900,9 @@ impl Render for Shell {
             .font_family(theme::UI_FONT)
             .map(theme::tabular)
             .child(self.title_bar(window, cx))
+            .child(Self::listen_to_input(cx))
             .children(self.banner(cx))
+            .children(self.news_line(cx))
             .child(
                 div()
                     .flex()

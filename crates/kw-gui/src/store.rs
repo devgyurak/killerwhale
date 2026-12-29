@@ -8,17 +8,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
-use kw_core::agent::{Activity, Agent, Outcome, cut_off_in};
+use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
+use kw_core::attendance::Attendance;
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::Layout;
+use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
-use kw_core::ui::{TestsQuestion, Ui};
+use kw_core::ui::{StartsWith, TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
 use crate::news::Told;
@@ -64,10 +66,10 @@ pub struct Store {
     /// What the user has chosen, also what the daemon has not heard yet.
     pub settings: Settings,
     /// The settings the daemon has told, or taken from us.
-    settled: Settings,
+    pub(crate) settled: Settings,
     settings_revision: u64,
     /// The change of settings that the daemon has not answered yet, from and to.
-    sent_settings: Option<(Settings, Settings)>,
+    pub(crate) sent_settings: Option<(Settings, Settings)>,
     /// The stored look has arrived. Before that it must not be overwritten.
     is_ready: bool,
     is_loading: bool,
@@ -83,6 +85,7 @@ pub struct Store {
     saver: mpsc::Sender<Look>,
     pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
+    pub(crate) attendance: Attendance,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     _release: Subscription,
@@ -198,6 +201,7 @@ impl Store {
             saver,
             closed: ClosedTabs::default(),
             told: Told::default(),
+            attendance: Attendance::default(),
             put_off: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
@@ -229,10 +233,12 @@ impl Store {
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
-                self.settle(view);
+                self.settle(view, cx);
+                crate::words::follow(self.settings.language, cx);
                 self.remember();
                 self.tell_news(cx);
                 if self.is_ready {
+                    self.tell_late_news(cx);
                     self.arrange(&projects, cx);
                 } else {
                     self.load(cx);
@@ -240,6 +246,7 @@ impl Store {
             }
             Update::Lost(why) => {
                 self.connection = Connection::Lost(why.message);
+                self.attendance.doubt();
                 // The next daemon counts from the beginning.
                 self.settings_revision = 0;
             }
@@ -278,9 +285,10 @@ impl Store {
                 self.is_ready = true;
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
+                self.attendance.resume(self.ui.last_input, now());
                 cx.notify();
             }
-            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon speaks another language"))),
+            Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),
             Err(failure) => cx.emit(Trouble(failure)),
         }
         self.is_ready
@@ -361,6 +369,7 @@ impl Store {
 
     pub fn select(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         self.ui.selected = Some(workspace.clone());
+        self.open_news(workspace, cx);
         self.save(cx);
     }
 
@@ -460,7 +469,7 @@ impl Store {
     }
 
     /// Takes over what counts for the daemon, except where the user has just chosen something else here.
-    fn settle(&mut self, view: SettingsView) {
+    fn settle(&mut self, view: SettingsView, cx: &mut Context<Self>) {
         // An answer can be faster than the state that was made before it.
         if view.revision >= self.settings_revision {
             self.settings_revision = view.revision;
@@ -470,13 +479,29 @@ impl Store {
                 None => view.settings.with_changes(&self.settled, &self.settings),
             };
             self.settled = view.settings.clone();
+            self.drop_unwanted_news(cx);
             self.state.settings = view;
         }
     }
 
+    /// A file that cannot be read is never written, so its settings stay as they are.
+    pub fn may_change_settings(&self) -> bool {
+        let view = &self.state.settings;
+        // A daemon of an earlier version says neither.
+        view.is_readable || view.problems.is_empty()
+    }
+
     /// Counts at once here, and as soon as the daemon has it in the file.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        if !self.may_change_settings() {
+            let why = t!("settings.toml cannot be read, so no setting changes until it is repaired");
+            let first = self.state.settings.problems.first().map(|first| format!(": {first}")).unwrap_or_default();
+            let why = format!("{why}{first}");
+            cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
+            return;
+        }
         change(&mut self.settings);
+        crate::words::follow(self.settings.language, cx);
         cx.notify();
         self.send_settings(cx);
     }
@@ -497,14 +522,14 @@ impl Store {
                 match reply {
                     Ok(Reply::Settings(view)) => {
                         if view.settings.with_changes(&from, &to) != view.settings {
-                            let why = "the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals";
+                            let why = t!("the daemon is from an earlier version and does not know this setting. Restart it once you do not need its terminals");
                             cx.emit(Trouble(Failure::new(FailureKind::Unavailable, why)));
                         }
                         store.settled = store.settled.with_changes(&from, &to);
-                        store.settle(*view);
+                        store.settle(*view, cx);
                         store.send_settings(cx);
                     }
-                    Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the settings were not changed"))),
+                    Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the settings were not changed")))),
                     Err(failure) => {
                         // What does not stay must not look as if it did.
                         // But what was changed after it still has to be asked for.
@@ -513,6 +538,8 @@ impl Store {
                         store.send_settings(cx);
                     }
                 }
+                crate::words::follow(store.settings.language, cx);
+                store.tell_held(cx);
                 cx.notify();
             });
         })
@@ -528,7 +555,7 @@ impl Store {
             // An error means that the window is gone.
             let _ = store.update(cx, |store, cx| match reply {
                 Ok(Reply::Settings(view)) => cx.open_with_system(Path::new(&view.file)),
-                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, "the daemon gave no answer"))),
+                Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon gave no answer")))),
                 // One that cannot be read is what the user wants to repair.
                 Err(_) if Path::new(&store.state.settings.file).exists() => {
                     cx.open_with_system(Path::new(&store.state.settings.file));
@@ -549,7 +576,7 @@ impl Store {
         let backend = self.backend.clone();
         let reply = off_thread(move || backend.request(request));
         cx.background_spawn(async move {
-            let gone = || Err(Failure::new(FailureKind::Unavailable, "the request was cut off"));
+            let gone = || Err(Failure::new(FailureKind::Unavailable, t!("the request was cut off")));
             reply.recv().await.unwrap_or_else(|_| gone())
         })
     }
@@ -798,6 +825,31 @@ impl Store {
     fn home_of<'a>(&'a self, agent: &'a Agent) -> Option<&'a WorkspaceId> {
         let own = || self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref());
         agent.workspace.as_ref().or_else(|| own()?.workspace.as_ref())
+    }
+
+    /// The fullest when there are several, as from a daemon that still knows Cursor, which is Grok now.
+    pub fn limits_of(&self, kind: AgentKind) -> Option<&Limits> {
+        let own = self.state.limits.iter().filter(|limits| limits.kind == kind);
+        own.max_by_key(|limits| limits.current(now()).iter().map(|window| window.used_percent).max())
+    }
+
+    /// The kinds of agents that work in the selected project. When none does, the one that has ended last there, and
+    /// otherwise the one that starts in new worktrees.
+    pub fn kinds_here(&self) -> Vec<AgentKind> {
+        let project = self.selected().map(|workspace| &workspace.project);
+        let own: Vec<_> = self.state.workspaces.iter().filter(|own| Some(&own.project) == project).collect();
+        let is_here = |agent: &&Agent| own.iter().any(|own| Some(&own.id) == self.home_of(agent));
+        let here: Vec<_> = self.state.agents.iter().filter(is_here).collect();
+        let living: BTreeSet<_> = here.iter().filter(|agent| agent.is_alive()).map(|agent| agent.kind).collect();
+        if !living.is_empty() {
+            return living.into_iter().collect();
+        }
+        let last = here.iter().max_by_key(|agent| agent.ended_at).map(|agent| agent.kind);
+        let usual = match self.settings.starts_with {
+            Some(StartsWith::Agent(kind)) => Some(kind),
+            _ => None,
+        };
+        last.or(usual).into_iter().collect()
     }
 
     /// Agents of our terminals that are like this, the one that has been so for longest first.

@@ -34,22 +34,26 @@
       const SHOWN = [
         [0, "start"], [0.6, "ask1"], ...steps("ask1", 8, 0.75, 0.1), [1.75, "given-1"], [2.15, "ask2"], ...steps("ask2", 6, 2.25, 0.08),
         [2.9, "given-2"], [3.25, "ask3"], ...steps("ask3", 5, 3.35, 0.08), [3.9, "given-3"], [4.3, "given"],
-        [15, "back"], [18.4, "asks"], [19.5, "answered-0"], [19.8, "answered-1"], [20.1, "answered-2"],
-        [20.7, "classes"], [22.8, "lines"], [23.3, "note"], ...steps("note", 9, 23.45, 0.12), [24.8, "noted"], [25.5, "order"],
+        [15, "back"], [17.6, "told"], [19.1, "asks"], [20, "answered-0"], [20.3, "answered-1"], [20.6, "answered-2"],
+        [21.1, "shape"], [23.1, "lines"], [23.5, "note"], ...steps("note", 9, 23.65, 0.11), [24.9, "noted"], [25.6, "order"],
       ];
       // Where to look: a place in the window, which is 1180 × 720, and how close.
       const LOOKS = [
         [0, 590, 360, 1], [0.5, 480, 270, 1.25], [4.2, 590, 360, 1],
-        [17.1, 330, 190, 1.7], [18.9, 520, 200, 1.6], [20.6, 590, 300, 1.25], [22.7, 640, 260, 1.4], [25.4, 590, 220, 1.25], [26.9, 590, 360, 1],
+        [16.8, 380, 150, 1.6], [17.7, 590, 230, 1.45], [19.2, 520, 230, 1.5], [21, 590, 330, 1.25], [23, 640, 300, 1.4], [25.5, 590, 260, 1.25], [26.9, 590, 360, 1],
       ];
       // The words below, from and until when.
       const WORDS = [
         [0.5, 4.9, "Give three agents their work."], [5.3, 8.6, "Step away.", true], [9, 11.6, "They keep working."],
         [11.8, 13.6, "Two of them change the same lines."], [13.8, 15.7, "“All tests pass.” One fails."],
-        [16.1, 18.3, "Catch up fast.", true], [18.5, 20.5, "Answer who needs you."], [20.8, 22.6, "See the shape."],
-        [22.8, 25.3, "Then the lines."], [25.6, 27, "And what to merge first."],
+        [16.1, 17.6, "Catch up fast.", true], [17.7, 19.2, "What needs you comes first."], [19.3, 21, "Answer who needs you."],
+        [21.2, 23, "See who changed what."], [23.1, 25.4, "Then the lines."], [25.7, 27, "And what to merge first."],
       ];
-      const POINTER = [[4.6, 700, 420], [5.35, 21, 17], [16.9, 520, 420], [18.1, 120, 0], [19.1, 400, 0]];
+      // Where the pointer goes: from and until when, from where to where, and when it is gone. It clicks at the end of each way.
+      const WAYS = [
+        [4.6, 5.35, [700, 420], [21, 17], 6.4],
+        [16.7, 17.4, [520, 420], [270, 52], 20.5], [18.1, 18.8, [270, 52], [480, 168], 20.5], [19.3, 19.8, [480, 168], [380, 257], 20.5],
+      ];
 
       function rounded(x, y, width, height, radius) {
         context.beginPath();
@@ -111,21 +115,13 @@
         context.restore();
       }
 
-      // Rows of the sidebar in the pictures of those who are back: the agent that waits.
-      const WAITS = 211;
-      const QUESTION = 209;
       function drawPointer(time) {
-        const isLeaving = time > 4.6 && time < 6.4;
-        const isAnswering = time > 16.9 && time < 20;
-        if (!isLeaving && !isAnswering) return;
-        const [from, x, y] = isLeaving ? POINTER[0] : POINTER[time < 18.6 ? 2 : 3];
-        const [to, goalX, goalY] = isLeaving ? POINTER[1] : POINTER[time < 18.6 ? 3 : 4];
-        const startY = time < 18.6 || isLeaving ? y : WAITS;
-        const endY = isLeaving ? goalY : time < 18.6 ? WAITS : QUESTION;
-        const part = between(time, isAnswering && time >= 18.6 ? 18.7 : from, to);
+        const [from, to, start, end, gone] = at(WAYS, time);
+        if (time <= from || time >= gone) return;
+        const part = between(time, from, to);
         context.save();
-        context.translate(mix(x, goalX, part), mix(startY, endY, part));
-        const press = [5.45, 18.3, 19.4].some((click) => time > click && time < click + 0.15) ? 0.85 : 1;
+        context.translate(mix(start[0], end[0], part), mix(start[1], end[1], part));
+        const press = time > to + 0.05 && time < to + 0.2 ? 0.85 : 1;
         context.scale(press, press);
         context.beginPath();
         [[0, 0], [0, 17], [4, 13.2], [6.8, 19.4], [9.4, 18.2], [6.7, 12.2], [12, 12]].forEach(([px, py]) => context.lineTo(px, py));
@@ -210,7 +206,7 @@
           const failed = between(time, 13.6, 13.9);
           context.drawImage(shots["clash"], sx * 2, sy * 2, sw * 2, sh * 2, x, y, width, height);
           context.globalAlpha = seen * news * failed;
-          context.drawImage(shots["back"], sx * 2, sy * 2, sw * 2, sh * 2, x, y, width, height);
+          context.drawImage(shots["failed"], sx * 2, sy * 2, sw * 2, sh * 2, x, y, width, height);
         }
         context.restore();
       }

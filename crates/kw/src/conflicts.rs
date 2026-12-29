@@ -28,7 +28,7 @@ impl From<Watch> for RadarMode {
     }
 }
 
-fn name(state: &State, id: &WorkspaceId) -> String {
+pub(crate) fn name(state: &State, id: &WorkspaceId) -> String {
     state.workspaces.iter().find(|w| w.id == *id).map_or_else(|| id.to_string(), |w| w.name.clone())
 }
 
@@ -39,7 +39,7 @@ fn files(conflict: &Conflict) -> Vec<String> {
     names.chain((rest > 0).then(|| format!("    and {rest} more files"))).collect()
 }
 
-fn unseen(state: &State, blind: &[Blind]) -> Vec<String> {
+pub(crate) fn unseen(state: &State, blind: &[Blind]) -> Vec<String> {
     blind
         .iter()
         .map(|blind| format!("{} could not be looked at: {}", name(state, &blind.workspace), blind.why))

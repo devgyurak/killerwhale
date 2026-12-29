@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{Context, Entity, MouseButton, Window};
-use kw_app::api::{FileAnswer, FileAsk, FileState, Reply, Request, Seen};
+use kw_app::api::{Failure, FailureKind, FileAnswer, FileAsk, FileState, Reply, Request, Seen};
 use kw_core::id::SessionId;
 use kw_core::layout::{Content, Edge, Layout};
 use kw_core::text::{Document, Form};
@@ -20,7 +20,7 @@ use kw_gui::shell::Shell;
 use kw_gui::theme::{Palette, paint as paint_window};
 use kw_gui::web::Web;
 use rstest::rstest;
-use support::desk::{Desk, busy, desk_with, selected};
+use support::desk::{Desk, busy, desk_with, desk_with_watching, selected};
 use support::{shot, wait_for};
 use tempfile::TempDir;
 
@@ -67,6 +67,14 @@ fn answer(root: &Path, ask: &FileAsk) -> Option<FileAnswer> {
 
 impl Shop {
     fn new(files: &[(&str, &str)]) -> Self {
+        Self::start(files, false)
+    }
+
+    fn new_watching(files: &[(&str, &str)]) -> Self {
+        Self::start(files, true)
+    }
+
+    fn start(files: &[(&str, &str)], watching: bool) -> Self {
         let dir = TempDir::new().unwrap();
         // The state has whole paths without links, and temporary folders are behind one on macOS.
         let root = dir.path().canonicalize().unwrap();
@@ -76,10 +84,15 @@ impl Shop {
         }
         let state = busy().to_string().replace("/code/shop-fix-login", root.to_str().unwrap());
         let ui = Ui { side: None, ..selected("ws_2") };
-        let mut desk = desk_with(ui, serde_json::from_str(&state).unwrap(), move |request| match request {
+        let answer = move |request: &Request| match request {
             Request::Files { ask, .. } => answer(&root, ask).map(|answer| Ok(Reply::Files(answer))),
             _ => None,
-        });
+        };
+        let mut desk = if watching {
+            desk_with_watching(ui, serde_json::from_str(&state).unwrap(), answer)
+        } else {
+            desk_with(ui, serde_json::from_str(&state).unwrap(), answer)
+        };
         desk.cx.update(|cx| cx.set_global(Painter(env!("CARGO_BIN_EXE_killerwhale").into())));
         desk.opened("se_1");
         Self { desk, dir }
@@ -456,6 +469,25 @@ impl Shop {
         });
         others
     }
+
+    /// Like `wait_for_color`, but advances the fake clock by less than the poll pause until the color is there.
+    fn wait_for_color_by_passing(&mut self, wanted: [u8; 3], other: [u8; 3]) -> usize {
+        let window = self.desk.window.into();
+        let count =
+            |picture: &image::RgbaImage, color: [u8; 3]| picture.pixels().filter(|pixel| pixel.0[..3] == color).count();
+        let mut passed = 0;
+        loop {
+            self.desk.cx.run_until_parked();
+            let picture = shot(&mut self.desk.cx, window, "markdown-pictures");
+            let others = count(&picture, other);
+            if count(&picture, wanted) > 0 {
+                return others;
+            }
+            assert!(passed < 1_900, "waited in vain: the picture");
+            self.desk.pass(100);
+            passed += 100;
+        }
+    }
 }
 
 /// Pictures are read one after the other, so the first one has been read when the second one is there.
@@ -485,6 +517,59 @@ fn given_text_that_names_a_picture_that_is_none_of_the_workspace_when_opening_it
     // When
     shop.open("README.md", None);
     let reds = shop.wait_for_color(GREEN, [250, 0, 0]);
+
+    // Then
+    assert_eq!(reds, 0);
+}
+
+#[test]
+fn given_watched_picture_when_an_agent_changes_it_then_it_is_shown_before_the_poll_time() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+    shop.wait_for_color(GREEN, LIGHT);
+
+    // When
+    image::RgbImage::from_pixel(61, 41, image::Rgb([0, 0, 250])).save(shop.dir.path().join("a.png")).unwrap();
+    let sent = shop.desk.daemon.change_watch(&["a.png"]);
+    let greens = shop.wait_for_color_by_passing([0, 0, 250], GREEN);
+
+    // Then
+    assert!(sent);
+    assert_eq!(greens, 0);
+}
+
+#[test]
+fn given_new_picture_when_it_changes_while_the_replacement_watch_opens_then_it_is_shown() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    paint(shop.dir.path().join("b.png"), [250, 0, 0]);
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+    shop.wait_for_color(GREEN, LIGHT);
+    let (opened, gate) = std::sync::mpsc::channel();
+    *shop.desk.daemon.watch_gate.lock().unwrap() = Some(gate);
+
+    // When
+    shop.others_write("README.md", "![a](a.png)\n\n![b](b.png)\n");
+    shop.wait_for_color([250, 0, 0], LIGHT);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the blocked watch", |_| {
+        daemon.watch_blocked.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    paint(shop.dir.path().join("b.png"), [0, 0, 250]);
+    opened.send(()).unwrap();
+    let reds = shop.wait_for_color([0, 0, 250], [250, 0, 0]);
 
     // Then
     assert_eq!(reds, 0);
@@ -992,4 +1077,161 @@ fn given_loaded_pictures_when_an_agent_adds_another_one_then_that_one_is_not_ask
 
     // Then
     assert_eq!(*asked.lock().unwrap(), ["https://a.example/a.png"]);
+}
+
+#[test]
+fn given_picture_link_with_absolute_target_through_another_path_when_watching_then_it_is_watched() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](link.png)\n")]);
+    let root = shop.dir.path().canonicalize().unwrap();
+    let alias_dir = tempfile::tempdir().unwrap();
+    let alias = alias_dir.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    std::fs::create_dir(root.join("real")).unwrap();
+    paint(root.join("real/a.png"), GREEN);
+    std::os::unix::fs::symlink(alias.join("real/a.png"), root.join("link.png")).unwrap();
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+
+    // When
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("link.png"));
+
+    // Then
+    assert!(daemon.watch_targets().is_some_and(|paths| paths.files.iter().any(|own| own == Path::new("link.png"))));
+}
+
+#[test]
+fn given_preview_with_unusable_picture_paths_when_watching_then_only_watchable_paths_are_watched() {
+    // Given
+    let mut shop = Shop::new_watching(&[(
+        "README.md",
+        "![a](a.png)\n![missing](missing.png)\n![dangling](docs/logo.png)\n![bad](README.md/x.png)\n![git](.git/x.png)\n![gitlink](alias.png)\n![out](out.png)\n",
+    )]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    std::fs::create_dir_all(shop.dir.path().join(".git")).unwrap();
+    std::fs::create_dir(shop.dir.path().join("real")).unwrap();
+    paint(shop.dir.path().join("real/logo.png"), GREEN);
+    std::os::unix::fs::symlink("../real", shop.dir.path().join(".git/link")).unwrap();
+    std::os::unix::fs::symlink(".git/link/logo.png", shop.dir.path().join("alias.png")).unwrap();
+    std::os::unix::fs::symlink("../assets/logo.png", shop.dir.path().join("docs/logo.png")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.png");
+    paint(secret.clone(), [250, 0, 0]);
+    std::os::unix::fs::symlink(&secret, shop.dir.path().join("out.png")).unwrap();
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+
+    // When
+    let paths = daemon.watch_targets().unwrap();
+
+    // Then
+    let has = |path: &str| paths.files.iter().any(|own| own == Path::new(path));
+    assert!(has("a.png") && has("missing.png") && has("docs/logo.png"), "{paths:?}");
+    assert!(!has("README.md/x.png") && !has(".git/x.png") && !has("alias.png") && !has("out.png"), "{paths:?}");
+}
+
+#[test]
+fn given_watch_refused_as_too_many_with_pictures_when_retried_then_the_file_is_watched_without_them() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    *shop.desk.daemon.watch_refusal_with.lock().unwrap() =
+        Some((PathBuf::from("a.png"), Failure::new(FailureKind::TooMany, "too many paths are watched")));
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+
+    // When
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the watch without pictures", |_| {
+        daemon.watch_attempts() >= 3 && daemon.is_watching("README.md") && !daemon.is_watching("a.png")
+    });
+    shop.desk.settle();
+
+    // Then
+    let paths = daemon.watch_targets().unwrap();
+    assert!(paths.files.iter().any(|own| own == Path::new("README.md")), "{paths:?}");
+    assert!(!paths.files.iter().any(|own| own == Path::new("a.png")), "{paths:?}");
+}
+
+#[test]
+fn given_watch_refused_as_conflict_with_pictures_twice_when_retried_then_the_file_is_watched_without_them() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    *shop.desk.daemon.watch_refusal_with.lock().unwrap() =
+        Some((PathBuf::from("a.png"), Failure::new(FailureKind::Conflict, "other watches hold the slots")));
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the refused picture watch", |_| daemon.watch_attempts() >= 2);
+
+    // When
+    shop.desk.pass(600);
+    wait_for(&mut shop.desk.cx, "the watch without pictures", |_| {
+        daemon.watch_attempts() >= 3 && daemon.is_watching("README.md") && !daemon.is_watching("a.png")
+    });
+    shop.desk.settle();
+
+    // Then
+    let paths = daemon.watch_targets().unwrap();
+    assert!(paths.files.iter().any(|own| own == Path::new("README.md")), "{paths:?}");
+    assert!(!paths.files.iter().any(|own| own == Path::new("a.png")), "{paths:?}");
+}
+
+#[test]
+fn given_watch_refused_as_busy_with_pictures_when_retried_then_the_file_is_watched_without_them() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    *shop.desk.daemon.watch_refusal_with.lock().unwrap() =
+        Some((PathBuf::from("a.png"), Failure::new(FailureKind::Busy, "too few descriptors remain for this watch")));
+    shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+
+    // When
+    wait_for(&mut shop.desk.cx, "the watch without pictures", |_| {
+        daemon.watch_attempts() >= 3 && daemon.is_watching("README.md") && !daemon.is_watching("a.png")
+    });
+    shop.desk.settle();
+
+    // Then
+    let paths = daemon.watch_targets().unwrap();
+    assert!(paths.files.iter().any(|own| own == Path::new("README.md")), "{paths:?}");
+    assert!(!paths.files.iter().any(|own| own == Path::new("a.png")), "{paths:?}");
+}
+
+#[test]
+fn given_new_picture_when_the_replacement_watch_opens_then_open_files_are_looked_at_again() {
+    // Given
+    let mut shop = Shop::new_watching(&[("README.md", "![a](a.png)\n")]);
+    paint(shop.dir.path().join("a.png"), GREEN);
+    paint(shop.dir.path().join("b.png"), [250, 0, 0]);
+    let view = shop.open("README.md", None);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the picture watch", |_| daemon.is_watching("a.png"));
+    shop.desk.settle();
+    shop.wait_for_color(GREEN, LIGHT);
+    let (opened, gate) = std::sync::mpsc::channel();
+    *shop.desk.daemon.watch_gate.lock().unwrap() = Some(gate);
+
+    // When
+    shop.others_write("README.md", "![a](a.png)\n\n![b](b.png)\n");
+    shop.wait_for_color([250, 0, 0], LIGHT);
+    shop.desk.pass(150);
+    let daemon = shop.desk.daemon.clone();
+    wait_for(&mut shop.desk.cx, "the blocked watch", |_| {
+        daemon.watch_blocked.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    std::fs::write(shop.dir.path().join("README.md"), "![a](a.png)\n\n![b](b.png)\n\nLater\n").unwrap();
+    opened.send(()).unwrap();
+    shop.wait_until_seen(&view, "Later");
+
+    // Then
+    assert!(shop.seen(&view).contains("Later"));
 }

@@ -151,7 +151,8 @@ pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
                 out.write_all(&output.feed(&bytes))?;
                 out.flush()?;
             }
-            Ok(Some(TerminalMessage::Event(StreamEvent::Resized { .. }))) => {}
+            Ok(Some(TerminalMessage::Event(StreamEvent::Resized { .. })))
+            | Ok(Some(TerminalMessage::Event(StreamEvent::Watched { .. }))) => {}
             Ok(Some(TerminalMessage::Event(StreamEvent::Exited { code }))) => {
                 break code.map_or("ended".to_owned(), |code| format!("ended with code {code}"));
             }

@@ -4,26 +4,48 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, Anchor, App, Context, Div, FontWeight, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, WindowControlArea, div, px,
+    Pixels, RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, TextRun, Window,
+    WindowControlArea, div, px,
 };
 use gpui_component::Selectable;
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use kw_core::layout::{Content, Edge, Layout};
 
-use crate::assets::{self, CLASSES, CREW, MERGES, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::assets::{self, CLASSES, CREW, MERGES, OVERLAY, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::settings::Part;
 use crate::shell::{
-    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowKeys, ShowMerges,
-    SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
+    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowAllWorktrees, ShowKeys,
+    ShowMerges, ShowSettings, SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
 use crate::tour::Stop;
 
 const HIGH: f32 = 24.0;
-/// Of each view, so that they stay in place whatever they are called.
+/// Of each view, so that they stay in place whichever is shown. All get more when one of them has a longer name.
 const WIDE: f32 = 88.0;
 /// In a narrower window they have only their signs, so that the name of the worktree can still be read.
-const ROOM: f32 = 900.0;
+const ROOM: f32 = 990.0;
+/// What a view has beside its name: its sign, and the ground around both.
+const AROUND: f32 = 24.0;
+
+/// How wide all views are and which window has room for them, for the names they have in this language.
+fn widths(names: [&'static str; 4], window: &Window, cx: &App) -> (Pixels, Pixels) {
+    let size = theme::BODY.to_pixels(window.rem_size());
+    let run = |text: &str| TextRun {
+        len: text.len(),
+        font: gpui::font(theme::UI_FONT),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let wide = |name: &'static str| window.text_system().shape_line(name.into(), size, &[run(name)], None).width();
+    let usual = theme::pixels(WIDE, cx);
+    let each = names.into_iter().map(wide).fold(px(0.0), Pixels::max) + theme::pixels(AROUND, cx);
+    let each = each.max(usual);
+    (each, theme::pixels(ROOM, cx) + (each - usual) * names.len() as f32)
+}
 
 /// The hint has the key of the action, too, when there is one.
 fn hinted(id: &'static str, about: &'static str, action: Option<Box<dyn Action>>) -> Stateful<Div> {
@@ -97,8 +119,9 @@ impl Shell {
             let button = hinted(id, about, action).h(dp(HIGH)).px(dp(8.0)).rounded(theme::ROUND);
             button.hover(|style| style.bg(palette.hover)).child(icon(sign, dp(15.0), color))
         };
-        let sidebar = panel("toggle-sidebar", "Sidebar", Some(Box::new(ToggleSidebar)), SIDEBAR, self.has_sidebar);
-        let side = panel("toggle-panel", "Files, search, and changes", Some(Box::new(TogglePanel)), PANEL, has_panel);
+        let sidebar = panel("toggle-sidebar", t!("Sidebar"), Some(Box::new(ToggleSidebar)), SIDEBAR, self.has_sidebar);
+        let side =
+            panel("toggle-panel", t!("Files, search, and changes"), Some(Box::new(TogglePanel)), PANEL, has_panel);
         div()
             .flex()
             .flex_none()
@@ -124,7 +147,7 @@ impl Shell {
             })
             .child(div().flex_1())
             .child(self.maker(cx))
-            .child(self.views(window.viewport_size().width >= theme::pixels(ROOM, cx), cx))
+            .child(self.views(window, cx))
             .child(
                 side.relative()
                     .child(self.spots.mark(Stop::Panel))
@@ -136,10 +159,10 @@ impl Shell {
     fn maker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let half = |id, about, action| hinted(id, about, action).h_full().hover(|style| style.bg(palette.hover));
-        let agent = half("start-agent", "Start an agent here", Some(Box::new(StartAgent))).px(dp(8.0));
-        let agent = agent.child(icon(PLUS, dp(12.0), palette.dim)).child("Agent");
+        let agent = half("start-agent", t!("Start an agent here"), Some(Box::new(StartAgent))).px(dp(8.0));
+        let agent = agent.child(icon(PLUS, dp(12.0), palette.dim)).child(t!("Agent"));
         let agent = agent.relative().child(self.spots.mark(Stop::Agent));
-        let more = half("make-more", "More to make, and all commands", None).w(dp(22.0));
+        let more = half("make-more", t!("More to make, and all commands"), None).w(dp(22.0));
         let more = more.relative().child(self.spots.mark(Stop::More));
         let shell = cx.weak_entity();
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
@@ -150,30 +173,33 @@ impl Shell {
                 let item: PopupMenuItem = Self::does(&shell, label, does);
                 item.icon(gpui_component::Icon::empty().path(sign)).action(action)
             };
-            menu.item(make("New terminal", PLUS, Box::new(NewTerminal), |shell, window, cx| {
+            menu.item(make(t!("New terminal"), PLUS, Box::new(NewTerminal), |shell, window, cx| {
                 shell.new_terminal(None, window, cx);
             }))
-            .item(make("Split right", assets::SPLIT_RIGHT, Box::new(SplitRight), |shell, window, cx| {
+            .item(make(t!("Split right"), assets::SPLIT_RIGHT, Box::new(SplitRight), |shell, window, cx| {
                 shell.new_terminal(Some(Edge::Right), window, cx);
             }))
-            .item(make("Split down", assets::SPLIT_DOWN, Box::new(SplitDown), |shell, window, cx| {
+            .item(make(t!("Split down"), assets::SPLIT_DOWN, Box::new(SplitDown), |shell, window, cx| {
                 shell.new_terminal(Some(Edge::Down), window, cx);
             }))
             .separator()
-            .item(make("New worktree\u{2026}", assets::FOLDER, Box::new(NewWorktree), |shell, window, cx| {
+            .item(make(t!("New worktree\u{2026}"), assets::FOLDER, Box::new(NewWorktree), |shell, window, cx| {
                 shell.new_worktree(None, window, cx);
             }))
             // On Linux there is no menu bar, and the user may have taken the keys away.
             .separator()
-            .item(make("Go to anything\u{2026}", assets::SEARCH, Box::new(OpenPalette), |shell, window, cx| {
+            .item(make(t!("Go to anything\u{2026}"), assets::SEARCH, Box::new(OpenPalette), |shell, window, cx| {
                 shell.open_palette(window, cx);
             }))
+            .item(make(t!("Settings\u{2026}"), assets::SLIDERS, Box::new(ShowSettings), |shell, window, cx| {
+                shell.show_settings(None, window, cx);
+            }))
             .item(make(
-                "Keyboard shortcuts\u{2026}",
+                t!("Keyboard shortcuts\u{2026}"),
                 assets::KEYS,
                 Box::new(ShowKeys),
                 |shell, window, cx| {
-                    shell.show_keys(window, cx);
+                    shell.show_settings(Some(Part::Shortcuts), window, cx);
                 },
             ))
         };
@@ -190,19 +216,23 @@ impl Shell {
     }
 
     /// What is shown in a tab of its own. None of them is chosen while a terminal or a file is in front.
-    fn views(&self, has_names: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn views(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
+        let names = [t!("Agents"), t!("Classes"), t!("Merges"), t!("Worktrees")];
+        let (each, room) = widths(names, window, cx);
+        let has_names = window.viewport_size().width >= room;
         let store = self.store.read(cx);
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
         let shows_agents = matches!(front, Some(Content::Agents));
         let shows_merges = matches!(front, Some(Content::Merges));
-        let shows_classes = store.settings.review.shows_classes && matches!(front, Some(Content::Review(_)));
+        let shows_all = matches!(front, Some(Content::Overlay));
+        let shows_classes = self.shows_classes(cx);
         // Whether it is shown now must be seen without a click.
         let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
             let color = if is_shown { palette.text } else { palette.dim };
             let view = hinted(id, about, action)
                 .h_full()
-                .w(dp(if has_names { WIDE } else { 30.0 }))
+                .w(if has_names { each } else { theme::pixels(30.0, cx) })
                 .rounded(dp(4.0))
                 .text_color(color);
             view.when(is_shown, |view| view.bg(palette.selected))
@@ -210,12 +240,14 @@ impl Shell {
                 .child(icon(sign, dp(13.0), color))
                 .children(has_names.then_some(label))
         };
-        let about = "All agents of the project, in a tab";
-        let agents = view("agents", "Agents", about, Some(Box::new(ShowAgents)), CREW, shows_agents);
-        let about = "Diagram of the changed classes, in a tab";
-        let classes = view("classes", "Classes", about, Some(Box::new(ReviewClasses)), CLASSES, shows_classes);
-        let about = "The worktrees in the order to merge them, with their conflicts, in a tab";
-        let merges = view("merges", "Merges", about, Some(Box::new(ShowMerges)), MERGES, shows_merges);
+        let about = t!("All agents of the project, in a tab");
+        let agents = view("agents", names[0], about, Some(Box::new(ShowAgents)), CREW, shows_agents);
+        let about = t!("Diagram of the changed classes, in a tab");
+        let classes = view("classes", names[1], about, Some(Box::new(ReviewClasses)), CLASSES, shows_classes);
+        let about = t!("The worktrees in the order to merge them, with their conflicts, in a tab");
+        let merges = view("merges", names[2], about, Some(Box::new(ShowMerges)), MERGES, shows_merges);
+        let about = t!("What all worktrees have changed, laid over each other, in a tab");
+        let all = view("worktrees", names[3], about, Some(Box::new(ShowAllWorktrees)), OVERLAY, shows_all);
         div()
             .flex()
             .flex_none()
@@ -230,5 +262,6 @@ impl Shell {
             .child(agents.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))))
             .child(classes.on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))))
             .child(merges.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))))
+            .child(all.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Overlay, window, cx))))
     }
 }

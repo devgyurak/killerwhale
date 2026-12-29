@@ -18,9 +18,9 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 # The names of Arch. Any driver for Vulkan has the name `vulkan-driver`.
 ARCH_NEEDS = (
     "fontconfig",
-    "gcc-libs",
     "git",
     "glibc",
+    "libgcc",
     "libxcb",
     "libxkbcommon",
     "libxkbcommon-x11",
@@ -102,6 +102,7 @@ cask "killerwhale" do
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap trash: [
     "~/.killerwhale/avatars",
+    "~/.killerwhale/backup.git",
     "~/.killerwhale/backups",
     "~/.killerwhale/bench",
     "~/.killerwhale/checkpoints",

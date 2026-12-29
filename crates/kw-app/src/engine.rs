@@ -1,10 +1,12 @@
 //! Answers client requests. Holds everything the daemon knows.
 
+mod backup;
 mod checks;
 mod comebacks;
 mod conflicts;
 mod handover;
 mod ledger;
+mod news;
 mod rewind;
 mod settings;
 
@@ -28,18 +30,22 @@ use kw_core::source_control::Exchange;
 
 use crate::agents::Owner;
 use crate::api::{
-    Caller, Candidate, Edit, Failure, FailureKind, NewAgent, NewSession, NewWorker, Recipient, Reply, Request, State,
-    WorkPlace,
+    Caller, Candidate, Edit, Failure, FailureKind, Look, NewAgent, NewSession, NewWorker, Recipient, Reply, Request,
+    State, WorkPlace,
 };
 use crate::awake::{Wakefulness, is_at_work};
+use crate::backup::Backups;
 use crate::changes::Changes;
 use crate::checks::Checks;
+use crate::chronicle::Chronicler;
 use crate::comebacks::Comebacks;
 use crate::files::{self as work_files, WorkFiles};
 use crate::hook_turns::HookTurns;
 use crate::hook_word::Word;
 use crate::ledger::Ledger;
-use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
+use crate::ports::{
+    AgentPrograms, Attachment, ComputerUse, Files, Git, GitError, WatchError, WatchPaths, Watched, Watches,
+};
 use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
@@ -76,6 +82,7 @@ pub struct Parts {
     pub teams: Teams,
     pub window: Arc<Window>,
     pub preferences: Preferences,
+    pub backups: Backups,
     pub hook_word: Word,
     pub awake: Wakefulness,
     pub files: Arc<dyn Files>,
@@ -87,9 +94,11 @@ pub struct Parts {
     pub rewinds: Rewinds,
     pub comebacks: Comebacks,
     pub ledger: Ledger,
+    pub chronicler: Chronicler,
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
+    pub watches: Arc<dyn Watches>,
     pub version: String,
 }
 
@@ -102,6 +111,7 @@ pub struct Engine {
     teams: Teams,
     window: Arc<Window>,
     preferences: Preferences,
+    backups: Backups,
     hook_word: Word,
     awake: Wakefulness,
     files: Arc<dyn Files>,
@@ -111,11 +121,13 @@ pub struct Engine {
     radar: Radar,
     checks: Checks,
     rewinds: Rewinds,
-    comebacks: Comebacks,
+    comebacks: Arc<Comebacks>,
     ledger: Ledger,
+    chronicler: Chronicler,
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
+    watches: Arc<dyn Watches>,
     /// Held while the parts are told what the user has chosen.
     telling: Mutex<()>,
     /// When the agents are asked for their limits.
@@ -175,6 +187,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -186,9 +199,11 @@ impl Engine {
             rewinds,
             comebacks,
             ledger,
+            chronicler,
             programs,
             computer,
             changes,
+            watches,
             version,
         } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
@@ -201,6 +216,7 @@ impl Engine {
             teams,
             window,
             preferences,
+            backups,
             hook_word,
             awake,
             files,
@@ -210,11 +226,13 @@ impl Engine {
             radar,
             checks,
             rewinds,
-            comebacks,
+            comebacks: Arc::new(comebacks),
             ledger,
+            chronicler,
             programs,
             computer,
             changes,
+            watches,
             telling: Mutex::default(),
             turns: Mutex::default(),
             hook_turns: Mutex::default(),
@@ -328,16 +346,18 @@ impl Engine {
         })
     }
 
-    /// Waits until no worktree is being created, removed or committed from, but not forever.
+    /// Waits until no worktree is being created, removed or committed from and no settings are on their way, but not
+    /// forever.
     pub fn settle(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         let is_busy = || match self.workspaces.try_lock() {
             Ok(workspaces) => workspaces.is_creating() || self.working_trees.is_busy(),
             Err(e) => matches!(e, TryLockError::WouldBlock) || self.working_trees.is_busy(),
         };
-        while is_busy() && Instant::now() < until {
+        while (is_busy() || self.backups.is_busy()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.backups.end();
     }
 
     pub fn sessions(&self) -> &Arc<Sessions> {
@@ -369,6 +389,8 @@ impl Engine {
             checks: self.checks.cards(),
             plans: self.checks.plans(),
             settings: self.preferences.view(),
+            backup: self.backups.view(&self.preferences),
+            news: self.chronicler.news(),
         }
     }
 
@@ -641,7 +663,7 @@ impl Engine {
                 let id = self.teams.change(|board, now| board.hire(&task, hired, now))?;
                 let text = self.brief(&id)?;
                 if let Err(unsent) = self.prompts.send(&self.sessions, &agent, &text, manner(unsure)) {
-                    let is_typed = unsent.typed;
+                    let is_typed = unsent.is_typed();
                     let failure = Failure::from(unsent);
                     self.teams.change(|board, now| {
                         if is_typed {
@@ -718,9 +740,9 @@ impl Engine {
 
     /// Runs something that asks for the owners of agents. One it was not told is asked for again the next time, and has
     /// the last known one until then.
-    fn with_owners(&self, run: impl FnOnce(Owner<'_>)) {
+    fn with_owners<T>(&self, run: impl FnOnce(Owner<'_>) -> T) -> T {
         let is_unsure = Cell::new(false);
-        run(&|dir| {
+        let done = run(&|dir| {
             let owner = self.sure_owner_of(dir).ok().flatten();
             is_unsure.set(is_unsure.get() || owner.is_none());
             owner.map(|owner| owner.map(|w| w.id))
@@ -728,6 +750,7 @@ impl Engine {
         if is_unsure.get() {
             self.assign();
         }
+        done
     }
 
     /// Looks for new and ended agents.
@@ -770,6 +793,7 @@ impl Engine {
             self.follow_worktrees();
         }
         self.follow_settings();
+        self.follow_news();
         self.stay_awake();
     }
 
@@ -924,6 +948,29 @@ impl Engine {
         self.sessions.attach(session, size)
     }
 
+    /// Watches paths of a workspace until the returned watch is dropped.
+    pub fn watch(
+        &self,
+        workspace: &WorkspaceId,
+        folders: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+    ) -> Result<Box<dyn Watched>, Failure> {
+        let place = self.place_of(workspace)?;
+        let paths = WatchPaths { folders, files };
+        self.watches.watch(&place.root, &paths).map_err(|e| {
+            let kind = match e {
+                WatchError::Invalid(_) => FailureKind::Invalid,
+                WatchError::TooMany => FailureKind::TooMany,
+                WatchError::Busy => FailureKind::Conflict,
+                WatchError::Pending => FailureKind::Pending,
+                WatchError::LowDescriptors => FailureKind::Busy,
+                WatchError::Remote => FailureKind::Remote,
+                WatchError::Failed(_) | WatchError::Changed | WatchError::Unavailable => FailureKind::Unavailable,
+            };
+            Failure::new(kind, e.to_string())
+        })
+    }
+
     /// What a worktree was made from.
     fn base_of(&self, workspace: &Workspace, project: &Project) -> Result<String, Failure> {
         match &workspace.base_ref {
@@ -1036,7 +1083,10 @@ impl Engine {
             Request::Look { workspace, look } => {
                 let (workspace, project) = self.working_tree(&workspace)?;
                 let base = || self.base_of(&workspace, &project);
-                self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?
+                match look {
+                    Look::PullRequest => Reply::PullRequest(self.pull_request(&workspace, project.forge.as_ref())?),
+                    look => self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?,
+                }
             }
             Request::Edit { workspace, edit } => {
                 let moves_branch =
@@ -1055,6 +1105,7 @@ impl Engine {
                 Reply::Done
             }
             Request::FindConflicts { project } => Reply::Conflicts(self.find_conflicts(&project)?),
+            Request::DefaultBranch { project } => Reply::DefaultBranch(self.field(&project)?.base),
             Request::OrderMerges { project } => {
                 Reply::MergeOrder(self.radar.merge_order(&self.field(&project)?, self.sessions.agents().now())?)
             }
@@ -1207,7 +1258,10 @@ impl Engine {
             }
             Request::ReportEvent { kind, pid, event } => {
                 let places = || self.sessions.places();
-                self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
+                let reported =
+                    self.with_owners(|owner| self.sessions.agents().report(kind, pid, &event, &places, owner));
+                // The next turn may begin before anybody looks again.
+                self.follow_news_of(reported.as_ref());
                 Reply::Done
             }
             Request::ReportStatusLine { status } => {
@@ -1242,6 +1296,10 @@ impl Engine {
                 self.teams.change(|board, _| board.forget_run(&run))?;
                 Reply::Done
             }
+            Request::SeeNews { seen } => {
+                self.see_news(caller, seen)?;
+                Reply::Done
+            }
             Request::Ui => Reply::Ui(Box::new(self.window.ui())),
             Request::SaveUi { ui } => {
                 let view = self.view();
@@ -1254,6 +1312,13 @@ impl Engine {
                 self.change_settings(caller, &from, &to)?;
                 Reply::Settings(Box::new(self.preferences.view()))
             }
+            Request::BackUpSettings(_)
+            | Request::StopBackups { .. }
+            | Request::ListBackups { .. }
+            | Request::RestoreSettings { .. }
+            | Request::UndoRestore
+            | Request::AskReaders { .. }
+            | Request::ListOrigins => self.answer_backup(caller, request)?,
             Request::ListRuns => Reply::Runs(self.teams.runs()),
             Request::ShowRun { run } => {
                 Reply::RunDetails(Box::new(self.teams.details(&self.teams.run_of(caller.session.as_ref(), run)?)?))
@@ -1354,7 +1419,7 @@ impl Engine {
                 self.teams.change(|board, now| board.decide(&decision, answer, now))?;
                 Reply::Decision(self.teams.board().decision(&decision)?.clone())
             }
-            Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
+            Request::Watch { .. } | Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
                 return Err(Failure::new(
                     FailureKind::Invalid,
                     "this request changes the connection and has no plain reply",

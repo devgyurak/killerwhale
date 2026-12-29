@@ -7,6 +7,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,12 +15,14 @@ use kw_app::ports::GitError;
 use kw_core::environment::is_for_git;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
 /// Reads. Long enough for the first status of a large repository.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Checkouts and snapshots, which may download LFS files.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(900);
+/// How long git may take to put things in order.
+const GOODBYE: Duration = Duration::from_secs(2);
 const MAX_OUTPUT: usize = 256 * 1024 * 1024;
 const MAX_ERROR: usize = 64 * 1024;
 
@@ -84,6 +87,17 @@ pub fn run(
     write_limit: Duration,
     call: Invocation<'_>,
 ) -> std::result::Result<Output, GitError> {
+    run_until(program, base_env, write_limit, &AtomicBool::new(false), call)
+}
+
+/// Also gives up when `is_ended`.
+pub fn run_until(
+    program: &OsStr,
+    base_env: &[(String, OsString)],
+    write_limit: Duration,
+    is_ended: &AtomicBool,
+    call: Invocation<'_>,
+) -> std::result::Result<Output, GitError> {
     let name = call.name();
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -116,12 +130,15 @@ pub fn run(
     }
 
     let limit = if call.writes { write_limit } else { READ_TIMEOUT };
-    let Some((status, stdout, stderr)) =
-        collect(&mut child, limit).map_err(|e| GitError::Unavailable(e.to_string()))?
+    // They stay open until it has ended: who writes something at the end must not fail because of that.
+    let mut streams = [Stream::new(child.stdout.take(), MAX_OUTPUT), Stream::new(child.stderr.take(), MAX_ERROR)];
+    let Some(status) =
+        collect(&mut child, &mut streams, limit, is_ended).map_err(|e| GitError::Unavailable(e.to_string()))?
     else {
         stop(&mut child);
         return Err(GitError::TimedOut(name));
     };
+    let [stdout, stderr] = streams;
     if stdout.is_cut_off {
         return Err(GitError::Failed { command: name, message: "output was too large".into() });
     }
@@ -160,25 +177,28 @@ impl Stream {
     }
 }
 
-/// None when the time is up. The pipes normally close with git. A process that a hook left in the background keeps them
+/// None when the time is up, or when nobody wants it any more. The pipes normally close with git. A process that a hook left in the background keeps them
 /// open. What git wrote is in the pipe once it has ended, so then it is enough to read until the pipe is empty.
-fn collect(child: &mut Child, limit: Duration) -> Result<Option<(ExitStatus, Stream, Stream)>> {
+fn collect(
+    child: &mut Child,
+    streams: &mut [Stream; 2],
+    limit: Duration,
+    is_ended: &AtomicBool,
+) -> Result<Option<ExitStatus>> {
     let until = Instant::now() + limit;
-    let mut streams = [Stream::new(child.stdout.take(), MAX_OUTPUT), Stream::new(child.stderr.take(), MAX_ERROR)];
     let mut buffer = vec![0; 64 * 1024];
     loop {
         // Asked before looking at the pipes, never after.
         let status = child.try_wait()?;
         let wait = if status.is_some() { Duration::ZERO } else { Duration::from_millis(20) };
-        let ready = ready(&streams, wait)?;
+        let ready = ready(streams, wait)?;
         for (stream, _) in streams.iter_mut().zip(ready).filter(|(_, is_ready)| *is_ready) {
             stream.read(&mut buffer)?;
         }
         if let (Some(status), [false, false]) = (status, ready) {
-            let [stdout, stderr] = streams;
-            return Ok(Some((status, stdout, stderr)));
+            return Ok(Some(status));
         }
-        if Instant::now() >= until {
+        if Instant::now() >= until || is_ended.load(Ordering::Relaxed) {
             return Ok(None);
         }
         if streams.iter().all(|stream| stream.pipe.is_none()) {
@@ -209,16 +229,32 @@ fn ready(streams: &[Stream; 2], wait: Duration) -> Result<[bool; 2]> {
     Ok(ready)
 }
 
+/// git takes its locks away when it is asked to end, and what it leaves behind would stay in the way of the next one.
 fn stop(child: &mut Child) {
-    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-        // The group may already be gone. The wait below reaps the child.
-        let _ = kill_process_group(pid, Signal::KILL);
+    let pid = Pid::from_child(child);
+    let until = Instant::now() + GOODBYE;
+    // The group may already be gone.
+    let _ = kill_process_group(pid, Signal::TERM);
+    // Its helpers may have locks as well, and end later. Whoever is left in the group keeps its number from being given to
+    // another one.
+    loop {
+        if !matches!(child.try_wait(), Ok(None)) && test_kill_process_group(pid).is_err() {
+            return;
+        }
+        // The group was there right now, so its number is not somebody else's.
+        if Instant::now() >= until {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
     }
+    let _ = kill_process_group(pid, Signal::KILL);
     let _ = child.wait();
 }
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     #[test]
@@ -235,6 +271,40 @@ mod tests {
         assert_eq!((output.success, output.stdout.len(), output.stderr.as_str()), (true, 3_000_000, "late"));
         let left = std::fs::read_to_string(folder.path().join("pid")).unwrap();
         assert!(Command::new("kill").arg(left.trim()).status().unwrap().success(), "it waited for the process");
+    }
+
+    fn wait_for(file: &Path) {
+        let began = Instant::now();
+        while !file.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{} is not there", file.display());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[rstest]
+    #[case::itself("trap 'rm lock; exit 1' TERM; touch lock; echo > ready; while :; do sleep 0.01; done")]
+    #[case::helper(
+        "(trap 'sleep 0.3; rm lock; exit 1' TERM; touch lock; echo > ready; while :; do sleep 0.01; done) & wait"
+    )]
+    fn given_command_with_a_lock_when_nobody_waits_for_it_any_more_then_it_can_take_the_lock_away(
+        #[case] script: &str,
+    ) {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let is_ended = AtomicBool::new(false);
+
+        // When
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let call = Invocation::read(folder.path(), &["-c", script]);
+                run_until(OsStr::new("/bin/sh"), &[], WRITE_TIMEOUT, &is_ended, call).err().unwrap();
+            });
+            wait_for(&folder.path().join("ready"));
+            is_ended.store(true, Ordering::Relaxed);
+        });
+
+        // Then
+        assert!(!folder.path().join("lock").exists());
     }
 
     /// `git diff` does so in a folder that is no repository any more, as while a worktree is being deleted.

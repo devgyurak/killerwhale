@@ -5,10 +5,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use kw_app::api::{FileAnswer, FileAsk};
+use kw_app::api::{Failure, FailureKind, FileAnswer, FileAsk, LOOK_BUSY, Seen};
 use kw_app::files::{Place, WorkFiles};
 use kw_app::ports::{FileError, FileRead, FileTree, Gap, GitError, PushPlace, SourceControl, Written};
 use kw_core::files::{Entry, Found, Search};
@@ -22,6 +22,8 @@ use kw_core::source_control::{
 /// Has no trash, and searches until it is told to stop.
 struct Disk {
     searches: mpsc::Sender<()>,
+    look_begun: Mutex<Option<mpsc::Sender<()>>>,
+    look_release: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 type Done<T> = Result<T, FileError>;
@@ -44,7 +46,15 @@ fn until_stopped<T: Default>(stop: &AtomicBool) -> Done<T> {
 
 impl FileTree for Disk {
     fn list(&self, _: &CanonicalPath, _: &Path) -> Done<Vec<Entry>> {
-        nothing()
+        let begun = self.look_begun.lock().unwrap().take();
+        if let Some(begun) = begun {
+            begun.send(()).unwrap();
+            let wait = self.look_release.lock().unwrap().take();
+            if let Some(wait) = wait {
+                wait.recv().unwrap();
+            }
+        }
+        Ok(Vec::new())
     }
     fn read(&self, _: &CanonicalPath, _: &Path, _: Option<u64>, _: u64) -> Done<FileRead> {
         nothing()
@@ -166,7 +176,21 @@ impl SourceControl for NoGit {
 /// The second value hears of every search and copy that begins.
 fn files() -> (Arc<WorkFiles>, mpsc::Receiver<()>) {
     let (searches, begun) = mpsc::channel();
-    (Arc::new(WorkFiles::new(Arc::new(Disk { searches }), Arc::new(NoGit))), begun)
+    let disk = Disk { searches, look_begun: Mutex::new(None), look_release: Mutex::new(None) };
+    (Arc::new(WorkFiles::new(Arc::new(disk), Arc::new(NoGit))), begun)
+}
+
+fn blocking_files() -> (Arc<WorkFiles>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (searches, _) = mpsc::channel();
+    let (begun_sender, begun) = mpsc::channel();
+    let (release, release_receiver) = mpsc::channel();
+    let disk =
+        Disk { searches, look_begun: Mutex::new(Some(begun_sender)), look_release: Mutex::new(Some(release_receiver)) };
+    (Arc::new(WorkFiles::new(Arc::new(disk), Arc::new(NoGit))), begun, release)
+}
+
+fn look_folder() -> FileAsk {
+    FileAsk::Look { folders: vec![Seen { path: "".into(), mark: None }], files: Vec::new() }
 }
 
 fn place() -> Place {
@@ -204,6 +228,84 @@ fn given_search_that_runs_when_another_one_begins_in_the_workspace_then_the_firs
     // Then
     assert!(second);
     assert!(first.join().unwrap(), "it was not told to stop");
+}
+
+fn keep_looking_elsewhere(files: Arc<WorkFiles>) {
+    std::thread::spawn(move || {
+        let mut other = place();
+        other.workspace = WorkspaceId::new("ws_2");
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = files.answer(&other, look_folder());
+        }
+    });
+}
+
+#[test]
+fn given_look_waiting_when_another_workspace_keeps_finishing_then_it_still_answers_busy_after_two_seconds() {
+    // Given
+    let (files, begun, release) = blocking_files();
+    let own = files.clone();
+    let first = std::thread::spawn(move || own.answer(&place(), look_folder()).is_ok());
+    begun.recv().unwrap();
+    keep_looking_elsewhere(files.clone());
+
+    // When
+    let started = Instant::now();
+    let second = files.answer(&place(), look_folder());
+    let waited = started.elapsed();
+    release.send(()).unwrap();
+    let first = first.join().unwrap();
+
+    // Then
+    assert!(first);
+    assert!(waited < Duration::from_millis(2_500), "{waited:?}");
+    assert_eq!(second.map(|_| ()).unwrap_err(), Failure::new(FailureKind::Unavailable, LOOK_BUSY));
+}
+
+#[test]
+fn given_look_that_is_still_waiting_when_another_begins_then_it_waits_before_answering_busy() {
+    // Given
+    let (files, begun, release) = blocking_files();
+    let own = files.clone();
+    let first = std::thread::spawn(move || own.answer(&place(), look_folder()).is_ok());
+    begun.recv().unwrap();
+
+    // When
+    let started = Instant::now();
+    let second = files.answer(&place(), look_folder());
+    let waited = started.elapsed();
+    let mut other = place();
+    other.workspace = WorkspaceId::new("ws_2");
+    let elsewhere = files.answer(&other, look_folder()).is_ok();
+    release.send(()).unwrap();
+    let first = first.join().unwrap();
+
+    // Then
+    assert!(first);
+    assert!(waited >= Duration::from_millis(1_500), "{waited:?}");
+    assert_eq!(second.map(|_| ()).unwrap_err(), Failure::new(FailureKind::Unavailable, LOOK_BUSY));
+    assert!(elsewhere);
+}
+
+#[test]
+fn given_look_stuck_on_one_path_when_another_path_is_looked_at_then_it_is_answered() {
+    // Given
+    let (files, begun, release) = blocking_files();
+    let own = files.clone();
+    let first = std::thread::spawn(move || own.answer(&place(), look_folder()).is_ok());
+    begun.recv().unwrap();
+
+    // When
+    let second = files.answer(
+        &place(),
+        FileAsk::Look { folders: vec![Seen { path: "other".into(), mark: None }], files: Vec::new() },
+    );
+
+    // Then
+    release.send(()).unwrap();
+    assert!(second.is_ok());
+    assert!(first.join().unwrap());
 }
 
 #[test]

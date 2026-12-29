@@ -74,6 +74,104 @@ fn given_changes_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_thos
 }
 
 #[test]
+fn given_new_class_without_members_and_with_too_many_types_above_it_when_asked_then_its_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    std::fs::write(world.path(&dir).join("order.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[rstest]
+#[case::deleted("notes.txt", "Nothing".to_owned())]
+#[case::moved("renamed.swift", "class Order { let total: Int }".to_owned())]
+#[case::deleted_beside_more_than_are_shown("many.swift", (0..301).map(|at| format!("class C{at} {{}}\n")).collect())]
+fn given_class_with_too_many_types_above_it_when_its_file_is_gone_then_the_file_is_named(
+    #[case] later: &str,
+    #[case] text: String,
+) {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(world.path(&dir).join(later), text).unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
+fn given_class_with_too_many_types_above_it_when_it_leaves_its_file_empty_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let file = world.path(&dir).join("order.swift");
+    std::fs::write(&file, format!("class Order: {above} {{}}\n")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(world.path(&dir).join("renamed.swift"), "class Order { let total: Int }").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: order.swift"), "{changes}");
+}
+
+#[test]
+fn given_class_that_leaves_a_file_with_an_error_when_another_one_of_its_name_stays_there_then_that_file_is_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let of = |name: &str| world.path(&dir).join(name);
+    let bill = "namespace bill { class Order { int total; int Pay( { } } }\n";
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Order {{ }} class Keep {{ }} }}\n{bill}")).unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("all.cs"), format!("namespace shop {{ class Keep {{ }} }}\n{bill}")).unwrap();
+    std::fs::write(of("shop.cs"), "namespace shop { class Order { int total; } }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("could not be read completely: all.cs"), "{changes}");
+}
+
+/// The other one has as many types above it, but its file only gets an empty line.
+#[test]
+fn given_class_that_has_changed_when_another_one_of_its_name_was_not_read_completely_then_that_one_is_not_named() {
+    // Given
+    let (world, _, dir) = world_with_worktree();
+    let above = (0..201).map(|at| format!("P{at}")).collect::<Vec<_>>().join(", ");
+    let of = |name: &str| world.path(&dir).join(name);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order {}\n").unwrap();
+    git(&world, &dir, &["add", "."]);
+    git(&world, &dir, &["commit", "-qm", "order"]);
+    std::fs::write(of("other.swift"), format!("class Order: {above} {{}}\n\n")).unwrap();
+    std::fs::write(of("order.ts"), "export class Order { total = 0 }\n").unwrap();
+
+    // When
+    let changes = world.kw(&dir, &["classes"]);
+
+    // Then
+    assert!(changes.contains("total") && !changes.contains("could not be read completely"), "{changes}");
+}
+
+#[test]
 fn given_changed_class_in_a_linked_worktree_when_asked_from_a_deep_subfolder_then_its_members_and_relations_are_told() {
     // Given
     let (world, id, dir) = world_with_worktree();
@@ -626,4 +724,60 @@ fn given_group_when_adding_projects_to_it_then_nobody_is_told_of_one_without_the
     // Then
     assert!(all.is_some());
     assert_eq!(told.iter().filter(|group| group.as_deref() != Some("Work")).count(), 0);
+}
+
+/// GitHub has merged what is here.
+fn merge_there(world: &World, dir: &str) {
+    let head = git(world, dir, &["rev-parse", "HEAD"]);
+    let merged = format!(
+        r#"[{{"number":7,"title":"Fix","url":"https://github.com/acme/shop/pull/7","state":"MERGED","baseRefName":"main","headRefOid":"{head}","headRepositoryOwner":{{"login":"acme"}}}}]"#
+    );
+    world.tool("gh", &format!("#!/bin/sh\necho '{merged}'\n"));
+}
+
+fn news(world: &World) -> serde_json::Value {
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    state["news"]["events"].as_array().unwrap().iter().map(|event| event["what"].clone()).collect()
+}
+
+fn world_with_pull() -> (World, WorkspaceId, String) {
+    let (world, id, dir) = world_with_remote();
+    commit_and_push(&world, &dir);
+    create(&world, &id, "main").unwrap();
+    assert!(format!("{:?}", look(&world, &id, Look::PullRequest)).contains("state: Open"));
+    (world, id, dir)
+}
+
+#[test]
+fn given_open_pull_request_when_it_is_merged_and_its_branch_deleted_then_github_is_still_asked_and_that_is_told() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+
+    // When
+    merge_there(&world, &dir);
+    git(&world, &dir, &["push", "-q", "origin", "--delete", "fix"]);
+    let answers = [look(&world, &id, Look::PullRequest), look(&world, &id, Look::PullRequest)];
+
+    // Then
+    assert!(answers.iter().all(|answer| format!("{answer:?}").contains("state: Merged")), "{answers:?}");
+    assert_eq!(news(&world), serde_json::json!([{"pull": "merged"}]));
+}
+
+#[test]
+fn given_open_pull_request_when_the_worktree_goes_to_a_new_branch_and_back_then_nothing_has_happened_to_it() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+
+    // When
+    git(&world, &dir, &["checkout", "-q", "-b", "next"]);
+    let next = look(&world, &id, Look::PullRequest);
+    git(&world, &dir, &["checkout", "-q", "--detach"]);
+    let none = look(&world, &id, Look::PullRequest);
+    git(&world, &dir, &["checkout", "-q", "fix"]);
+    let back = look(&world, &id, Look::PullRequest);
+
+    // Then
+    assert_eq!([next, none], [PullAnswer::Unpublished, PullAnswer::Unpublished].map(Reply::PullRequest));
+    assert!(format!("{back:?}").contains("state: Open"), "{back:?}");
+    assert_eq!(news(&world), serde_json::json!([]));
 }

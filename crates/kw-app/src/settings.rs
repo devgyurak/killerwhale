@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kw_core::settings::{AgentCare, FILE, Problem, Settings, edited};
 
 use crate::api::{Failure, FailureKind, SettingsView};
-use crate::ports::{Change, SettingsFile, Store, StoreError};
+use crate::ports::{Change, SettingsFile, Store, StoreError, Unwritten};
 use crate::ui;
 
 /// How often somebody else may save the file while we change it.
@@ -136,11 +136,45 @@ impl Preferences {
         is_new
     }
 
+    /// What is in the file, to the letter. None when there is none, and an error when it cannot be read as settings.
+    pub fn text(&self) -> Result<Option<String>, String> {
+        let known = self.known();
+        if known.is_readable {
+            return known.text.clone();
+        }
+        Err(known.problems.first().map(ToString::to_string).unwrap_or_default())
+    }
+
+    /// Puts another text in the place of the whole file. `keep` gets what was there right before that, and when it fails
+    /// nothing is written.
+    pub fn replace(&self, new: Option<&str>, keep: impl Fn(Option<&str>) -> Result<(), String>) -> Result<(), Failure> {
+        let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot replace {FILE}: {why}"));
+        Settings::read(new.unwrap_or_default())
+            .map_err(|why| failed(format!("the other one cannot be read: {why}")))?;
+        let mut known = self.known();
+        for _ in 0..TRIES {
+            self.look_in(&mut known);
+            let before = known.text.clone().map_err(failed)?;
+            if before.as_deref() == new {
+                return Ok(());
+            }
+            keep(before.as_deref()).map_err(failed)?;
+            match self.file.write(before.as_deref(), new) {
+                Ok(()) => {
+                    known.take(Ok(new.map(str::to_owned)));
+                    return Ok(());
+                }
+                Err(Unwritten::Changed) => {}
+                Err(Unwritten::Failed(why)) => return Err(failed(why)),
+            }
+        }
+        Err(failed("somebody else changes it all the time".into()))
+    }
+
     /// Writes what differs between two settings. A file that cannot be read stays as it is.
     pub fn change(&self, from: &Settings, to: &Settings) -> Result<(), Failure> {
         let mut known = self.known();
         let failed = |why: String| Failure::new(FailureKind::Unavailable, format!("cannot change {FILE}: {why}"));
-        let mut last = String::new();
         for _ in 0..TRIES {
             self.look_in(&mut known);
             let before = known.text.clone().map_err(failed)?;
@@ -149,14 +183,15 @@ impl Preferences {
             if before.as_deref() == Some(&new) {
                 return Ok(());
             }
-            match self.file.write(before.as_deref(), &new) {
+            match self.file.write(before.as_deref(), Some(&new)) {
                 Ok(()) => {
                     known.take(Ok(Some(new)));
                     return Ok(());
                 }
-                Err(why) => last = why,
+                Err(Unwritten::Changed) => {}
+                Err(Unwritten::Failed(why)) => return Err(failed(why)),
             }
         }
-        Err(failed(last))
+        Err(failed("somebody else changes it all the time".into()))
     }
 }
