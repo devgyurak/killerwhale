@@ -219,6 +219,9 @@ pub struct Status {
     /// A failed turn may still have work in the background, so destructive actions need confirmation.
     #[serde(default)]
     background_maybe: bool,
+    /// A turn or work began since the doubt was set, so a successful end may clear it.
+    #[serde(default)]
+    turn_since_doubt: bool,
     /// The interrupted result was guessed by silence, not reported as a verdict.
     #[serde(default)]
     interrupt_guess: bool,
@@ -277,6 +280,7 @@ impl Status {
             unconfirmed: false,
             background_started: false,
             background_maybe: false,
+            turn_since_doubt: false,
             interrupt_guess: false,
             waiting_on_subagents: false,
             grok_shells: Vec::new(),
@@ -331,6 +335,9 @@ impl Status {
             self.grok_unknown = false;
         }
         self.activity = activity;
+        if activity == Activity::Working && self.background_maybe {
+            self.turn_since_doubt = true;
+        }
         if !matches!(activity, Activity::NeedsYou(_)) {
             self.asked.clear();
             self.open.clear();
@@ -597,7 +604,7 @@ impl Status {
                 self.grok_unknown = kept_unknown;
             }
             if outcome == Outcome::Failed && (had_background || keep_grok) && !known_done {
-                self.background_maybe = true;
+                self.note_background_doubt();
             }
         }
     }
@@ -672,6 +679,16 @@ impl Status {
         self.background_maybe
     }
 
+    fn note_background_doubt(&mut self) {
+        self.background_maybe = true;
+        self.turn_since_doubt = false;
+    }
+
+    fn clear_background_doubt(&mut self) {
+        self.background_maybe = false;
+        self.turn_since_doubt = false;
+    }
+
     pub fn finishes(&self) -> u64 {
         self.finishes
     }
@@ -723,7 +740,7 @@ impl Status {
         }
         let cleared = self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
         if cleared {
-            self.background_maybe = false;
+            self.clear_background_doubt();
         }
         self.finish_wait_if_ready(now, true) || cleared
     }
@@ -735,10 +752,10 @@ impl Status {
             self.waiting_on_subagents = false;
         }
         let saved = self.saved_task_ended(None, true);
-        let _ = saved;
-        let cleared = self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
+        let ended = active || saved;
+        let cleared = ended && self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none();
         if cleared {
-            self.background_maybe = false;
+            self.clear_background_doubt();
         }
         if active { self.finish_wait_if_ready(now, true) || cleared } else { cleared }
     }
@@ -931,7 +948,7 @@ impl Status {
                 self.grok_unknown = false;
                 self.waiting_on_subagents = false;
                 if had_background {
-                    self.background_maybe = true;
+                    self.note_background_doubt();
                 }
                 self.enter(Activity::Idle, now);
             }
@@ -964,10 +981,14 @@ impl Status {
                 if self.is_answered_by(call) {
                     self.main_works(now);
                 } else {
-                    self.pending = None;
-                    self.background_done = false;
-                    self.background_done_at = None;
-                    self.waiting_on_subagents = false;
+                    if self.pending.is_some() {
+                        self.save_wait_for_new_turn();
+                    } else {
+                        self.pending = None;
+                        self.background_done = false;
+                        self.background_done_at = None;
+                        self.waiting_on_subagents = false;
+                    }
                     self.note_main_work_in_question();
                 }
             }
@@ -1012,7 +1033,7 @@ impl Status {
             Signal::Finished { outcome, background } => {
                 self.requested.retain(|requested| requested.agent.is_some());
                 self.asked.retain(|asked| background && asked.call.agent.is_some());
-                self.background_maybe = false;
+                self.clear_background_doubt();
                 if self.asked.is_empty() {
                     if !background {
                         self.saved = None;
@@ -1106,8 +1127,9 @@ impl Status {
             if outcome == Outcome::Interrupted && self.wait_has_grok_work() {
                 self.pending = Some(outcome);
             } else if outcome == Outcome::Completed && self.unconfirmed {
-                self.finish(Outcome::Interrupted, false, now);
-                self.background_maybe = true;
+                let outcome = self.pending.unwrap_or(Outcome::Interrupted);
+                self.finish(outcome, false, now);
+                self.note_background_doubt();
             } else if outcome == Outcome::Completed
                 && self.background_done
                 && let Some(outcome) = self.pending
@@ -1143,14 +1165,15 @@ impl Status {
                     || self.background_started
                     || self.wait_has_grok_work())
             {
-                self.background_maybe = true;
+                self.note_background_doubt();
             }
             if outcome == Outcome::Completed
+                && self.turn_since_doubt
                 && self.pending.is_none()
                 && self.saved.is_none()
                 && !self.wait_has_grok_work()
             {
-                self.background_maybe = false;
+                self.clear_background_doubt();
             }
             self.finish(outcome, false, now);
         }
@@ -1254,8 +1277,9 @@ impl Status {
             && self.unconfirmed
             && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
         {
-            self.finish(Outcome::Interrupted, false, now);
-            self.background_maybe = true;
+            let outcome = self.pending.unwrap_or(Outcome::Interrupted);
+            self.finish(outcome, false, now);
+            self.note_background_doubt();
             return true;
         }
         if self.activity == Activity::Background
@@ -1284,7 +1308,7 @@ impl Status {
                     || self.wait_has_grok_work();
                 self.enter(Activity::Unknown, now);
                 if lost_background {
-                    self.background_maybe = true;
+                    self.note_background_doubt();
                 }
             }
             return true;
@@ -2829,7 +2853,7 @@ mod tests {
     }
 
     #[test]
-    fn given_new_turn_background_wait_when_own_task_notification_comes_then_it_is_interrupted_with_doubt() {
+    fn given_new_turn_background_wait_when_own_task_notification_comes_then_it_is_completed_with_doubt() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         status.apply(Signal::OwnTurn, Source::Hook, 3);
@@ -2842,7 +2866,7 @@ mod tests {
 
         // Then
         assert_eq!(waiting, (Activity::Background, true));
-        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
         assert!(status.might_have_background());
     }
 
@@ -2871,7 +2895,7 @@ mod tests {
         status.grok_task_completed("b1 done", 3);
 
         // When
-        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+        let changed = status.apply(Signal::Idle, Source::Hook, 4);
 
         // Then
         assert!(changed);
@@ -2879,7 +2903,7 @@ mod tests {
     }
 
     #[test]
-    fn given_restored_wait_when_it_is_unconfirmed_then_idle_prompt_or_time_ends_it_as_interrupted() {
+    fn given_restored_wait_when_it_is_unconfirmed_then_idle_prompt_or_time_ends_it_with_doubt() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         status.apply(Signal::NewTurn, Source::Hook, 3);
@@ -2888,12 +2912,12 @@ mod tests {
         let restored = status.activity;
 
         // When
-        let idle = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 5 + SETTLE);
+        let idle = status.apply(Signal::Idle, Source::Hook, 5 + SETTLE);
 
         // Then
         assert_eq!(restored, Activity::Background);
         assert!(idle);
-        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
         assert!(status.might_have_background());
 
         let mut timed = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
@@ -2901,7 +2925,7 @@ mod tests {
         timed.interrupt(4);
         timed.settle(4 + SETTLE, true);
         timed.settle(4 + 2 * SETTLE, true);
-        assert_eq!(timed.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(timed.activity, Activity::Done(Outcome::Completed));
         assert!(timed.might_have_background());
 
         let mut proved = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
@@ -3066,7 +3090,7 @@ mod tests {
         status.grok_task_completed("b1 done", 4);
 
         // When
-        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 5);
+        status.apply(Signal::Idle, Source::Hook, 5);
 
         // Then
         assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
@@ -3099,6 +3123,91 @@ mod tests {
 
         // Then
         assert_eq!((status.activity, status.unconfirmed), (Activity::Background, true));
+    }
+
+    #[test]
+    fn given_background_started_when_unlisted_turn_end_arrives_then_it_is_completed_with_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started();
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 2);
+        let waiting = (status.activity, status.pending, status.unconfirmed);
+        status.settle(2 + SETTLE, true);
+
+        // Then
+        assert_eq!(waiting, (Activity::Background, Some(Outcome::Completed), true));
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_background_wait_when_session_starts_then_idle_reports_keep_the_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply(Signal::Started, Source::Hook, 3);
+        let started = (status.activity, status.might_have_background());
+
+        // When
+        status.apply(Signal::Idle, Source::Hook, 4);
+        let after_idle = (status.activity, status.might_have_background());
+
+        // Then
+        assert_eq!(started, (Activity::Idle, true));
+        assert_eq!(after_idle, (Activity::Done(Outcome::Completed), true));
+    }
+
+    #[test]
+    fn given_expired_grok_shell_wait_when_subagents_end_then_the_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.settle(2 + LONG_SILENCE + 1, true);
+        let expired = (status.activity, status.might_have_background());
+
+        // When
+        let changed = status.subagents_ended(2 + LONG_SILENCE + 2);
+
+        // Then
+        assert_eq!(expired, (Activity::Unknown, true));
+        assert!(!changed);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_guessed_interruption_when_idle_prompt_arrives_then_only_a_real_end_changes_it() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.interrupt(2);
+        status.settle(2 + SETTLE, true);
+        let guessed = status.activity;
+
+        // When
+        let idle = status.apply(Signal::Idle, Source::Hook, 3 + SETTLE);
+        let after_idle = status.activity;
+        let real = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4 + SETTLE);
+
+        // Then
+        assert_eq!(guessed, Activity::Done(Outcome::Interrupted));
+        assert!(!idle);
+        assert_eq!(after_idle, Activity::Done(Outcome::Interrupted));
+        assert!(real);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_main_work_during_child_question_when_a_wait_is_open_then_the_wait_is_saved() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a1", "q1", ""), Source::Hook, 3);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "t1", "edit"), Source::Hook, 4);
+
+        // Then
+        assert!(status.saved.is_some());
+        assert_eq!(status.pending, None);
     }
 
     #[test]

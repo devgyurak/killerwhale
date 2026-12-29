@@ -1572,3 +1572,29 @@ fn given_grok_failed_turn_with_a_started_shell_when_it_completes_then_the_doubt_
     assert!(doubt);
     assert!(!s.only().status.might_have_background());
 }
+
+#[test]
+fn given_claude_background_notification_when_escaped_then_it_is_not_left_with_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b1"}}));
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit", "prompt": "<task-notification>b1 done</task-notification>"}),
+    );
+
+    // When
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(200 + 10_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
