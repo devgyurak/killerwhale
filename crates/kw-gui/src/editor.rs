@@ -527,8 +527,11 @@ impl FileView {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
     }
 
-    /// Where the user is. None at the beginning, and while there is no text.
+    /// Where the user is, or wants to go as soon as the text is there. None at the beginning.
     pub fn cursor(&self, cx: &App) -> Option<Cursor> {
+        if let Some(Goal { line, part }) = self.goal {
+            return Some(Cursor { line, letters: part.unwrap_or_default().0 });
+        }
         let editor = self.editor()?.read(cx);
         let (text, at) = (editor.text(), editor.selected_range().start);
         let line = text.offset_to_position(at).line;
