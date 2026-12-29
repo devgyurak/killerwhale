@@ -96,6 +96,11 @@ pub struct Store {
     pub(crate) version_manual: bool,
     /// The user asked for a check before the stored look was loaded; it starts as soon as it is there.
     pub(crate) version_pending: bool,
+    /// A check failed and waits for its backoff before the next automatic one.
+    pub(crate) version_retrying: bool,
+    /// How long the next retry waits, and when it is due.
+    pub(crate) version_pause: Duration,
+    pub(crate) version_retry_at: Option<Instant>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -215,6 +220,9 @@ impl Store {
             version_asking: false,
             version_manual: false,
             version_pending: false,
+            version_retrying: false,
+            version_pause: crate::versions::LOOK,
+            version_retry_at: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),

@@ -1870,6 +1870,7 @@ impl Render for Shell {
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckNewVersion, window, cx| {
                 shell.show_settings(Some(Part::Network), window, cx);
+                shell.choose_check_version(cx);
                 shell.check_versions_now(cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowBackups, window, cx| shell.show_backups(window, cx)))

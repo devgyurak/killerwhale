@@ -114,6 +114,8 @@ pub struct Versions {
     pub tried_at: Millis,
     /// Until when GitHub takes no more requests from this address.
     pub limited_until: Millis,
+    /// The build that asked GitHub last, so an answer is not reused after an update.
+    pub checked_by: Option<String>,
 }
 
 /// At a start, a few hours since the last answer are enough to ask again.

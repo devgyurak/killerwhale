@@ -531,6 +531,13 @@ fn has_newer_saved(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.versions.newest.as_deref() == Some("99.1.0"))
 }
 
+fn daemon_never_answers(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Ui => Some(Err(Failure::new(FailureKind::Unavailable, "too busy"))),
+        _ => None,
+    }
+}
+
 #[test]
 fn given_a_dismissed_version_and_the_switch_off_when_the_user_asks_now_then_it_is_shown() {
     // Given
@@ -762,6 +769,93 @@ fn given_a_check_asked_before_the_look_arrives_when_it_loads_then_it_is_queued_a
     assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
     let saved = saved_versions(&desk);
     assert!(saved.is_some_and(|versions| versions.newest.as_deref() == Some("99.1.0") && versions.asked_at > 0));
+}
+
+#[test]
+fn given_a_check_asked_before_the_look_arrives_when_the_daemon_does_not_answer_then_it_says_so() {
+    // Given
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let releases = Releases(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answer::List(NEWER.to_vec())
+    }));
+    let mut desk = opening(daemon_never_answers, busy(), |_| {});
+    desk.cx.update(|cx| cx.set_global(releases));
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the daemon's answer", |cx| {
+        cx.advance_clock(Duration::from_secs(1));
+        store.read_with(cx, |store, _| store.version_check_at(now()) == Some(&Check::Daemon))
+    });
+
+    // Then
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_an_answer_from_an_older_build_when_the_user_asks_now_then_github_is_asked_again() {
+    // Given
+    let mut ui = known(now());
+    ui.versions.tried_at = now();
+    ui.versions.checked_by = Some("0.0.1".into());
+    ui.versions.newest = Some(VERSION.into());
+    let (mut desk, asked) = desk_saying(ui, Answer::List(NEWER.to_vec()));
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+
+    // Then
+    assert_eq!((asked.load(Ordering::SeqCst), shown(&desk)), (1, Some(Check::Found("99.1.0".into()))));
+}
+
+#[test]
+fn given_the_check_command_when_pressing_enter_again_then_it_checks_and_changes_no_switch() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    let after_command = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, _| store.ui.versions.tried_at = now() - 120_000);
+    desk.press("enter", "enter");
+    answered(&mut desk);
+
+    // Then
+    assert_eq!(after_command, 1);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        desk.store
+            .read_with(&desk.cx, |store, _| (store.settings.window.new_versions, store.settings.edit.web_pictures)),
+        (true, false)
+    );
+}
+
+#[test]
+fn given_update_setting_chosen_when_clicking_the_check_button_and_pressing_enter_then_it_checks_again() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.settle();
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("window.new_versions");
+    shot(&mut desk.cx, desk.window.into(), "settings-version");
+
+    // When
+    desk.click(MouseButton::Left, 780.0, 272.0);
+    answered(&mut desk);
+    let after_click = asked.load(Ordering::SeqCst);
+    desk.store.update(&mut desk.cx, |store, _| store.ui.versions.tried_at = now() - 120_000);
+    desk.press("enter", "enter");
+    answered(&mut desk);
+
+    // Then
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions));
+    assert_eq!((after_click, asked.load(Ordering::SeqCst)), (1, 2));
 }
 
 #[test]

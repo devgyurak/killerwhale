@@ -418,6 +418,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Chooses the check button so that Enter runs another check instead of flipping a nearby switch.
+    pub(crate) fn choose_check_version(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.setting_rows(cx).iter().position(|row| matches!(row, Row::CheckVersion)) else { return };
+        if let Some(form) = self.settings_form_mut() {
+            form.go_to(at);
+        }
+        self.reveal_setting(cx);
+        cx.notify();
+    }
+
     pub(crate) fn step_settings(&mut self, step: isize, cx: &mut Context<Self>) {
         let count = self.setting_rows(cx).len();
         let has_choice = self.chosen_setting(cx).is_some();
@@ -759,6 +769,13 @@ impl Shell {
                     let check =
                         self.button("check-version", t!("Check for a new version"), false, cx).bg(palette.panel);
                     let check = check.when(check_chosen, |button| button.border_color(palette.text));
+                    let check = check.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, window, cx| {
+                            shell.pick_setting(Row::CheckVersion, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    );
                     let check = check.on_click(cx.listener(|shell, _, _, cx| {
                         cx.stop_propagation();
                         shell.check_versions_now(cx);
