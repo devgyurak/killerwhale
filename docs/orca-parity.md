@@ -36,7 +36,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Difference | Reason |
 | --- | --- |
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
-| Sidebar spacing | Worktree and agent rows are taller than their content, adding 4 rem-scaled units inside them, and 16 units stand above each project and group; Orca uses tighter virtual rows with a 4-pixel secondary header margin and none above the first header. The extra room keeps each project one group while the whole row stays clickable |
+| Sidebar spacing | Worktree rows are 30 or 44 instead of 26 or 40, agent rows 28 instead of 24, and 16 units instead of 10 stand above each project and group; Orca uses tighter virtual rows with a 4-pixel secondary header margin and none above the first header. The extra room keeps each project one group while the whole row stays clickable |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Shortcuts are in `[keys]` of `settings.toml`, which counts as soon as it is saved; Orca has `keybindings.json` with a part for each system, which it reads at the start. No key pressed twice, no `Mod`, and no choice whether the terminal comes first | One file for everything the user chooses, and it belongs to one computer |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |

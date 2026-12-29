@@ -2735,7 +2735,16 @@ fn given_sidebar_with_two_projects_when_drawn_then_projects_stand_further_apart_
     let between_projects = gaps[5];
     let inside: Vec<f32> = gaps.iter().enumerate().filter(|(at, _)| *at != 5).map(|(_, gap)| *gap).collect();
     let largest_inside = inside.iter().copied().fold(0.0_f32, f32::max);
-    assert!(between_projects > largest_inside + 5.0, "{rows:?} {gaps:?}");
+    assert!(between_projects > largest_inside + 10.0, "{rows:?} {gaps:?}");
+}
+
+fn active_terminal(desk: &Desk) -> String {
+    desk.store.read_with(&desk.cx, |store, _| {
+        match store.layout().and_then(|layout| layout.current()).map(|tab| &tab.content) {
+            Some(Content::Terminal(session)) => session.to_string(),
+            _ => String::new(),
+        }
+    })
 }
 
 #[test]
@@ -2743,15 +2752,19 @@ fn given_sidebar_rows_when_clicking_in_their_added_room_then_the_worktree_and_ag
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
+    desk.does(kw_gui::shell::SelectTab(1));
+    desk.settle();
+    let before = active_terminal(&desk);
 
     // When
     desk.click(MouseButton::Left, 90.0, 196.0);
     let worktree = desk.selected();
     desk.click(MouseButton::Left, 90.0, 166.0);
     let agent = desk.selected();
+    let tab = active_terminal(&desk);
 
     // Then
-    assert_eq!((worktree.as_str(), agent.as_str()), ("ws_3", "ws_2"));
+    assert_eq!((before.as_str(), worktree.as_str(), agent.as_str(), tab.as_str()), ("se_2", "ws_3", "ws_2", "se_1"));
 }
 
 const WORKING: [u32; 4] = [35, 149, 12, 12];
