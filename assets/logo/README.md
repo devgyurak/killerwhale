@@ -2,6 +2,8 @@
 
 A killer whale curls around the block cursor and keeps it safe, as the daemon keeps terminals alive after the window closes. The SVG files are the masters. Everything else is made from them.
 
+`seiren/` has the logo of the new name: several voices that join into one line, beside the name in Hanken Grotesk (SIL Open Font License), drawn as shapes. `README.md`, the site, and the film use it. Everything below is about the logo of killerwhale, which the program and its packages still have.
+
 ## Which file to use
 
 | Need | File |
