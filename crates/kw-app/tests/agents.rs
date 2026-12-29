@@ -1830,3 +1830,19 @@ fn given_program_report_when_a_child_group_is_in_front_then_the_agent_receives_i
     // Then
     assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
 }
+
+#[test]
+fn given_program_report_when_the_front_group_leader_is_gone_then_the_only_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "sleep", "/w/app");
+    s.processes.join(201, 999);
+    s.scan();
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}

@@ -21,6 +21,29 @@ pub fn title_shows_rest(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Pi | AgentKind::Opencode | AgentKind::Gemini)
 }
 
+fn pi_marker_status(title: &str) -> Option<Signal> {
+    let tokens: Vec<&str> = title.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        let [brand, marker] = pair else { continue };
+        if !matches!(*brand, "π" | "Pi" | "OMP") {
+            continue;
+        }
+        match *marker {
+            ":" => return Some(Signal::Working),
+            "!" => return Some(Signal::NeedsYou(Need::Permission)),
+            ">" | "~" => return Some(Signal::Resting),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn opencode_native(title: &str) -> bool {
+    let cleaned = without_activity(title);
+    let trimmed = cleaned.trim_start();
+    let content = trimmed.strip_prefix("OC |").or_else(|| trimmed.split_once(" | OC |").map(|(_, rest)| rest));
+    content.is_some_and(|rest| !rest.trim().is_empty())
+}
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     let title = title.trim();
@@ -34,6 +57,14 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
+    if kind == AgentKind::Pi
+        && let Some(signal) = pi_marker_status(title)
+    {
+        return Some(signal);
+    }
+    if kind == AgentKind::Opencode && opencode_native(title) {
+        return Some(if title.chars().any(is_spinner) { Signal::Working } else { Signal::Resting });
+    }
     if title.chars().take(3).any(is_spinner) {
         return Some(Signal::Working);
     }
@@ -72,24 +103,19 @@ fn codex_state(title: &str) -> Option<CodexState> {
     if !title.contains('|') {
         return None;
     }
-    let mut found = None;
     for segment in title.split('|') {
         let state = segment.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        let now = match state.as_str() {
+        let found = match state.as_str() {
             "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
             "ready" | "idle" | "done" => Some(CodexState::Resting),
             "action required" => Some(CodexState::Permission),
             _ => None,
         };
-        match (found, now) {
-            (_, Some(CodexState::Permission)) => found = Some(CodexState::Permission),
-            (None, Some(other)) => found = Some(other),
-            (Some(CodexState::Busy), _) => {}
-            (_, Some(CodexState::Busy)) => found = Some(CodexState::Busy),
-            _ => {}
+        if found.is_some() {
+            return found;
         }
     }
-    found
+    None
 }
 
 /// Whether a folder name is this one, also when a terminal shortened it with an ellipsis.
@@ -127,11 +153,12 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     {
         return true;
     }
-    if lower.starts_with('-')
-        || lower.starts_with('~')
-        || lower.starts_with('/')
-        || lower.starts_with('\\')
-        || text.starts_with("exec ")
+    if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
+        return true;
+    }
+    if let Some(command) = text.strip_prefix("exec ")
+        && !command.trim().is_empty()
+        && !command.trim().contains(char::is_whitespace)
     {
         return true;
     }
@@ -295,7 +322,7 @@ pub fn plain_title(title: &str) -> String {
 }
 
 fn is_activity(c: char) -> bool {
-    is_spinner(c) || matches!(c, '✳' | '✦' | '⏲' | '◇' | '✋' | '▲' | '✓' | '⏳' | '⚠' | '\u{fe0f}')
+    is_spinner(c) || matches!(c, '✳' | '✦' | '⏲' | '◇' | '✋' | '▲' | '✓' | '⏳' | '⚠' | '▣' | '\u{fe0f}')
 }
 
 fn without_activity(title: &str) -> String {
@@ -599,6 +626,7 @@ mod tests {
     #[case::spinner_over_folder_state("⠹ ready", Some(Signal::Working))]
     #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
     #[case::plain_state_folder("running", Some(Signal::Resting))]
+    #[case::first_state_wins("Ready | running", Some(Signal::Resting))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,
         #[case] expected: Option<Signal>,
@@ -608,6 +636,28 @@ mod tests {
 
         // When
         let found = read_title(AgentKind::Codex, input);
+
+        // Then
+        assert_eq!(found, expected);
+    }
+
+    #[rstest]
+    #[case::pi_working(AgentKind::Pi, "π : fix-auth - web", Some(Signal::Working))]
+    #[case::pi_permission(AgentKind::Pi, "π ! fix-auth - web", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case::pi_idle(AgentKind::Pi, "π > fix-auth - web", Some(Signal::Resting))]
+    #[case::pi_maintenance(AgentKind::Pi, "⠂ π ~ fix-auth - web", Some(Signal::Resting))]
+    #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
+    #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
+    fn given_pi_or_opencode_title_when_reading_activity_then_markers_and_spinners_decide(
+        #[case] kind: AgentKind,
+        #[case] title: &str,
+        #[case] expected: Option<Signal>,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let found = read_title(kind, input);
 
         // Then
         assert_eq!(found, expected);
@@ -630,6 +680,7 @@ mod tests {
     #[case::opencode_native(AgentKind::Opencode, "OC | Fix login", Some("Fix login"))]
     #[case::opencode_native_spinner(AgentKind::Opencode, "OC | ⠋ Fix login", Some("Fix login"))]
     #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
+    #[case::opencode_header_glyph(AgentKind::Opencode, "▣ OC | Fix login", Some("Fix login"))]
     #[case::gemini_silent_working(AgentKind::Gemini, "⏲  Working… (web)", None)]
     #[case::launch_env(AgentKind::Claude, "FOO=1 claude -c", None)]
     #[case::launch_wrapped(AgentKind::Claude, "npx claude --resume", None)]
@@ -686,6 +737,7 @@ mod tests {
     #[case::command_option_value(AgentKind::Claude, "claude --model opus", None)]
     #[case::command_resume_id(AgentKind::Codex, "codex resume abc123", None)]
     #[case::exec_prose(AgentKind::Codex, "Exec policy rejects git push", Some("Exec policy rejects git push"))]
+    #[case::exec_lower_prose(AgentKind::Codex, "exec policy rejects git push", Some("exec policy rejects git push"))]
     #[case::marked_claude_words(AgentKind::Claude, "✳ claude config bug", Some("claude config bug"))]
     #[case::marked_codex_words(AgentKind::Codex, "⠋ codex exec crash", Some("codex exec crash"))]
     #[case::marked_at_word(AgentKind::Claude, "✳ react@19: drop forwardRef", Some("react@19: drop forwardRef"))]

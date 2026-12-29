@@ -73,6 +73,61 @@ fn front_belongs_to(processes: &dyn Processes, front: u32, agent: &Agent) -> boo
     false
 }
 
+fn dead_group_members(processes: &dyn Processes, front: u32) -> bool {
+    if processes.started(front).is_some() {
+        return false;
+    }
+    let Ok(all) = processes.list() else { return false };
+    all.iter().any(|process| process.pid != front && processes.group_of(process.pid) == Some(front))
+}
+
+fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent) -> bool {
+    if front_belongs_to(processes, front, agent) {
+        return true;
+    }
+    let Some(agent_pid) = agent.pid else { return false };
+    if processes.started(front).is_some() {
+        return false;
+    }
+    let Ok(all) = processes.list() else { return false };
+    for process in all.iter().filter(|process| processes.group_of(process.pid) == Some(front)) {
+        let mut pid = process.pid;
+        for _ in 0..64 {
+            if pid == agent_pid {
+                return agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since));
+            }
+            let Some(parent) = processes.parent_of(pid) else { break };
+            if parent == pid || parent <= 1 {
+                break;
+            }
+            pid = parent;
+        }
+    }
+    false
+}
+
+fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
+        return false;
+    }
+    if processes.group_of(pid) == Some(front) {
+        return true;
+    }
+    let mut current = front;
+    for _ in 0..64 {
+        if current == pid {
+            return true;
+        }
+        let Some(parent) = processes.parent_of(current) else { return false };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
 #[derive(Clone)]
 pub struct AgentPorts {
     pub store: Arc<dyn Store>,
@@ -203,30 +258,29 @@ impl Table {
         };
         let id = living
             .iter()
-            .filter(|agent| {
-                agent.pid.is_some_and(|pid| {
-                    processes.group_of(pid) == Some(front)
-                        && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
-                })
-            })
+            .filter(|agent| front_touches(processes, front, agent))
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone())
             .or_else(|| {
-                let mut pid = front;
-                for _ in 0..64 {
-                    let found = living
-                        .iter()
-                        .filter(|agent| same_run(agent, pid))
-                        .max_by_key(|agent| agent.started_at)
-                        .map(|agent| agent.id.clone());
-                    if found.is_some() {
-                        return found;
+                let alone = living.len() == 1 && dead_group_members(processes, front);
+                if alone {
+                    let mut pid = front;
+                    for _ in 0..64 {
+                        let found = living
+                            .iter()
+                            .filter(|agent| same_run(agent, pid))
+                            .max_by_key(|agent| agent.started_at)
+                            .map(|agent| agent.id.clone());
+                        if found.is_some() {
+                            return found;
+                        }
+                        let Some(parent) = processes.parent_of(pid) else { break };
+                        if parent == pid || parent <= 1 {
+                            break;
+                        }
+                        pid = parent;
                     }
-                    let parent = processes.parent_of(pid)?;
-                    if parent == pid || parent <= 1 {
-                        return None;
-                    }
-                    pid = parent;
+                    return Some(living[0].id.clone());
                 }
                 None
             })?;
@@ -241,12 +295,17 @@ impl Table {
             self.early.remove(session);
             return false;
         }
+        let alone =
+            self.records.values().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session)).count()
+                == 1;
         let id = self
             .records
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
             .filter(|agent| match (at_front, &for_agent) {
-                (Some(front), _) => front_belongs_to(processes, front, agent),
+                (Some(front), _) => {
+                    front_touches(processes, front, agent) || (alone && dead_group_members(processes, front))
+                }
                 (None, Some(expected)) => *expected == agent.id,
                 (None, None) => broadcast,
             })
@@ -291,7 +350,7 @@ impl Table {
         }
         if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
             let belongs = match (at_front, &for_agent) {
-                (Some(front), _) => Some(front) == group || front_belongs_to(processes, front, agent),
+                (Some(front), _) => Some(front) == group || front_touches(processes, front, agent),
                 (None, Some(expected)) => *expected == agent.id,
                 (None, None) => broadcast,
             };
@@ -1176,9 +1235,9 @@ impl Agents {
             let place =
                 agent.session.as_ref().and_then(|session| places.iter().find(|place| &place.session == session));
             if agent.session.as_ref().is_none_or(|session| !changed_titles.contains(session)) {
-                let in_front = place.and_then(|place| place.foreground).is_some_and(|front| {
-                    agent.pid.is_some_and(|pid| self.ports.processes.group_of(pid) == Some(front))
-                });
+                let in_front = place
+                    .and_then(|place| place.foreground)
+                    .is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front));
                 settled |= agent.in_front != in_front;
                 agent.in_front = in_front;
             }
@@ -1445,12 +1504,9 @@ impl Agents {
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
             .filter(|agent| {
                 title_front.is_some_and(|front| {
-                    agent.pid.is_some_and(|pid| {
-                        let group = self.ports.processes.group_of(pid);
-                        group == Some(front)
-                            && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                            && title_is_owned(agent.kind, title, title_at, title_front, agent.began_at, group)
-                    })
+                    let group = agent.pid.and_then(|pid| self.ports.processes.group_of(pid));
+                    in_front_of(self.ports.processes.as_ref(), agent, front)
+                        && title_is_owned(agent.kind, title, title_at, title_front, agent.began_at, group)
                 })
             })
             .max_by_key(|agent| agent.started_at)
@@ -1482,12 +1538,7 @@ impl Agents {
         *table.title_versions.entry(session.clone()).or_default() += 1;
         let (chosen, _) = self.choose_title_owner(&mut table, session, title, title_at, front);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
-            agent.in_front = front.is_some_and(|front| {
-                agent.pid.is_some_and(|pid| {
-                    self.ports.processes.group_of(pid) == Some(front)
-                        && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                })
-            });
+            agent.in_front = front.is_some_and(|front| in_front_of(self.ports.processes.as_ref(), agent, front));
         }
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             agent.title_applied_at = title_at;
@@ -1502,10 +1553,7 @@ impl Agents {
                     agent.is_alive()
                         && agent.session.as_ref() == Some(session)
                         && title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
-                        && agent.pid.is_some_and(|pid| {
-                            self.ports.processes.group_of(pid) == Some(front)
-                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                        })
+                        && in_front_of(self.ports.processes.as_ref(), agent, front)
                 })
                 .max_by_key(|agent| agent.started_at);
             if let Some(agent) = known
