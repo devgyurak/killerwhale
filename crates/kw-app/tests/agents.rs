@@ -1584,7 +1584,7 @@ fn given_claude_background_notification_when_escaped_then_it_is_not_left_with_do
     s.clock.0.store(100, Ordering::SeqCst);
     s.report(
         200,
-        &json!({"hook_event_name": "UserPromptSubmit", "prompt": "<task-notification><task-id>b1</task-id></task-notification>"}),
+        &json!({"hook_event_name": "UserPromptSubmit", "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
     );
 
     // When
@@ -1612,7 +1612,7 @@ fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keep
     s.report(
         200,
         &json!({"hook_event_name": "UserPromptSubmit",
-            "prompt": "<task-notification><task-id>b1</task-id></task-notification>"}),
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
     );
 
     // When

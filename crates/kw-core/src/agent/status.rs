@@ -662,6 +662,11 @@ impl Status {
             kept_unknown = self.grok_unknown;
             kept_subagents = self.waiting_on_subagents;
             kept_tasks = self.waiting_tasks.clone();
+            for id in &self.started_background {
+                if !kept_tasks.contains(id) {
+                    kept_tasks.push(id.clone());
+                }
+            }
             if let Some(saved) = self.saved.as_ref() {
                 for id in &saved.grok_shells {
                     if !kept_shells.contains(id) {
@@ -1227,7 +1232,7 @@ impl Status {
             if !idle && self.interrupt_guess {
                 self.finish(Outcome::Completed, false, now);
             }
-        } else if self.activity == Activity::Unknown && self.background_maybe && outcome == Outcome::Completed {
+        } else if self.activity == Activity::Unknown && self.background_maybe && idle && outcome == Outcome::Completed {
             // An idle report does not lift the doubt left by an unconfirmed background wait.
         } else if self.activity == Activity::Background {
             if outcome == Outcome::Interrupted && self.wait_has_grok_work() {
@@ -3297,6 +3302,47 @@ mod tests {
         assert!(still);
         assert!(ended);
         assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_failed_turn_that_started_a_task_when_a_notification_names_it_then_doubt_clears() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b2"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        let failed = (status.activity, status.might_have_background(), status.waiting_tasks.clone());
+
+        // When
+        let other = status.background_ended(Some("b1"));
+        let still = status.might_have_background();
+        let matched = status.background_ended(Some("b2"));
+
+        // Then
+        assert_eq!(failed, (Activity::Done(Outcome::Failed), true, vec!["b2".to_owned()]));
+        assert!(!other);
+        assert!(still);
+        assert!(matched);
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_unknown_background_doubt_when_a_real_end_arrives_then_it_is_completed_with_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.settle(3 + STALE, true);
+        let unknown = (status.activity, status.might_have_background());
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 3 + STALE + 1);
+
+        // Then
+        assert_eq!(unknown, (Activity::Unknown, true));
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+        assert!(status.might_have_background());
     }
 
     #[test]

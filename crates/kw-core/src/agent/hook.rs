@@ -85,6 +85,8 @@ pub struct HookReport {
     pub background_ended: bool,
     /// Id named by the Claude task notification, when known.
     pub background_ended_id: Option<String>,
+    /// Id named by a successful Claude TaskStop response, when known.
+    pub background_stopped_id: Option<String>,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -666,6 +668,9 @@ pub fn shorten(payload: &Value) -> Value {
             short.insert("background_started_id".into(), id.into());
         }
     }
+    if let Some(id) = claude_stopped_task(payload) {
+        short.insert("background_stopped_id".into(), id.into());
+    }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
     }
@@ -707,21 +712,39 @@ fn claude_background_task_id(payload: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn notification_task_id(prompt: &str) -> Option<String> {
-    for tag in ["task-id", "task_id"] {
-        let open = format!("<{tag}>");
-        let close = format!("</{tag}>");
-        if let Some(start) = prompt.find(&open) {
-            let rest = &prompt[start + open.len()..];
-            if let Some(end) = rest.find(&close) {
-                let id = rest[..end].trim();
-                if !id.is_empty() {
-                    return Some(id.to_owned());
-                }
-            }
-        }
+fn tag_value<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim())
+}
+
+fn notification_task(prompt: &str) -> Option<(String, bool)> {
+    let text = prompt.trim_start();
+    if !text.starts_with("<task-notification>") {
+        return None;
     }
-    None
+    let id = tag_value(text, "task-id").or_else(|| tag_value(text, "task_id"))?;
+    if id.is_empty() {
+        return None;
+    }
+    let summary_at = text.find("<summary>").unwrap_or(text.len());
+    let status = tag_value(&text[..summary_at], "status")
+        .is_some_and(|status| !status.is_empty() && status.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    Some((id.to_owned(), status))
+}
+
+fn claude_stopped_task(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_stopped_id"]) {
+        return Some(id.to_owned());
+    }
+    let tool = text(payload, &["tool_name", "toolName", "name"])?;
+    if plain(tool) != "taskstop" {
+        return None;
+    }
+    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"))?;
+    text(response, &["task_id", "taskId"]).map(str::to_owned)
 }
 
 /// None when the payload is not a hook event.
@@ -775,12 +798,15 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && !plugin_batch
         && starts_claude_background(payload);
     let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
-    let ended_prompt = (kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none())
-        .then(|| text(payload, &["prompt"]))
+    let ended = (kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none())
+        .then(|| text(payload, &["prompt"]).and_then(notification_task))
         .flatten()
-        .filter(|prompt| prompt.trim_start().starts_with("<task-notification>"));
-    let background_ended = ended_prompt.is_some();
-    let background_ended_id = ended_prompt.and_then(notification_task_id);
+        .filter(|(_, status)| *status);
+    let background_ended = ended.is_some();
+    let background_ended_id = ended.map(|(id, _)| id);
+    let background_stopped_id = (kind == AgentKind::Claude && event == "posttooluse" && call.agent.is_none())
+        .then(|| claude_stopped_task(payload))
+        .flatten();
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -807,6 +833,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         background_started_id,
         background_ended,
         background_ended_id,
+        background_stopped_id,
         tool,
         call,
     })
@@ -1371,7 +1398,7 @@ mod tests {
         // Given
         let payload = json!({
             "hook_event_name": "UserPromptSubmit",
-            "prompt": "<task-notification><task-id>b1</task-id></task-notification>"
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"
         });
 
         // When
@@ -1380,6 +1407,41 @@ mod tests {
         // Then
         assert!(report.background_ended);
         assert_eq!(report.background_ended_id.as_deref(), Some("b1"));
+    }
+
+    #[rstest]
+    #[case::monitor_event(
+        "<task-notification><task-id>m1</task-id><summary>Monitor event: x</summary></task-notification>"
+    )]
+    #[case::status_after_summary(
+        "<task-notification><task-id>m1</task-id><summary>done</summary><status>completed</status></task-notification>"
+    )]
+    fn given_claude_notification_without_status_before_summary_when_read_then_it_has_not_ended(#[case] prompt: &str) {
+        // Given
+        let payload = json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(!report.background_ended);
+        assert!(report.background_ended_id.is_none());
+    }
+
+    #[test]
+    fn given_claude_task_stop_response_when_read_then_it_names_the_stopped_task() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "TaskStop",
+            "tool_response": {"task_id": "b1"}
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_stopped_id.as_deref(), Some("b1"));
     }
 
     #[test]

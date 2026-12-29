@@ -532,8 +532,11 @@ impl Agents {
         {
             agent.status.mark_waiting_on_subagents();
         }
+        if let Some(id) = report.background_stopped_id.as_deref() {
+            changed |= agent.status.background_ended(Some(id));
+        }
         if report.background_ended {
-            agent.status.background_ended(report.background_ended_id.as_deref());
+            changed |= agent.status.background_ended(report.background_ended_id.as_deref());
         }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
