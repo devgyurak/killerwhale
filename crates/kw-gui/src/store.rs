@@ -876,7 +876,9 @@ impl Store {
         let root = workspace.map(|workspace| workspace.path.as_path());
         let mut folders = Vec::new();
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
-            let limit = root.filter(|root| path.starts_with(root));
+            let limit = root
+                .filter(|root| path.starts_with(root))
+                .or_else(|| path.ancestors().find(|folder| folder.join(".git").exists()));
             let mut current = Some(path);
             while let Some(folder) = current {
                 if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {

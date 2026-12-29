@@ -294,3 +294,48 @@ fn given_plain_terminal_title_with_a_mark_when_read_then_it_is_kept() {
     // Then
     assert_eq!(title, "⚠ prod-db");
 }
+
+#[test]
+fn given_agent_in_a_repository_outside_every_workspace_when_named_after_the_root_then_it_keeps_the_task() {
+    // Given
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("other");
+    let nested = repo.join("packages").join("api");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ other");
+    value["sessions"][0]["cwd"] = json!(nested.to_string_lossy());
+    value["sessions"][0]["start_dir"] = json!(nested.to_string_lossy());
+    value["agents"][0]["kind"] = json!("codex");
+    value["agents"][0]["workspace"] = json!(null);
+    value["agents"][0]["cwd"] = json!(nested.to_string_lossy());
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}
+
+#[test]
+fn given_agent_outside_every_workspace_in_a_plain_folder_when_named_after_a_parent_then_it_is_shown() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("✦ Develop");
+    value["sessions"][0]["cwd"] = json!("/Users/alice/Develop/x");
+    value["sessions"][0]["start_dir"] = json!("/Users/alice/Develop/x");
+    value["agents"][0]["kind"] = json!("codex");
+    value["agents"][0]["workspace"] = json!(null);
+    value["agents"][0]["cwd"] = json!("/Users/alice/Develop/x");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Develop", "Develop"));
+}

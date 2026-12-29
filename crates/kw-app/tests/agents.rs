@@ -1520,6 +1520,7 @@ fn given_shell_that_execs_an_agent_when_an_old_title_is_seen_then_it_is_not_the_
     // Given
     let s = setup();
     s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
     let title = |text: &str| {
         vec![Place {
             session: session(),
@@ -1538,5 +1539,48 @@ fn given_shell_that_execs_an_agent_when_an_old_title_is_seen_then_it_is_not_the_
     s.agents.scan(&|| title("shop (main)"), &owner);
 
     // Then
-    assert!(!s.only().title_owner);
+    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_its_title_arrives_before_the_next_look_then_it_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: 200,
+                title: String::new(),
+                title_at: 100_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    s.processes.become_program(200, "claude");
+
+    // When
+    s.clock.0.store(150_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: 200,
+                title: "⠂ Fix login".into(),
+                title_at: 150_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
 }

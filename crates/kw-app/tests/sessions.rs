@@ -783,7 +783,7 @@ fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it()
 }
 
 #[test]
-fn given_suspended_codex_when_the_shell_writes_a_title_then_it_rests() {
+fn given_suspended_codex_when_the_shell_writes_a_title_then_its_status_stays() {
     // Given
     let s = setup();
     s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
@@ -801,6 +801,5 @@ fn given_suspended_codex_when_the_shell_writes_a_title_then_it_rests() {
 
     // Then
     let after = s.sessions.agents().all().remove(0);
-    assert_eq!(working, Activity::Working);
-    assert!(matches!(after.status.activity, Activity::Done(_)));
+    assert_eq!((working, after.status.activity), (Activity::Working, Activity::Working));
 }
