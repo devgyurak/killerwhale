@@ -34,8 +34,17 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         };
     }
     let lower = title.to_lowercase();
-    if kind == AgentKind::Codex && is_codex_action_required(title) {
-        return Some(Signal::NeedsYou(Need::Permission));
+    if kind == AgentKind::Codex {
+        if is_codex_action_required(title) {
+            return Some(Signal::NeedsYou(Need::Permission));
+        }
+        if let Some(state) = codex_state(title) {
+            return Some(match state {
+                CodexState::Busy => Signal::Working,
+                CodexState::Resting => Signal::Resting,
+                CodexState::Permission => Signal::NeedsYou(Need::Permission),
+            });
+        }
     }
     // At the end only: a folder or conversation may be called anything.
     if WAITING.iter().any(|word| lower.ends_with(word)) && !matches!(kind, AgentKind::Claude | AgentKind::Pi) {
@@ -52,28 +61,40 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexState {
+    Busy,
+    Resting,
+    Permission,
+}
+
+fn codex_state(title: &str) -> Option<CodexState> {
+    let first = title.split('|').next()?.trim();
+    let state = first.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    match state.as_str() {
+        "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
+        "ready" | "idle" | "done" => Some(CodexState::Resting),
+        "action required" => Some(CodexState::Permission),
+        _ => None,
+    }
+}
+
+/// Whether a folder name is this one, also when a terminal shortened it with an ellipsis.
+pub fn folder_matches(name: &str, folder: &str) -> bool {
+    if name.eq_ignore_ascii_case(folder) {
+        return true;
+    }
+    let stem = name.strip_suffix("...").or_else(|| name.strip_suffix('…'));
+    stem.is_some_and(|stem| !stem.is_empty() && folder.to_lowercase().starts_with(&stem.to_lowercase()))
+}
+
 /// Whether a title carries the agent's own activity mark, which a shell does not write.
 pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
     let text = title.trim_start();
     if text.chars().take(3).any(is_activity) {
         return true;
     }
-    kind == AgentKind::Codex
-        && text.split('|').next().is_some_and(|first| {
-            let state = first.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            matches!(
-                state.as_str(),
-                "working"
-                    | "thinking"
-                    | "running"
-                    | "waiting"
-                    | "starting"
-                    | "ready"
-                    | "idle"
-                    | "done"
-                    | "action required"
-            )
-        })
+    kind == AgentKind::Codex && codex_state(text).is_some()
 }
 
 /// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
@@ -93,7 +114,12 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     {
         return true;
     }
-    if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
+    if lower.starts_with('-')
+        || lower.starts_with('~')
+        || lower.starts_with('/')
+        || lower.starts_with('\\')
+        || lower.starts_with("exec ")
+    {
         return true;
     }
     let path = lower.as_bytes();
@@ -154,7 +180,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
                 let state = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
                 !states.contains(&state)
                     && !aliases.contains(&state)
-                    && !folders.iter().any(|folder| folder.eq_ignore_ascii_case(segment))
+                    && !folders.iter().any(|folder| folder_matches(segment, folder))
             })
             .collect();
         if keep.is_empty() {
@@ -227,7 +253,7 @@ fn pi_summary(text: &str, folders: &[&str], compaction: bool) -> Option<Option<S
     if body.is_empty() {
         return Some(None);
     }
-    if folders.contains(&body) {
+    if folders.iter().any(|folder| folder_matches(body, folder)) {
         return Some(None);
     }
     let label = folders
@@ -237,7 +263,9 @@ fn pi_summary(text: &str, folders: &[&str], compaction: bool) -> Option<Option<S
             body.strip_suffix(&suffix).map(str::trim).filter(|session| !session.is_empty())
         })
         .unwrap_or(body);
-    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase(), label, false) {
+    if folders.iter().any(|folder| folder_matches(label, folder))
+        || is_unusable(AgentKind::Pi, &label.to_lowercase(), label, false)
+    {
         return Some(None);
     }
     Some(Some(label.to_owned()))
@@ -495,6 +523,11 @@ fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bo
         lower == identity
             || states.iter().any(|state| lower == format!("{identity} {state}"))
             || lower == format!("{identity} - action required")
+            || lower
+                .strip_prefix(identity)
+                .and_then(|rest| rest.strip_prefix(" ("))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .is_some_and(|inner| !inner.is_empty() && !inner.contains(['(', ')']))
     };
     if is_identity(&kind.label().to_lowercase()) || aliases.iter().any(|alias| is_identity(alias)) {
         return true;
@@ -543,6 +576,25 @@ mod tests {
     use super::*;
 
     #[rstest]
+    #[case::working_pipe("Working | shop", Some(Signal::Working))]
+    #[case::waiting_pipe("Waiting | shop", Some(Signal::Working))]
+    #[case::ready_pipe("Ready | shop", Some(Signal::Resting))]
+    #[case::permission_pipe("Action Required | shop", Some(Signal::NeedsYou(Need::Permission)))]
+    fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
+        #[case] title: &str,
+        #[case] expected: Option<Signal>,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let found = read_title(AgentKind::Codex, input);
+
+        // Then
+        assert_eq!(found, expected);
+    }
+
+    #[rstest]
     #[case::braille(AgentKind::Claude, "⠂ Fix login", Some("Fix login"))]
     #[case::idle(AgentKind::Claude, "✳ Fix login", Some("Fix login"))]
     #[case::quarter(AgentKind::Claude, "◐ Fix login", Some("Fix login"))]
@@ -552,6 +604,7 @@ mod tests {
     #[case::gemini(AgentKind::Gemini, "✦ Gemini CLI", None)]
     #[case::gemini_working(AgentKind::Gemini, "✦  Working… (web)", None)]
     #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
+    #[case::gemini_identity_context(AgentKind::Gemini, "Gemini CLI (web)", None)]
     #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
     #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", Some("shop"))]
     #[case::codex_permission_bracketed(AgentKind::Codex, "[ ! ] Action Required | shop", Some("shop"))]
@@ -670,6 +723,7 @@ mod tests {
     #[case::ready_then_work("Ready | Fix login", &[], Some("Fix login"))]
     #[case::action_then_work("Action Required | Fix login", &[], Some("Fix login"))]
     #[case::state_work_folder("Working | Fix login | shop", &["shop"], Some("Fix login"))]
+    #[case::shortened_folder("Working | killerwhale-title-sum...", &["killerwhale-title-summary"], None)]
     #[case::repeated_frame_and_folder("⠙ Working ⠙ | shop", &["shop"], None)]
     #[case::waiting_pipe("Waiting | shop", &["shop"], None)]
     #[case::starting_pipe("Starting | shop", &["shop"], None)]

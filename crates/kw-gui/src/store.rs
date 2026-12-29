@@ -980,7 +980,7 @@ impl Store {
         let names: Vec<&str> = folders.iter().map(String::as_str).collect();
         let summary = kw_core::agent::summary_with(agent.kind, &session.title, &names)?;
         let program = session.command.first().and_then(|program| program.rsplit('/').next());
-        let is_place = names.iter().any(|name| name.eq_ignore_ascii_case(&summary));
+        let is_place = names.iter().any(|name| kw_core::agent::folder_matches(&summary, name));
         let is_program = program.is_some_and(|program| program.eq_ignore_ascii_case(&summary));
         (!is_place && !is_program).then_some(summary)
     }

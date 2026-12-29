@@ -350,3 +350,21 @@ fn given_agent_outside_every_workspace_in_a_plain_folder_when_named_after_a_pare
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Develop", "Develop"));
 }
+
+#[test]
+fn given_summary_that_only_shortens_the_folder_name_when_named_then_it_keeps_the_task() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ killerwhale-title-sum...");
+    value["sessions"][0]["cwd"] = json!("/code/shop-fix-login/packages/killerwhale-title-summary");
+    value["agents"][0]["kind"] = json!("codex");
+    value["agents"][0]["cwd"] = json!("/code/shop-fix-login/packages/killerwhale-title-summary");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}

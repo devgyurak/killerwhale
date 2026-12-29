@@ -133,6 +133,11 @@ fn send_hangup(group: Pid) {
 }
 
 impl Shared {
+    fn foreground(&self) -> Option<u32> {
+        let group = rustix::termios::tcgetpgrp(&self.master).ok()?;
+        u32::try_from(group.as_raw_nonzero().get()).ok()
+    }
+
     fn new(
         master: OwnedFd,
         child: Option<Pid>,
@@ -326,14 +331,22 @@ impl ScreenLoop {
     }
 
     fn output(&mut self, bytes: &[u8]) {
+        let before = self.shared.foreground();
         let (replies, notices) = self.screen.feed(bytes);
+        let after = self.shared.foreground();
+        let stable = before == after;
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
             let _ = self.shared.input.push(replies);
         }
         self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
-        notices.into_iter().for_each(&self.notices);
+        notices.into_iter().for_each(|notice| match notice {
+            TerminalNotice::Title(title) => {
+                (self.notices)(TerminalNotice::TitleAt { title, foreground: before, stable });
+            }
+            other => (self.notices)(other),
+        });
     }
 
     fn attach(&mut self) -> Result<Attachment, TerminalError> {
@@ -452,8 +465,7 @@ impl Terminal for PtyTerminal {
     }
 
     fn foreground(&self) -> Option<u32> {
-        let group = rustix::termios::tcgetpgrp(&self.0.master).ok()?;
-        u32::try_from(group.as_raw_nonzero().get()).ok()
+        self.0.foreground()
     }
 
     fn terminate(&self) {

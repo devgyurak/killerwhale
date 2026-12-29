@@ -1725,7 +1725,7 @@ fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then
     let later = s.only();
     assert_eq!(
         ((first.title_owner, first.status.activity), (later.title_owner, later.status.activity)),
-        ((false, Activity::Unknown), (false, Activity::Idle))
+        ((false, Activity::Unknown), (false, Activity::Unknown))
     );
 }
 
@@ -1814,4 +1814,19 @@ fn given_codex_permission_title_when_the_folder_title_returns_then_it_is_done() 
         (asking, s.only().status.activity),
         (Activity::NeedsYou(Need::Permission), Activity::Done(Outcome::Completed))
     );
+}
+
+#[test]
+fn given_program_report_when_a_child_group_is_in_front_then_the_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.scan();
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(201));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
 }

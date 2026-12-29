@@ -603,6 +603,12 @@ pub struct Attachment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalNotice {
     Title(String),
+    /// A title with the foreground group sampled around the terminal read.
+    TitleAt {
+        title: String,
+        foreground: Option<u32>,
+        stable: bool,
+    },
     /// Folder reported by the shell through OSC 7.
     Cwd(PathBuf),
     Bell,

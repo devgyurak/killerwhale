@@ -458,6 +458,17 @@ impl Sessions {
                 session.title_at = now;
                 session.title_front = front;
             }
+            TerminalNotice::TitleAt { title, foreground, stable } => {
+                if stable {
+                    self.agents.titled(id, &title, foreground, leader, now);
+                    session.title_front = foreground;
+                } else {
+                    self.agents.titled_unknown(id);
+                    session.title_front = None;
+                }
+                session.title = title;
+                session.title_at = now;
+            }
             TerminalNotice::Program(signal) => return self.agents.heard_at(id, signal, front),
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
