@@ -113,14 +113,32 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
-    let mut ps = std::process::Command::new("/bin/ps");
-    ps.args(["-o", "pgid=,tpgid=,tty=", "-p", &pid.to_string()]).env_clear();
-    let output = output_of(&mut ps, std::time::Duration::from_secs(5)).ok()?;
-    let output = String::from_utf8_lossy(&output);
-    let mut words = output.split_whitespace();
-    let (group, foreground) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
-    let name = words.next().filter(|name| !name.contains('?'))?;
-    Some((group, foreground, std::path::Path::new("/dev").join(name)))
+    let info = details(pid)?;
+    let path = device_path(info.e_tdev)?;
+    Some((info.pbi_pgid, info.e_tpgid, path))
+}
+
+/// The `/dev` path of a character device, remembered after a look because it changes no more.
+#[cfg(target_os = "macos")]
+fn device_path(device: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    if device == u32::MAX {
+        return None;
+    }
+    static PATHS: LazyLock<Mutex<HashMap<u32, Option<PathBuf>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(known) = PATHS.lock().unwrap_or_else(PoisonError::into_inner).get(&device) {
+        return known.clone();
+    }
+    let found = std::fs::read_dir("/dev").ok().and_then(|entries| {
+        entries.filter_map(|entry| entry.ok()).find_map(|entry| {
+            let path = entry.path();
+            let metadata = path.metadata().ok()?;
+            (metadata.rdev() == u64::from(device)).then_some(path)
+        })
+    });
+    PATHS.lock().unwrap_or_else(PoisonError::into_inner).insert(device, found.clone());
+    found
 }
 
 /// Name and other fields of `/proc/<pid>/stat`: `pid (name) state parent group session terminal …`. The name may contain

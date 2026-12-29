@@ -115,14 +115,14 @@ fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Age
     if agent_session == front_session {
         return false;
     }
-    // A relayed agent is in front only while its own terminal's foreground group is its group.
-    let own_group = processes.group_of(pid);
-    if own_group.is_none() || processes.terminal_of(pid).is_none_or(|terminal| Some(terminal.foreground) != own_group) {
-        return false;
-    }
     let has_relay =
         snapshot.iter().any(|process| is_relay(&process.arguments) && processes.group_of(process.pid) == Some(front));
     if !has_relay {
+        return false;
+    }
+    // A relayed agent is in front only while its own terminal's foreground group is its group.
+    let own_group = processes.group_of(pid);
+    if own_group.is_none() || processes.terminal_of(pid).is_none_or(|terminal| Some(terminal.foreground) != own_group) {
         return false;
     }
     let mut current = pid;
@@ -504,7 +504,7 @@ impl Table {
                 .is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front, &place.title))
         };
         let owns_title = !place.title.is_empty()
-            && title_is_owned(agent.kind, &place.title, place.title_at, title_in_front, agent.began_at);
+            && title_is_owned(agent.kind, &place.title, place.title_at, title_in_front, agent.began_at, false);
         if owns_title {
             self.records
                 .values_mut()
@@ -549,7 +549,7 @@ impl Table {
         changes
     }
 
-    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis, places: &[Place]) -> bool {
+    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis) -> bool {
         let sessions: Vec<_> = self.held_titles.keys().cloned().collect();
         let mut changed = false;
         for session in sessions {
@@ -571,15 +571,11 @@ impl Table {
                         held.front,
                         &held.title,
                     );
-                    let own_now = places.iter().find(|place| place.session == session).is_some_and(|place| {
-                        place.foreground.is_some_and(|current| own_group_in_front(processes, agent, current))
-                    });
-                    let front_gone = processes.group_of(held.front).is_none();
                     now >= start.saturating_add(OWN_TITLE_DELAY)
                         && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
                         && !title_marks_agent(agent.kind, &held.title)
                         && !looks_like_shell_title(agent.kind, &held.title)
-                        && (matched || own_now && front_gone)
+                        && matched
                 })
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
@@ -686,9 +682,16 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 /// A title written in the first moments after the process began may still be the shell's launch line.
 const OWN_TITLE_DELAY: Millis = 100;
 
-fn title_is_owned(kind: AgentKind, title: &str, title_at: Millis, in_front: bool, began_at: Millis) -> bool {
-    let matches = in_front && title_at >= began_at;
+fn title_is_owned(
+    kind: AgentKind,
+    title: &str,
+    title_at: Millis,
+    in_front: bool,
+    began_at: Millis,
+    fresh: bool,
+) -> bool {
     let marked = title_marks_agent(kind, title);
+    let matches = in_front && (title_at >= began_at || marked && fresh);
     matches
         && !(!marked && looks_like_shell_title(kind, title))
         && (marked || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
@@ -1518,7 +1521,7 @@ impl Agents {
                 }
             }
         }
-        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now, &places);
+        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now);
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
             settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &processes, &session, now);
@@ -1824,6 +1827,7 @@ impl Agents {
         title: &str,
         title_at: Millis,
         title_front: Option<u32>,
+        fresh: bool,
     ) -> (Option<AgentId>, bool) {
         let snapshot = &table.last_processes;
         let groups = &table.last_groups;
@@ -1837,7 +1841,7 @@ impl Agents {
                 title_front.is_some_and(|front| {
                     let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
                     title_front_matches(processes, snapshot, groups, agent, front, title)
-                        && title_is_owned(agent.kind, title, title_at, true, start)
+                        && title_is_owned(agent.kind, title, title_at, true, start, fresh)
                 })
             })
             .max_by_key(|agent| agent.started_at)
@@ -1880,7 +1884,7 @@ impl Agents {
                 agent.in_front = in_front;
             }
         }
-        let (chosen, _) = self.choose_title_owner(&mut table, session, title, title_at, front);
+        let (chosen, _) = self.choose_title_owner(&mut table, session, title, title_at, front, true);
         if chosen.is_none()
             && let Some(front) = front
         {
@@ -1896,14 +1900,14 @@ impl Agents {
                     !title_marks_agent(agent.kind, title)
                         && !looks_like_shell_title(agent.kind, title)
                         && live
-                        && (title_front_matches(
+                        && title_front_matches(
                             processes,
                             &table.last_processes,
                             &table.last_groups,
                             agent,
                             front,
                             title,
-                        ) || front_belongs_to(processes, front, agent))
+                        )
                 })
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
@@ -1978,7 +1982,7 @@ impl Agents {
             table.records.values().any(|agent| {
                 agent.is_alive()
                     && agent.session.as_ref() == Some(session)
-                    && title_marks_agent(agent.kind, title)
+                    && title_has_own_mark(agent.kind, title)
                     && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
             })
         };
@@ -2010,7 +2014,7 @@ impl Agents {
             return false;
         }
         let now = self.ports.clock.now();
-        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title, title_at, title_front);
+        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title, title_at, title_front, false);
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             if agent.title_applied_at != title_at {
                 if let Some(signal) = read_title(agent.kind, title) {

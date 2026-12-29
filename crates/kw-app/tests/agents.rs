@@ -2008,7 +2008,7 @@ fn given_child_group_in_front_when_the_agent_title_is_marked_then_it_still_owns_
 }
 
 #[test]
-fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_claimed_after_returning() {
+fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_dropped_after_returning() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
@@ -2035,7 +2035,7 @@ fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_claimed_afte
 
     // Then
     assert!(!held);
-    assert!(s.only().title_owner);
+    assert!(!s.only().title_owner);
 }
 
 #[test]
@@ -2147,4 +2147,32 @@ fn given_in_front_agent_when_the_foreground_group_leader_is_unreadable_then_keys
 
     // Then
     assert_eq!(target, Some(id));
+}
+
+#[test]
+fn given_marked_title_older_than_the_process_start_when_in_front_then_it_still_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.titled(&session(), "⠂ Fix login", Some(200), Some(LEADER), 500);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
 }
