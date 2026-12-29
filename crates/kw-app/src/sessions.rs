@@ -230,7 +230,7 @@ impl Sessions {
             .iter()
             .filter(|(id, session)| session.is_running() && !session.title.is_empty() && table.live.contains_key(*id))
         {
-            changed |= self.agents.claim_title(id, session.title_at, session.title_front);
+            changed |= self.agents.claim_title(id, &session.title, session.title_at, session.title_front);
         }
         drop(table);
         if changed {
@@ -249,6 +249,7 @@ impl Sessions {
                 title: session.title.clone(),
                 title_at: session.title_at,
                 title_front: session.title_front,
+                foreground: live.terminal.foreground(),
             })
         };
         table.live.iter().filter_map(place).collect()

@@ -927,7 +927,8 @@ impl Store {
         living
             .iter()
             .copied()
-            .find(|agent| agent.title_owner)
+            .find(|agent| agent.in_front)
+            .or_else(|| living.iter().copied().find(|agent| agent.title_owner))
             .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at))
     }
 

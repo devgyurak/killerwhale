@@ -63,7 +63,7 @@ pub fn busy() -> Value {
         json!({
             "id": id, "kind": kind, "session": session, "workspace": workspace, "cwd": "/code/shop/packages/web",
             "conversation": null, "pid": 1, "task": task, "started_at": now() - 600_000, "began_at": now() - 700_000,
-            "title_owner": false, "ended_at": null, "crew": crew,
+            "title_owner": false, "in_front": false, "ended_at": null, "crew": crew,
             "status": {"activity": activity, "source": "hook", "since": now() - 120_000, "seen": false, "updated": now()},
         })
     };

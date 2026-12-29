@@ -272,6 +272,7 @@ mod tests {
             started_at: 0,
             began_at: 0,
             title_owner: false,
+            in_front: false,
             ended_at: None,
             cut_off: false,
             limited: None,

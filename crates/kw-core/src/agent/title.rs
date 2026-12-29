@@ -66,6 +66,20 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     }
     let text =
         if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
+    if kind == AgentKind::Codex && text.contains('|') {
+        let segments: Vec<_> = text.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
+        let states = ["ready", "idle", "done", "working", "thinking", "running"];
+        let aliases = agent_aliases(AgentKind::Codex);
+        let only_state_identity_or_folder = segments.iter().all(|segment| {
+            let lower = segment.to_lowercase();
+            states.contains(&lower.as_str())
+                || aliases.contains(&lower.as_str())
+                || folders.iter().any(|folder| folder.eq_ignore_ascii_case(segment))
+        });
+        if !segments.is_empty() && only_state_identity_or_folder {
+            return None;
+        }
+    }
     if kind == AgentKind::Pi
         && let Some(parsed) = pi_summary(text, folders, braille)
     {
@@ -273,8 +287,8 @@ fn is_env_assignment(word: &str) -> bool {
         && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
-fn is_unusable(kind: AgentKind, lower: &str) -> bool {
-    let aliases: &[&str] = match kind {
+fn agent_aliases(kind: AgentKind) -> &'static [&'static str] {
+    match kind {
         AgentKind::Claude => &["claude code", "claude"],
         AgentKind::Codex => &["codex"],
         AgentKind::Grok => &["cursor agent", "cursor-agent", "cursor", "grok"],
@@ -282,7 +296,11 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
         AgentKind::Gemini => &["gemini cli", "gemini"],
         AgentKind::Opencode => &["opencode"],
         AgentKind::Copilot => &["github copilot", "copilot"],
-    };
+    }
+}
+
+fn is_unusable(kind: AgentKind, lower: &str) -> bool {
+    let aliases = agent_aliases(kind);
     let states = ["ready", "idle", "done", "working", "thinking", "running"];
     let state_with_context = |text: &str| {
         ["ready", "idle", "done"].iter().any(|base| {
@@ -316,6 +334,9 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
         return true;
     }
     let words: Vec<_> = lower.split_whitespace().collect();
+    if (lower.contains(" && ") || lower.contains("; ")) && words.iter().any(|word| is_agent_word(word, aliases)) {
+        return true;
+    }
     let mut at = 0;
     while at < words.len() && is_env_assignment(words[at]) {
         at += 1;
@@ -326,11 +347,16 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
         }
         if is_agent_word(first, aliases) {
             let rest: Vec<_> = words[at + 1..].to_vec();
+            let subcommands = ["resume", "exec", "mcp", "login", "logout", "auth", "config", "serve"];
             let command_like = rest.first().is_some_and(|word| {
-                word.starts_with(['-', '/', '~', '\\', '.', '\'', '"', '`', '('])
-                    || matches!(*word, "resume" | "exec" | "mcp" | "login" | "logout" | "auth" | "config" | "serve")
-                        && rest.len() == 1
-            }) || rest.join(" ").contains(" --");
+                word.starts_with(['-', '/', '~', '\\', '\'', '"', '`', '('])
+                    || word.starts_with("./")
+                    || word.starts_with("../")
+                    || word.starts_with(".\\")
+                    || word.starts_with("..\\")
+                    || subcommands.contains(word)
+                        && (rest.len() == 1 || rest.get(1).is_some_and(|next| next.starts_with('-')))
+            });
             if command_like {
                 return true;
             }
@@ -426,6 +452,14 @@ mod tests {
     #[case::launch_login_shell(AgentKind::Claude, "-zsh", None)]
     #[case::real_python_title(AgentKind::Claude, "Python Claude SDK example", Some("Python Claude SDK example"))]
     #[case::real_time_title(AgentKind::Claude, "Time Claude startup", Some("Time Claude startup"))]
+    #[case::real_option_word(
+        AgentKind::Claude,
+        "Claude crashes with --resume flag",
+        Some("Claude crashes with --resume flag")
+    )]
+    #[case::real_dot_env(AgentKind::Codex, "Codex .env support", Some("Codex .env support"))]
+    #[case::chain_command(AgentKind::Claude, "cd web && claude", None)]
+    #[case::semicolon_command(AgentKind::Claude, "cd web; claude", None)]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,
@@ -460,6 +494,26 @@ mod tests {
 
         // When
         let found = summary(kind, input);
+
+        // Then
+        assert_eq!(found.as_deref(), expected);
+    }
+
+    #[rstest]
+    #[case::state_and_folder("Working | shop", &["shop"], None)]
+    #[case::folder_and_state("shop | Ready", &["shop"], None)]
+    #[case::state_and_name("Working | Codex", &[], None)]
+    #[case::real_pipe("Fix login | shop", &["shop"], Some("Fix login | shop"))]
+    fn given_codex_pipe_title_when_reading_with_its_folders_then_only_state_and_folder_is_no_summary(
+        #[case] title: &str,
+        #[case] folders: &[&str],
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let found = summary_with(AgentKind::Codex, input, folders);
 
         // Then
         assert_eq!(found.as_deref(), expected);

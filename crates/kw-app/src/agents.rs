@@ -62,6 +62,8 @@ pub struct Place {
     pub title_at: Millis,
     /// Process group in front of the terminal when the title was last set.
     pub title_front: Option<u32>,
+    /// Process group in front of the terminal now.
+    pub foreground: Option<u32>,
 }
 
 /// The terminals that run now. Asked for only after the processes were listed: an agent in that list may be in a terminal
@@ -248,13 +250,17 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
     Some(Change::Put { kind, id: id.to_owned(), json: serde_json::to_string(value).ok()? })
 }
 
-/// Without the prompts, which stay in memory.
 fn title_is_owned(title_at: Millis, title_front: Option<u32>, began_at: Millis, group: Option<u32>) -> bool {
-    title_front.is_some() && title_front == group && title_at >= began_at
+    title_front.is_some() && title_front == group && title_at > began_at
 }
 
+/// Without the prompts, which stay in memory.
 fn record(agent: &Agent) -> Option<Change> {
-    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), title_owner: false, ..agent.clone() })
+    put(
+        AGENT,
+        agent.id.as_str(),
+        &Agent { task: None, crew: Crew::default(), title_owner: false, in_front: false, ..agent.clone() },
+    )
 }
 
 /// Counts another try. git may never answer in a folder, as in a repository of somebody else. Then it is asked less and
@@ -771,13 +777,16 @@ impl Agents {
         }
         let Some(cwd) = self.ports.processes.cwd(own.pid).or(said) else { return Met::Later };
         let now = self.ports.clock.now();
-        let began_at = self
+        let mut began_at = self
             .ports
             .processes
             .began(process.pid)
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
+        if place.is_some_and(|place| place.leader == process.pid) {
+            began_at = now;
+        }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
@@ -792,6 +801,7 @@ impl Agents {
             started_at: now,
             began_at,
             title_owner: false,
+            in_front: false,
             ended_at: None,
             cut_off: false,
             limited: None,
@@ -993,6 +1003,13 @@ impl Agents {
         let mut settled = false;
         let Table { records, strays, .. } = &mut *table;
         for agent in records.values_mut().filter(|agent| agent.is_alive()) {
+            let place =
+                agent.session.as_ref().and_then(|session| places.iter().find(|place| &place.session == session));
+            let in_front = place
+                .and_then(|place| place.foreground)
+                .is_some_and(|front| agent.pid.is_some_and(|pid| self.ports.processes.group_of(pid) == Some(front)));
+            settled |= agent.in_front != in_front;
+            agent.in_front = in_front;
             settled |= agent.status.settle(now, agent.session.is_some());
             let programs = agent.pid.and_then(|pid| nested.remove(&pid)).unwrap_or_default();
             settled |= agent.crew.programs(&programs, now);
@@ -1213,9 +1230,16 @@ impl Agents {
     }
 
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
-    pub fn claim_title(&self, session: &SessionId, title_at: Millis, title_front: Option<u32>) -> bool {
+    pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
-        self.choose_title_owner(&mut table, session, title_at, title_front).1
+        let (chosen, changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
+        if changed
+            && let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
+            && let Some(signal) = read_title(agent.kind, title)
+        {
+            agent.status.apply(signal, Source::Title, self.ports.clock.now());
+        }
+        changed
     }
 
     /// The user pressed Escape or Ctrl-C in a terminal.
