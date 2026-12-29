@@ -739,12 +739,35 @@ fn claude_stopped_task(payload: &Value) -> Option<String> {
     if let Some(id) = text(payload, &["background_stopped_id"]) {
         return Some(id.to_owned());
     }
-    let tool = text(payload, &["tool_name", "toolName", "name"])?;
-    if plain(tool) != "taskstop" {
+    let tool = plain(text(payload, &["tool_name", "toolName", "name"])?);
+    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"));
+    if tool == "taskstop" {
+        return response.and_then(|response| text(response, &["task_id", "taskId"])).map(str::to_owned);
+    }
+    if tool != "taskoutput" {
         return None;
     }
-    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"))?;
-    text(response, &["task_id", "taskId"]).map(str::to_owned)
+    let response = response?;
+    let ended = |status: &str| ENDED.contains(&plain(status).as_str());
+    let is_ended = match response {
+        Value::String(text) => tag_value(text, "status").is_some_and(ended),
+        Value::Object(_) => {
+            let check = |value: &Value| text(value, &["status", "task_status", "taskStatus"]).is_some_and(ended);
+            check(response) || response.get("task").is_some_and(check)
+        }
+        _ => false,
+    };
+    if !is_ended {
+        return None;
+    }
+    let from_response = match response {
+        Value::String(text) => tag_value(text, "task_id").or_else(|| tag_value(text, "task-id")).map(str::to_owned),
+        _ => text(response, &["task_id", "taskId"]).map(str::to_owned),
+    };
+    from_response.or_else(|| {
+        let input = payload.get("tool_input").or_else(|| payload.get("toolInput"))?;
+        text(input, &["task_id", "taskId"]).map(str::to_owned)
+    })
 }
 
 /// None when the payload is not a hook event.
@@ -1426,6 +1449,29 @@ mod tests {
         // Then
         assert!(!report.background_ended);
         assert!(report.background_ended_id.is_none());
+    }
+
+    #[rstest]
+    #[case::final_status(json!({"status": "completed", "task_id": "b1"}), Some("b1"))]
+    #[case::nested_final_status(json!({"task": {"status": "failed", "task_id": "b1"}}), Some("b1"))]
+    #[case::still_running(json!({"status": "running", "task_id": "b1"}), None)]
+    fn given_claude_task_output_response_when_read_then_only_a_final_status_names_the_task(
+        #[case] response: Value,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "TaskOutput",
+            "tool_input": {"task_id": "b1"},
+            "tool_response": response
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_stopped_id.as_deref(), expected);
     }
 
     #[test]

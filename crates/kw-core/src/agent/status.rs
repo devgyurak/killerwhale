@@ -561,11 +561,7 @@ impl Status {
         if saved_done {
             self.saved = None;
         }
-        if removed_waiting
-            && self.waiting_tasks.is_empty()
-            && self.activity == Activity::Background
-            && !self.unconfirmed
-        {
+        if removed_waiting && self.waiting_tasks.is_empty() && self.pending.is_some() && !self.unconfirmed {
             self.background_done = true;
         }
         if (removed_waiting && self.waiting_tasks.is_empty() || removed_saved && self.saved.is_none())
@@ -728,6 +724,10 @@ impl Status {
                     self.enter(Activity::Background, now);
                     self.pending = Some(Outcome::Completed);
                     self.unconfirmed = true;
+                } else if self.wait_has_grok_work() {
+                    if !self.cancel_to_wait(Outcome::Completed, now) {
+                        self.finish(Outcome::Completed, false, now);
+                    }
                 } else if !self.restore_saved(now) {
                     self.finish(Outcome::Completed, false, now);
                 }
@@ -1270,10 +1270,13 @@ impl Status {
             // A cancelled turn still has Grok background work to wait for.
         } else {
             self.requested.retain(|requested| requested.agent.is_some());
+            let kept_tasks =
+                (outcome == Outcome::Completed && !self.waiting_tasks.is_empty()).then(|| self.waiting_tasks.clone());
             if outcome == Outcome::Failed
                 && (self.saved.is_some()
                     || self.pending.is_some()
                     || !self.started_background.is_empty()
+                    || !self.waiting_tasks.is_empty()
                     || self.wait_has_grok_work())
             {
                 self.note_background_doubt();
@@ -1282,11 +1285,16 @@ impl Status {
                 && self.turn_since_doubt
                 && self.pending.is_none()
                 && self.saved.is_none()
+                && self.waiting_tasks.is_empty()
                 && !self.wait_has_grok_work()
             {
                 self.clear_background_doubt();
             }
+            let doubt = self.background_maybe;
             self.finish(outcome, false, now);
+            if doubt && let Some(tasks) = kept_tasks {
+                self.waiting_tasks = tasks;
+            }
         }
     }
 
@@ -3323,6 +3331,62 @@ mod tests {
         assert!(still);
         assert!(matched);
         assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_working_title_during_tracked_wait_when_task_ends_then_it_is_marked_done() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["b1".into()]);
+        status.apply(Signal::Working, Source::Title, 2 + YIELD + 1);
+        let waiting = (status.activity, status.pending);
+
+        // When
+        let ended = status.background_ended(Some("b1"));
+        let done = status.background_done;
+        status.apply(Signal::OwnTurn, Source::Hook, 2 + 2 * YIELD + 2);
+        status.interrupt(2 + 2 * YIELD + 3);
+        status.settle(2 + 2 * YIELD + 3 + SETTLE, true);
+
+        // Then
+        assert_eq!(waiting, (Activity::Working, Some(Outcome::Completed)));
+        assert!(ended);
+        assert!(done);
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_failed_turn_with_tracked_task_when_successful_unlisted_turn_ends_then_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+        let reported = (status.activity, status.might_have_background(), status.waiting_tasks.clone());
+        let ended = status.background_ended(Some("b1"));
+
+        // Then
+        assert_eq!(reported, (Activity::Done(Outcome::Completed), true, vec!["b1".to_owned()]));
+        assert!(ended);
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_grok_shell_when_title_rests_before_it_ends_then_it_keeps_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.grok_task_started("b1");
+        status.apply(Signal::Working, Source::Hook, 2);
+
+        // When
+        status.apply(Signal::Resting, Source::Program, 2 + 2 * YIELD);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 
     #[test]
