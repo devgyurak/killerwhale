@@ -2207,3 +2207,71 @@ fn given_relayed_agent_working_title_when_an_unmarked_resting_title_arrives_then
     assert!(agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
 }
+
+#[test]
+fn given_working_title_when_an_unknown_title_drops_it_then_silence_makes_it_unknown() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "⠹ app".into(),
+                title_at: 100_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    let working = s.only().status.activity;
+
+    // When
+    s.agents.titled_unknown(&session());
+    s.clock.0.store(100_000 + 30 * 60 * 1000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "app".into(),
+                title_at: 200_000,
+                title_front: Some(999),
+                foreground: Some(999),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    assert_eq!((working, s.only().status.activity), (Activity::Working, Activity::Unknown));
+}
+
+#[test]
+fn given_in_front_agent_when_a_report_comes_from_an_unreadable_group_without_members_then_it_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}

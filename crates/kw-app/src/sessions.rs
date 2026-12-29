@@ -223,6 +223,20 @@ impl Sessions {
 
     /// Re-reads the title of each running terminal, after a scan may have added an agent while a title arrived.
     pub fn claim_titles(&self) {
+        let sessions: Vec<_> = {
+            let table = self.table();
+            table
+                .records
+                .iter()
+                .filter(|(id, session)| {
+                    session.is_running() && !session.title.is_empty() && table.live.contains_key(*id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in &sessions {
+            self.agents.prefetch_terminals(id);
+        }
         let table = self.table();
         let mut changed = false;
         for (id, session) in table
@@ -449,6 +463,9 @@ impl Sessions {
             }
             return;
         }
+        if matches!(notice, TerminalNotice::TitleAt { .. }) {
+            self.agents.prefetch_terminals(id);
+        }
         let now = self.ports.clock.now();
         let mut table = self.table();
         if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
@@ -567,6 +584,7 @@ impl Sessions {
         only_if: Option<(&AgentId, LineCheck<'_>)>,
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
+        self.agents.prefetch_terminals(id);
         let target = self.agents.id_at(id, terminal.foreground());
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.

@@ -444,6 +444,12 @@ impl Status {
         self.escaped = Some(now);
     }
 
+    /// A title that belonged to no agent of this terminal no longer shows that the agent works.
+    pub fn forget_title_work(&mut self) {
+        self.title_worked = false;
+        self.title_rested = None;
+    }
+
     /// Ends what ended without a report. Call it now and then. `is_ours`: we see its terminal, so a question stays until
     /// it is answered there, however long that takes.
     pub fn settle(&mut self, now: Millis, is_ours: bool) -> bool {

@@ -937,7 +937,7 @@ impl Store {
             return None;
         }
         let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
-        if session.title_at < agent.began_at && !kw_core::agent::title_marks_agent(agent.kind, &session.title) {
+        if session.title_at < agent.began_at && !kw_core::agent::title_has_own_mark(agent.kind, &session.title) {
             return None;
         }
         let workspace = agent
