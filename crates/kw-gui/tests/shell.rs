@@ -2766,6 +2766,7 @@ fn given_sidebar_rows_when_clicking_on_their_first_and_last_point_then_the_workt
     desk.click(MouseButton::Left, 90.0, 169.0);
     let worktree_first = desk.selected();
     desk.click(MouseButton::Left, 90.0, 155.0);
+    let back = desk.selected();
     desk.click(MouseButton::Left, 90.0, 198.0);
     let worktree_last = desk.selected();
 
@@ -2773,7 +2774,7 @@ fn given_sidebar_rows_when_clicking_on_their_first_and_last_point_then_the_workt
     assert_eq!(before, "se_2");
     assert_eq!(agent_first, ("ws_2".to_owned(), "se_1".to_owned()));
     assert_eq!(agent_last, ("ws_2".to_owned(), "se_1".to_owned()));
-    assert_eq!((worktree_first.as_str(), worktree_last.as_str()), ("ws_3", "ws_3"));
+    assert_eq!((worktree_first.as_str(), back.as_str(), worktree_last.as_str()), ("ws_3", "ws_2", "ws_3"));
 }
 
 #[test]

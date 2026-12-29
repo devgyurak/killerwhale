@@ -174,8 +174,13 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
     let after = shot(&mut desk.cx, desk.window.into(), "outcomes");
 
     // Then
-    let row = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 0, 250, 560, 30).to_image();
-    assert!(row(&before) != row(&after), "there is no line below the worktree");
+    let row = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 60, 276, 460, 24).to_image();
+    let ink = |picture: &image::RgbaImage| {
+        let row = row(picture);
+        row.pixels().map(|pixel| pixel.0).collect::<std::collections::HashSet<_>>().len()
+    };
+    assert!(row(&before) != row(&after), "the row did not grow for the line below the worktree");
+    assert!(ink(&after) > 4, "there is no line below the worktree");
     asked_for(["ws_1", "ws_2", "ws_3"], |id| desk.daemon.asked(|request| is_look(request, &Look::Digest, id)));
 }
 
