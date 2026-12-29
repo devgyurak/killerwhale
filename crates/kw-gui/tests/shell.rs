@@ -2748,7 +2748,7 @@ fn active_terminal(desk: &Desk) -> String {
 }
 
 #[test]
-fn given_sidebar_rows_when_clicking_in_their_added_room_then_the_worktree_and_agent_still_open() {
+fn given_sidebar_rows_when_clicking_on_their_first_and_last_point_then_the_worktree_and_agent_still_open() {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
@@ -2757,14 +2757,42 @@ fn given_sidebar_rows_when_clicking_in_their_added_room_then_the_worktree_and_ag
     let before = active_terminal(&desk);
 
     // When
-    desk.click(MouseButton::Left, 90.0, 196.0);
-    let worktree = desk.selected();
-    desk.click(MouseButton::Left, 90.0, 166.0);
-    let agent = desk.selected();
-    let tab = active_terminal(&desk);
+    desk.click(MouseButton::Left, 90.0, 141.0);
+    let agent_first = (desk.selected(), active_terminal(&desk));
+    desk.does(kw_gui::shell::SelectTab(1));
+    desk.settle();
+    desk.click(MouseButton::Left, 90.0, 168.0);
+    let agent_last = (desk.selected(), active_terminal(&desk));
+    desk.click(MouseButton::Left, 90.0, 169.0);
+    let worktree_first = desk.selected();
+    desk.click(MouseButton::Left, 90.0, 155.0);
+    desk.click(MouseButton::Left, 90.0, 198.0);
+    let worktree_last = desk.selected();
 
     // Then
-    assert_eq!((before.as_str(), worktree.as_str(), agent.as_str(), tab.as_str()), ("se_2", "ws_3", "ws_2", "se_1"));
+    assert_eq!(before, "se_2");
+    assert_eq!(agent_first, ("ws_2".to_owned(), "se_1".to_owned()));
+    assert_eq!(agent_last, ("ws_2".to_owned(), "se_1".to_owned()));
+    assert_eq!((worktree_first.as_str(), worktree_last.as_str()), ("ws_3", "ws_3"));
+}
+
+#[test]
+fn given_worktree_with_an_outcome_line_when_clicking_on_its_first_and_last_point_then_it_still_opens() {
+    // Given
+    let mut value = busy();
+    value["checks"] = json!([{"workspace": "ws_1", "evidence": null, "standing": "fresh", "stage": "waiting"}]);
+    let mut desk = desk(selected("ws_2"), value);
+
+    // When
+    desk.click(MouseButton::Left, 90.0, 81.0);
+    let top = desk.selected();
+    desk.click(MouseButton::Left, 90.0, 139.0);
+    let back = desk.selected();
+    desk.click(MouseButton::Left, 90.0, 124.0);
+    let bottom = desk.selected();
+
+    // Then
+    assert_eq!((top.as_str(), back.as_str(), bottom.as_str()), ("ws_1", "ws_2", "ws_1"));
 }
 
 const WORKING: [u32; 4] = [35, 149, 12, 12];
