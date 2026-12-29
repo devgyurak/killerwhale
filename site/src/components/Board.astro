@@ -1,0 +1,86 @@
+---
+// A plan becomes issues, and issues become cards that start agents. Not in the program yet, and the page says so.
+// src/scripts/board.ts moves the cards. Issues and results are made up.
+import Icon from "./Icon.astro";
+const { t } = Astro.props as { t: Record<string, string> };
+const issues = [
+  { id: "120", title: t.issue120, start: t.startNow, done: t.done120, agent: "claude", isNew: false },
+  { id: "121", title: t.issue121, start: t.startNow, done: t.done121, agent: "codex", isNew: true },
+  { id: "122", title: t.issue122, start: t.startAfter, done: t.done122, agent: "gemini", isNew: true },
+];
+const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini"]];
+const columns = [["backlog", "Backlog"], ["ready", "Ready"], ["progress", "In progress"], ["review", "Review"], ["done", "Done"]];
+---
+<div class="plan-and-board" data-board data-phase="plan">
+  <div class="goal">
+    <p><span>{t.goalName}</span>{t.goal}</p>
+    <p class="lead"><Icon name="agents/claude" size={16} /><strong>Claude Code</strong> {t.leadSays}</p>
+  </div>
+
+  <div class="plan" data-plan>
+    <ul>
+      {issues.map((issue) => (
+        <li data-draft={issue.id}>
+          <p class="what"><small>{issue.isNew ? t.draftNew : `#${issue.id} · ${t.draftOld}`}</small><strong>{issue.title}</strong></p>
+          <button class="who" data-agent-of={issue.id} data-agent={issue.agent} aria-label={`${issue.title}: ${t.changeAgent}`}>
+            {agents.map(([id, name]) => <span data-is={id} hidden={id !== issue.agent}><Icon name={`agents/${id}`} size={15} />{name}</span>)}
+          </button>
+          <p><small>{t.startsWhen}</small>{issue.start}</p>
+          <p><small>{t.doneWhen}</small>{issue.done}</p>
+        </li>
+      ))}
+    </ul>
+    <div class="agree"><button class="button" data-approve>{t.approve}</button><span>{t.approveText}</span></div>
+  </div>
+
+  <div class="board" data-columns hidden>
+    {columns.map(([id, name]) => (
+      <section data-column={id} aria-label={name}><h3>{name} <span data-count>0</span></h3><div class="cards" data-cards></div></section>
+    ))}
+  </div>
+  <p class="says" data-board-says role="status"></p>
+
+  {issues.map((issue) => (
+    <template data-card={issue.id}>
+      <article data-issue={issue.id} data-state="idle">
+        <p class="top-of"><span class="mark"></span><span>#{issue.id}</span><span class="by"></span></p>
+        <strong>{issue.title}</strong>
+        <p class="note" data-note></p>
+        <div class="acts" data-acts></div>
+      </article>
+    </template>
+  ))}
+</div>
+<style is:global>
+  .plan-and-board { border: 1px solid var(--line); border-radius: 12px; background: var(--ground); padding: 24px; }
+  .plan-and-board p { margin: 0; }
+  .plan-and-board .goal { display: grid; gap: 10px; padding-bottom: 22px; }
+  .plan-and-board .goal > p:first-child { font-size: 20px; line-height: 1.45; letter-spacing: -0.01em; text-wrap: pretty; }
+  .plan-and-board .goal > p > span:first-child:not(.icon) { display: block; font-size: 14px; letter-spacing: 0; color: var(--faint); }
+  .plan-and-board .lead { color: var(--dim); font-size: 15px; } .plan-and-board .lead .icon { vertical-align: -3px; margin-right: 6px; } .plan-and-board .lead strong { font-weight: 600; color: var(--text); }
+  .plan ul { list-style: none; margin: 0; padding: 0; }
+  .plan li { display: grid; grid-template-columns: minmax(0, 1.5fr) 148px minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px 24px; align-items: start; padding: 16px 0; border-top: 1px solid var(--line); font-size: 15px; line-height: 1.5; color: var(--dim); }
+  .plan small { display: block; font-size: 13px; color: var(--faint); } .plan strong { font-weight: 600; font-size: 16px; color: var(--text); }
+  .plan .who { justify-self: start; height: 36px; padding: 0 12px; font: 500 14px/1 var(--font); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  .plan .who:hover { background: var(--hover); } .plan .who span[data-is] { display: flex; align-items: center; gap: 8px; }
+  .agree { display: flex; align-items: center; gap: 12px 20px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 15px; color: var(--dim); }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; min-height: 300px; }
+  .board section { background: var(--sunken); border-radius: 8px; padding: 12px 10px; min-width: 0; }
+  .board h3 { margin: 0 4px 12px; font-size: 14px; font-weight: 600; letter-spacing: 0; line-height: 1.3; color: var(--dim); } .board h3 span { margin-left: 4px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .cards { display: grid; gap: 10px; }
+  .board article { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 14px; line-height: 1.45; }
+  .board article[data-state="needs"] { background: var(--waiting); border-color: color-mix(in srgb, var(--signal) 45%, var(--line)); }
+  .board article strong { display: block; margin-top: 6px; font-size: 15px; font-weight: 600; text-wrap: pretty; }
+  .top-of { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; } .top-of .by { display: inline-flex; margin-left: auto; color: var(--dim); }
+  .note { margin-top: 6px !important; color: var(--dim); } .note:empty { display: none; } .note.is-clash { color: var(--danger); } [data-state="needs"] .note { color: var(--signal); }
+  .board .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; } .board .acts:empty { display: none; }
+  .board .acts button { min-height: 32px; padding: 6px 12px; font: 550 14px/1.2 var(--font); color: var(--ground); background: var(--text); border: 0; border-radius: 6px; cursor: pointer; } .board .acts button:hover { background: var(--dim); }
+  .plan-and-board .says { margin-top: 18px; min-height: 1.6em; color: var(--dim); font-size: 15px; } .plan-and-board[data-phase="plan"] .says { display: none; } .plan-and-board[data-phase="board"] .lead { display: none; }
+  .plan-and-board .says button { margin-left: 12px; font: inherit; color: var(--text); background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 0.25em; cursor: pointer; }
+  @media (max-width: 1000px) {
+    .plan li { grid-template-columns: minmax(0, 1fr) auto; } .plan li > p:not(.what) { grid-column: 1 / -1; }
+    .board { grid-template-columns: minmax(0, 1fr); gap: 8px; min-height: 0; } .board section { padding: 10px; } .board h3 { margin-bottom: 0; } .board section:has(article) h3 { margin-bottom: 10px; }
+  }
+  @media (max-width: 560px) { .plan-and-board { padding: 16px; } .plan li { grid-template-columns: minmax(0, 1fr); } .agree { flex-direction: column; align-items: flex-start; } }
+  @media (pointer: coarse) { .plan .who, .board .acts button { min-height: 44px; } }
+</style>

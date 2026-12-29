@@ -1,0 +1,53 @@
+---
+// A version runs apart from everything else, and a link lets somebody else try it. Not in the program yet, and the page
+// says so. src/scripts/preview.ts goes from step to step. The shop is made up, and no link is made.
+import Icon from "./Icon.astro";
+const { t } = Astro.props as { t: Record<string, string> };
+const times = [["hour", t.hour], ["day", t.day], ["week", t.week]];
+---
+<div class="preview five-seven" data-preview data-reached="0">
+  <div class="steps">
+    <p class="version"><span class="mark"></span><Icon name="agents/codex" size={16} /><strong>checkout</strong><code>8c41d02</code><span>#121</span></p>
+    <ol>
+      <li data-at="0"><p><strong>{t.runTitle}</strong>{t.runText}</p><button class="button small" data-run>{t.run}</button><code class="call" data-call hidden>preview.start(worktree: "checkout")</code></li>
+      <li data-at="1">
+        <p><strong>{t.linkTitle}</strong>{t.linkText}</p>
+        <div class="pick" role="group" aria-label={t.expiry}>{times.map(([id, name], at) => <button data-time={id} aria-pressed={at === 1 ? "true" : "false"}>{name}</button>)}</div>
+        <div class="pair"><button class="button small" data-link>{t.link}</button><button class="button small quiet" data-stop hidden>{t.stop}</button></div>
+      </li>
+      <li data-at="2"><p><strong>{t.tryTitle}</strong>{t.tryText}</p><p class="heard" data-heard hidden><small>#121 · 8c41d02</small>{t.opinion}</p></li>
+    </ol>
+  </div>
+  <div class="browser" aria-label={t.browserName} role="group">
+    <p class="bar"><span data-where>{t.nothingRuns}</span><span data-until></span></p>
+    <div class="shop" data-shop data-page="none">
+      <div data-is="none"><p>{t.empty}</p></div>
+      <div data-is="cart" hidden><h3>{t.cart}</h3><dl><div><dt>{t.item1}</dt><dd>{t.price1}</dd></div><div><dt>{t.item2}</dt><dd>{t.price2}</dd></div></dl><button data-login>{t.login}</button></div>
+      <div data-is="order" hidden><h3>{t.order}</h3><p>{t.orderKept}</p><dl><div><dt>{t.item1}</dt><dd>{t.price1}</dd></div><div><dt>{t.item2}</dt><dd>{t.price2}</dd></div><div class="sum"><dt>{t.sum}</dt><dd>{t.price}</dd></div></dl></div>
+      <div data-is="over" hidden><p>{t.over}</p></div>
+    </div>
+    <form class="opinion" data-opinion hidden><input value={t.opinion} aria-label={t.opinionName} /><button class="button small">{t.send}</button></form>
+  </div>
+  <span class="unseen" role="status" data-preview-says></span>
+</div>
+<style>
+  .preview { row-gap: 32px; align-items: start; } p { margin: 0; }
+  .version { display: flex; align-items: center; gap: 9px; padding-bottom: 14px; font: 15px/1.4 system-ui, sans-serif; color: var(--dim); } .version strong { font-weight: 600; color: var(--text); } .version code { font: 13px/1 var(--mono); } .version .mark { background: var(--text); }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: grid; gap: 14px; justify-items: start; padding: 20px 0; border-top: 1px solid var(--line); color: var(--dim); font-size: 16px; transition: opacity 300ms; }
+  li strong { display: block; font-weight: 600; font-size: 17px; color: var(--text); }
+  li .pick { margin: 0; } .pair { display: flex; gap: 10px; }
+  [data-reached="0"] li:not([data-at="0"]), [data-reached="1"] li[data-at="2"] { opacity: 0.45; }
+  .call { font: 13px/1.5 var(--mono); color: var(--faint); }
+  .heard { padding: 12px 16px; border-radius: 8px; background: var(--panel); color: var(--text); } .heard small { display: block; font: 13px/1.6 var(--mono); color: var(--faint); }
+  .browser { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); transition: box-shadow 700ms, transform 700ms var(--out); }
+  [data-reached="2"] .browser { box-shadow: 0 0 0 1px color-mix(in srgb, var(--voice) 40%, transparent), 0 24px 80px rgb(0 0 0 / 0.5); }
+  .bar { display: flex; justify-content: space-between; gap: 16px; padding: 13px 18px; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  /* A page of somebody else, so it has colors of its own. */
+  .shop { display: grid; min-height: 340px; padding: 40px clamp(20px, 5vw, 56px); background: #f7f6f2; color: #1c1c1a; color-scheme: light; transition: background 400ms, color 400ms; }
+  .shop[data-page="none"], .shop[data-page="over"] { background: var(--sunken); color: var(--faint); place-items: center; text-align: center; }
+  .shop h3 { margin: 0 0 6px; font-size: 26px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; } .shop dl { margin: 20px 0 0; } .shop dl div { display: flex; justify-content: space-between; padding: 12px 0; border-top: 1px solid #dcd9d0; } .shop dd { margin: 0; font-variant-numeric: tabular-nums; } .shop .sum { font-weight: 650; }
+  .shop button { margin-top: 24px; min-height: 46px; padding: 0 24px; font: 600 16px/1 var(--font); color: #fff; background: #1c1c1a; border: 0; border-radius: 6px; cursor: pointer; } .shop button:hover { background: #3a3a36; } .shop button:focus-visible { outline-color: #1c1c1a; }
+  .opinion { display: flex; gap: 10px; padding: 12px; } .opinion input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; font: 15px/1 var(--font); color: var(--text); background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }
+  @media (pointer: coarse) { .opinion input { height: 44px; font-size: 16px; } }
+</style>

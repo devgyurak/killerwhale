@@ -8,22 +8,41 @@
     <link rel="stylesheet" href="../src/styles/tokens.css" />
     <style>
       body { position: relative; width: 1200px; height: 630px; margin: 0; overflow: hidden; background: var(--ground); color: var(--text); font-family: var(--font); }
-      .logo { position: absolute; top: 52px; left: 64px; height: 52px; }
-      h1 { position: absolute; top: 128px; left: 64px; margin: 0; font-size: 82px; font-weight: 650; line-height: 1.08; letter-spacing: -0.035em; white-space: nowrap; }
+      .logo { position: absolute; top: 46px; left: 64px; display: flex; align-items: center; gap: 14px; margin: 0; font-size: 40px; font-weight: 560; letter-spacing: -0.03em; }
+      .logo img { width: 46px; }
+      canvas { position: absolute; top: 90px; right: 0; width: 1200px; height: 260px; color: var(--voice); mask: linear-gradient(to right, transparent 48%, #000 66%); }
+      h1 { position: absolute; top: 128px; left: 64px; margin: 0; font-size: 82px; font-weight: 500; line-height: 1.08; letter-spacing: -0.035em; white-space: nowrap; }
       :lang(ko) h1 { font-size: 78px; line-height: 1.18; }
       .water { position: absolute; inset: 452px 0 0; border-top: 1px solid var(--surface); background: var(--water); }
       .window { position: absolute; top: 366px; left: 64px; width: 1072px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 60px rgb(0 0 0 / 0.6); }
     </style>
   </head>
   <body>
-    <img class="logo" src="../../assets/logo/svg/horizontal-reversed.svg" alt="" />
-    <h1>Step away.<br />Catch up fast.</h1>
+    <p class="logo"><img src="../src/assets/seiren-reversed.svg" alt="" />Seiren</p>
+    <canvas width="2400" height="660"></canvas>
+    <h1>Many voices.<br />One harmony.</h1>
     <div class="water"></div>
     <img class="window" src="../../assets/readme/merges-dark.png" alt="" />
     <script>
+      // Several voices that become one, as at the top of the landing page (src/scripts/voices.ts).
+      const paper = document.querySelector("canvas").getContext("2d");
+      paper.strokeStyle = getComputedStyle(document.querySelector("canvas")).color;
+      paper.lineWidth = 2.6;
+      paper.globalAlpha = 0.5;
+      for (let line = 0; line < 7; line++) {
+        paper.beginPath();
+        for (let x = 0; x <= 1; x += 0.004) {
+          const part = Math.min(1, Math.max(0, (x - 0.4) / 0.42));
+          const joined = part * part * (3 - 2 * part);
+          const own = (line / 3 - 1) * 0.62 + 0.26 * Math.sin((1.6 + line * 0.45) * x * 6.28 + line * 1.7);
+          const one = 0.3 * Math.sin(2.1 * x * 6.28 - 1.2);
+          paper.lineTo(x * 2400, 330 + ((1 - joined) * own + joined * one) * 300);
+        }
+        paper.stroke();
+      }
       if (location.hash === "#ko") {
         document.documentElement.lang = "ko";
-        document.querySelector("h1").innerHTML = "자리를 비워도 안심,<br />돌아오면 바로 파악.";
+        document.querySelector("h1").innerHTML = "여러 목소리,<br />하나의 화음.";
       }
     </script>
   </body>
