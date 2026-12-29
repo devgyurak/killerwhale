@@ -65,7 +65,8 @@ h3 { font-size: clamp(1.6rem, 2.7vw, 2.2rem); font-weight: 600; letter-spacing: 
 .top nav .theme { display: grid; place-items: center; width: 36px; height: 36px; margin-inline: -8px; padding: 0; border-radius: 6px; } .top nav .theme:hover { background: var(--hover); }
 .top nav :is(a, button) { text-decoration: none; color: var(--dim); font: inherit; background: none; border: 0; padding: 8px 0; cursor: pointer; white-space: nowrap; }
 .top nav :is(a, button):hover { color: var(--text); }
-.logo { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-size: 23px; font-weight: 560; letter-spacing: -0.03em; line-height: 1; }
+.logo { flex: none; color: var(--text); }
+.logo svg { display: block; width: auto; height: 30px; }
 
 .hero { row-gap: 32px; align-items: start; padding-block: clamp(28px, 5vw, 64px) 0; }
 .gathering { margin-block: -8px -22px; }
@@ -154,7 +155,8 @@ h3 { font-size: clamp(1.6rem, 2.7vw, 2.2rem); font-weight: 600; letter-spacing: 
 .code .button { margin: 10px 10px 0 0; }
 
 footer { background: var(--deepest); padding-block: 24px 72px; }
-footer .logo { font-size: 30px; gap: 13px; margin-bottom: 18px; }
+footer .last .logo { margin-bottom: 18px; }
+footer .logo svg { height: 38px; }
 .last { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px 40px; color: var(--dim); font-size: 15px; }
 .last p { margin: 0; max-width: 52ch; } .last nav { display: flex; gap: 22px; }
 
@@ -197,5 +199,5 @@ footer .logo { font-size: 30px; gap: 13px; margin-bottom: 18px; }
   .button.small, .pick button { height: 44px; } .top nav :is(a, button) { padding-block: 12px; } .top nav .theme { width: 44px; height: 44px; }
   .actions a:not(.button), .start .text a, .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
 }
-@media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .top .logo { font-size: 20px; } }
+@media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .top .logo svg { height: 26px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }

@@ -80,7 +80,8 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too. It stops at pictures and links it cannot take along.
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
 - The site and `README.md` call the product Seiren, while the program, its packages, `kw`, and the pages in `docs/` still say killerwhale. Both say so beside the download. Commands, addresses, and messages that the program really shows keep the old name.
-- The board of issues and the preview for a reviewer (`Board.astro`, `Preview.astro`) are not in the program. Each is marked as planned on the page. Take the mark away only when the feature is in a release.
+- The logo on the site is the one in `assets/logo/seiren`, black and white. `Logo.astro` and the documentation read it from there, and `npm run sync` copies the icons for browsers, so there is no second drawing to change.
+- The board of issues (`Board.astro`, #112) and the preview of what agents publish (`Preview.astro`, #48) are not in the program. Each is marked as planned on the page. Take the mark away only when the feature is in a release.
 - The waves are drawn by `site/src/scripts/voices.ts`. They only accompany the text, stand still with reduced motion, and make no sound. The scripts of the page share one document, so a new `data-` name must not be one that `window.ts` looks for.
 - The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.

@@ -1,0 +1,6 @@
+---
+// The logo of Seiren as it is drawn, in the color of the text around it. The name in it is a drawing, too, and is read aloud.
+import drawing from "../../../assets/logo/seiren/svg/horizontal.svg?raw";
+const inside = drawing.replace(/ (width|height)="\d+"/g, "").replace(/fill="#\w+"/g, 'fill="currentColor"');
+---
+<Fragment set:html={inside} />

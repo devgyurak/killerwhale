@@ -14,13 +14,15 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "Seiren",
-      favicon: "/seiren.svg",
+      favicon: "/repo/web/favicon.svg",
       logo: {
-        light: "./src/assets/seiren.svg",
-        dark: "./src/assets/seiren-reversed.svg",
+        light: "../assets/logo/seiren/svg/horizontal.svg",
+        dark: "../assets/logo/seiren/svg/horizontal-reversed.svg",
+        replacesTitle: true,
       },
       description: "Many voices. One harmony. A development environment for several coding agents at once.",
       head: [
+        { tag: "link", attrs: { rel: "apple-touch-icon", href: "/repo/web/apple-touch-icon.png" } },
         // Dark until the reader chooses. Starlight would follow the system; "Auto" in its menu still does, and is saved as "".
         { tag: "script", content: 'if (localStorage.getItem("starlight-theme") === null) localStorage.setItem("starlight-theme", "dark");' },
         // What a shared link shows. Starlight writes the title and the text of each page itself.

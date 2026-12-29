@@ -145,11 +145,23 @@ function reset() {
   one("[data-approve]").focus({ preventScroll: true });
 }
 
-for (const button of board.querySelectorAll<HTMLElement>("[data-agent-of]")) {
-  button.addEventListener("click", () => {
-    const next = KINDS[(KINDS.indexOf(button.dataset.agent!) + 1) % KINDS.length];
-    button.dataset.agent = next;
-    for (const kind of button.querySelectorAll<HTMLElement>("[data-is]")) kind.hidden = kind.dataset.is !== next;
+const makers = [...board.querySelectorAll<HTMLButtonElement>("[data-agent-of]")];
+const first = makers.map((button) => button.dataset.agent!);
+function give(button: HTMLElement, agent: string) {
+  button.dataset.agent = agent;
+  for (const kind of button.querySelectorAll<HTMLElement>("[data-is]")) kind.hidden = kind.dataset.is !== agent;
+}
+for (const button of makers) button.addEventListener("click", () => give(button, KINDS[(KINDS.indexOf(button.dataset.agent!) + 1) % KINDS.length]));
+const crews = [...board.querySelectorAll<HTMLButtonElement>("[data-crew]")];
+for (const crew of crews) {
+  crew.addEventListener("click", () => {
+    const isOne = crew.dataset.crew === "one";
+    for (const other of crews) other.setAttribute("aria-pressed", String(other === crew));
+    makers.forEach((button, at) => {
+      give(button, isOne ? "claude" : first[at]);
+      button.disabled = isOne;
+    });
+    one("[data-crew-says]").textContent = isOne ? words.crewOneText : words.crewManyText;
   });
 }
 one("[data-approve]").addEventListener("click", approve);

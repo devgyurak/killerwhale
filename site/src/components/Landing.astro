@@ -7,7 +7,7 @@ import Chapter from "./Chapter.astro";
 import Feature from "./Feature.astro";
 import Film from "./Film.astro";
 import Icon from "./Icon.astro";
-import Mark from "./Mark.astro";
+import Logo from "./Logo.astro";
 import Order from "./Order.astro";
 import Preview from "./Preview.astro";
 import Proof from "./Proof.astro";
@@ -51,7 +51,8 @@ const systems = [
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={`${t.h1a} ${t.h1b}`} />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" href="/seiren.svg" type="image/svg+xml" />
+    <link rel="icon" href="/repo/web/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/repo/web/apple-touch-icon.png" />
     <script is:inline>
       // The same key as in the documentation, so that a choice holds for both. Dark until there is one; empty is "Auto" there.
       const saved = localStorage.getItem("starlight-theme") ?? "dark";
@@ -61,7 +62,7 @@ const systems = [
   <body>
     <header class="top wrap">
       <a class="logo" href={lang === "ko" ? "/ko/" : "/"}>
-        <Mark /><span>Seiren</span>
+        <Logo />
       </a>
       <nav>
         <a href="/docs/get-started/">{t.docs}</a>
@@ -231,7 +232,7 @@ const systems = [
     <div class="edge last-dive" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
     <footer class="deep">
       <div class="wrap">
-        <div class="last"><div><p class="logo"><Mark size={34} /><span>Seiren</span></p><p>{t.foot}</p></div><nav><a href="/docs/get-started/">{t.docs}</a><a href={GITHUB}>GitHub</a><a href={`${GITHUB}/blob/main/LICENSE`}>MIT</a></nav></div>
+        <div class="last"><div><p class="logo"><Logo /></p><p>{t.foot}</p></div><nav><a href="/docs/get-started/">{t.docs}</a><a href={GITHUB}>GitHub</a><a href={`${GITHUB}/blob/main/LICENSE`}>MIT</a></nav></div>
       </div>
     </footer>
     <script type="application/json" data-words set:html={JSON.stringify(t).replaceAll("<", "\\u003c")} />

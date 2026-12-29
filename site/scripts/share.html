@@ -8,8 +8,8 @@
     <link rel="stylesheet" href="../src/styles/tokens.css" />
     <style>
       body { position: relative; width: 1200px; height: 630px; margin: 0; overflow: hidden; background: var(--ground); color: var(--text); font-family: var(--font); }
-      .logo { position: absolute; top: 46px; left: 64px; display: flex; align-items: center; gap: 14px; margin: 0; font-size: 40px; font-weight: 560; letter-spacing: -0.03em; }
-      .logo img { width: 46px; }
+      .logo { position: absolute; top: 46px; left: 64px; margin: 0; }
+      .logo img { display: block; height: 46px; }
       canvas { position: absolute; top: 90px; right: 0; width: 1200px; height: 260px; color: var(--voice); mask: linear-gradient(to right, transparent 48%, #000 66%); }
       h1 { position: absolute; top: 128px; left: 64px; margin: 0; font-size: 82px; font-weight: 500; line-height: 1.08; letter-spacing: -0.035em; white-space: nowrap; }
       :lang(ko) h1 { font-size: 78px; line-height: 1.18; }
@@ -18,7 +18,7 @@
     </style>
   </head>
   <body>
-    <p class="logo"><img src="../src/assets/seiren-reversed.svg" alt="" />Seiren</p>
+    <p class="logo"><img src="../../assets/logo/seiren/svg/horizontal-reversed.svg" alt="Seiren" /></p>
     <canvas width="2400" height="660"></canvas>
     <h1>Many voices.<br />One harmony.</h1>
     <div class="water"></div>
