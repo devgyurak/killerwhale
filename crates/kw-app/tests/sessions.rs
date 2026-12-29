@@ -686,13 +686,14 @@ fn given_title_written_before_the_process_started_when_the_agent_is_found_then_i
     s.sessions.create(terminal()).unwrap();
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Old task".into()));
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.sessions.claim_titles();
 
     // Then
     let agent = s.sessions.agents().all().remove(0);
     assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
 }
 
 #[test]

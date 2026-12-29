@@ -487,11 +487,12 @@ impl Sessions {
                     self.agents.titled_at(id, &title, foreground, leader, now, at);
                     session.title_front = foreground;
                 } else {
-                    let recovered = after
-                        .filter(|after| Some(*after) != foreground)
-                        .filter(|after| self.agents.titled_after(id, &title, *after, leader, now, at));
-                    if let Some(after) = recovered {
-                        session.title_front = Some(after);
+                    let recovered = [foreground, after]
+                        .into_iter()
+                        .flatten()
+                        .find(|front| self.agents.titled_after(id, &title, *front, leader, now, at));
+                    if let Some(front) = recovered {
+                        session.title_front = Some(front);
                     } else {
                         self.agents.titled_unknown(id);
                         session.title_front = None;

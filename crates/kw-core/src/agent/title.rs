@@ -10,6 +10,8 @@ fn is_spinner(c: char) -> bool {
 }
 
 const WAITING: &[&str] = &["action required", "permission", "waiting"];
+const CODEX_STATES: &[&str] =
+    &["ready", "idle", "done", "working", "thinking", "running", "waiting", "starting", "action required"];
 
 /// Does the title tell when the agent asks something? The others look like they rest.
 pub fn title_shows_questions(kind: AgentKind) -> bool {
@@ -42,6 +44,9 @@ fn pi_marker_status(title: &str) -> Option<Signal> {
         let [brand, marker] = pair else { continue };
         if !matches!(*brand, "π" | "Pi" | "OMP") {
             continue;
+        }
+        if marker.chars().next().is_some_and(is_spinner) {
+            return Some(Signal::Working);
         }
         match *marker {
             ":" => return Some(Signal::Working),
@@ -122,6 +127,9 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
                 CodexState::Permission => Signal::NeedsYou(Need::Permission),
             });
         }
+        if !title.contains('|') && codex_state_of(title).is_some() {
+            return None;
+        }
     }
     // At the end only: a folder or conversation may be called anything.
     if WAITING.iter().any(|word| lower.ends_with(word)) && !matches!(kind, AgentKind::Claude | AgentKind::Pi) {
@@ -142,23 +150,21 @@ enum CodexState {
     Permission,
 }
 
+fn codex_state_of(segment: &str) -> Option<CodexState> {
+    let state = segment.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    match state.as_str() {
+        "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
+        "ready" | "idle" | "done" => Some(CodexState::Resting),
+        "action required" => Some(CodexState::Permission),
+        _ => None,
+    }
+}
+
 fn codex_state(title: &str) -> Option<CodexState> {
     if !title.contains('|') {
         return None;
     }
-    for segment in title.split('|') {
-        let state = segment.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        let found = match state.as_str() {
-            "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
-            "ready" | "idle" | "done" => Some(CodexState::Resting),
-            "action required" => Some(CodexState::Permission),
-            _ => None,
-        };
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
+    title.split('|').find_map(codex_state_of)
 }
 
 /// Whether a folder name is this one, also when a terminal shortened it with an ellipsis.
@@ -261,8 +267,6 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     let mut filtered = None;
     if kind == AgentKind::Codex && text.contains('|') {
         let segments: Vec<_> = text.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
-        let states =
-            ["ready", "idle", "done", "working", "thinking", "running", "waiting", "starting", "action required"];
         let aliases = agent_aliases(AgentKind::Codex);
         let keep: Vec<_> = segments
             .iter()
@@ -270,7 +274,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
             .filter(|segment| {
                 let lower = segment.to_lowercase();
                 let state = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
-                !states.contains(&state)
+                !CODEX_STATES.contains(&state)
                     && !aliases.contains(&state)
                     && !folders.iter().any(|folder| folder_matches(segment, folder))
             })
@@ -572,7 +576,7 @@ fn agent_aliases(kind: AgentKind) -> &'static [&'static str] {
 
 fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bool {
     let aliases = agent_aliases(kind);
-    let states = ["ready", "idle", "done", "working", "thinking", "running"];
+    let states = CODEX_STATES;
     let state_with_context = |text: &str| {
         ["ready", "idle", "done"].iter().any(|base| {
             text == *base
@@ -624,25 +628,9 @@ fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bo
     if is_identity(&kind.label().to_lowercase()) || aliases.iter().any(|alias| is_identity(alias)) {
         return true;
     }
-    if matches!(
-        lower,
-        "ready"
-            | "idle"
-            | "done"
-            | "working"
-            | "thinking"
-            | "running"
-            | "agent"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "fish"
-            | "dash"
-            | "ksh"
-            | "tcsh"
-            | "csh"
-            | "nu"
-    ) {
+    if CODEX_STATES.contains(&lower)
+        || matches!(lower, "agent" | "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu")
+    {
         return true;
     }
     if lower.strip_prefix("terminal ").is_some_and(|nth| !nth.is_empty() && nth.chars().all(|c| c.is_ascii_digit())) {
@@ -677,7 +665,11 @@ mod tests {
     #[case::folder_first_ready("shop | Ready", Some(Signal::Resting))]
     #[case::spinner_over_folder_state("⠹ ready", Some(Signal::Working))]
     #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
-    #[case::plain_state_folder("running", Some(Signal::Resting))]
+    #[case::plain_state_folder("running", None)]
+    #[case::plain_starting("Starting", None)]
+    #[case::plain_waiting("Waiting", None)]
+    #[case::plain_working("Working", None)]
+    #[case::plain_thinking("Thinking", None)]
     #[case::first_state_wins("Ready | running", Some(Signal::Resting))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,
@@ -698,6 +690,8 @@ mod tests {
     #[case::pi_permission(AgentKind::Pi, "π ! fix-auth - web", Some(Signal::NeedsYou(Need::Permission)))]
     #[case::pi_idle(AgentKind::Pi, "π > fix-auth - web", Some(Signal::Resting))]
     #[case::pi_maintenance(AgentKind::Pi, "⠂ π ~ fix-auth - web", None)]
+    #[case::pi_spinner_after_brand(AgentKind::Pi, "Pi ⠋ fix-auth - web", Some(Signal::Working))]
+    #[case::pi_wrapped_spinner(AgentKind::Pi, "devbox | π ⠋ fix-auth - web", Some(Signal::Working))]
     #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
     #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
     fn given_pi_or_opencode_title_when_reading_activity_then_markers_and_spinners_decide(
