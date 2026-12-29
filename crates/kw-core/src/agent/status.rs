@@ -182,9 +182,9 @@ pub struct Status {
     /// The wait was caused only by subagents, so Grok's resting notice can end it when the crew is empty.
     #[serde(default)]
     waiting_on_subagents: bool,
-    /// Activity before an open question, so a plugin tool answering its own question can restore it.
+    /// Activity, beginning, and seen flag before an open question, so a plugin tool answering its own question can restore them.
     #[serde(default)]
-    before_ask: Option<Activity>,
+    before_ask: Option<(Activity, Millis, bool)>,
     /// The title showed work in this turn, and has rested since then.
     #[serde(default)]
     title_worked: bool,
@@ -239,7 +239,7 @@ impl Status {
     fn enter(&mut self, activity: Activity, now: Millis) {
         if matches!(activity, Activity::NeedsYou(_)) {
             if !matches!(self.activity, Activity::NeedsYou(_)) {
-                self.before_ask = Some(self.activity);
+                self.before_ask = Some((self.activity, self.since, self.seen));
             }
         } else {
             self.before_ask = None;
@@ -420,12 +420,16 @@ impl Status {
                 && let Some(previous) = self.before_ask.take()
             {
                 match previous {
-                    Activity::Background => {
+                    (Activity::Background, since, seen) => {
                         let outcome = self.pending;
                         self.enter(Activity::Background, now);
                         self.pending = outcome;
+                        (self.since, self.seen) = (since, seen);
                     }
-                    other => self.enter(other, now),
+                    (other, since, seen) => {
+                        self.enter(other, now);
+                        (self.since, self.seen) = (since, seen);
+                    }
                 }
                 self.source = source;
                 self.updated = now;
@@ -550,6 +554,11 @@ impl Status {
             }
             Signal::NeedsYou(need) => {
                 if source == Source::Hook {
+                    if call.agent.is_none() {
+                        self.pending = None;
+                        self.background_done = false;
+                        self.waiting_on_subagents = false;
+                    }
                     self.note(call, need);
                 }
                 if !matches!(self.activity, Activity::NeedsYou(_)) || self.asked.is_empty() {

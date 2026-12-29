@@ -196,8 +196,8 @@ impl Glance {
             }
         }
         match (before.is_some_and(Self::is_busy), self.is_busy()) {
-            (false, true) if before.is_none() => Some(Moment::Before),
-            (true, false) if self.is_over => Some(Moment::After),
+            (false, true) if before.is_none() || !self.is_over => Some(Moment::Before),
+            (true, false) => Some(Moment::After),
             // A whole turn between two glances.
             (false, false) if before.is_some_and(|before| before.since < self.since) => {
                 matches!(self.activity, Activity::Done(_)).then_some(Moment::After)
@@ -252,6 +252,10 @@ mod tests {
 
     #[rstest]
     #[case::first_prompt(Some((Activity::Idle, 1)), (Activity::Working, 2), Some(Moment::Before))]
+    #[case::unknown_works(Some((Activity::Unknown, 1)), (Activity::Working, 2), Some(Moment::Before))]
+    #[case::unknown_asks(Some((Activity::Unknown, 1)), (Activity::NeedsYou(Need::Question), 2), Some(Moment::Before))]
+    #[case::working_unknown(Some((Activity::Working, 1)), (Activity::Unknown, 2), Some(Moment::After))]
+    #[case::background_unknown(Some((Activity::Background, 1)), (Activity::Unknown, 2), Some(Moment::After))]
     #[case::unknown_agent(None, (Activity::Working, 2), Some(Moment::Before))]
     #[case::unknown_agent_that_rests(None, (DONE, 2), None)]
     #[case::goes_on(Some((Activity::Working, 1)), (Activity::Working, 1), None)]
