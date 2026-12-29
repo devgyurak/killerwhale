@@ -401,6 +401,15 @@ impl Status {
             // Nothing new, so the better source still stands.
             return false;
         }
+        if matches!(signal, Signal::Unlisted { outcome: Outcome::Completed }) && self.pending.is_some() {
+            if self.activity == Activity::Working {
+                let outcome = self.pending;
+                self.enter(Activity::Background, now);
+                self.pending = outcome;
+                return true;
+            }
+            return false;
+        }
         let is_cancelled = source == Source::Program
             && matches!(self.activity, Activity::Working | Activity::NeedsYou(_))
             && self.escaped.is_some_and(|at| now.saturating_sub(at) <= CANCELLED);
@@ -426,7 +435,7 @@ impl Status {
                     self.enter(Activity::Working, now);
                 }
             }
-            Signal::Working if source == Source::Title && self.pending.is_some() => {
+            Signal::Working if source < Source::Hook && self.pending.is_some() => {
                 self.enter(Activity::Working, now);
             }
             Signal::Working => {
@@ -478,7 +487,7 @@ impl Status {
                 }
             }
             Signal::Unlisted { outcome } => {
-                if self.activity != Activity::Background {
+                if self.activity != Activity::Background || outcome != Outcome::Completed {
                     self.requested.retain(|requested| requested.agent.is_some());
                     self.finish(outcome, false, now);
                 }
@@ -502,7 +511,9 @@ impl Status {
                 if asked > 0 {
                     self.continue_work(now);
                 }
-                if let (false, Some(outcome)) = (background, self.pending) {
+                if let (false, Some(outcome)) = (background, self.pending)
+                    && self.activity != Activity::Working
+                {
                     self.finish(outcome, false, now);
                 }
             }
@@ -570,7 +581,14 @@ impl Status {
         };
         if is_over && long_ago(self.updated) {
             self.escaped = None;
-            self.enter(Activity::Done(Outcome::Interrupted), now);
+            if self.activity == Activity::Working
+                && let Some(outcome) = self.pending
+            {
+                self.enter(Activity::Background, now);
+                self.pending = Some(outcome);
+            } else {
+                self.enter(Activity::Done(Outcome::Interrupted), now);
+            }
             return true;
         }
         let has_tool = self.tools.iter().any(|(_, at)| now.saturating_sub(*at) < LONG_SILENCE);
@@ -1332,6 +1350,94 @@ mod tests {
         // Then
         assert_eq!((working.0, working.1), (Activity::Working, Some(Outcome::Completed)));
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_work_when_a_child_hook_precedes_a_resting_title_then_settling_returns_to_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let work = 2 + YIELD + 1;
+        status.apply(Signal::Working, Source::Title, work);
+
+        // When
+        status.apply_call(Signal::ChildWorking, &call("a1", "t1", "edit"), Source::Hook, work + 1_000);
+        status.apply(Signal::Resting, Source::Title, work + 2_000);
+        let changed = status.settle(work + 2_000 + SETTLE, true);
+
+        // Then
+        assert!(changed);
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_title_work_with_background_work_when_an_unlisted_end_arrives_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply(Signal::Working, Source::Title, 2 + YIELD + 1);
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 2 + YIELD + 2);
+
+        // Then
+        assert!(changed);
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_work_when_a_program_report_shows_work_and_rests_then_it_keeps_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.apply(Signal::Working, Source::Program, 2 + YIELD + 1);
+        let working = (status.activity, status.pending);
+        status.apply(Signal::Resting, Source::Program, 2 + YIELD + 2);
+
+        // Then
+        assert_eq!(working, (Activity::Working, Some(Outcome::Completed)));
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_background_work_when_an_unlisted_failure_arrives_then_it_fails() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 3);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Failed));
+    }
+
+    #[test]
+    fn given_background_work_when_an_ignored_unlisted_end_arrives_then_the_wait_is_not_extended() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        let changed = status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 100);
+
+        // Then
+        assert!(!changed);
+        assert_eq!((status.activity, status.updated), (Activity::Background, 2));
+    }
+
+    #[test]
+    fn given_title_work_with_background_work_when_a_child_ends_then_it_keeps_working() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        let work = 2 + YIELD + 1;
+        status.apply(Signal::Working, Source::Title, work);
+
+        // When
+        let changed =
+            status.apply_call(Signal::ChildFinished { background: false }, &call("a1", "", ""), Source::Hook, work + 1);
+
+        // Then
+        assert!(!changed);
+        assert_eq!((status.activity, status.pending), (Activity::Working, Some(Outcome::Completed)));
     }
 
     #[test]
