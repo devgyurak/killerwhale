@@ -14,7 +14,7 @@ use kw_core::release::{Source, Versions};
 use kw_core::settings::Notices;
 use kw_core::ui::Ui;
 use kw_gui::notices::{Permission, Permissions};
-use kw_gui::shell::ToggleNewVersions;
+use kw_gui::shell::{ShowSettings, ToggleNewVersions};
 use kw_gui::store::{Connection, now};
 use kw_gui::versions::{Answer, Check, Releases, VERSION, check_text, source};
 use rstest::rstest;
@@ -639,6 +639,49 @@ fn given_a_manual_answer_when_an_automatic_one_arrives_then_the_old_result_is_go
     // Then
     assert_eq!(before, Some(Check::Found("99.1.0".into())));
     assert_eq!(shown(&desk), None);
+}
+
+#[test]
+fn given_a_failed_check_by_hand_while_a_retry_waits_when_an_hour_passes_then_the_retry_still_happens() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now() - 18_000_000), Answer::Failed);
+    desk.settle();
+    let first = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    desk.press("escape", "escape");
+    let second = asked.load(Ordering::SeqCst);
+    desk.cx.advance_clock(Duration::from_secs(3601));
+    desk.settle();
+
+    // Then
+    assert_eq!((first, second, asked.load(Ordering::SeqCst)), (1, 2, 3));
+}
+
+#[test]
+fn given_update_setting_chosen_when_pressing_enter_then_it_checks_now_and_the_arrows_keep_the_switch() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.settle();
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("window.new_versions");
+    let before = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.press("enter", "enter");
+    answered(&mut desk);
+    let after_enter = asked.load(Ordering::SeqCst);
+    desk.press("down", "down");
+    desk.press("left", "left");
+    let off = desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions);
+    desk.press("right", "right");
+    let on = desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions);
+
+    // Then
+    assert_eq!((before, after_enter, asked.load(Ordering::SeqCst), off, on), (0, 1, 1, false, true));
 }
 
 #[test]

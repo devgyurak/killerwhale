@@ -198,6 +198,7 @@
   "Enter starts it. Shift+Enter begins a new line. Tab goes to the next agent.": "Enter로 시작하고, Shift+Enter로 줄을 바꿉니다. Tab은 다음 에이전트로 갑니다.",
   "Enter, ← →: another choice": "Enter, ← →: 다른 선택지",
   "Enter: back up or restore": "Enter: 백업 또는 복원",
+  "Enter: check now, ← →: on or off": "Enter: 지금 확인, ← →: 켜기/끄기",
   "Enter: on or off": "Enter: 켜기/끄기",
   "Enter: one more shortcut": "Enter: 단축키 하나 더 추가",
   "Enter: other keys for this command, →: one of them, one more, or the usual ones": "Enter: 이 명령의 키 바꾸기, →: 키 하나 고르기, 추가, 기본값",

@@ -200,6 +200,7 @@
   "Enter starts it. Shift+Enter begins a new line. Tab goes to the next agent.": "Enter starts it. Shift+Enter begins a new line. Tab goes to the next agent.",
   "Enter, ← →: another choice": "Enter, ← →: another choice",
   "Enter: back up or restore": "Enter: back up or restore",
+  "Enter: check now, ← →: on or off": "Enter: check now, ← →: on or off",
   "Enter: on or off": "Enter: on or off",
   "Enter: one more shortcut": "Enter: one more shortcut",
   "Enter: other keys for this command, →: one of them, one more, or the usual ones": "Enter: other keys for this command, →: one of them, one more, or the usual ones",

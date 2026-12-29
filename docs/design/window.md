@@ -202,7 +202,7 @@ One line tells what has happened while the user was away: [While you were away](
 
 ### New versions
 
-- The window asks GitHub for the releases of killerwhale. At a start, a few hours since the last answer are enough; while it runs, it asks once a day. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
+- The window asks GitHub for the releases of killerwhale, through all of its pages. At a start, a few hours since the last answer are enough; while it runs, it asks once a day. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
 - Versions that are not for everybody are only told to who runs such a one. <!-- sync: crates/kw-core/src/release.rs::newest -->
 - Without an answer nothing is shown. While it runs, it is tried again after an hour, then after twice as long each time, up to a day. A start soon after a failed try waits until a few hours after that try. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
 - When GitHub reaches its limit of requests, it says when it can be tried again, and nobody asks before then, for at most an hour, so a clock that was wrong does not hold it back for longer. <!-- sync: crates/kw-gui/src/versions.rs::rate_limit_until -->

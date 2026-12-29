@@ -290,7 +290,9 @@ impl Store {
     fn loaded(&mut self, reply: Result<Reply, Failure>, cx: &mut Context<Self>) -> bool {
         match reply {
             Ok(Reply::Ui(ui)) => {
-                self.ui = *ui;
+                let mut ui = *ui;
+                crate::versions::merge_runtime(&mut ui.versions, &self.ui.versions);
+                self.ui = ui;
                 self.is_ready = true;
                 self.follow_versions(cx);
                 self.arrange(&[], cx);

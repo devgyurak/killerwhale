@@ -26,7 +26,10 @@ use crate::web;
 /// This one, and that of the `kw` beside it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const RELEASES: &str = "https://api.github.com/repos/devgyurak/killerwhale/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repos/devgyurak/killerwhale/releases";
+const PAGE: &str = "?per_page=100";
+/// Enough pages that a stable release behind many prereleases is still found, without following a loop forever.
+const MOST_PAGES: usize = 10;
 const LARGEST: usize = 4 * 1024 * 1024;
 /// How often somebody looks whether it is time to ask. A computer that slept does not have to catch up.
 const LOOK: Duration = Duration::from_secs(60 * 60);
@@ -65,17 +68,66 @@ pub struct Releases(pub Arc<Ask>);
 impl Global for Releases {}
 
 pub fn from_github() -> Releases {
-    Releases(Arc::new(|| {
-        let Some(response) = web::fetch_response(RELEASES, LARGEST) else { return Answer::Failed };
-        match response.status {
-            200 => Answer::List(response.body),
-            403 | 429 => match rate_limit_until(&response, now()) {
-                Some(until) => Answer::Limited { until },
-                None => Answer::Failed,
-            },
-            _ => Answer::Failed,
+    Releases(Arc::new(fetch_releases))
+}
+
+fn fetch_releases() -> Answer {
+    let mut pages = Vec::new();
+    let mut address = format!("{RELEASES}{PAGE}");
+    for _ in 0..MOST_PAGES {
+        let Some(response) = web::fetch_response(&address, LARGEST) else { return Answer::Failed };
+        let next = if response.status == 200 { next_page(&response) } else { None };
+        pages.push(response);
+        match next {
+            Some(url) => address = url,
+            None => break,
         }
-    }))
+    }
+    all_releases(&pages)
+}
+
+fn next_page(response: &web::Fetched) -> Option<String> {
+    let links = response.header("link")?;
+    let url = links.split(',').find_map(|part| {
+        let (url, rest) = part.trim().strip_prefix('<')?.split_once('>')?;
+        rest.contains("rel=\"next\"").then_some(url)
+    })?;
+    (url.starts_with("https://api.github.com/") && url.contains("/releases?")).then(|| url.to_owned())
+}
+
+fn all_releases(pages: &[web::Fetched]) -> Answer {
+    let mut inner = Vec::new();
+    for page in pages {
+        match page_releases(page) {
+            Ok(items) => {
+                if !items.trim_ascii().is_empty() {
+                    if !inner.is_empty() {
+                        inner.push(b',');
+                    }
+                    inner.extend_from_slice(items);
+                }
+            }
+            Err(answer) => return answer,
+        }
+    }
+    let mut all = vec![b'['];
+    all.extend(inner);
+    all.push(b']');
+    Answer::List(all)
+}
+
+fn page_releases(page: &web::Fetched) -> Result<&[u8], Answer> {
+    match page.status {
+        200 => {
+            let body = page.body.trim_ascii();
+            body.strip_prefix(b"[").and_then(|inner| inner.strip_suffix(b"]")).ok_or(Answer::Failed)
+        }
+        403 | 429 => match rate_limit_until(page, now()) {
+            Some(until) => Err(Answer::Limited { until }),
+            None => Err(Answer::Failed),
+        },
+        _ => Err(Answer::Failed),
+    }
 }
 
 fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
@@ -84,23 +136,29 @@ fn rate_limit_until(response: &web::Fetched, now: Millis) -> Option<Millis> {
     let reset = seconds("x-ratelimit-reset").map(|seconds| seconds.saturating_mul(1000));
     let retry = seconds("retry-after").map(after);
     let exhausted = response.header("x-ratelimit-remaining").is_some_and(|value| value.trim() == "0");
-    let until = match response.status {
-        429 | 403 => {
-            // A reset is only a deadline while the primary quota is spent. A Retry-After always counts, and the later of
-            // both is the one that lasts.
-            let mut deadline = if exhausted { reset.unwrap_or(0) } else { 0 };
-            if let Some(retry) = retry {
-                deadline = deadline.max(retry);
-            }
-            if deadline == 0 {
-                // GitHub asks for at least a minute when it names neither a reset nor a Retry-After.
-                deadline = after(60);
-            }
-            Some(deadline)
-        }
-        _ => None,
+    let says_limit = || {
+        let text = String::from_utf8_lossy(&response.body).to_ascii_lowercase();
+        text.contains("rate") && text.contains("limit")
     };
-    until.map(|until| until.min(now.saturating_add(LONGEST_LIMIT)))
+    let is_limit = match response.status {
+        429 => true,
+        403 => exhausted || retry.is_some() || says_limit(),
+        _ => false,
+    };
+    if !is_limit {
+        return None;
+    }
+    // A reset is only a deadline while the primary quota is spent. A Retry-After always counts, and the later of both is
+    // the one that lasts.
+    let mut deadline = if exhausted { reset.unwrap_or(0) } else { 0 };
+    if let Some(retry) = retry {
+        deadline = deadline.max(retry);
+    }
+    if deadline <= now {
+        // GitHub asks for at least a minute when it names no future reset or Retry-After.
+        deadline = after(60);
+    }
+    Some(deadline.min(now.saturating_add(LONGEST_LIMIT)))
 }
 
 /// What to show for the last check asked by hand. None after a newer automatic answer, or once a limit has passed.
@@ -113,6 +171,20 @@ pub fn check_shown<'a>(check: Option<&'a (Millis, Check)>, versions: &Versions, 
         Check::Limited { until } if *until <= now => None,
         _ => Some(check),
     }
+}
+
+/// Keeps a question that was answered while the stored look was on its way, instead of losing it.
+pub fn merge_runtime(loaded: &mut Versions, current: &Versions) {
+    if current.tried_at <= loaded.tried_at {
+        return;
+    }
+    let got_answer = current.asked_at > loaded.asked_at;
+    loaded.asked_at = loaded.asked_at.max(current.asked_at);
+    loaded.tried_at = current.tried_at;
+    if got_answer {
+        loaded.newest = current.newest.clone();
+    }
+    loaded.limited_until = loaded.limited_until.max(current.limited_until);
 }
 
 /// What a check says, for the window.
@@ -200,7 +272,7 @@ impl Store {
             let mut pause = LOOK;
             let mut start = true;
             let mut retrying = false;
-            let mut last_tried = 0;
+            let mut last_asked = 0;
             loop {
                 let at = now();
                 let looked = store.update(cx, |store, _| {
@@ -210,14 +282,14 @@ impl Store {
                     let start_due = versions.is_due_at_start(at);
                     let daily_due = versions.is_due(at);
                     let has_answer = versions.tried_at <= versions.asked_at;
-                    (live, ready, start_due, daily_due, has_answer, versions.tried_at, store.version_asking)
+                    (live, ready, start_due, daily_due, has_answer, versions.asked_at, store.version_asking)
                 });
                 // An error means that the application ends.
-                let Ok((live, ready, start_due, daily_due, has_answer, tried_at, asking)) = looked else { return };
-                if last_tried != 0 && tried_at != last_tried {
+                let Ok((live, ready, start_due, daily_due, has_answer, asked_at, asking)) = looked else { return };
+                if asked_at != 0 && asked_at != last_asked {
                     retrying = false;
                     pause = LOOK;
-                    last_tried = tried_at;
+                    last_asked = asked_at;
                 }
                 let mut wait = if live { LOOK } else { UNTIL_CONNECTED };
                 let mut ask = false;
@@ -246,10 +318,10 @@ impl Store {
                     let answer = off_thread(move || (releases.0)()).recv().await.ok().unwrap_or(Answer::Failed);
                     let answered = store.update(cx, |store, cx| {
                         let answered = store.took_version_answer(answer, cx);
-                        (answered, store.ui.versions.tried_at)
+                        (answered, store.ui.versions.asked_at)
                     });
-                    let Ok((answered, tried_at)) = answered else { return };
-                    last_tried = tried_at;
+                    let Ok((answered, asked_at)) = answered else { return };
+                    last_asked = asked_at;
                     if answered {
                         pause = LOOK;
                         retrying = false;
@@ -619,6 +691,10 @@ mod tests {
         61_000,
     )]
     #[case::a_secondary_limit_without_headers_waits_at_least_a_minute(&[], 61_000)]
+    #[case::a_reset_in_the_past_waits_at_least_a_minute(
+        &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "0")],
+        61_000,
+    )]
     #[case::a_huge_retry_after_is_capped(&[("retry-after", "9999999")], 3_601_000)]
     fn given_limit_headers_when_reading_then_the_right_deadline_counts(
         #[case] headers: &[(&str, &str)],
@@ -637,15 +713,45 @@ mod tests {
     #[test]
     fn given_a_manual_answer_when_a_newer_automatic_one_arrives_then_it_is_not_shown() {
         // Given
-        let mut versions = Versions { tried_at: 20, ..Versions::default() };
+        let mut versions = Versions { tried_at: 10, ..Versions::default() };
         let check = Some((10, Check::Newest));
 
         // When
-        let before = check_shown(check.as_ref(), &versions, 30);
+        let during = check_shown(check.as_ref(), &versions, 30).cloned();
         versions.tried_at = 20;
+        let after = check_shown(check.as_ref(), &versions, 30).cloned();
 
         // Then
-        assert_eq!(before, None);
+        assert_eq!((during, after), (Some(Check::Newest), None));
+    }
+
+    #[test]
+    fn given_a_failed_check_while_the_look_was_loading_when_it_arrives_then_the_try_is_kept() {
+        // Given
+        let mut loaded = Versions { asked_at: 10, tried_at: 10, newest: Some("99.0.0".into()), ..Versions::default() };
+        let current = Versions { tried_at: 20, limited_until: 40, ..Versions::default() };
+
+        // When
+        merge_runtime(&mut loaded, &current);
+
+        // Then
+        assert_eq!(
+            (loaded.asked_at, loaded.tried_at, loaded.newest.as_deref(), loaded.limited_until),
+            (10, 20, Some("99.0.0"), 40)
+        );
+    }
+
+    #[test]
+    fn given_a_successful_check_while_the_look_was_loading_when_it_arrives_then_the_answer_is_kept() {
+        // Given
+        let mut loaded = Versions { asked_at: 10, tried_at: 10, newest: Some("99.0.0".into()), ..Versions::default() };
+        let current = Versions { asked_at: 20, tried_at: 20, newest: None, ..Versions::default() };
+
+        // When
+        merge_runtime(&mut loaded, &current);
+
+        // Then
+        assert_eq!((loaded.asked_at, loaded.tried_at, loaded.newest), (20, 20, None));
     }
 
     #[test]
@@ -660,5 +766,73 @@ mod tests {
 
         // Then
         assert_eq!((during, after), (Some(Check::Limited { until: 20 }), None));
+    }
+
+    #[test]
+    fn given_an_ordinary_forbidden_answer_when_reading_then_it_is_not_a_limit() {
+        // Given
+        let mut answer = response(403, &[("x-ratelimit-remaining", "10")]);
+        answer.body = b"{\"message\": \"Forbidden\"}".to_vec();
+
+        // When
+        let until = rate_limit_until(&answer, 1_000);
+
+        // Then
+        assert_eq!(until, None);
+    }
+
+    #[test]
+    fn given_a_secondary_limit_written_in_the_body_when_reading_then_a_minute_is_waited() {
+        // Given
+        let mut answer = response(403, &[("x-ratelimit-remaining", "10")]);
+        answer.body = b"{\"message\": \"You have exceeded a secondary rate limit\"}".to_vec();
+
+        // When
+        let until = rate_limit_until(&answer, 1_000);
+
+        // Then
+        assert_eq!(until, Some(61_000));
+    }
+
+    #[test]
+    fn given_a_next_link_when_reading_then_an_api_release_page_is_followed() {
+        // Given
+        let answer = response(200, &[("link", "<https://api.github.com/repos/x/releases?page=2>; rel=\"next\"")]);
+
+        // When
+        let next = next_page(&answer);
+
+        // Then
+        assert_eq!(next.as_deref(), Some("https://api.github.com/repos/x/releases?page=2"));
+    }
+
+    #[test]
+    fn given_a_next_link_elsewhere_when_reading_then_it_is_not_followed() {
+        // Given
+        let answer = response(200, &[("link", "<https://elsewhere.example/releases?page=2>; rel=\"next\"")]);
+
+        // When
+        let next = next_page(&answer);
+
+        // Then
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn given_a_stable_release_on_the_second_page_when_reading_all_pages_then_it_is_found() {
+        // Given
+        let mut first = response(200, &[]);
+        first.body = br#"[{"tag_name": "v99.2.0-rc.1", "prerelease": true}]"#.to_vec();
+        let mut second = response(200, &[]);
+        second.body = br#"[{"tag_name": "v99.1.0"}]"#.to_vec();
+
+        // When
+        let answer = all_releases(&[first, second]);
+        let Answer::List(bytes) = answer else { panic!("not a list") };
+        let released = read(&bytes).unwrap();
+        let newest = newest(VERSION, &released);
+
+        // Then
+        assert_eq!(newest.as_deref(), Some("99.1.0"));
     }
 }

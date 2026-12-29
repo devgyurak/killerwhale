@@ -99,6 +99,8 @@ const START: Millis = 4 * 60 * 60 * 1000;
 const DAY: Millis = 24 * 60 * 60 * 1000;
 /// The longest a limit of GitHub may hold the question back, and still be told apart from a clock that was far ahead.
 pub const LONGEST_LIMIT: Millis = 60 * 60 * 1000;
+/// Room for a clock that has moved by a little since the limit was stored.
+const CLOCK_SLACK: Millis = 60 * 1000;
 
 impl Versions {
     /// While the window runs, nobody is asked more than once a day, and not within a few hours after a failed try. A
@@ -117,7 +119,7 @@ impl Versions {
     /// that was wrong, and does not hold the question back.
     pub fn is_allowed(&self, now: Millis) -> bool {
         let wait = self.limited_until.saturating_sub(now);
-        wait == 0 || wait > LONGEST_LIMIT * 2
+        wait == 0 || wait > LONGEST_LIMIT + CLOCK_SLACK
     }
 
     /// When it was asked last, whether or not there was an answer.
@@ -254,7 +256,9 @@ mod tests {
     #[rstest]
     #[case::no_limit(0, true)]
     #[case::half_an_hour_ahead(1_800_000_000_000 + 1_800_000, false)]
+    #[case::an_hour_ahead(1_800_000_000_000 + 3_600_000, false)]
     #[case::clock_was_far_ahead(1_900_000_000_000, true)]
+    #[case::an_hour_and_two_minutes_ahead(1_800_000_000_000 + 3_720_000, true)]
     fn given_last_limit_when_asking_whether_github_allows_then_a_plausible_limit_is_kept(
         #[case] limited_until: Millis,
         #[case] expected: bool,

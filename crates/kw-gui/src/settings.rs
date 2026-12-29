@@ -488,8 +488,12 @@ impl Shell {
         let settings = &self.store.read(cx).settings;
         match line.control {
             Control::Switch(is_on, set) => {
-                let is_on = !is_on(settings);
-                self.set(|settings| set(settings, is_on), cx);
+                if line.id == "window.new_versions" {
+                    self.check_versions_now(cx);
+                } else {
+                    let is_on = !is_on(settings);
+                    self.set(|settings| set(settings, is_on), cx);
+                }
             }
             Control::Choice(names, now, set) => {
                 let next = now(settings).map_or(0, |now| (now + 1) % names.len().max(1));
@@ -628,6 +632,9 @@ impl Shell {
                 Piece::Reset => t!("Enter: the usual keys"),
             },
             Some(Row::Line(line)) => match line.control {
+                Control::Switch(..) if line.id == "window.new_versions" => {
+                    t!("Enter: check now, \u{2190} \u{2192}: on or off")
+                }
                 Control::Switch(..) => t!("Enter: on or off"),
                 Control::Choice(..) | Control::FirstAgent => t!("Enter, \u{2190} \u{2192}: another choice"),
                 Control::TextSize => t!("\u{2190} \u{2192}: smaller or larger, Enter: the usual size"),
