@@ -82,7 +82,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
         if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
     if kind == AgentKind::Codex && text.contains('|') {
         let segments: Vec<_> = text.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
-        let states = ["ready", "idle", "done", "working", "thinking", "running"];
+        let states = ["ready", "idle", "done", "working", "thinking", "running", "waiting", "starting"];
         let aliases = agent_aliases(AgentKind::Codex);
         let only_state_identity_or_folder = segments.iter().all(|segment| {
             let lower = segment.to_lowercase();
@@ -574,6 +574,8 @@ mod tests {
     #[case::state_and_name("Working | Codex", &[], None)]
     #[case::real_pipe("Fix login | shop", &["shop"], Some("Fix login | shop"))]
     #[case::repeated_frame_and_folder("⠙ Working ⠙ | shop", &["shop"], None)]
+    #[case::waiting_pipe("Waiting | shop", &["shop"], None)]
+    #[case::starting_pipe("Starting | shop", &["shop"], None)]
     fn given_codex_pipe_title_when_reading_with_its_folders_then_only_state_and_folder_is_no_summary(
         #[case] title: &str,
         #[case] folders: &[&str],

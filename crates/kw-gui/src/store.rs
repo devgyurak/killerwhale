@@ -882,7 +882,7 @@ impl Store {
                 if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
                     folders.push(name.to_owned());
                 }
-                if limit.is_some_and(|root| folder == root) {
+                if limit.is_none() || limit.is_some_and(|root| folder == root) {
                     break;
                 }
                 current = folder.parent();

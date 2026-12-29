@@ -125,7 +125,7 @@ struct Table {
     /// Terminal leaders last seen running a shell, with when their title was set, so an exec knows old titles.
     shell_leaders: HashMap<u32, Millis>,
     /// Status a program sent before its agent was found.
-    early: HashMap<SessionId, Signal>,
+    early: HashMap<SessionId, (Signal, Option<u32>)>,
     limits: BTreeMap<AgentKind, Limits>,
     /// Why the last question about them had no answer.
     untold: BTreeMap<AgentKind, String>,
@@ -159,23 +159,20 @@ impl Table {
         front: Option<u32>,
         processes: &dyn Processes,
     ) -> Option<&mut Agent> {
-        if let Some(front) = front
-            && let Some(id) = self
-                .records
-                .values()
-                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
-                .filter(|agent| {
-                    agent.pid.is_some_and(|pid| {
-                        processes.group_of(pid) == Some(front)
-                            && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
-                    })
+        let Some(front) = front else { return self.in_session(session) };
+        let id = self
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .filter(|agent| {
+                agent.pid.is_some_and(|pid| {
+                    processes.group_of(pid) == Some(front)
+                        && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
                 })
-                .max_by_key(|agent| agent.started_at)
-                .map(|agent| agent.id.clone())
-        {
-            return self.records.get_mut(&id);
-        }
-        self.in_session(session)
+            })
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone())?;
+        self.records.get_mut(&id)
     }
 
     /// Notes that an agent is in this terminal.
@@ -197,8 +194,12 @@ impl Table {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
-        if let Some(signal) = self.early.remove(&place.session) {
-            agent.status.apply(signal, Source::Program, now);
+        if let Some((signal, at_front)) = self.early.remove(&place.session) {
+            if at_front.is_none_or(|front| Some(front) == group) {
+                agent.status.apply(signal, Source::Program, now);
+            } else {
+                self.early.insert(place.session.clone(), (signal, at_front));
+            }
         }
         // Only the last agent of a terminal can be resumed.
         let mut changes = Vec::new();
@@ -826,9 +827,9 @@ impl Agents {
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
         if place.is_some_and(|place| place.leader == process.pid)
-            && let Some(shell_title_at) = self.table().shell_leaders.get(&process.pid).copied()
+            && self.table().shell_leaders.contains_key(&process.pid)
         {
-            began_at = began_at.max(shell_title_at.saturating_sub(OWN_TITLE_DELAY.saturating_sub(1)));
+            began_at = now;
         }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -1225,7 +1226,7 @@ impl Agents {
         let changed = match table.in_session_at(session, front, self.ports.processes.as_ref()) {
             Some(agent) => agent.status.apply(signal, Source::Program, now),
             None => {
-                table.early.insert(session.clone(), signal);
+                table.early.insert(session.clone(), (signal, front));
                 false
             }
         };
@@ -1304,15 +1305,24 @@ impl Agents {
                     })
             });
             if from_agent_or_shell {
+                let agent_group_matches = front.is_some_and(|front| {
+                    table.records.values().any(|agent| {
+                        agent.is_alive()
+                            && agent.session.as_ref() == Some(session)
+                            && agent.pid.is_some_and(|pid| self.ports.processes.group_of(pid) == Some(front))
+                    })
+                });
                 let newest = table
                     .records
                     .values_mut()
                     .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
                     .max_by_key(|agent| agent.started_at);
-                if let Some(agent) = newest
-                    && let Some(signal) = read_title(agent.kind, title)
-                {
-                    agent.status.apply(signal, Source::Title, now);
+                if let Some(agent) = newest {
+                    let signal =
+                        if agent_group_matches { read_title(agent.kind, title) } else { Some(Signal::Resting) };
+                    if let Some(signal) = signal {
+                        agent.status.apply(signal, Source::Title, now);
+                    }
                 }
             }
         }
