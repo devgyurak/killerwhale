@@ -376,6 +376,17 @@ impl Store {
                             ask = true;
                         }
                     }
+                    if live && store.may_ask() && !versions.is_allowed(at) && !store.version_asking {
+                        let limit_left = Duration::from_millis(versions.limited_until.saturating_sub(at))
+                            .min(LOOK)
+                            .max(Duration::from_millis(1));
+                        if store.version_retrying
+                            || (store.version_start && start_due)
+                            || (!store.version_start && daily_due)
+                        {
+                            wait_override = Some(limit_left);
+                        }
+                    }
                     if ask {
                         store.version_asking = true;
                     }
@@ -477,6 +488,7 @@ impl Store {
     /// answer that ends the automatic questions for now.
     fn took_version_answer(&mut self, answer: Answer, is_automatic: bool, cx: &mut Context<Self>) -> bool {
         let at = now();
+        let had_answer = self.ui.versions.tried_at <= self.ui.versions.asked_at;
         let question_due = self.ui.versions.is_due(at) || (self.version_start && self.ui.versions.is_due_at_start(at));
         let mut refresh = None;
         let (answered, outcome) = match answer {
@@ -569,7 +581,7 @@ impl Store {
             self.version_pause = LOOK;
             self.version_retry_at = Some(cx.background_executor().now() + self.version_pause);
         }
-        if !is_automatic && (answered || self.version_retrying) {
+        if !is_automatic && (answered || self.version_retrying || had_answer) {
             self.version_start = false;
         }
         if std::mem::take(&mut self.version_manual) {
