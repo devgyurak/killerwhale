@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/seiren/horizontal-reversed.svg" />
-    <img src="assets/logo/seiren/horizontal.svg" alt="Seiren" width="320" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/seiren/svg/horizontal-reversed.svg" />
+    <img src="assets/logo/seiren/svg/horizontal.svg" alt="Seiren" width="300" />
   </picture>
 </h1>
 

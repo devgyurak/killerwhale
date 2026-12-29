@@ -2,7 +2,7 @@
 
 A killer whale curls around the block cursor and keeps it safe, as the daemon keeps terminals alive after the window closes. The SVG files are the masters. Everything else is made from them.
 
-`seiren/` has the logo of the new name: several voices that join into one line, beside the name in Hanken Grotesk (SIL Open Font License), drawn as shapes. `README.md`, the site, and the film use it. Everything below is about the logo of killerwhale, which the program and its packages still have.
+That is the logo of killerwhale, which the program and its packages still have. `seiren/` has the logo of the new name, which `README.md`, the site, and the film use: [Seiren](#seiren). Its folders are the same, so the table below holds for both.
 
 ## Which file to use
 
@@ -46,6 +46,18 @@ CMYK is converted by formula and needs a proof before printing. No Pantone color
 - Do not stretch, rotate, outline, or recolor the logo, and do not type the name in a font. The letters are drawn.
 - The symbol must stay clearly different from the icon of Orca: no side view cut out of a black tile.
 
+## Seiren
+
+Three voices rise as waves and roll on as one line. The name beside them is Hanken Grotesk (SIL Open Font License), drawn as shapes, with a round dot on the i that fits the round ends of the waves.
+
+- **Black and white only.** Ink on light backgrounds, Cream on dark ones, or pure `-black` and `-white`. The logo has no accent: orange belongs to the program, where it means that an agent needs the user.
+- **Below 32 px** use `symbol-small`, which has two voices, because three run into one another there.
+- **Clear space:** the height of the "e" on every side.
+- **Smallest size:** symbol 16 px with the small drawing, horizontal 90 px wide, stacked 60 px wide.
+- Do not stretch, rotate, outline, or recolor it, and do not type the name in a font next to the symbol.
+- `web/favicon.svg` has no tile and turns light in a dark browser. The other files in `web/` and `app/` have the paper tile.
+- `app/seiren.icns` and `png/menu-bar-36.png` are ready for the day the program gets the new name. Nothing uses them yet.
+
 ## Open points
 
-- No trademark search has been done. Do one before a public release.
+- No trademark search has been done for either logo or for the name Seiren. Do one before a public release.
