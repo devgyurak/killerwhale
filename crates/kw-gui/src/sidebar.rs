@@ -91,7 +91,11 @@ pub fn spans(changes: &[(Millis, NodeState)], now: Millis) -> Vec<(f32, f32, Nod
 }
 
 /// The room above the name of a group.
-const ABOVE_GROUP: Rems = dp(10.0);
+const ABOVE_GROUP: Rems = dp(16.0);
+/// The room between rows inside one project, so worktrees and their agents stay apart.
+const ROW_GAP: Rems = dp(4.0);
+/// The room above each project, larger than `ROW_GAP` so one project stands apart from the next.
+const ABOVE_PROJECT: Rems = dp(16.0);
 
 /// Rows end this far from the edge, so that one sees which is chosen without a band across the sidebar.
 const MARGIN: Pixels = px(6.0);
@@ -446,8 +450,8 @@ impl Shell {
             .mx(MARGIN)
             .pl(dp(2.0))
             .pr(MARGIN)
-            .pt(dp(10.0))
-            .pb(dp(3.0))
+            .pt(ABOVE_PROJECT)
+            .pb(dp(4.0))
             .cursor_pointer()
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let id = id.clone();
@@ -553,6 +557,7 @@ impl Shell {
             .justify_center()
             .h(dp(if outcome.is_some() { 40.0 } else { 26.0 }))
             .mx(MARGIN)
+            .mt(ROW_GAP)
             .pl(dp(21.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
@@ -722,6 +727,7 @@ impl Shell {
             .gap(dp(7.0))
             .h(dp(24.0))
             .mx(MARGIN)
+            .mt(ROW_GAP)
             .pl(dp(NAME - 36.0))
             .pr(MARGIN)
             .rounded(theme::ROUND)
@@ -837,6 +843,18 @@ mod tests {
 
         // Then
         assert_eq!((all, roll_up([])), (Some(NodeState::NeedsYou), None));
+    }
+
+    #[test]
+    fn given_sidebar_when_reading_its_vertical_rhythm_then_projects_stand_further_apart_than_rows_inside_one() {
+        // Given
+        let row = ROW_GAP.0;
+        let project = ABOVE_PROJECT.0;
+
+        // When / Then
+        assert!(row > dp(3.0).0);
+        assert!(project > dp(12.0).0);
+        assert!(project > row);
     }
 
     #[test]
