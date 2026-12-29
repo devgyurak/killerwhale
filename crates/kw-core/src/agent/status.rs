@@ -570,7 +570,12 @@ impl Status {
         if self.started_background.is_empty() {
             return false;
         }
-        self.started_background.clear();
+        let ids = std::mem::take(&mut self.started_background);
+        for id in ids {
+            if !self.waiting_tasks.contains(&id) {
+                self.waiting_tasks.push(id);
+            }
+        }
         self.enter(Activity::Background, now);
         self.pending = Some(Outcome::Interrupted);
         self.unconfirmed = true;
@@ -1117,7 +1122,8 @@ impl Status {
         self.last_real = now;
         match signal {
             Signal::Started => {
-                let grace = self.activity == Activity::Background && self.grace;
+                let grace = (self.activity == Activity::Background && self.grace)
+                    || self.saved.as_ref().is_some_and(|saved| saved.grace);
                 let had_background = !grace
                     && (self.activity == Activity::Background
                         || self.pending.is_some()
@@ -1275,7 +1281,9 @@ impl Status {
             Signal::Unlisted { outcome } => self.unlisted(outcome, false, now),
             // Children work inside a turn and may outlive it. They never open a new one.
             Signal::ChildWorking => {
-                if !self.grace {
+                let matches_task =
+                    call.agent.as_deref().is_some_and(|id| self.waiting_tasks.iter().any(|known| known == id));
+                if !self.grace && (self.waiting_tasks.is_empty() || matches_task) {
                     self.unconfirmed = false;
                 }
                 if self.is_answered_by(call) && matches!(self.activity, Activity::NeedsYou(_)) {
@@ -1283,7 +1291,17 @@ impl Status {
                 }
             }
             Signal::ChildFinished { background } => {
-                if background && !self.grace {
+                if let Some(id) = call.agent.as_deref() {
+                    self.background_ended(Some(id));
+                    if background {
+                        self.background_done = false;
+                    } else {
+                        self.started_background.clear();
+                    }
+                }
+                let matches_task =
+                    call.agent.as_deref().is_some_and(|id| self.waiting_tasks.iter().any(|known| known == id));
+                if background && !self.grace && (self.waiting_tasks.is_empty() || matches_task) {
                     self.unconfirmed = false;
                 }
                 let asked = self.asked.len();
@@ -1395,6 +1413,8 @@ impl Status {
                 && self.saved.is_none()
                 && self.waiting_tasks.is_empty()
                 && !self.wait_has_grok_work()
+                && !self.doubt_unknown
+                && self.source == Source::Hook
             {
                 self.clear_background_doubt();
             }
@@ -1506,10 +1526,7 @@ impl Status {
             return true;
         }
         let has_tool = self.tools.iter().any(|(_, at)| now.saturating_sub(*at) < LONG_SILENCE);
-        if self.activity == Activity::Background
-            && self.grace
-            && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
-        {
+        if self.activity == Activity::Background && self.grace && now.saturating_sub(self.since) >= SETTLE {
             let outcome = self.pending.unwrap_or(Outcome::Completed);
             self.finish(outcome, false, now);
             return true;
@@ -3534,7 +3551,7 @@ mod tests {
         // When
         status.apply_call(Signal::ChildWorking, &call("a1", "t1", "x"), Source::Hook, 3);
         let unconfirmed = status.unconfirmed;
-        status.settle(3 + SETTLE, true);
+        status.settle(2 + SETTLE, true);
 
         // Then
         assert!(unconfirmed);
@@ -3714,6 +3731,41 @@ mod tests {
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
         assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_started_subagent_when_it_stops_then_its_id_is_forgotten() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("a1"));
+        let child = call("a1", "t1", "x");
+
+        // When
+        status.apply_call(Signal::ChildFinished { background: false }, &child, Source::Hook, 2);
+        status.interrupt(3);
+        status.settle(3 + SETTLE, true);
+        let waiting = (status.activity, status.unconfirmed);
+
+        // Then
+        assert!(status.started_background.is_empty());
+        assert_eq!(waiting, (Activity::Done(Outcome::Interrupted), false));
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_saved_grace_wait_when_session_starts_then_it_has_no_lasting_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(DONE, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply(Signal::Started, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.activity, Activity::Idle);
+        assert!(!status.might_have_background());
     }
 
     #[test]

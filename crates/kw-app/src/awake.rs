@@ -44,7 +44,8 @@ pub fn is_at_work(agent: &Agent, now: Millis) -> bool {
         Activity::Unknown => agent.status.was_working && is_recent,
         _ => false,
     };
-    agent.is_alive() && agent.session.is_some() && is_working
+    let is_doubtful = agent.status.might_have_background() && is_recent;
+    agent.is_alive() && agent.session.is_some() && (is_working || is_doubtful)
 }
 
 impl Wakefulness {
