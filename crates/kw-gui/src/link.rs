@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kw_app::api::{Caller, Failure, FailureKind, FileAsk, Reply, Request, State, StreamEvent};
-use kw_core::id::SessionId;
+use kw_app::ports::WatchPaths;
+use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
 use kw_ipc::{Client, ClientError, Endpoint, TerminalMessage, TerminalStream};
 
@@ -15,6 +16,8 @@ use crate::versions::VERSION;
 
 /// Messages of a terminal that may wait to be shown. The daemon notices when nobody takes them.
 const QUEUE: usize = 64;
+/// Changes of watched files that may wait to be seen. Older ones matter less than the newest.
+const WATCH_QUEUE: usize = 16;
 /// Keys and pastes that may wait for a program that does not read.
 const MOST_TYPED: usize = 1024;
 
@@ -22,6 +25,10 @@ const MOST_TYPED: usize = 1024;
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
 /// For something that holds an open file. Disks far away take their time.
 const LONGEST_WRITE: Duration = Duration::from_secs(60);
+/// For setting up a watch on a disk that may be far away.
+const LONGEST_WATCH: Duration = Duration::from_secs(5);
+/// For looking at the files of a worktree, which may wait for git.
+const LONGEST_READ: Duration = Duration::from_secs(120);
 
 /// What the window needs from a daemon.
 pub trait Backend: Send + Sync + 'static {
@@ -33,6 +40,41 @@ pub trait Backend: Send + Sync + 'static {
     fn daemon_version(&self) -> Option<String>;
     /// Ends the daemon and starts one of this version. Without `ends_all` it is refused while a program runs in a terminal.
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure>;
+    /// Opens a watch for the paths of the workspace. It ends when the returned value is dropped.
+    fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure>;
+}
+
+/// What a watch says to the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchNews {
+    Changed(Vec<PathBuf>),
+    Closed,
+}
+
+/// An open watch at the daemon. Dropping it closes the connection and ends the watch there.
+pub struct Watch {
+    pub news: async_channel::Receiver<WatchNews>,
+    close: Option<Box<dyn FnOnce() + Send>>,
+    pub dropped: WatchPaths,
+}
+
+impl Watch {
+    pub fn new(news: async_channel::Receiver<WatchNews>, close: impl FnOnce() + Send + 'static) -> Self {
+        Self { news, close: Some(Box::new(close)), dropped: WatchPaths::default() }
+    }
+
+    pub fn with_dropped(mut self, dropped: WatchPaths) -> Self {
+        self.dropped = dropped;
+        self
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take() {
+            close();
+        }
+    }
 }
 
 pub enum Output {
@@ -125,6 +167,9 @@ fn failure(error: ClientError) -> Failure {
         ClientError::Refused(failure) => failure,
         // Asking again does not help, and nothing stands in the way that somebody could confirm.
         ClientError::Unknown(_) => Failure::new(FailureKind::Invalid, error.to_string()),
+        ClientError::Io(ref e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+            Failure::new(FailureKind::Timeout, t!("The request took too long"))
+        }
         other => Failure::new(FailureKind::Unavailable, other.to_string()),
     }
 }
@@ -169,6 +214,7 @@ impl Daemon {
 fn longest(request: &Request) -> Option<Duration> {
     match request {
         Request::Ui | Request::SaveUi { .. } => Some(LONGEST_LOOK),
+        Request::Files { ask: FileAsk::Look { .. }, .. } => Some(LONGEST_READ),
         // Nothing else can be done with the file meanwhile. When it is done after all, the next look finds that out.
         Request::Files {
             ask: FileAsk::Save { .. } | FileAsk::Move { .. } | FileAsk::Trash { .. } | FileAsk::Delete { .. },
@@ -235,6 +281,30 @@ impl Backend for Daemon {
         self.control(if ends_all { &["restart", "--force"] } else { &["restart"] })
     }
 
+    fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure> {
+        let client = self.connect(false)?;
+        client.wait_at_most(LONGEST_WATCH).map_err(failure)?;
+        let stream = client.watch(workspace.clone(), paths.folders.clone(), paths.files.clone()).map_err(failure)?;
+        let (dropped_folders, dropped_files) = stream.dropped();
+        let dropped = WatchPaths { folders: dropped_folders, files: dropped_files };
+        let closer = stream.closer().map_err(failure)?;
+        let (sender, news) = async_channel::bounded(WATCH_QUEUE);
+        std::thread::spawn(move || {
+            let mut stream = stream;
+            loop {
+                let news = match stream.recv() {
+                    Ok(Some(paths)) => WatchNews::Changed(paths),
+                    Ok(None) | Err(_) => WatchNews::Closed,
+                };
+                let is_last = matches!(news, WatchNews::Closed);
+                if sender.send_blocking(news).is_err() || is_last {
+                    return;
+                }
+            }
+        });
+        Ok(Watch::new(news, move || closer.close()).with_dropped(dropped))
+    }
+
     fn attach(&self, session: &SessionId, size: Option<GridSize>) -> Result<Attached, Failure> {
         let mut stream = self.connect(false)?.attach(session.clone(), size).map_err(failure)?;
         let (keyboard, keys) = Keyboard::new();
@@ -293,6 +363,7 @@ mod tests {
     #[case::moving(FileAsk::Move { from: "a".into(), to: "b".into() }, Some(60))]
     #[case::to_the_trash(FileAsk::Trash { path: "a".into() }, Some(60))]
     #[case::deleting(FileAsk::Delete { path: "a".into() }, Some(60))]
+    #[case::looking(FileAsk::Look { folders: Vec::new(), files: Vec::new() }, Some(120))]
     #[case::copying_a_large_file(FileAsk::Copy { path: "a".into() }, None)]
     #[case::bringing_a_large_folder(FileAsk::Bring { from: "/a".into(), into: "b".into() }, None)]
     fn given_request_for_a_file_when_the_daemon_does_not_answer_then_an_open_file_is_not_held_forever(
@@ -327,6 +398,24 @@ mod tests {
             std::thread::yield_now();
         }
         Daemon::new(Endpoint::new(dir), program)
+    }
+
+    #[test]
+    fn given_socket_that_times_out_when_mapping_its_error_then_it_says_the_request_took_too_long() {
+        use std::io::Read as _;
+
+        // Given
+        let (_sender, mut receiver) = std::os::unix::net::UnixStream::pair().unwrap();
+        receiver.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        let mut byte = [0u8; 1];
+
+        // When
+        let error = receiver.read(&mut byte).unwrap_err();
+        let failure = failure(ClientError::Io(error));
+
+        // Then
+        assert_eq!(failure.kind, FailureKind::Timeout);
+        assert_eq!(failure.message, t!("The request took too long"));
     }
 
     #[rstest]

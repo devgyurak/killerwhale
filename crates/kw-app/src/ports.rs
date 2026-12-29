@@ -469,6 +469,52 @@ pub trait FileTree: Send + Sync {
     ) -> Result<Found, FileError>;
 }
 
+/// Paths of a workspace to watch. They are relative to its root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchPaths {
+    pub folders: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WatchError {
+    #[error("this file system does not report changes")]
+    Remote,
+    #[error("too many paths are watched")]
+    TooMany,
+    #[error("other watches hold the slots")]
+    Busy,
+    #[error("this workspace is still being opened for watching")]
+    Pending,
+    #[error("too few descriptors remain for this watch")]
+    LowDescriptors,
+    #[error("the file system watcher is not available: {0}")]
+    Failed(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("watched paths changed while they were registered")]
+    Changed,
+    #[error("no file system watcher runs here")]
+    Unavailable,
+}
+
+/// Watches visible paths of a worktree without following folders.
+pub trait Watches: Send + Sync {
+    fn watch(&self, root: &CanonicalPath, paths: &WatchPaths) -> Result<Box<dyn Watched>, WatchError>;
+}
+
+/// A watch that ends when dropped.
+pub trait Watched: Send {
+    /// Waits for changed paths, relative to the root. None when the time passed with nothing.
+    fn next(&mut self, timeout: Duration) -> Result<Option<Vec<PathBuf>>, WatchError>;
+    /// Wakes a waiting `next`, so a watch whose client left can be dropped promptly.
+    fn waker(&self) -> Box<dyn Fn() + Send + Sync>;
+    /// Paths that this watch left out, to be polled by the client.
+    fn dropped(&self) -> WatchPaths {
+        WatchPaths::default()
+    }
+}
+
 /// Reads the classes in the source files of a worktree. The query names the base of what it compares.
 pub trait ClassReader: Send + Sync {
     fn classes(&self, worktree: &CanonicalPath, query: &ClassQuery) -> Result<ClassAnswer, String>;

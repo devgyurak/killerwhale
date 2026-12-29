@@ -39,6 +39,9 @@ use crate::rewinds::Changes;
 /// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
 
+/// The answer to a look while the same look of the workspace is still running.
+pub const LOOK_BUSY: &str = "another look is still waiting for this workspace";
+
 /// Who is asking, from the environment of the client process.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caller {
@@ -728,6 +731,14 @@ pub enum Request {
     },
     /// Where the projects come from, to choose one of these repositories.
     ListOrigins,
+    /// Watches these paths of the workspace until the connection ends. Answers `Watching`, then sends `Watched` events.
+    Watch {
+        workspace: WorkspaceId,
+        #[serde(with = "any_path::list")]
+        folders: Vec<PathBuf>,
+        #[serde(with = "any_path::list")]
+        files: Vec<PathBuf>,
+    },
     /// Turns this connection into the stream of one terminal.
     Attach {
         session: SessionId,
@@ -918,6 +929,14 @@ pub enum Reply {
     Attached {
         size: GridSize,
     },
+    /// Watches are set up. Changed paths follow as `StreamEvent::Watched`.
+    Watching {
+        /// Paths of the request that the watcher left out, for the client to poll.
+        #[serde(default, with = "any_path::list")]
+        dropped_folders: Vec<PathBuf>,
+        #[serde(default, with = "any_path::list")]
+        dropped_files: Vec<PathBuf>,
+    },
 }
 
 impl Reply {
@@ -932,6 +951,11 @@ impl Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum StreamEvent {
+    /// Paths that changed, relative to the root of the watched workspace.
+    Watched {
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     Resized {
         size: GridSize,
     },
@@ -953,8 +977,25 @@ pub enum FailureKind {
     Conflict,
     /// git, the disk or a program failed.
     Unavailable,
+    /// The request took too long on this computer.
+    #[serde(rename = "timeout")]
+    Timeout,
+    /// Too few descriptors remain for this watch.
+    #[serde(rename = "busy")]
+    Busy,
+    /// This workspace is still being registered for watching.
+    #[serde(rename = "pending")]
+    Pending,
+    /// The request names more than the limit allows.
+    #[serde(rename = "too_many")]
+    TooMany,
     /// The key that is kept here is not enough.
     NeedsPassword,
+    /// This file system does not report changes.
+    Remote,
+    /// A kind from a newer daemon.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

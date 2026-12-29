@@ -37,7 +37,8 @@ use kw_core::settings::FILE;
 use kw_desktop::Helper;
 use kw_git::{BackupRepository, GitHub, SystemGit};
 use kw_host::{
-    DiskTree, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses, missing_language,
+    DiskTree, FileWatches, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses,
+    missing_language,
 };
 use kw_ipc::{Client, ClientError, Endpoint, Lock};
 use kw_store::{SqliteStore, TextFile};
@@ -133,6 +134,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let chronicler = Chronicler::open(store.clone(), SystemClock.now())?;
     let rewinds = Rewinds::open(git.clone(), store.clone(), home.join("checkpoints"));
     let work_files = WorkFiles::new(Arc::new(DiskTree::default()), git.clone());
+    let watches = Arc::new(FileWatches::new());
     let programs = Arc::new(Programs {
         // By one name, however it was started.
         cli: std::env::current_exe().and_then(|own| own.canonicalize().or(Ok(own)))?,
@@ -175,6 +177,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         programs,
         computer,
         changes,
+        watches,
         version,
     })))
 }

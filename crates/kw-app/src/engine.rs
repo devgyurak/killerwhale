@@ -43,7 +43,9 @@ use crate::files::{self as work_files, WorkFiles};
 use crate::hook_turns::HookTurns;
 use crate::hook_word::Word;
 use crate::ledger::Ledger;
-use crate::ports::{AgentPrograms, Attachment, ComputerUse, Files, Git, GitError};
+use crate::ports::{
+    AgentPrograms, Attachment, ComputerUse, Files, Git, GitError, WatchError, WatchPaths, Watched, Watches,
+};
 use crate::prompts::{Manner, Prompts};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
@@ -96,6 +98,7 @@ pub struct Parts {
     pub programs: Arc<dyn AgentPrograms>,
     pub computer: Arc<dyn ComputerUse>,
     pub changes: Arc<Changes>,
+    pub watches: Arc<dyn Watches>,
     pub version: String,
 }
 
@@ -124,6 +127,7 @@ pub struct Engine {
     programs: Arc<dyn AgentPrograms>,
     computer: Arc<dyn ComputerUse>,
     changes: Arc<Changes>,
+    watches: Arc<dyn Watches>,
     /// Held while the parts are told what the user has chosen.
     telling: Mutex<()>,
     /// When the agents are asked for their limits.
@@ -199,6 +203,7 @@ impl Engine {
             programs,
             computer,
             changes,
+            watches,
             version,
         } = parts;
         // What was moved while no daemon ran is found by comparing with what was stored.
@@ -227,6 +232,7 @@ impl Engine {
             programs,
             computer,
             changes,
+            watches,
             telling: Mutex::default(),
             turns: Mutex::default(),
             hook_turns: Mutex::default(),
@@ -942,6 +948,29 @@ impl Engine {
         self.sessions.attach(session, size)
     }
 
+    /// Watches paths of a workspace until the returned watch is dropped.
+    pub fn watch(
+        &self,
+        workspace: &WorkspaceId,
+        folders: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+    ) -> Result<Box<dyn Watched>, Failure> {
+        let place = self.place_of(workspace)?;
+        let paths = WatchPaths { folders, files };
+        self.watches.watch(&place.root, &paths).map_err(|e| {
+            let kind = match e {
+                WatchError::Invalid(_) => FailureKind::Invalid,
+                WatchError::TooMany => FailureKind::TooMany,
+                WatchError::Busy => FailureKind::Conflict,
+                WatchError::Pending => FailureKind::Pending,
+                WatchError::LowDescriptors => FailureKind::Busy,
+                WatchError::Remote => FailureKind::Remote,
+                WatchError::Failed(_) | WatchError::Changed | WatchError::Unavailable => FailureKind::Unavailable,
+            };
+            Failure::new(kind, e.to_string())
+        })
+    }
+
     /// What a worktree was made from.
     fn base_of(&self, workspace: &Workspace, project: &Project) -> Result<String, Failure> {
         match &workspace.base_ref {
@@ -1390,7 +1419,7 @@ impl Engine {
                 self.teams.change(|board, now| board.decide(&decision, answer, now))?;
                 Reply::Decision(self.teams.board().decision(&decision)?.clone())
             }
-            Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
+            Request::Watch { .. } | Request::Attach { .. } | Request::Subscribe | Request::Shutdown { .. } => {
                 return Err(Failure::new(
                     FailureKind::Invalid,
                     "this request changes the connection and has no plain reply",

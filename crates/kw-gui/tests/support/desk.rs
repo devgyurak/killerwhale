@@ -1,6 +1,7 @@
 //! The main window with a daemon that the test plays.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
 use gpui::{
@@ -117,6 +118,31 @@ pub fn desk_with(
     answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
 ) -> Desk {
     desk_with_tools(ui, value, answer, Arc::new(NoTools))
+}
+
+/// A daemon that lets watches open and answers everything else this way.
+pub fn desk_with_watching(
+    ui: Ui,
+    value: Value,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> Desk {
+    let reply = move |request: &Request| match request {
+        Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
+        _ => answer(request),
+    };
+    let mut desk = open_with(
+        reply,
+        value,
+        |daemon| {
+            daemon.allows_watch.store(true, Ordering::SeqCst);
+        },
+        Arc::new(NoTools),
+        USUAL,
+        |_| {},
+    );
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the first state", |cx| store.read_with(cx, |store, _| store.is_ready()));
+    desk
 }
 
 /// Of the window.
@@ -433,11 +459,33 @@ impl Desk {
         let daemon = self.daemon.clone();
         wait_for(&mut self.cx, "the mark", |_| marks(&daemon) > before);
         // Some tests hold an answer back on purpose.
-        let latest = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let start = std::time::Instant::now();
+        let latest = start + std::time::Duration::from_secs(2);
         let is_answered = |daemon: &FakeDaemon| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0;
-        wait_for(&mut self.cx, "the answers", |_| is_answered(&daemon) || std::time::Instant::now() > latest);
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
-        wait_for(&mut self.cx, "a moment", |_| std::time::Instant::now() > until);
+        let until = start + std::time::Duration::from_millis(200);
+        wait_for(&mut self.cx, "the answers", |_| {
+            let now = std::time::Instant::now();
+            now > latest || (now >= until && is_answered(&daemon))
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Advances the fake clock in small steps until the condition holds, without reaching the polling pause.
+    pub fn pass_until(&mut self, what: &str, is_there: impl Fn(&Self) -> bool) {
+        self.pass_until_up_to(what, 1_900, is_there);
+    }
+
+    /// Advances the fake clock in small steps until the condition holds, up to this many milliseconds.
+    pub fn pass_until_up_to(&mut self, what: &str, most: u64, is_there: impl Fn(&Self) -> bool) {
+        let mut passed = 0;
+        while passed < most {
+            if is_there(self) {
+                return;
+            }
+            self.pass(100);
+            passed += 100;
+        }
+        assert!(is_there(self), "waited in vain: {what}");
     }
 
     /// The clock of the window only moves here. Whatever waits for it goes on.
