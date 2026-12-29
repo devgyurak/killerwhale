@@ -9,7 +9,6 @@ use gpui::{
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{FailureKind, Request};
-use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::SessionId;
 use kw_core::layout::{Axis, Content, Edge, Group, GroupId, Layout, Node, Tab, TabId};
@@ -402,12 +401,9 @@ impl Shell {
             Content::Terminal(session) => {
                 let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
                 let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
-                let session = store.state.sessions.iter().find(|s| s.id == *session);
-                let name = session.map(title).unwrap_or_default();
-                let given = session.and_then(|session| session.name.clone()).filter(|name| !name.is_empty());
+                let known = store.state.sessions.iter().find(|known| known.id == *session);
+                let label = known.map(|session| store.tab_title(session)).unwrap_or_default();
                 kind = agent.map(|agent| agent.kind);
-                let own = |agent: &Agent| agent.task.clone().unwrap_or_else(|| agent.kind.label().to_owned());
-                let label = given.unwrap_or_else(|| agent.map_or(name, own));
                 (label, agent.map(state_of))
             }
         };

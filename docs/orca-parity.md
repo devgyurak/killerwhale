@@ -12,6 +12,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | PTY sessions and a surviving daemon | `src/main/daemon`, `src/main/pty`, `native/orca-terminal-host` (Rust) | done | `kw-term`, `kw-ipc`, `kw` |
 | Agent launch | `src/main/agent-launch` | done | `kw-core`, `kw-agents` |
 | Agent status tracking (hooks, OSC 7501) | `src/main/agent-hooks`, `src/shared/program-status` | done | `kw-core`, `kw-app`, `kw-agents` |
+| Summaries from harness titles on tabs and agent rows | `src/shared/agent-status/title/agent-title-decoration.ts`, `src/shared/agent-status/presentation/agent-row-conversation-name.ts` | done | `kw-core`, `kw-gui` |
 | Plan limits | `src/main/rate-limits` | done | `kw-core`, `kw-agents` |
 | Session save and restore | `src/shared/workspace-session`, `src/main/persistence` | done | `kw-app`, `kw-host` |
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | done | `kw-core`, `kw-app`, `kw` |
@@ -36,6 +37,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Difference | Reason |
 | --- | --- |
 | [Subfolder recognition](#subfolder-recognition) | User decision. Orca has a bug here |
+| A tab and an agent row use the terminal-title summary without its activity mark and fall back to task, program, folder, or kind; Orca also makes a generated title from prompts and keeps it until another arrives | Issue #97 asks for the harness summary. A title made from a prompt is not what the harness says |
 | After a permanent removal a merged branch is deleted without asking the remote, and a squashed or rebased branch stays; Orca fetches and compares changes | Deleting must work offline. A branch that stays loses nothing |
 | Shortcuts are in `[keys]` of `settings.toml`, which counts as soon as it is saved; Orca has `keybindings.json` with a part for each system, which it reads at the start. No key pressed twice, no `Mod`, and no choice whether the terminal comes first | One file for everything the user chooses, and it belongs to one computer |
 | Removing a worktree archives it by default; Orca deletes it | Uncommitted work survives a mistake. Deleting is still possible after confirming each kind of loss |

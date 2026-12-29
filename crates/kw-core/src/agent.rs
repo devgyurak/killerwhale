@@ -14,7 +14,7 @@ pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
-pub use title::{read_title, title_shows_questions, title_shows_rest};
+pub use title::{read_title, summary, title_shows_questions, title_shows_rest};
 
 use crate::id::{AgentId, SessionId, WorkspaceId};
 use crate::path::any_path;

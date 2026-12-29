@@ -20,6 +20,10 @@ In short:
 - The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
 - A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
 
+## What a tab is called
+
+- A terminal tab shows the user's name, otherwise the summary the harness put in its terminal title without its activity mark, otherwise the task of its agent or the program or folder. <!-- sync: crates/kw-gui/src/store.rs::tab_title -->
+
 ## Tabs that were closed
 
 - `cmd+shift+t`, on Linux `ctrl+alt+shift+t`, brings back the tab closed last, up to 30 of them, one after the other. They are remembered until the application quits. <!-- sync: crates/kw-core/src/closed.rs::ClosedTabs -->

@@ -804,10 +804,39 @@ impl Store {
         session.name.clone().filter(|name| !name.is_empty())
     }
 
-    /// What an agent is called: by the user, by its task, or only by what it is.
+    /// The summary the harness put in the terminal title of the agent, when it is about its work.
+    fn summary_of(&self, agent: &Agent) -> Option<String> {
+        let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
+        let summary = kw_core::agent::summary(agent.kind, &session.title)?;
+        let folder = session.cwd.file_name().and_then(|name| name.to_str());
+        let program = session.command.first().and_then(|program| program.rsplit('/').next());
+        let is_place_or_program = folder == Some(summary.as_str()) || program == Some(summary.as_str());
+        (!is_place_or_program).then_some(summary)
+    }
+
+    /// What an agent is called: by the user, by the summary of its harness, by its task, or only by what it is.
     pub fn label(&self, agent: &Agent) -> String {
         let given = self.given_name(agent.session.as_ref());
-        given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
+        given
+            .or_else(|| self.summary_of(agent))
+            .or_else(|| agent.task.clone())
+            .unwrap_or_else(|| agent.kind.label().to_owned())
+    }
+
+    /// What a terminal tab is called: by the user, by the summary of its harness, by its task, or by its program or
+    /// folder. An agent keeps its kind when it has neither a summary nor a task.
+    pub fn tab_title(&self, session: &Session) -> String {
+        if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
+            return name.to_owned();
+        }
+        let agent = self
+            .state
+            .agents
+            .iter()
+            .filter(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive())
+            .max_by_key(|agent| agent.started_at);
+        let Some(agent) = agent else { return crate::panes::title(session) };
+        self.summary_of(agent).or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
     /// Living agents of a workspace, oldest first.

@@ -684,10 +684,9 @@ impl Shell {
         let crew = agent.crew.alive();
         let is_wide = self.sidebar_width(cx) >= theme::pixels(WIDE, cx);
         let has_room = self.sidebar_width(cx) >= theme::pixels(ROOMY, cx);
-        let given = store.given_name(agent.session.as_ref());
         // What nobody has looked at yet stands out like a letter that was not opened.
         let is_news = agent.status.is_unseen();
-        let label = given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned());
+        let label = store.label(agent);
         let (shell, session) = (cx.weak_entity(), agent.session.clone());
         let id = agent.id.clone();
         let since = match ago(agent.status.since, now()) {

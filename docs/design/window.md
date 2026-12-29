@@ -115,6 +115,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - Projects, their worktrees, and the agents in our terminals, each with the icon of its harness beside its state. <!-- sync: crates/kw-gui/src/assets.rs::icon_of -->
 - The icons have the color of the text, because a color of a brand could be taken for a signal.
 - A right click renames a session, on its row or on its tab; the name the user gives counts before what the agent or the program tells.
+- An unnamed tab and agent row show the summary the harness put in the terminal title, without its activity mark; a title that only names the agent, its state, a folder, or a terminal keeps the fallback: task, program, folder, or kind. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
 - Agents in terminals of other applications are not shown in the window; `kw agent list` and the checks before a removal know them. One that works outside of all projects is shown where its terminal belongs, and below all projects when that belongs to none.
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
 - The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->

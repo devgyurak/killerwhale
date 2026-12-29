@@ -54,6 +54,11 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 - Four sources, best first: hooks, reports through the terminal (OSC 7501), the terminal title, and the fact that it runs. <!-- sync: crates/kw-core/src/agent/status.rs::Source -->
 - A lesser source is believed after two minutes of silence of the better one.
 
+### Names from the title
+
+- A tab and an agent row show the user's name for the session when there is one, otherwise the summary the harness put in the terminal title without its activity mark, otherwise the agent's task, program, folder, or kind. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
+- A title that only names the agent, its state, a folder, a path, or a terminal is not a summary. A later title never replaces a name the user gave.
+
 ### Open questions
 
 - A question that hooks reported stays open until the tool call or dialog that asked goes on, the turn ends, or the title shows work again after it rested.
