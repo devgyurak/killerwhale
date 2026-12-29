@@ -540,6 +540,9 @@ impl Agents {
         if report.starts_background {
             agent.status.note_background_started();
         }
+        if report.background_ended {
+            agent.status.background_ended();
+        }
         if let Some(task) = report.grok_started_task.as_deref() {
             agent.status.grok_task_started(task);
         }

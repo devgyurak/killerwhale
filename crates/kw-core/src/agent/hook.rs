@@ -77,6 +77,8 @@ pub struct HookReport {
     pub grok_started_task: Option<String>,
     /// A Claude tool event says a background task started.
     pub starts_background: bool,
+    /// A Claude own task notification says background work ended.
+    pub background_ended: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -714,6 +716,10 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && call.agent.is_none()
         && !plugin_batch
         && starts_claude_background(payload);
+    let background_ended = kind == AgentKind::Claude
+        && event == "userpromptsubmit"
+        && call.agent.is_none()
+        && text(payload, &["prompt"]).is_some_and(|prompt| prompt.trim_start().starts_with("<task-notification>"));
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -736,6 +742,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_unknown_tasks,
         grok_started_task,
         starts_background,
+        background_ended,
         tool,
         call,
     })

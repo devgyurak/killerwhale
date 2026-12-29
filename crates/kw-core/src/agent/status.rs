@@ -202,6 +202,9 @@ pub struct Status {
     /// A child's report without background work arrived while only a title showed main work.
     #[serde(default)]
     background_done: bool,
+    /// When the last known background task ended while waiting for the next report.
+    #[serde(default)]
+    background_done_at: Option<Millis>,
     /// Background wait that was running when a newer main turn started, for an interruption to restore.
     #[serde(default)]
     saved: Option<SavedWait>,
@@ -211,6 +214,9 @@ pub struct Status {
     /// Claude reported a background task started since the last turn end.
     #[serde(default)]
     background_started: bool,
+    /// A failed turn may still have work in the background, so destructive actions need confirmation.
+    #[serde(default)]
+    background_maybe: bool,
     /// The wait was caused only by subagents, so Grok's resting notice can end it when the crew is empty.
     #[serde(default)]
     waiting_on_subagents: bool,
@@ -261,9 +267,11 @@ impl Status {
             tools: Vec::new(),
             pending: None,
             background_done: false,
+            background_done_at: None,
             saved: None,
             unconfirmed: false,
             background_started: false,
+            background_maybe: false,
             waiting_on_subagents: false,
             grok_shells: Vec::new(),
             grok_unknown: false,
@@ -312,6 +320,7 @@ impl Status {
             self.saved = None;
             self.unconfirmed = false;
             self.background_started = false;
+            self.background_done_at = None;
             self.grok_shells.clear();
             self.grok_unknown = false;
         }
@@ -346,6 +355,7 @@ impl Status {
     fn main_works(&mut self, now: Millis) {
         self.pending = None;
         self.background_done = false;
+        self.background_done_at = None;
         self.waiting_on_subagents = false;
         self.enter(Activity::Working, now);
     }
@@ -377,6 +387,7 @@ impl Status {
         }
         self.pending = None;
         self.background_done = false;
+        self.background_done_at = None;
         self.waiting_on_subagents = false;
         if moved {
             self.grok_shells.clear();
@@ -403,6 +414,7 @@ impl Status {
         self.enter(Activity::Background, now);
         self.pending = Some(saved.outcome);
         self.background_done = false;
+        self.background_done_at = None;
         self.waiting_on_subagents = saved.waiting_on_subagents;
         self.grok_shells = saved.grok_shells;
         self.grok_unknown = saved.grok_unknown;
@@ -462,6 +474,10 @@ impl Status {
 
     pub fn note_background_started(&mut self) {
         self.background_started = true;
+    }
+
+    pub fn background_ended(&mut self) {
+        self.background_started = false;
     }
 
     /// Records a Grok background shell as it starts, before any turn end lists it.
@@ -526,9 +542,12 @@ impl Status {
     }
 
     fn finish(&mut self, outcome: Outcome, background: bool, now: Millis) {
+        let had_background =
+            self.saved.is_some() || self.pending.is_some() || self.background_started || self.wait_has_grok_work();
         self.saved = None;
         self.unconfirmed = false;
         self.background_started = false;
+        self.background_done_at = None;
         if !matches!(self.activity, Activity::Idle | Activity::Done(_)) {
             self.finishes = self.finishes.saturating_add(1);
         }
@@ -544,6 +563,9 @@ impl Status {
             self.pending = None;
             self.waiting_on_subagents = false;
             self.enter(Activity::Done(outcome), now);
+            if outcome == Outcome::Failed && had_background {
+                self.background_maybe = true;
+            }
         }
     }
 
@@ -605,7 +627,11 @@ impl Status {
 
     pub fn is_turn_over(&self) -> bool {
         matches!(self.activity, Activity::Idle | Activity::Background | Activity::Done(_))
-            || matches!(self.activity, Activity::NeedsYou(_)) && self.pending.is_some()
+            || matches!(self.activity, Activity::Working | Activity::NeedsYou(_)) && self.pending.is_some()
+    }
+
+    pub fn might_have_background(&self) -> bool {
+        self.background_maybe
     }
 
     pub fn finishes(&self) -> u64 {
@@ -637,10 +663,12 @@ impl Status {
                 return true;
             }
             self.background_done = true;
+            self.background_done_at.get_or_insert(now);
             return false;
         }
         if matches!(self.activity, Activity::Working | Activity::NeedsYou(_)) {
             self.background_done = true;
+            self.background_done_at.get_or_insert(now);
         }
         false
     }
@@ -848,6 +876,7 @@ impl Status {
                 self.grok_shells.clear();
                 self.grok_unknown = false;
                 self.waiting_on_subagents = false;
+                self.background_maybe = false;
                 self.enter(Activity::Idle, now);
             }
             Signal::OwnTurn => {
@@ -881,6 +910,7 @@ impl Status {
                 } else {
                     self.pending = None;
                     self.background_done = false;
+                    self.background_done_at = None;
                     self.waiting_on_subagents = false;
                     self.note_main_work_in_question();
                 }
@@ -919,7 +949,16 @@ impl Status {
             Signal::Finished { outcome, background } => {
                 self.requested.retain(|requested| requested.agent.is_some());
                 self.asked.retain(|asked| background && asked.call.agent.is_some());
+                self.background_maybe = false;
                 if self.asked.is_empty() {
+                    if !background {
+                        self.saved = None;
+                        self.pending = None;
+                        self.background_started = false;
+                        self.grok_shells.clear();
+                        self.grok_unknown = false;
+                        self.waiting_on_subagents = false;
+                    }
                     self.finish(outcome, background, now);
                 } else {
                     // A subagent that goes on asks. The turn is over after that.
@@ -928,7 +967,9 @@ impl Status {
                 }
             }
             Signal::Unlisted { outcome } => {
-                if self.activity == Activity::Background {
+                if matches!(self.activity, Activity::Done(_)) && outcome == Outcome::Completed {
+                    // An idle report does not overwrite the verdict of the finished turn.
+                } else if self.activity == Activity::Background {
                     if outcome == Outcome::Interrupted && self.wait_has_grok_work() {
                         self.pending = Some(outcome);
                     } else if outcome == Outcome::Completed && self.unconfirmed {
@@ -949,12 +990,22 @@ impl Status {
                     let outcome = self.pending;
                     self.enter(Activity::Background, now);
                     self.pending = outcome;
+                } else if outcome == Outcome::Completed && self.wait_has_grok_work() {
+                    self.cancel_to_wait(Outcome::Completed, now);
                 } else if outcome == Outcome::Completed && self.restore_saved(now) {
                     // A newer turn ended without saying anything about the earlier background work.
                 } else if outcome == Outcome::Interrupted && self.cancel_to_wait(outcome, now) {
                     // A cancelled turn still has Grok background work to wait for.
                 } else {
                     self.requested.retain(|requested| requested.agent.is_some());
+                    if outcome == Outcome::Failed
+                        && (self.saved.is_some()
+                            || self.pending.is_some()
+                            || self.background_started
+                            || self.wait_has_grok_work())
+                    {
+                        self.background_maybe = true;
+                    }
                     self.finish(outcome, false, now);
                 }
             }
@@ -976,6 +1027,7 @@ impl Status {
                 let saved_ended = self.saved_child_finished(background);
                 if !background && self.pending.is_some() && !self.wait_has_grok_work() {
                     self.background_done = true;
+                    self.background_done_at.get_or_insert(now);
                 }
                 if !self.asked.is_empty() {
                     // Another one still asks. The turn ends once it has its answer and is done, too.
@@ -989,6 +1041,7 @@ impl Status {
                     if self.activity == Activity::Working {
                         if !self.wait_has_grok_work() {
                             self.background_done = true;
+                            self.background_done_at.get_or_insert(now);
                         }
                     } else if !self.wait_has_grok_work() {
                         self.finish(outcome, false, now);
@@ -1115,7 +1168,7 @@ impl Status {
         if self.activity == Activity::Background
             && self.background_done
             && !self.unconfirmed
-            && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
+            && self.background_done_at.is_some_and(|at| now.saturating_sub(at) >= SETTLE)
             && let Some(outcome) = self.pending
         {
             self.finish(outcome, false, now);
@@ -2853,5 +2906,77 @@ mod tests {
 
         // Then
         assert_eq!((unknown, status.activity), (Activity::Unknown, Activity::Done(Outcome::Interrupted)));
+    }
+
+    #[test]
+    fn given_grok_wait_when_task_completed_recently_then_grace_runs_from_that_moment() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+
+        // When
+        status.grok_task_completed("b1 done", 100);
+        let early = status.settle(100 + SETTLE - 1, true);
+        let late = status.settle(100 + SETTLE, true);
+
+        // Then
+        assert!(!early);
+        assert!(late);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_working_title_during_background_wait_when_shown_then_turn_stays_over() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.apply(Signal::Working, Source::Title, 2 + YIELD + 1);
+        let shown = (status.activity, status.is_turn_over());
+
+        // Then
+        assert_eq!(shown, (Activity::Working, true));
+    }
+
+    #[test]
+    fn given_failed_turn_with_saved_background_work_when_finished_then_it_may_still_be_open() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Failed));
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_cancelled_grok_wait_when_idle_prompt_follows_finish_then_interrupted_stands() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+        status.apply(Signal::Unlisted { outcome: Outcome::Interrupted }, Source::Hook, 3);
+        status.grok_task_completed("b1 done", 4);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 5);
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+    }
+
+    #[test]
+    fn given_started_grok_shell_when_unlisted_turn_end_arrives_then_it_waits_on_the_shell() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.grok_task_started("b1");
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 2);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 }
