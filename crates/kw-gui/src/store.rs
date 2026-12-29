@@ -101,6 +101,8 @@ pub struct Store {
     /// How long the next retry waits, and when it is due.
     pub(crate) version_pause: Duration,
     pub(crate) version_retry_at: Option<Instant>,
+    /// Whether the automatic loop has still to evaluate its question at a start.
+    pub(crate) version_start: bool,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -223,6 +225,7 @@ impl Store {
             version_retrying: false,
             version_pause: crate::versions::LOOK,
             version_retry_at: None,
+            version_start: true,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -320,6 +323,9 @@ impl Store {
                 self.is_ready = true;
                 if changed {
                     self.save(cx);
+                }
+                if matches!(self.version_check.as_ref(), Some((_, crate::versions::Check::Daemon))) {
+                    self.version_check = None;
                 }
                 if std::mem::take(&mut self.version_pending) {
                     let releases = cx.try_global::<crate::versions::Releases>().cloned();

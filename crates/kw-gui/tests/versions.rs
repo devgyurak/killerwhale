@@ -866,7 +866,48 @@ fn given_update_setting_chosen_when_clicking_the_check_button_and_pressing_enter
 }
 
 #[test]
-fn given_a_partial_list_with_a_limit_when_the_user_asks_now_then_the_limit_is_kept() {
+fn given_a_manual_failure_when_no_automatic_question_is_due_then_no_retry_is_scheduled() {
+    // Given
+    let asked_ago = now() - 3_600_000;
+    let (mut desk, asked) = desk_saying(known(asked_ago), Answer::Failed);
+    desk.settle();
+    let before = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    desk.press("escape", "escape");
+    let after_failure = asked.load(Ordering::SeqCst);
+    desk.cx.advance_clock(Duration::from_secs(7_200));
+    desk.settle();
+
+    // Then
+    assert_eq!((before, after_failure, asked.load(Ordering::SeqCst)), (0, 1, 1));
+}
+
+#[test]
+fn given_a_retry_waiting_when_the_user_checks_by_hand_then_its_deadline_stays() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now() - 18_000_000), Answer::Failed);
+    desk.settle();
+    let before = asked.load(Ordering::SeqCst);
+
+    // When
+    desk.cx.advance_clock(Duration::from_secs(1_800));
+    desk.store.update(&mut desk.cx, |store, _| store.ui.versions.tried_at = now() - 120_000);
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+    desk.press("escape", "escape");
+    let after_manual = asked.load(Ordering::SeqCst);
+    desk.cx.advance_clock(Duration::from_secs(1_801));
+    desk.settle();
+
+    // Then
+    assert_eq!((before, after_manual, asked.load(Ordering::SeqCst)), (1, 2, 3));
+}
+
+#[test]
+fn given_a_partial_list_with_a_newer_release_and_a_limit_when_the_user_asks_now_then_both_are_kept() {
     // Given
     let until = now() + 30 * 60_000;
     let answer = Answer::Partial { bytes: NEWER.to_vec(), until: Some(until) };
@@ -879,11 +920,29 @@ fn given_a_partial_list_with_a_limit_when_the_user_asks_now_then_the_limit_is_ke
     answered(&mut desk);
 
     // Then
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
+    assert_eq!(versions(&desk).limited_until, until);
+    assert_eq!(versions(&desk).newest.as_deref(), Some("99.1.0"));
+    assert_eq!(read_limit(home.path()), Some(until));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_a_partial_list_with_no_newer_release_and_a_limit_when_the_user_asks_now_then_the_limit_is_kept() {
+    // Given
+    let until = now() + 30 * 60_000;
+    let older = br#"[{"tag_name": "v0.0.1"}]"#.to_vec();
+    let answer = Answer::Partial { bytes: older, until: Some(until) };
+    let (mut desk, _) = desk_saying(known(now()), answer);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+
+    // Then
     assert_eq!(shown(&desk), Some(Check::Limited { until }));
     assert_eq!(versions(&desk).limited_until, until);
     assert_eq!(versions(&desk).newest.as_deref(), Some("99.0.0"));
-    assert_eq!(read_limit(home.path()), Some(until));
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
 #[test]

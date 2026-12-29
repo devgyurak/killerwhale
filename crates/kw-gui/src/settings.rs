@@ -257,7 +257,7 @@ fn found_lines(text: &str) -> Vec<&'static Line> {
         let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
         let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
         let own = if line.id == "window.new_versions" {
-            format!("{own} {}", in_all_languages(&[t!("Check for a new version")]))
+            format!("{own} {}", in_all_languages(&[later!("Check for a new version")]))
         } else {
             own
         };
@@ -789,9 +789,26 @@ impl Shell {
                     let row = Self::named(line, palette).child(controls);
                     let now = crate::store::now();
                     let asked = asked_text(self.store.read(cx).ui.versions.last_asked(), now);
-                    let status = self.store.read(cx).version_check_at(now).map(|check| check_text(check, now));
+                    let status = self.store.read(cx).version_check_at(now).map(|check| match check {
+                        crate::versions::Check::Found(version) => {
+                            let address = crate::versions::page(version);
+                            div()
+                                .id("version-found")
+                                .text_size(theme::SMALL)
+                                .text_color(palette.faint)
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(palette.text).underline())
+                                .child(check_text(check, now))
+                                .on_click(move |_, _, cx| cx.open_url(&address))
+                        }
+                        other => div()
+                            .id("version-status")
+                            .text_size(theme::SMALL)
+                            .text_color(palette.faint)
+                            .child(check_text(other, now)),
+                    });
                     let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
-                    div().flex().flex_col().gap(dp(4.0)).child(row).child(small(asked)).children(status.map(small))
+                    div().flex().flex_col().gap(dp(4.0)).child(row).child(small(asked)).children(status)
                 }
             }
             Control::Choice(names, now, set) => {

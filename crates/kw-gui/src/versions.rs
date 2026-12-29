@@ -27,9 +27,9 @@ use crate::web;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const RELEASES: &str = "https://api.github.com/repos/devgyurak/killerwhale/releases";
-const PAGE: &str = "?per_page=100";
+const PAGE: &str = "?per_page=30";
 /// Enough pages that a stable release behind many prereleases is still found, without following a loop forever.
-const MOST_PAGES: usize = 10;
+const MOST_PAGES: usize = 20;
 const LARGEST: usize = 4 * 1024 * 1024;
 /// How often somebody looks whether it is time to ask. A computer that slept does not have to catch up.
 pub(crate) const LOOK: Duration = Duration::from_secs(60 * 60);
@@ -327,7 +327,7 @@ pub(crate) fn installed() -> Installed {
     Installed(std::env::current_exe().ok().and_then(|own| source(&own, Path::new("/"))))
 }
 
-fn page(version: &str) -> String {
+pub(crate) fn page(version: &str) -> String {
     format!("https://github.com/devgyurak/killerwhale/releases/tag/v{version}")
 }
 
@@ -337,7 +337,6 @@ impl Store {
     pub(crate) fn follow_versions(&self, cx: &mut Context<Self>) {
         let Some(releases) = cx.try_global::<Releases>().cloned() else { return };
         cx.spawn(async move |store, cx| {
-            let mut start = true;
             loop {
                 let at = now();
                 let clock = cx.background_executor().now();
@@ -349,51 +348,36 @@ impl Store {
                     let daily_due = versions.is_due(at);
                     let has_answer = versions.tried_at <= versions.asked_at;
                     let retry_left = store.version_retry_at.map(|retry| retry.saturating_duration_since(clock));
-                    (
-                        live,
-                        ready,
-                        start_due,
-                        daily_due,
-                        has_answer,
-                        store.version_asking,
-                        store.version_retrying,
-                        retry_left,
-                    )
+                    let mut ask = false;
+                    let mut wait_override = None;
+                    if ready && !store.version_asking {
+                        if store.version_retrying {
+                            store.version_start = false;
+                            if retry_left.is_none_or(|left| left.is_zero()) {
+                                ask = true;
+                            } else if let Some(left) = retry_left {
+                                wait_override = Some(left.min(LOOK).max(Duration::from_millis(1)));
+                            }
+                        } else if store.version_start {
+                            if start_due {
+                                ask = true;
+                                store.version_start = false;
+                            } else if has_answer {
+                                store.version_start = false;
+                            }
+                        } else if daily_due {
+                            ask = true;
+                        }
+                    }
+                    if ask {
+                        store.version_asking = true;
+                    }
+                    (live, ask, wait_override)
                 });
                 // An error means that the application ends.
-                let Ok((live, ready, start_due, daily_due, has_answer, asking, retrying, retry_left)) = looked else {
-                    return;
-                };
-                let mut wait = if live { LOOK } else { UNTIL_CONNECTED };
-                let mut ask = false;
-                if ready && !asking {
-                    if retrying {
-                        start = false;
-                        if retry_left.is_none_or(|left| left.is_zero()) {
-                            ask = true;
-                        } else if let Some(left) = retry_left {
-                            wait = left.min(LOOK).max(Duration::from_millis(1));
-                        }
-                    } else if start {
-                        if start_due {
-                            ask = true;
-                            start = false;
-                        } else if has_answer {
-                            start = false;
-                        }
-                    } else if daily_due {
-                        ask = true;
-                    }
-                }
+                let Ok((live, ask, wait_override)) = looked else { return };
+                let mut wait = wait_override.unwrap_or(if live { LOOK } else { UNTIL_CONNECTED });
                 if ask {
-                    let reserved = store.update(cx, |store, _| {
-                        if store.version_asking {
-                            return false;
-                        }
-                        store.version_asking = true;
-                        true
-                    });
-                    let Ok(true) = reserved else { return };
                     let releases = releases.clone();
                     let answer = off_thread(move || (releases.0)()).recv().await.ok().unwrap_or(Answer::Failed);
                     let answered = store.update(cx, |store, cx| {
@@ -486,6 +470,7 @@ impl Store {
     /// answer that ends the automatic questions for now.
     fn took_version_answer(&mut self, answer: Answer, is_automatic: bool, cx: &mut Context<Self>) -> bool {
         let at = now();
+        let question_due = self.ui.versions.is_due(at) || (self.version_start && self.ui.versions.is_due_at_start(at));
         let mut refresh = None;
         let (answered, outcome) = match answer {
             Answer::List(bytes) => match read(&bytes) {
@@ -505,16 +490,23 @@ impl Store {
                     (false, Check::Unavailable)
                 }
             },
-            Answer::Partial { bytes: _, until } => {
+            Answer::Partial { bytes, until } => {
                 self.ui.versions.tried_at = at;
                 self.ui.versions.last_was_answer = false;
                 if let Some(until) = until {
                     self.ui.versions.limited_until = until;
                     refresh = Some(until);
                 }
-                let outcome = match until {
-                    Some(until) => Check::Limited { until },
-                    None => Check::Unavailable,
+                let found = read(&bytes)
+                    .and_then(|released| newest(VERSION, &released))
+                    .filter(|version| self.ui.versions.newest.as_ref().is_none_or(|old| is_after(version, old)));
+                if let Some(version) = &found {
+                    self.ui.versions.newest = Some(version.clone());
+                }
+                let outcome = match (found, until) {
+                    (Some(version), _) => Check::Found(version),
+                    (None, Some(until)) => Check::Limited { until },
+                    (None, None) => Check::Unavailable,
                 };
                 (false, outcome)
             }
@@ -544,14 +536,21 @@ impl Store {
             self.version_retrying = false;
             self.version_pause = LOOK;
             self.version_retry_at = None;
-        } else {
-            if !self.version_retrying {
+        } else if is_automatic {
+            if self.version_retrying {
+                self.version_pause = (self.version_pause * 2).min(LONGEST_PAUSE);
+            } else {
                 self.version_retrying = true;
                 self.version_pause = LOOK;
-            } else if is_automatic {
-                self.version_pause = (self.version_pause * 2).min(LONGEST_PAUSE);
             }
             self.version_retry_at = Some(cx.background_executor().now() + self.version_pause);
+        } else if !self.version_retrying && question_due {
+            self.version_retrying = true;
+            self.version_pause = LOOK;
+            self.version_retry_at = Some(cx.background_executor().now() + self.version_pause);
+        }
+        if !is_automatic {
+            self.version_start = false;
         }
         if std::mem::take(&mut self.version_manual) {
             self.version_check = Some((at, outcome));
