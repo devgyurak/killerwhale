@@ -2738,6 +2738,22 @@ fn given_sidebar_with_two_projects_when_drawn_then_projects_stand_further_apart_
     assert!(between_projects > largest_inside + 5.0, "{rows:?} {gaps:?}");
 }
 
+#[test]
+fn given_sidebar_rows_when_clicking_in_their_added_room_then_the_worktree_and_agent_still_open() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+
+    // When
+    desk.click(MouseButton::Left, 90.0, 196.0);
+    let worktree = desk.selected();
+    desk.click(MouseButton::Left, 90.0, 166.0);
+    let agent = desk.selected();
+
+    // Then
+    assert_eq!((worktree.as_str(), agent.as_str()), ("ws_3", "ws_2"));
+}
+
 const WORKING: [u32; 4] = [35, 149, 12, 12];
 
 /// The mark is drawn anew at each of them.
