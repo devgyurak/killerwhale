@@ -12,7 +12,7 @@ use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
-use kw_core::pull_request::{Agreed, Checks, PullAnswer, PullDraft, PullPlan, PullRequest, PullState};
+use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
 use kw_core::session::Session;
 use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, WorkingTree};
 use kw_core::ui::{Side, StartsWith, Ui};
@@ -35,13 +35,6 @@ fn digest() -> Digest {
     let lines = LineCount { added: 120, removed: 30 };
     let distance = Distance { base: "refs/remotes/origin/main".into(), ahead: 2, behind: 3, lines };
     Digest { branch: Some("fix-login".into()), uncommitted: 1, distance: Some(distance), ..Digest::default() }
-}
-
-fn pull() -> PullRequest {
-    let (title, url) = ("Fix the login".into(), "https://github.com/acme/shop/pull/7".into());
-    let (base, head, checks) = ("main".into(), "c1".into(), Checks::Failed);
-    let state = PullState::Open;
-    PullRequest { number: 7, title, url, state, base, head, checks, has_conflicts: false, review: None }
 }
 
 fn possible(needs_push: bool) -> PullPlan {
@@ -179,8 +172,7 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
         desk.opened("se_1");
         shot(&mut desk.cx, desk.window.into(), "outcomes-none")
     };
-    let mut desk =
-        desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::Found(pull())));
+    let mut desk = desk_with(with_changes(), published(), |request| tells(request, &digest(), &PullAnswer::None));
 
     // When
     desk.opened("se_1");

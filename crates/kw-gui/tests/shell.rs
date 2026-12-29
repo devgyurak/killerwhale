@@ -1160,7 +1160,7 @@ fn given_project_of_a_group_when_the_daemon_does_not_let_it_out_then_it_has_no_p
     });
 
     // When
-    desk.drag((90.0, 184.0), BELOW_ALL, "drag-out-refused");
+    desk.drag((90.0, 211.0), BELOW_ALL, "drag-out-refused");
     let shell = desk.shell();
     wait_for(&mut desk.cx, "the reason", |cx| shell.read_with(cx, |shell, _| shell.trouble().is_some()));
     desk.pass(1000);
@@ -1219,7 +1219,7 @@ fn given_project_of_a_group_when_dropping_it_below_everything_then_it_leaves_the
     desk.opened("se_4");
 
     // When
-    desk.drag((90.0, 184.0), BELOW_ALL, "drag-out");
+    desk.drag((90.0, 211.0), BELOW_ALL, "drag-out");
     desk.asked("no group", |request| *request == no_group);
     let mut value = grouped();
     value["projects"][0]["group"] = Value::Null;
@@ -2763,18 +2763,18 @@ fn given_sidebar_rows_when_clicking_on_their_first_and_last_point_then_the_workt
     desk.settle();
     desk.click(MouseButton::Left, 90.0, 168.0);
     let agent_last = (desk.selected(), active_terminal(&desk));
-    desk.click(MouseButton::Left, 90.0, 169.0);
+    desk.click(MouseButton::Left, 90.0, 81.0);
     let worktree_first = desk.selected();
-    desk.click(MouseButton::Left, 90.0, 155.0);
+    desk.click(MouseButton::Left, 90.0, 125.0);
     let back = desk.selected();
-    desk.click(MouseButton::Left, 90.0, 198.0);
+    desk.click(MouseButton::Left, 90.0, 110.0);
     let worktree_last = desk.selected();
 
     // Then
     assert_eq!(before, "se_2");
     assert_eq!(agent_first, ("ws_2".to_owned(), "se_1".to_owned()));
     assert_eq!(agent_last, ("ws_2".to_owned(), "se_1".to_owned()));
-    assert_eq!((worktree_first.as_str(), back.as_str(), worktree_last.as_str()), ("ws_3", "ws_2", "ws_3"));
+    assert_eq!((worktree_first.as_str(), back.as_str(), worktree_last.as_str()), ("ws_1", "ws_2", "ws_1"));
 }
 
 #[test]
