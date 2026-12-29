@@ -191,6 +191,7 @@ pub const COMMANDS: &[Command] = commands! {
     App show_around: "Show me around", Everywhere [] [] => shell::ShowAround;
     App menu_bar_icon: "Show the agents in the menu bar of macOS", Everywhere [] [] => shell::ToggleMenuBar, on if |on| on.menu_bar;
     App new_versions: "Tell about new versions of killerwhale", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
+    App check_new_version: "Look for a new version now", Everywhere [] [] => shell::CheckNewVersion;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App settings: "Settings\u{2026}", Everywhere ["cmd+,"] ["ctrl+,"] => shell::ShowSettings;
     App backup: "Back up or restore the settings\u{2026}", Everywhere [] [] => shell::ShowBackups;
