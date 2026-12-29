@@ -128,3 +128,56 @@ fn given_title_written_before_the_agent_started_when_named_then_it_is_ignored() 
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
 }
+
+#[test]
+fn given_title_written_after_the_process_started_but_before_discovery_when_named_then_it_is_shown() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠂ Fix the login redirect");
+    value["sessions"][0]["title_at"] = json!(support::desk::now() - 5_000);
+    value["agents"][0]["started_at"] = json!(support::desk::now() - 1_000);
+    value["agents"][0]["began_at"] = json!(support::desk::now() - 10_000);
+    value["agents"][0]["task"] = json!("please fix the login redirect in the router");
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}
+
+#[test]
+fn given_suspended_agent_and_another_in_the_same_terminal_when_named_then_only_the_newest_agent_gets_the_summary() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ Port the checkout");
+    value["agents"].as_array_mut().unwrap().push(json!({
+        "id": "ag_4", "kind": "codex", "session": "se_1", "workspace": "ws_2", "cwd": "/code/shop-fix-login",
+        "conversation": null, "pid": 2, "task": "Review the login redirect", "started_at": support::desk::now() - 300_000,
+        "began_at": support::desk::now() - 310_000, "ended_at": null, "crew": [],
+        "status": {"activity": "working", "source": "hook", "since": support::desk::now() - 60_000, "seen": false, "updated": support::desk::now()},
+    }));
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Port the checkout"));
+}
+
+#[test]
+fn given_agent_working_outside_every_workspace_when_named_then_its_own_folder_is_still_rejected() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ other");
+    value["agents"][0]["kind"] = json!("codex");
+    value["agents"][0]["workspace"] = json!(null);
+    value["agents"][0]["cwd"] = json!("/code/other");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}

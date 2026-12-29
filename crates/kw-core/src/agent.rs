@@ -44,6 +44,9 @@ pub struct Agent {
     pub task: Option<String>,
     pub status: Status,
     pub started_at: Millis,
+    /// When its process began, in milliseconds since the Unix epoch. 0 when unknown.
+    #[serde(default)]
+    pub began_at: Millis,
     /// Set when the program is gone. The record stays while its terminal does, so it can be resumed.
     pub ended_at: Option<Millis>,
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.

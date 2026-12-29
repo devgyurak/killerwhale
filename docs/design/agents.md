@@ -56,8 +56,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 
 ### Names from the title
 
-- An agent row and the tab of a living agent show the user's name for the session when there is one, otherwise the summary the harness put in the terminal title after the agent started and without its activity mark, otherwise the agent's task or its kind. A title that only names the agent, its state, a folder, a command, or a terminal is not a summary. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
-- A title that only names the agent, its state, a folder, a path, or a terminal is not a summary. A later title never replaces a name the user gave.
+- An agent row and the tab of a living agent show the user's name for the session when there is one, otherwise the summary the harness put in the terminal title after the agent's process started and without its activity mark, otherwise the agent's task or its kind. Only the newest living agent of a terminal uses the title. A title that only names the agent, its state, a folder, a path, a shell prompt, or a command line is not a summary, and a later title never replaces a name the user gave. <!-- sync: crates/kw-core/src/agent/title.rs::summary -->
 
 ### Open questions
 

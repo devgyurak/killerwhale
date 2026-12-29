@@ -861,8 +861,21 @@ impl Store {
 
     /// The summary the harness put in the terminal title of the agent, when it is about its work.
     fn summary_of(&self, agent: &Agent) -> Option<String> {
+        if !agent.is_alive() {
+            return None;
+        }
         let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
-        if session.title_at < agent.started_at {
+        if session.title_at < agent.began_at {
+            return None;
+        }
+        let is_newest = self
+            .state
+            .agents
+            .iter()
+            .filter(|other| other.is_alive() && other.session == agent.session)
+            .max_by_key(|other| other.started_at)
+            .is_some_and(|other| other.id == agent.id);
+        if !is_newest {
             return None;
         }
         let workspace = agent
@@ -873,18 +886,21 @@ impl Store {
         let root = workspace.map(|workspace| workspace.path.as_path());
         let mut folders = Vec::new();
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
+            let limit = root.filter(|root| path.starts_with(root));
             let mut current = Some(path);
             while let Some(folder) = current {
-                if root.is_some_and(|root| !folder.starts_with(root)) {
-                    break;
-                }
                 if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
                     folders.push(name.to_owned());
                 }
-                if root.is_some_and(|root| folder == root) {
+                if limit.is_some_and(|root| folder == root) {
                     break;
                 }
                 current = folder.parent();
+                if let Some(root) = limit
+                    && current.is_some_and(|folder| !folder.starts_with(root))
+                {
+                    break;
+                }
             }
         }
         if let Some(workspace) = workspace {

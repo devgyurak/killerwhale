@@ -270,6 +270,7 @@ mod tests {
             task: None,
             status: Status::found(0),
             started_at: 0,
+            began_at: 0,
             ended_at: None,
             cut_off: false,
             limited: None,

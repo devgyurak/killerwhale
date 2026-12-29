@@ -24,7 +24,8 @@ use kw_gui::languages::{Hear, NotStarted, Starter};
 use kw_gui::pane::Link;
 use kw_gui::shell::Shell;
 use kw_gui::shortcuts;
-use kw_gui::store::{Store, now};
+use kw_gui::store::Store;
+pub use kw_gui::store::now;
 use kw_lsp::Client;
 use serde_json::{Value, json};
 
@@ -60,7 +61,8 @@ pub fn busy() -> Value {
     let agent = |id: &str, kind: &str, session: &str, workspace: &str, task: &str, activity: Value, crew: Value| {
         json!({
             "id": id, "kind": kind, "session": session, "workspace": workspace, "cwd": "/code/shop/packages/web",
-            "conversation": null, "pid": 1, "task": task, "started_at": now() - 600_000, "ended_at": null, "crew": crew,
+            "conversation": null, "pid": 1, "task": task, "started_at": now() - 600_000, "began_at": now() - 700_000,
+            "ended_at": null, "crew": crew,
             "status": {"activity": activity, "source": "hook", "since": now() - 120_000, "seen": false, "updated": now()},
         })
     };

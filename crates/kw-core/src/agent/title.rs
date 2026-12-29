@@ -58,13 +58,14 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇']) {
         return None;
     }
+    let braille = title.trim_start().chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
     let stripped = without_activity(title);
     let text = stripped.trim();
     if text.is_empty() {
         return None;
     }
     if kind == AgentKind::Pi
-        && let Some(parsed) = pi_summary(text, folders)
+        && let Some(parsed) = pi_summary(text, folders, braille)
     {
         return parsed;
     }
@@ -77,7 +78,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
 
 /// Orca: `parsePiCompatibleTitleLabel`. Pi emits "brand separator [session - ]folder". The outer option says whether
 /// this is a Pi title at all; the inner option is its summary, or none when only brand, state, or folder is left.
-fn pi_summary(text: &str, folders: &[&str]) -> Option<Option<String>> {
+fn pi_summary(text: &str, folders: &[&str], compaction: bool) -> Option<Option<String>> {
     let rest = if let Some(rest) = text.strip_prefix('π') {
         rest
     } else if let Some(prefix) = text.get(..2)
@@ -108,7 +109,11 @@ fn pi_summary(text: &str, folders: &[&str]) -> Option<Option<String>> {
         let after = rest.strip_prefix(space)?;
         let mut chars = after.chars();
         let separator = chars.next()?;
-        let is_separator = matches!(separator, '!' | '>' | ':' | '-') || is_spinner(separator);
+        if separator == '~' && !compaction {
+            return Some(None);
+        }
+        let is_separator =
+            matches!(separator, '!' | '>' | ':' | '-') || is_spinner(separator) || compaction && separator == '~';
         if !is_separator {
             return None;
         }
@@ -199,25 +204,19 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     };
     let states = ["ready", "idle", "done", "working", "thinking", "running"];
     let state_with_context = |text: &str| {
-        let base = text.split_once(" (").filter(|(_, rest)| rest.ends_with(')')).map_or(text, |(base, _)| base);
-        states.contains(&base.trim_end_matches(['…', '.', ' ']))
+        ["ready", "idle", "done"].iter().any(|base| {
+            text == *base
+                || text
+                    .strip_prefix(base)
+                    .and_then(|rest| rest.strip_prefix(" ("))
+                    .is_some_and(|inner| inner.strip_suffix(')').is_some_and(|inner| !inner.contains(['(', ')'])))
+        })
     };
-    if WAITING.iter().any(|word| {
-        lower == *word
-            || lower.starts_with(&format!("{word} ("))
-            || lower.ends_with(&format!(" {word}"))
-            || lower.ends_with(&format!(" - {word}"))
-    }) {
+    if WAITING.contains(&lower) {
         return true;
     }
-    if let Some(first) = lower.split('|').next() {
-        let first = first.trim();
-        if first.starts_with("action required")
-            || WAITING.contains(&first)
-            || states.contains(&first.trim_end_matches(['…', '.', ' ']))
-        {
-            return true;
-        }
+    if kind == AgentKind::Codex && (lower.ends_with(" - action required") || lower.starts_with("action required |")) {
+        return true;
     }
     if state_with_context(lower) {
         return true;
@@ -294,6 +293,18 @@ mod tests {
     #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
     #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
     #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", None)]
+    #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
+    #[case::claude_waiting_word(
+        AgentKind::Claude,
+        "⠂ Find why the queue is waiting",
+        Some("Find why the queue is waiting")
+    )]
+    #[case::running_with_context(
+        AgentKind::Claude,
+        "Running (tests) in CI (local)",
+        Some("Running (tests) in CI (local)")
+    )]
+    #[case::done_segment(AgentKind::Claude, "Done | release notes", Some("Done | release notes"))]
     #[case::shell_prompt(AgentKind::Claude, "user@mac: ~/orca", None)]
     #[case::shell_prompt_short(AgentKind::Claude, "user@mac:~", None)]
     #[case::launch_command(AgentKind::Claude, "claude --resume", None)]
@@ -330,6 +341,10 @@ mod tests {
     #[case::session_and_folder("π - fix-auth - web", &["web"], Some("fix-auth"))]
     #[case::session_and_folder_pi_brand("Pi - fix-auth - web", &["web"], Some("fix-auth"))]
     #[case::session_and_folder_omp_brand("⠋ OMP - fix-auth - web", &["web"], Some("fix-auth"))]
+    #[case::session_permission_word("π - fix permission - web", &["web"], Some("fix permission"))]
+    #[case::compaction("⠂ π ~ fix-auth - web", &["web"], Some("fix-auth"))]
+    #[case::compaction_folder_only("⠂ π ~ web", &["web"], None)]
+    #[case::compaction_without_spinner("π ~ fix-auth - web", &["web"], None)]
     #[case::brand_only("Pi", &[], None)]
     #[case::state_only("OMP - action required", &[], None)]
     #[case::prose_not_brand("pilot - fix", &[], Some("pilot - fix"))]

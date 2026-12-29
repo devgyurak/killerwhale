@@ -754,6 +754,13 @@ impl Agents {
         }
         let Some(cwd) = self.ports.processes.cwd(own.pid).or(said) else { return Met::Later };
         let now = self.ports.clock.now();
+        let began_at = self
+            .ports
+            .processes
+            .began(process.pid)
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
+            .unwrap_or(now);
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
@@ -766,6 +773,7 @@ impl Agents {
             task: None,
             status: Status::found(now),
             started_at: now,
+            began_at,
             ended_at: None,
             cut_off: false,
             limited: None,
