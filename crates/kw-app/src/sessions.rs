@@ -10,7 +10,8 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
-    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell, program,
+    Draft, GridSize, Session, SessionState, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours, is_shell,
+    program,
 };
 
 use crate::agents::{AgentPorts, Agents, Place};
@@ -537,7 +538,7 @@ impl Sessions {
         }
         drop(table);
         if is_interrupt(bytes) {
-            self.agents.interrupted(id);
+            self.agents.interrupted_key(id, is_ctrl_c(bytes));
         }
         Ok(true)
     }

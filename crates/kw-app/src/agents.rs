@@ -1215,9 +1215,13 @@ impl Agents {
 
     /// The user pressed Escape or Ctrl-C in a terminal.
     pub fn interrupted(&self, session: &SessionId) {
+        self.interrupted_key(session, false);
+    }
+
+    pub fn interrupted_key(&self, session: &SessionId, ctrl_c: bool) {
         let now = self.ports.clock.now();
         if let Some(agent) = self.table().in_session(session) {
-            agent.status.interrupt(now);
+            agent.status.interrupt_key(now, ctrl_c);
         }
     }
 

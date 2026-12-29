@@ -737,44 +737,45 @@ fn notification_task(block: &str) -> Option<(String, bool)> {
 
 fn notification_tasks(prompt: &str) -> Vec<String> {
     let mut ids = Vec::new();
-    let mut rest = prompt.trim_start();
+    let rest = prompt.trim_start();
     if !rest.starts_with("<task-notification>") {
         return ids;
     }
-    while let Some(start) = rest.find("<task-notification>") {
-        let after = &rest[start..];
-        let body_start = "<task-notification>".len();
-        let mut cursor = body_start;
-        let mut in_result = 0usize;
-        let end = loop {
-            let tail = &after[cursor..];
-            let next = ["<result>", "</result>", "</task-notification>"]
-                .into_iter()
-                .filter_map(|tag| tail.find(tag).map(|at| (at, tag)))
-                .min_by_key(|(at, _)| *at);
-            let Some((at, tag)) = next else {
-                break after.len();
-            };
-            let position = cursor + at;
-            if tag == "<result>" {
-                // A result is text: a literal opening tag inside it does not nest another result.
-                in_result = 1;
-                cursor = position + tag.len();
-            } else if tag == "</result>" {
-                in_result = 0;
-                cursor = position + tag.len();
-            } else if in_result == 0 {
-                break position + tag.len();
-            } else {
-                cursor = position + tag.len();
-            }
-        };
-        let block = &after[..end.min(after.len())];
-        if let Some((id, true)) = notification_task(block) {
-            ids.push(id);
+    fn parse(rest: &str, depth: usize) -> Option<Vec<String>> {
+        if depth > 64 {
+            return None;
         }
-        rest = &after[end.min(after.len())..];
+        let start = rest.find("<task-notification>")?;
+        if !rest[..start].trim().is_empty() {
+            return None;
+        }
+        let after = &rest[start..];
+        let tag = "</task-notification>";
+        let mut from = "<task-notification>".len();
+        while let Some(at) = after[from..].find(tag) {
+            let end = from + at + tag.len();
+            let block = &after[..end];
+            if block.contains("</result>") && !block.contains("<result>") {
+                from = end;
+                continue;
+            }
+            let tail = after[end..].trim_start();
+            if tail.is_empty() || tail.starts_with("<task-notification>") {
+                let next = if tail.is_empty() { Some(Vec::new()) } else { parse(tail, depth + 1) };
+                if let Some(mut rest_ids) = next {
+                    let mut found = Vec::new();
+                    if let Some((id, true)) = notification_task(block) {
+                        found.push(id);
+                    }
+                    found.append(&mut rest_ids);
+                    return Some(found);
+                }
+            }
+            from = end;
+        }
+        None
     }
+    ids.extend(parse(rest, 0).unwrap_or_default());
     ids
 }
 
@@ -1496,6 +1497,21 @@ mod tests {
 
         // Then
         assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_closing_notification_tags_in_result_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes </result></task-notification><task-notification><task-id>b</task-id><status>completed</status></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
     }
 
     #[test]

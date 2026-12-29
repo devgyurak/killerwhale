@@ -269,6 +269,9 @@ pub struct Status {
     /// The user pressed a key that interrupts or closes a question, and nothing was reported since.
     #[serde(default)]
     escaped: Option<Millis>,
+    /// The last key was Ctrl-C rather than Escape.
+    #[serde(default)]
+    escaped_ctrl_c: bool,
     /// Its hooks have reported before, so they would have told about a question.
     #[serde(default)]
     pub hooked: bool,
@@ -315,6 +318,7 @@ impl Status {
             title_worked: false,
             title_rested: None,
             escaped: None,
+            escaped_ctrl_c: false,
             hooked: false,
             asked: Vec::new(),
             open: Vec::new(),
@@ -792,6 +796,45 @@ impl Status {
         }
     }
 
+    fn finish_with_background_doubt(&mut self, outcome: Outcome, now: Millis) {
+        let tasks = self.waiting_tasks.clone();
+        let shells = self.grok_shells.clone();
+        let subagents = self.waiting_on_subagents;
+        let unknown_task = self.grok_unknown;
+        self.finish(outcome, false, now);
+        let identifiable = tasks.iter().any(|id| !id.is_empty()) || !shells.is_empty() || subagents;
+        if !tasks.is_empty() {
+            self.waiting_tasks = tasks;
+        }
+        if !shells.is_empty() {
+            self.grok_shells = shells;
+        }
+        if subagents {
+            self.waiting_on_subagents = true;
+        }
+        if unknown_task {
+            self.grok_unknown = true;
+        }
+        self.note_background_doubt(unknown_task || !identifiable);
+    }
+
+    fn merge_saved_wait(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            for id in saved.grok_shells {
+                if !self.grok_shells.contains(&id) {
+                    self.grok_shells.push(id);
+                }
+            }
+            self.grok_unknown |= saved.grok_unknown;
+            self.waiting_on_subagents |= saved.waiting_on_subagents;
+            for id in saved.tasks {
+                if !self.waiting_tasks.contains(&id) {
+                    self.waiting_tasks.push(id);
+                }
+            }
+        }
+    }
+
     fn rest(&mut self, now: Millis) {
         match self.activity {
             Activity::Unknown => self.enter(Activity::Idle, now),
@@ -799,6 +842,7 @@ impl Status {
             Activity::Working | Activity::NeedsYou(_) => {
                 if !self.started_background.is_empty() {
                     let ids = std::mem::take(&mut self.started_background);
+                    self.merge_saved_wait();
                     self.enter(Activity::Background, now);
                     self.pending = Some(Outcome::Completed);
                     for id in ids {
@@ -1440,6 +1484,7 @@ impl Status {
             self.wait_or_finish(now);
         } else if outcome == Outcome::Completed && !self.started_background.is_empty() {
             let ids = std::mem::take(&mut self.started_background);
+            self.merge_saved_wait();
             self.enter(Activity::Background, now);
             self.pending = Some(Outcome::Completed);
             for id in ids {
@@ -1532,7 +1577,12 @@ impl Status {
 
     /// The user pressed Escape or Ctrl-C in the terminal of the agent. Not every agent reports what that ended.
     pub fn interrupt(&mut self, now: Millis) {
+        self.interrupt_key(now, false);
+    }
+
+    pub fn interrupt_key(&mut self, now: Millis, ctrl_c: bool) {
         self.escaped = Some(now);
+        self.escaped_ctrl_c = ctrl_c;
     }
 
     /// Ends what ended without a report. Call it now and then. `is_ours`: we see its terminal, so a question stays until
@@ -1545,15 +1595,11 @@ impl Status {
         let escaped = self.source != Source::Program && self.escaped.is_some_and(long_ago);
         if escaped && self.activity == Activity::Background {
             self.escaped = None;
-            let outcome = self.pending.unwrap_or(Outcome::Interrupted);
-            let tasks = self.waiting_tasks.clone();
-            self.finish(outcome, false, now);
-            let unknown = tasks.iter().all(|id| id.is_empty());
-            if !tasks.is_empty() {
-                self.waiting_tasks = tasks;
+            if self.escaped_ctrl_c {
+                let outcome = self.pending.unwrap_or(Outcome::Interrupted);
+                self.finish_with_background_doubt(outcome, now);
+                return true;
             }
-            self.note_background_doubt(unknown);
-            return true;
         }
         if escaped && self.asked.len() > 1 && long_ago(self.updated) {
             // One key closes one dialog, and they are shown in the order in which they were opened.
@@ -1600,13 +1646,7 @@ impl Status {
             && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
         {
             let outcome = self.pending.unwrap_or(Outcome::Interrupted);
-            let tasks = self.waiting_tasks.clone();
-            self.finish(outcome, false, now);
-            let unknown = tasks.iter().all(|id| id.is_empty());
-            if !tasks.is_empty() {
-                self.waiting_tasks = tasks;
-            }
-            self.note_background_doubt(unknown);
+            self.finish_with_background_doubt(outcome, now);
             return true;
         }
         if self.activity == Activity::Background
@@ -2295,7 +2335,7 @@ mod tests {
         // When
         status.apply(Signal::Resting, Source::Title, YIELD * 2);
         let rested = status.activity;
-        status.interrupt(YIELD * 2 + 1);
+        status.interrupt_key(YIELD * 2 + 1, true);
         status.settle(YIELD * 2 + 1 + SETTLE, true);
 
         // Then
@@ -3823,11 +3863,57 @@ mod tests {
     }
 
     #[test]
+    fn given_background_wait_when_escape_comes_then_it_keeps_waiting() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+
+        // When
+        status.interrupt(3);
+        status.settle(3 + SETTLE, true);
+
+        // Then
+        assert_eq!(status.activity, Activity::Background);
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_saved_wait_and_new_started_task_when_unlisted_end_comes_then_both_ids_remain() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["a".into()]);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.note_background_started(Some("b"));
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.waiting_tasks, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_grok_shell_wait_when_ctrl_c_and_completion_follow_then_doubt_clears() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into()], false, false);
+
+        // When
+        status.interrupt_key(3, true);
+        status.settle(3 + SETTLE, true);
+        let doubt = status.might_have_background();
+        status.grok_task_completed("b1 done", 4 + SETTLE);
+
+        // Then
+        assert!(doubt);
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
     fn given_background_wait_when_ctrl_c_comes_then_it_settles_with_doubt() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         status.set_background_tasks(&["k1".into()]);
-        status.interrupt(3);
+        status.interrupt_key(3, true);
 
         // When
         status.settle(3 + SETTLE, true);

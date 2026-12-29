@@ -92,7 +92,7 @@ pub enum AgentCommand {
         /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
         #[arg(long)]
         review: bool,
-        /// Wait until the agent is done with it or needs you.
+        /// Wait until the agent is done with it without background doubt or needs you.
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600)]
@@ -174,7 +174,10 @@ fn agent_line(agent: &Agent) -> String {
 }
 
 fn is_over(agent: &Agent) -> bool {
-    !agent.is_alive() || matches!(agent.status.activity, Activity::NeedsYou(_) | Activity::Done(_))
+    !agent.is_alive()
+        || matches!(agent.status.activity, Activity::NeedsYou(_))
+        || matches!(agent.status.activity, Activity::Done(outcome)
+            if !(outcome == Outcome::Completed && agent.status.might_have_background()))
 }
 
 pub fn piped(text: Option<String>) -> Result<Option<String>> {
