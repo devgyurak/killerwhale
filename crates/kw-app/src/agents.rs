@@ -43,6 +43,15 @@ const LOOKS_FOR_ITS_END: u32 = 30;
 const MOST_LOST: usize = 64;
 const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How long a status report waits for its process group to be seen in front.
+const EARLY_FOR: Millis = 30_000;
+
+#[derive(Clone)]
+struct ShellLeader {
+    seen_at: Millis,
+    title: String,
+}
+
 #[derive(Clone)]
 pub struct AgentPorts {
     pub store: Arc<dyn Store>,
@@ -122,12 +131,13 @@ struct Table {
     strays: HashMap<String, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
-    /// Terminal leaders last seen running a shell, with when they were last seen, so an exec knows old titles.
-    shell_leaders: HashMap<u32, Millis>,
+    /// Terminal leaders last seen running a shell, with when they were last seen and their title, so an exec knows old
+    /// titles.
+    shell_leaders: HashMap<u32, ShellLeader>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
     /// Status a program sent before its agent was found.
-    early: HashMap<SessionId, (Signal, Option<u32>)>,
+    early: HashMap<SessionId, (Signal, Option<u32>, Millis)>,
     limits: BTreeMap<AgentKind, Limits>,
     /// Why the last question about them had no answer.
     untold: BTreeMap<AgentKind, String>,
@@ -177,15 +187,28 @@ impl Table {
         self.records.get_mut(&id)
     }
 
-    fn apply_early_if_in_front(&mut self, session: &SessionId, now: Millis) -> bool {
+    fn apply_early_if_in_front(&mut self, processes: &dyn Processes, session: &SessionId, now: Millis) -> bool {
+        let Some((signal, at_front, at)) = self.early.get(session).cloned() else { return false };
+        if now.saturating_sub(at) >= EARLY_FOR {
+            self.early.remove(session);
+            return false;
+        }
         let id = self
             .records
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
+            .filter(|agent| {
+                at_front.is_none_or(|front| {
+                    agent.pid.is_some_and(|pid| {
+                        processes.group_of(pid) == Some(front)
+                            && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
+                    })
+                })
+            })
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone());
         let Some(id) = id else { return false };
-        let Some((signal, _)) = self.early.remove(session) else { return false };
+        self.early.remove(session);
         self.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
     }
 
@@ -201,22 +224,21 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        let marked_early = place.title_front.is_some()
+        let timely = place.title_front.is_some()
             && place.title_front == group
             && !place.title.is_empty()
-            && place.title_at >= agent.began_at
-            && title_marks_agent(agent.kind, &place.title);
-        if owns_title || marked_early {
+            && place.title_at >= agent.began_at;
+        if owns_title || timely {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_title(agent.kind, &place.title) {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
-        if let Some((signal, at_front)) = self.early.remove(&place.session) {
+        if let Some((signal, at_front, at)) = self.early.remove(&place.session) {
             if at_front.is_none_or(|front| Some(front) == group) {
                 agent.status.apply(signal, Source::Program, now);
             } else {
-                self.early.insert(place.session.clone(), (signal, at_front));
+                self.early.insert(place.session.clone(), (signal, at_front, at));
             }
         }
         // Only the last agent of a terminal can be resumed.
@@ -845,10 +867,12 @@ impl Agents {
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
         if place.is_some_and(|place| place.leader == process.pid)
-            && let Some(seen_at) = self.table().shell_leaders.get(&process.pid).copied()
+            && let Some(shell) = self.table().shell_leaders.get(&process.pid).cloned()
         {
-            let marked = place.is_some_and(|place| title_marks_agent(kind, &place.title));
-            began_at = began_at.max(if marked { seen_at.saturating_sub(OWN_TITLE_DELAY) } else { now });
+            let (title, title_at) = place.map_or(("", 0), |place| (place.title.as_str(), place.title_at));
+            let marked = title_marks_agent(kind, title);
+            let old = !marked && (title == shell.title || title_at <= shell.seen_at);
+            began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -1099,17 +1123,24 @@ impl Agents {
         }
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
-            settled |= table.apply_early_if_in_front(&session, now);
+            settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &session, now);
         }
         table.shell_leaders = places
             .iter()
             .filter_map(|place| {
                 let process = by_pid.get(&place.leader)?;
-                is_shell(&process.arguments).then_some((place.leader, listed_at))
+                is_shell(&process.arguments)
+                    .then_some((place.leader, ShellLeader { seen_at: listed_at, title: place.title.clone() }))
             })
             .collect();
         drop(table);
-        if settled {
+        let mut claimed = false;
+        for place in &places {
+            if !place.title.is_empty() {
+                claimed |= self.claim_title(&place.session, &place.title, place.title_at, place.title_front);
+            }
+        }
+        if settled || claimed {
             self.changes.announce();
         }
     }
@@ -1259,7 +1290,7 @@ impl Agents {
         let changed = match table.in_session_at(session, front, self.ports.processes.as_ref()) {
             Some(agent) => agent.status.apply(signal, Source::Program, now),
             None => {
-                table.early.insert(session.clone(), (signal, front));
+                table.early.insert(session.clone(), (signal, front, now));
                 false
             }
         };
@@ -1339,7 +1370,6 @@ impl Agents {
                         self.ports.processes.group_of(pid) == Some(front)
                             && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
                     }) && now >= agent.began_at
-                        && title_marks_agent(agent.kind, title)
                 })
                 .max_by_key(|agent| agent.started_at);
             if let Some(agent) = newest {
@@ -1361,21 +1391,49 @@ impl Agents {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
-        let _ = table.apply_early_if_in_front(session, now);
+        let _ = table.apply_early_if_in_front(self.ports.processes.as_ref(), session, now);
     }
 
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
     pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
-        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
-        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
-            && agent.title_applied_at != title_at
+        let now = self.ports.clock.now();
+        let (mut chosen, mut changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
+        if chosen.is_none()
+            && let Some(front) = title_front
         {
-            let now = self.ports.clock.now();
-            if let Some(signal) = read_title(agent.kind, title) {
-                changed |= agent.status.apply(signal, Source::Title, now);
+            // A title written just after start may be confirmed once it stayed unchanged past the delay.
+            let confirmed = table
+                .records
+                .values()
+                .filter(|agent| {
+                    agent.is_alive()
+                        && agent.session.as_ref() == Some(session)
+                        && title_at >= agent.began_at
+                        && now >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && agent.pid.is_some_and(|pid| {
+                            self.ports.processes.group_of(pid) == Some(front)
+                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                        })
+                })
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+            if let Some(id) = confirmed {
+                for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+                    let owner = agent.id == id;
+                    changed |= agent.title_owner != owner;
+                    agent.title_owner = owner;
+                }
+                chosen = Some(id);
             }
-            agent.title_applied_at = title_at;
+        }
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
+            if agent.title_applied_at != title_at {
+                if let Some(signal) = read_title(agent.kind, title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                agent.title_applied_at = title_at;
+            }
         } else if let Some(front) = title_front {
             let newest = table
                 .records
@@ -1393,7 +1451,6 @@ impl Agents {
                 })
                 .max_by_key(|agent| agent.started_at);
             if let Some(agent) = newest {
-                let now = self.ports.clock.now();
                 if let Some(signal) = read_title(agent.kind, title) {
                     changed |= agent.status.apply(signal, Source::Title, now);
                 }

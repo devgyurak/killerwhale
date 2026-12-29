@@ -314,7 +314,18 @@ fn given_agent_in_a_repository_outside_every_workspace_when_named_after_the_root
     value["agents"][0]["title_owner"] = json!(true);
 
     // When
-    let (row, tab) = labels(value);
+    let mut desk = desk(selected("ws_2"), value);
+    support::wait_for(&mut desk.cx, "the repository root lookup", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            let agent = store.state.agents.iter().find(|agent| agent.id.to_string() == "ag_1").unwrap();
+            store.label(agent) == "Fix the login redirect"
+        })
+    });
+    let (row, tab) = desk.store.read_with(&desk.cx, |store, _| {
+        let agent = store.state.agents.iter().find(|agent| agent.id.to_string() == "ag_1").unwrap();
+        let session = store.state.sessions.iter().find(|session| session.id.to_string() == "se_1").unwrap();
+        (store.label(agent), store.tab_title(session))
+    });
 
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));

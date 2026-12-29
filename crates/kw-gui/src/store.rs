@@ -1,6 +1,6 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -37,6 +37,8 @@ const LAST_SAVE: Duration = Duration::from_millis(300);
 /// The same while the window can still ask the user what to do.
 const LAST_QUESTION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How long a folder that had no repository root is looked up again.
+const ROOT_AGAIN: Duration = Duration::from_secs(30);
 
 pub fn now() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(0))
@@ -74,8 +76,9 @@ pub struct Store {
     is_ready: bool,
     is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
-    /// Repository roots of folders outside every workspace, looked up once when state arrives.
-    repo_roots: HashMap<PathBuf, Option<PathBuf>>,
+    /// Repository roots of folders outside every workspace, looked up off the window thread.
+    repo_roots: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
+    repo_pending: HashSet<PathBuf>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     /// Counts the changes of the look.
@@ -215,6 +218,7 @@ impl Store {
             is_loading: false,
             history: HashMap::new(),
             repo_roots: HashMap::new(),
+            repo_pending: HashSet::new(),
             may_start,
             saving: None,
             revision: 0,
@@ -268,7 +272,7 @@ impl Store {
                 self.state = *state;
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
-                self.remember_repo_roots();
+                self.remember_repo_roots(cx);
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view, cx);
@@ -863,23 +867,68 @@ impl Store {
         session.name.clone().filter(|name| !name.is_empty())
     }
 
-    fn remember_repo_roots(&mut self) {
+    fn outside_paths(&self) -> Vec<PathBuf> {
         let workspaces: Vec<PathBuf> =
             self.state.workspaces.iter().map(|workspace| workspace.path.as_path().to_path_buf()).collect();
-        let mut paths = Vec::new();
+        let mut paths = HashSet::new();
         for session in &self.state.sessions {
-            paths.extend([session.cwd.clone(), session.start_dir.clone()]);
+            for path in [&session.cwd, &session.start_dir] {
+                if !workspaces.iter().any(|root| path.starts_with(root)) {
+                    paths.insert(path.clone());
+                }
+            }
         }
         for agent in &self.state.agents {
-            paths.push(agent.cwd.clone());
-        }
-        for path in paths {
-            if workspaces.iter().any(|root| path.starts_with(root)) || self.repo_roots.contains_key(&path) {
-                continue;
+            if !workspaces.iter().any(|root| agent.cwd.starts_with(root)) {
+                paths.insert(agent.cwd.clone());
             }
-            let root = path.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf);
-            self.repo_roots.insert(path, root);
         }
+        paths.into_iter().collect()
+    }
+
+    fn remember_repo_roots(&mut self, cx: &mut Context<Self>) {
+        let paths = self.outside_paths();
+        let current: HashSet<_> = paths.iter().cloned().collect();
+        self.repo_roots.retain(|path, _| current.contains(path));
+        self.repo_pending.retain(|path| current.contains(path));
+        let mut missing = Vec::new();
+        for path in &paths {
+            if let Some((None, at)) = self.repo_roots.get(path)
+                && at.elapsed() >= ROOT_AGAIN
+            {
+                self.repo_roots.remove(path);
+            }
+            if !self.repo_roots.contains_key(path) && !self.repo_pending.contains(path) {
+                self.repo_pending.insert(path.clone());
+                missing.push(path.clone());
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |store, cx| {
+            let done = cx.background_executor().spawn(async move {
+                missing
+                    .into_iter()
+                    .map(|path| {
+                        let root = path.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf);
+                        (path, root)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let done = done.await;
+            let _ = store.update(cx, |store, cx| {
+                let current: HashSet<_> = store.outside_paths().into_iter().collect();
+                for (path, root) in done {
+                    store.repo_pending.remove(&path);
+                    if current.contains(&path) {
+                        store.repo_roots.insert(path, (root, Instant::now()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The summary the harness put in the terminal title of the agent, when it is about its work.
@@ -901,7 +950,7 @@ impl Store {
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
             let limit = root
                 .filter(|root| path.starts_with(root))
-                .or_else(|| self.repo_roots.get(path).and_then(|root| root.as_deref()));
+                .or_else(|| self.repo_roots.get(path).and_then(|(root, _)| root.as_deref()));
             let mut current = Some(path);
             while let Some(folder) = current {
                 if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
