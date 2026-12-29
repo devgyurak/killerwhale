@@ -1627,3 +1627,31 @@ fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keep
     let agent = s.only();
     assert_eq!(agent.status.activity, Activity::Background);
 }
+
+#[test]
+fn given_claude_empty_stop_when_notification_and_escape_follow_then_it_is_not_left_with_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b1"}}));
+    s.report(200, &json!({"hook_event_name": "Stop", "background_tasks": []}));
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+
+    // When
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(200 + 10_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}

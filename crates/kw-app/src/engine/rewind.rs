@@ -81,7 +81,9 @@ impl Engine {
             .find(|agent| {
                 agent.status.activity == Activity::Background
                     || agent.status.might_have_background()
-                    || agent.crew.alive() > 0
+                    || agent.crew.members().iter().any(|member| {
+                        member.is_alive() && member.workspace.as_ref().or(agent.workspace.as_ref()) == Some(id)
+                    })
             })
             .filter(|_| !is_sure)
         {
