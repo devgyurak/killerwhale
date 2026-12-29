@@ -210,9 +210,9 @@ fn title_front_matches(
     let live = agent.pid.is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
-        || title_has_own_mark(agent.kind, title)
-            && live
-            && (front_belongs_to(processes, front, agent) || proxy_descendant(processes, snapshot, agent, front))
+        || live
+            && (title_has_own_mark(agent.kind, title) && front_belongs_to(processes, front, agent)
+                || proxy_descendant(processes, snapshot, agent, front))
 }
 
 fn in_front_with_groups(

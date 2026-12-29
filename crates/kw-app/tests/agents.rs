@@ -2176,3 +2176,34 @@ fn given_marked_title_older_than_the_process_start_when_in_front_then_it_still_o
     assert!(agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Working);
 }
+
+#[test]
+fn given_relayed_agent_working_title_when_an_unmarked_resting_title_arrives_then_it_ends() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&|| place("⠹ app", 100_000), &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "app", Some(300), Some(LEADER), 100_200);
+    let agent = s.only();
+
+    // Then
+    assert_eq!(working, Activity::Working);
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
+}
