@@ -73,6 +73,8 @@ pub struct HookReport {
     pub grok_task_message: Option<String>,
     /// Grok listed a running task that cannot be matched to a completion report.
     pub grok_unknown_tasks: bool,
+    /// Grok's post tool event says a background shell just started.
+    pub grok_started_task: Option<String>,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -225,6 +227,17 @@ fn grok_shell_ids(payload: &Value) -> Vec<String> {
         .filter(|task| !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor"))
         .filter_map(|task| text(task, &["id"]).map(str::to_owned))
         .collect()
+}
+
+fn grok_started_task(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_task_started"]) {
+        return Some(id.to_owned());
+    }
+    let result = payload.get("toolResult").or_else(|| payload.get("tool_response"))?;
+    if text(result, &["type"]) != Some("BackgroundTaskStarted") {
+        return None;
+    }
+    text(result, &["task_id", "taskId"]).map(str::to_owned)
 }
 
 fn grok_unknown_tasks(payload: &Value) -> bool {
@@ -620,6 +633,9 @@ pub fn shorten(payload: &Value) -> Value {
     if let Some((kind, task)) = called(payload) {
         short.insert("tool_input".into(), json!({"agent_type": kind, "description": task}));
     }
+    if let Some(task) = grok_started_task(payload) {
+        short.insert("background_task_started".into(), task.into());
+    }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
     }
@@ -671,6 +687,9 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && topic(payload) == "idleprompt"
         && call.agent.is_none()
         && origin.crew.is_some_and(|crew| !crew.members().is_empty() && crew.alive() == 0);
+    let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
+        .then(|| grok_started_task(payload))
+        .flatten();
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -691,6 +710,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_subagents,
         grok_task_message,
         grok_unknown_tasks,
+        grok_started_task,
         tool,
         call,
     })
@@ -1195,6 +1215,23 @@ mod tests {
         // Then
         assert_eq!((main.signal, main.grok_task_message.as_deref()), (None, Some("b1 done")));
         assert_eq!((child.signal, child.grok_task_message), (None, None));
+    }
+
+    #[test]
+    fn given_grok_background_shell_started_when_read_then_its_task_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hookEventName": "post_tool_use",
+            "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}
+        });
+
+        // When
+        let short = shorten(&payload);
+        let report = read_hook(AgentKind::Grok, &short).unwrap();
+
+        // Then
+        assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
     }
 
     #[test]

@@ -1499,7 +1499,7 @@ fn given_agent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_th
 }
 
 #[test]
-fn given_grok_shell_wait_when_the_task_completes_then_the_agent_is_done() {
+fn given_grok_shell_wait_when_the_task_completes_then_the_next_stop_ends_the_agent() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
@@ -1514,7 +1514,35 @@ fn given_grok_shell_wait_when_the_task_completes_then_the_agent_is_done() {
 
     // When
     s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"}));
+    let after_task = s.only().status.activity;
+    s.report(200, &json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": []}));
 
     // Then
-    assert_eq!((waiting, s.only().status.activity), (Activity::Background, Activity::Done(Outcome::Completed)));
+    assert_eq!(
+        (waiting, after_task, s.only().status.activity),
+        (Activity::Background, Activity::Background, Activity::Done(Outcome::Completed))
+    );
+}
+
+#[test]
+fn given_grok_shell_started_then_cancelled_when_it_completes_then_the_agent_is_interrupted() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "c1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}}),
+    );
+
+    // When
+    s.report(200, &json!({"hookEventName": "stop_cancelled", "sessionId": "c1"}));
+    let waiting = (s.only().status.activity, s.only().status.is_turn_over());
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b2 done"}));
+
+    // Then
+    assert_eq!(waiting, (Activity::Background, true));
+    assert_eq!(s.only().status.activity, Activity::Done(Outcome::Interrupted));
 }
