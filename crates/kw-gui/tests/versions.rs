@@ -809,6 +809,7 @@ fn given_an_answer_from_an_older_build_when_the_user_asks_now_then_github_is_ask
     let mut ui = known(now());
     ui.versions.tried_at = now();
     ui.versions.checked_by = Some("0.0.1".into());
+    ui.versions.last_was_answer = true;
     ui.versions.newest = Some(VERSION.into());
     let (mut desk, asked) = desk_saying(ui, Answer::List(NEWER.to_vec()));
 

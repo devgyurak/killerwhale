@@ -107,24 +107,37 @@ fn fetch_releases() -> Answer {
         let next = next_page(&response);
         pages.push(response);
         match next {
-            Some(url) if page + 1 < MOST_PAGES => address = url,
-            Some(_) => {
+            NextPage::Url(url) if page + 1 < MOST_PAGES => address = url,
+            NextPage::Url(_) | NextPage::Refused => {
                 incomplete = true;
                 break;
             }
-            None => break,
+            NextPage::None => break,
         }
     }
     assemble_releases(&pages, incomplete, until)
 }
 
-fn next_page(response: &web::Fetched) -> Option<String> {
-    let links = response.header("link")?;
-    let url = links.split(',').find_map(|part| {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextPage {
+    None,
+    Url(String),
+    Refused,
+}
+
+fn next_page(response: &web::Fetched) -> NextPage {
+    let Some(links) = response.header("link") else { return NextPage::None };
+    let Some(url) = links.split(',').find_map(|part| {
         let (url, rest) = part.trim().strip_prefix('<')?.split_once('>')?;
         rest.contains("rel=\"next\"").then_some(url)
-    })?;
-    (url.starts_with("https://api.github.com/") && url.contains("/releases?")).then(|| url.to_owned())
+    }) else {
+        return NextPage::None;
+    };
+    if url.starts_with("https://api.github.com/") && url.contains("/releases?") {
+        NextPage::Url(url.to_owned())
+    } else {
+        NextPage::Refused
+    }
 }
 
 fn join_releases(pages: &[web::Fetched]) -> Option<Vec<u8>> {
@@ -556,7 +569,7 @@ impl Store {
             self.version_pause = LOOK;
             self.version_retry_at = Some(cx.background_executor().now() + self.version_pause);
         }
-        if !is_automatic {
+        if !is_automatic && (answered || self.version_retrying) {
             self.version_start = false;
         }
         if std::mem::take(&mut self.version_manual) {
@@ -943,11 +956,11 @@ mod tests {
         let next = next_page(&answer);
 
         // Then
-        assert_eq!(next.as_deref(), Some("https://api.github.com/repos/x/releases?page=2"));
+        assert_eq!(next, NextPage::Url("https://api.github.com/repos/x/releases?page=2".into()));
     }
 
     #[test]
-    fn given_a_next_link_elsewhere_when_reading_then_it_is_not_followed() {
+    fn given_a_next_link_elsewhere_when_reading_then_it_is_refused() {
         // Given
         let answer = response(200, &[("link", "<https://elsewhere.example/releases?page=2>; rel=\"next\"")]);
 
@@ -955,7 +968,7 @@ mod tests {
         let next = next_page(&answer);
 
         // Then
-        assert_eq!(next, None);
+        assert_eq!(next, NextPage::Refused);
     }
 
     #[test]
@@ -999,6 +1012,7 @@ mod tests {
             asked_at: 100,
             newest: Some("99.0.0".into()),
             checked_by: Some("0.0.1".into()),
+            last_was_answer: true,
             ..Versions::default()
         };
 
