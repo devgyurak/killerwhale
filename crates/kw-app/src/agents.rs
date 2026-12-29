@@ -537,6 +537,9 @@ impl Agents {
         if !report.grok_shell_ids.is_empty() || report.grok_subagents || report.grok_unknown_tasks {
             agent.status.set_grok_tasks(&report.grok_shell_ids, report.grok_subagents, report.grok_unknown_tasks);
         }
+        if report.starts_background {
+            agent.status.note_background_started();
+        }
         if let Some(task) = report.grok_started_task.as_deref() {
             agent.status.grok_task_started(task);
         }

@@ -75,6 +75,8 @@ pub struct HookReport {
     pub grok_unknown_tasks: bool,
     /// Grok's post tool event says a background shell just started.
     pub grok_started_task: Option<String>,
+    /// A Claude tool event says a background task started.
+    pub starts_background: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -204,7 +206,11 @@ fn grok_task(task: &Value) -> Option<&'static str> {
 fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
     if kind == AgentKind::Grok {
-        return Some(tasks.iter().any(|task| !has_ended(task) && grok_task(task).is_some()));
+        return Some(
+            tasks
+                .iter()
+                .any(|task| !has_ended(task) && !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor")),
+        );
     }
     let is_ambient = |task: &Value| {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
@@ -237,7 +243,10 @@ fn grok_started_task(payload: &Value) -> Option<String> {
 
 fn grok_unknown_tasks(payload: &Value) -> bool {
     let Some(tasks) = background_tasks(payload) else { return false };
-    tasks.iter().filter(|task| !has_ended(task) && grok_task(task).is_some()).any(|task| text(task, &["id"]).is_none())
+    tasks.iter().filter(|task| !has_ended(task)).any(|task| {
+        let monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
+        !monitor && (grok_task(task).is_none() || text(task, &["id"]).is_none())
+    })
 }
 
 fn grok_has_subagent(payload: &Value) -> bool {
@@ -255,7 +264,8 @@ fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
         match grok_task(task) {
             Some("subagent") => any = true,
             Some(_) => return false,
-            None => {}
+            None if text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor") => {}
+            None => return false,
         }
     }
     any
@@ -628,6 +638,9 @@ pub fn shorten(payload: &Value) -> Value {
     if let Some(task) = grok_started_task(payload) {
         short.insert("background_task_started".into(), task.into());
     }
+    if starts_claude_background(payload) {
+        short.insert("starts_background".into(), true.into());
+    }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
     }
@@ -641,6 +654,20 @@ fn plugin_only_batch(payload: &Value) -> bool {
             .iter()
             .all(|call| text(call, &["tool_use_id", "toolUseId"]).is_some_and(|id| id.starts_with("toolu_plugin_")))
     })
+}
+
+fn starts_claude_background(payload: &Value) -> bool {
+    if payload.get("starts_background").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let Some(response) = payload.get("tool_response").or_else(|| payload.get("toolResult")) else { return false };
+    let is_async = response.get("isAsync").and_then(Value::as_bool) == Some(true)
+        || response.get("is_async").and_then(Value::as_bool) == Some(true);
+    let agent = text(response, &["agentId", "agent_id"]).is_some();
+    let shell = text(response, &["backgroundTaskId", "background_task_id"]).is_some();
+    let monitor = text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "monitor")
+        && text(response, &["taskId", "task_id"]).is_some();
+    is_async && agent || shell || monitor
 }
 
 /// None when the payload is not a hook event.
@@ -682,6 +709,11 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
     let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
         .then(|| grok_started_task(payload))
         .flatten();
+    let starts_background = kind == AgentKind::Claude
+        && event == "posttooluse"
+        && call.agent.is_none()
+        && !plugin_batch
+        && starts_claude_background(payload);
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -703,6 +735,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_task_message,
         grok_unknown_tasks,
         grok_started_task,
+        starts_background,
         tool,
         call,
     })
@@ -1225,6 +1258,22 @@ mod tests {
 
         // Then
         assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
+    }
+
+    #[test]
+    fn given_claude_background_launch_when_read_then_it_says_work_started() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_response": {"backgroundTaskId": "b1"}
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(report.starts_background);
     }
 
     #[test]
