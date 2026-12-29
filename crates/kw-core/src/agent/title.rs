@@ -69,14 +69,24 @@ enum CodexState {
 }
 
 fn codex_state(title: &str) -> Option<CodexState> {
-    let first = title.split('|').next()?.trim();
-    let state = first.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    match state.as_str() {
-        "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
-        "ready" | "idle" | "done" => Some(CodexState::Resting),
-        "action required" => Some(CodexState::Permission),
-        _ => None,
+    let mut found = None;
+    for segment in title.split('|') {
+        let state = segment.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        let now = match state.as_str() {
+            "working" | "thinking" | "running" | "starting" | "waiting" => Some(CodexState::Busy),
+            "ready" | "idle" | "done" => Some(CodexState::Resting),
+            "action required" => Some(CodexState::Permission),
+            _ => None,
+        };
+        match (found, now) {
+            (_, Some(CodexState::Permission)) => found = Some(CodexState::Permission),
+            (None, Some(other)) => found = Some(other),
+            (Some(CodexState::Busy), _) => {}
+            (_, Some(CodexState::Busy)) => found = Some(CodexState::Busy),
+            _ => {}
+        }
     }
+    found
 }
 
 /// Whether a folder name is this one, also when a terminal shortened it with an ellipsis.
@@ -118,7 +128,7 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
         || lower.starts_with('~')
         || lower.starts_with('/')
         || lower.starts_with('\\')
-        || lower.starts_with("exec ")
+        || text.starts_with("exec ")
     {
         return true;
     }
@@ -580,6 +590,9 @@ mod tests {
     #[case::waiting_pipe("Waiting | shop", Some(Signal::Working))]
     #[case::ready_pipe("Ready | shop", Some(Signal::Resting))]
     #[case::permission_pipe("Action Required | shop", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case::folder_first_working("shop | Working", Some(Signal::Working))]
+    #[case::folder_first_waiting("shop | Waiting", Some(Signal::Working))]
+    #[case::folder_first_ready("shop | Ready", Some(Signal::Resting))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,
         #[case] expected: Option<Signal>,
@@ -666,6 +679,7 @@ mod tests {
     #[case::subcommand_prose(AgentKind::Claude, "Claude config", Some("Claude config"))]
     #[case::command_option_value(AgentKind::Claude, "claude --model opus", None)]
     #[case::command_resume_id(AgentKind::Codex, "codex resume abc123", None)]
+    #[case::exec_prose(AgentKind::Codex, "Exec policy rejects git push", Some("Exec policy rejects git push"))]
     #[case::marked_claude_words(AgentKind::Claude, "✳ claude config bug", Some("claude config bug"))]
     #[case::marked_codex_words(AgentKind::Codex, "⠋ codex exec crash", Some("codex exec crash"))]
     #[case::marked_at_word(AgentKind::Claude, "✳ react@19: drop forwardRef", Some("react@19: drop forwardRef"))]

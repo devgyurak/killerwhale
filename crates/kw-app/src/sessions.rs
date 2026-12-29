@@ -458,20 +458,23 @@ impl Sessions {
                 session.title_at = now;
                 session.title_front = front;
             }
-            TerminalNotice::TitleAt { title, foreground, stable } => {
+            TerminalNotice::TitleAt { title, foreground, stable, at } => {
                 if stable {
-                    self.agents.titled(id, &title, foreground, leader, now);
+                    self.agents.titled_at(id, &title, foreground, leader, now, at);
                     session.title_front = foreground;
                 } else {
                     self.agents.titled_unknown(id);
                     session.title_front = None;
                 }
                 session.title = title;
-                session.title_at = now;
+                session.title_at = at;
             }
             TerminalNotice::Program(signal) => return self.agents.heard_at(id, signal, front),
             TerminalNotice::ProgramAt { signal, foreground, stable } => {
-                return self.agents.heard_at(id, signal, if stable { foreground } else { None });
+                if stable {
+                    return self.agents.heard_at(id, signal, foreground);
+                }
+                return self.agents.heard_unsure(id, signal);
             }
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
@@ -552,11 +555,14 @@ impl Sessions {
         bytes: &[u8],
         only_if: Option<(&AgentId, LineCheck<'_>)>,
     ) -> Result<bool, TerminalError> {
-        // What answers a question is no draft.
+        // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
+        let target = self.agents.id_at(id, terminal.foreground());
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.
             Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
-            None => self.agents.is_asking_at(id, terminal.foreground()),
+            None => {
+                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
+            }
         };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
@@ -583,8 +589,10 @@ impl Sessions {
             table.drafts.insert(id.clone(), draft);
         }
         drop(table);
-        if is_interrupt(bytes) {
-            self.agents.interrupted_at(id, terminal.foreground());
+        if is_interrupt(bytes)
+            && let Some(target) = target.as_ref()
+        {
+            self.agents.interrupt_agent(target);
         }
         Ok(true)
     }

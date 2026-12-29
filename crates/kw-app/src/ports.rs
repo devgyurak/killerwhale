@@ -608,6 +608,7 @@ pub enum TerminalNotice {
         title: String,
         foreground: Option<u32>,
         stable: bool,
+        at: Millis,
     },
     /// Folder reported by the shell through OSC 7.
     Cwd(PathBuf),
