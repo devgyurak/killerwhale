@@ -23,7 +23,7 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal, Reading};
-use kw_gui::shell::{OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
+use kw_gui::shell::{CloseTab, OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, desk_with_watching, selected};
@@ -896,6 +896,36 @@ fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_i
     assert_eq!((cursor.line, cursor.character), (3, 7));
     let own = "file crates/web/src/login.rs".to_owned();
     assert_eq!((before.contains(&own), after.contains(&own)), (false, true));
+}
+
+#[test]
+fn given_file_closed_before_its_text_was_there_when_opening_it_again_then_the_place_is_shown() {
+    // Given
+    let (mut desk, _) = desk(selected("ws_2"));
+    let (shell, goal) = (desk.shell(), Goal { line: 4, part: Some((7, 7)) });
+    let was_loading = desk
+        .cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file("crates/web/src/login.rs".into(), true, Some(goal), window, cx);
+                shell.file_shown(window, cx).unwrap().read(cx).is_loading()
+            })
+        })
+        .unwrap();
+    // The answer waits until the tasks of the window go on, which is after this.
+    desk.does(CloseTab);
+    let between = desk.tabs();
+
+    // When
+    desk.does(ReopenTab);
+    let view = open(&mut desk, "crates/web/src/login.rs");
+    desk.settle();
+
+    // Then
+    let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
+    assert_eq!((cursor.line, cursor.character), (3, 7));
+    let own = "file crates/web/src/login.rs".to_owned();
+    assert_eq!((was_loading, between.contains(&own)), (true, false));
 }
 
 /// The first row below the title of the file list, and a place below all rows.
