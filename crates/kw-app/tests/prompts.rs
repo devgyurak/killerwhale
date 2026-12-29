@@ -460,7 +460,7 @@ fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_questi
 ) {
     // Given
     let s = setup(command, None);
-    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title, Some(AGENT));
 
     // When
     let sent = s.send(false);
@@ -508,7 +508,7 @@ fn given_agent_whose_hooks_are_silent_for_long_when_prompting_then_only_a_workin
     // Given
     let s = setup("claude", Some("UserPromptSubmit"));
     s.clock.0.store(125_000, Ordering::SeqCst);
-    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+    s.sessions.agents().titled(&s.sessions.all()[0].id, title, Some(AGENT));
 
     // When
     let sent = s.send(false);

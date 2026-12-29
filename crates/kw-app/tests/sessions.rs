@@ -26,6 +26,7 @@ struct Setup {
     terminals: Arc<FakeTerminals>,
     processes: Arc<FakeProcesses>,
     files: Arc<MovedFolders>,
+    clock: Arc<SetClock>,
 }
 
 fn setup() -> Setup {
@@ -33,11 +34,12 @@ fn setup() -> Setup {
     let processes = Arc::new(FakeProcesses::default());
     processes.clear();
     let files = Arc::new(MovedFolders::default());
+    let clock = Arc::new(SetClock::default());
     let ports = SessionPorts {
         store: Arc::new(MemoryStore::default()),
         screens: Arc::new(MemoryScreens::default()),
         terminals: terminals.clone(),
-        clock: Arc::new(SetClock::default()),
+        clock: clock.clone(),
         ids: Arc::new(Counter::default()),
         processes: processes.clone(),
         files: files.clone(),
@@ -51,7 +53,7 @@ fn setup() -> Setup {
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
     sessions.agents().scan(&Vec::new, &|_| None);
-    Setup { sessions, terminals, processes, files }
+    Setup { sessions, terminals, processes, files, clock }
 }
 
 fn place(id: &WorkspaceId, path: &str) -> Workspace {
@@ -94,6 +96,11 @@ fn exit(screen: &str) -> TerminalNotice {
 
 fn working(terminals: u32, outside: u32) -> Known<Working> {
     Known::Yes(Working { terminals, outside })
+}
+
+fn send_terminal_notice(s: &Setup, notice: TerminalNotice) {
+    let sinks = s.terminals.sinks.lock().unwrap();
+    (sinks[0])(notice);
 }
 
 #[test]
@@ -621,4 +628,84 @@ fn given_terminal_the_user_has_ended_when_the_daemon_ends_before_it_is_gone_then
     // Then
     let states = ids.map(|id| s.sessions.get(&id).unwrap().is_cut_off());
     assert_eq!(states, [false, true]);
+}
+
+#[test]
+fn given_title_written_after_the_process_started_when_notice_arrives_then_the_agent_owns_it_and_time_is_kept() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+
+    // Then
+    let stored = s.sessions.get(&session.id).unwrap();
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(!agent.title_owner);
+    assert_eq!((stored.title.as_str(), stored.title_at), ("✳ Fix login", 100_000));
+    assert!(after.title_owner);
+}
+
+#[test]
+fn given_title_written_before_the_agent_was_discovered_when_it_is_found_then_it_owns_the_title() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(agent.title_owner);
+}
+
+#[test]
+fn given_title_written_before_the_process_started_when_the_agent_is_found_then_it_does_not_own_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(500, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(!agent.title_owner);
+}
+
+#[test]
+fn given_running_terminal_with_a_title_when_it_restarts_then_the_title_and_its_time_are_cleared() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(0), screen: None });
+
+    // When
+    let again = s.sessions.restart(&session.id, "/w/app".into(), None, None, None).unwrap();
+
+    // Then
+    assert_eq!((again.title.as_str(), again.title_at), ("", 0));
 }

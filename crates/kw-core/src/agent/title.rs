@@ -55,7 +55,7 @@ pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
 
 /// The summary, knowing the folders it may stand for so that a title that only names one of them is no summary.
 pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<String> {
-    if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇']) {
+    if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇', '\u{23f2}']) {
         return None;
     }
     let braille = title.trim_start().chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
@@ -64,6 +64,8 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     if text.is_empty() {
         return None;
     }
+    let text =
+        if kind == AgentKind::Opencode { text.strip_prefix("OC |").map(str::trim_start).unwrap_or(text) } else { text };
     if kind == AgentKind::Pi
         && let Some(parsed) = pi_summary(text, folders, braille)
     {
@@ -192,6 +194,13 @@ fn without_segment_spinners(text: &str) -> String {
     out
 }
 
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else { return false };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
 fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     let aliases: &[&str] = match kind {
         AgentKind::Claude => &["claude code", "claude"],
@@ -215,8 +224,13 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if WAITING.contains(&lower) {
         return true;
     }
-    if kind == AgentKind::Codex && (lower.ends_with(" - action required") || lower.starts_with("action required |")) {
-        return true;
+    if kind == AgentKind::Codex {
+        let first = lower.split('|').next().unwrap_or(lower).trim();
+        let state = first.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if state == "action required" || lower.ends_with(" - action required") || lower.starts_with("action required |")
+        {
+            return true;
+        }
     }
     if state_with_context(lower) {
         return true;
@@ -224,10 +238,13 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if lower.split_whitespace().next().is_some_and(|token| token.contains('@') && token.contains(':')) {
         return true;
     }
-    if let Some((first, rest)) = lower.split_once(char::is_whitespace)
-        && aliases.contains(&first)
-        && (rest.trim_start().starts_with('-') || rest.trim_start().starts_with('/'))
-    {
+    let words: Vec<_> = lower.split_whitespace().collect();
+    let command = words.iter().copied().find(|word| !is_env_assignment(word));
+    if command.is_some_and(|word| aliases.contains(&word)) {
+        return true;
+    }
+    let runners = ["npx", "bunx", "pnpm", "yarn", "uvx", "pipx", "node", "python", "python3"];
+    if command.is_some_and(|word| runners.contains(&word)) && words.iter().skip(1).any(|word| aliases.contains(word)) {
         return true;
     }
     let is_identity = |identity: &str| {
@@ -293,6 +310,15 @@ mod tests {
     #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
     #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
     #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", None)]
+    #[case::codex_permission_bracketed(AgentKind::Codex, "[ ! ] Action Required | shop", None)]
+    #[case::opencode_native(AgentKind::Opencode, "OC | Fix login", Some("Fix login"))]
+    #[case::opencode_native_spinner(AgentKind::Opencode, "OC | ⠋ Fix login", Some("Fix login"))]
+    #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
+    #[case::gemini_silent_working(AgentKind::Gemini, "⏲  Working… (web)", None)]
+    #[case::launch_env(AgentKind::Claude, "FOO=1 claude -c", None)]
+    #[case::launch_wrapped(AgentKind::Claude, "npx claude --resume", None)]
+    #[case::launch_args(AgentKind::Claude, "claude 'fix the bug'", None)]
+    #[case::codex_resume(AgentKind::Codex, "codex resume --last", None)]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

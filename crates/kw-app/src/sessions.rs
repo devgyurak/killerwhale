@@ -225,8 +225,14 @@ impl Sessions {
     pub fn places(&self) -> Vec<Place> {
         let table = self.table();
         let place = |(id, live): (&SessionId, &Live)| {
-            let title = table.records.get(id).map(|session| session.title.clone()).unwrap_or_default();
-            Some(Place { session: id.clone(), leader: live.terminal.leader()?, title })
+            let session = table.records.get(id)?;
+            Some(Place {
+                session: id.clone(),
+                leader: live.terminal.leader()?,
+                title: session.title.clone(),
+                title_at: session.title_at,
+                foreground: live.terminal.foreground(),
+            })
         };
         table.live.iter().filter_map(place).collect()
     }
@@ -420,12 +426,13 @@ impl Sessions {
         }
         let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
         let is_cut_off = table.shut && !is_stopped;
+        let front = table.live.get(id).and_then(|live| live.terminal.foreground());
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
             TerminalNotice::Title(title) => {
-                self.agents.titled(id, &title);
+                self.agents.titled(id, &title, front);
                 session.title = title;
                 session.title_at = now;
             }

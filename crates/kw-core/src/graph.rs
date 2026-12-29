@@ -271,6 +271,7 @@ mod tests {
             status: Status::found(0),
             started_at: 0,
             began_at: 0,
+            title_owner: false,
             ended_at: None,
             cut_off: false,
             limited: None,

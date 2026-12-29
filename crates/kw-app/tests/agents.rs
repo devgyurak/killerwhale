@@ -32,7 +32,7 @@ fn session() -> SessionId {
 }
 
 fn places() -> Vec<Place> {
-    vec![Place { session: session(), leader: LEADER, title: String::new() }]
+    vec![Place { session: session(), leader: LEADER, title: String::new(), title_at: 0, foreground: None }]
 }
 
 /// A monorepo at `/w/app` with a worktree at `/w/fix`.

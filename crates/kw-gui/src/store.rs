@@ -861,21 +861,11 @@ impl Store {
 
     /// The summary the harness put in the terminal title of the agent, when it is about its work.
     fn summary_of(&self, agent: &Agent) -> Option<String> {
-        if !agent.is_alive() {
+        if !agent.is_alive() || !agent.title_owner {
             return None;
         }
         let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
         if session.title_at < agent.began_at {
-            return None;
-        }
-        let is_newest = self
-            .state
-            .agents
-            .iter()
-            .filter(|other| other.is_alive() && other.session == agent.session)
-            .max_by_key(|other| other.started_at)
-            .is_some_and(|other| other.id == agent.id);
-        if !is_newest {
             return None;
         }
         let workspace = agent

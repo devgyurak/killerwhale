@@ -47,6 +47,9 @@ pub struct Agent {
     /// When its process began, in milliseconds since the Unix epoch. 0 when unknown.
     #[serde(default)]
     pub began_at: Millis,
+    /// Whether the terminal title was last written while this agent was in front. Never stored.
+    #[serde(default)]
+    pub title_owner: bool,
     /// Set when the program is gone. The record stays while its terminal does, so it can be resumed.
     pub ended_at: Option<Millis>,
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.

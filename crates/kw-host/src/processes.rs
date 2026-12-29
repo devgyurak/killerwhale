@@ -127,10 +127,13 @@ fn started(pid: u32) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn began(pid: u32) -> Option<SystemTime> {
-    let computer = std::fs::read_to_string("/proc/stat").ok()?;
-    let booted = computer.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()?;
-    let after = Duration::from_secs(started(pid)? / rustix::param::clock_ticks_per_second());
-    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(booted) + after)
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let uptime: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+    let since_start = started(pid)? as f64 / rustix::param::clock_ticks_per_second() as f64;
+    let age = (uptime - since_start).max(0.0);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let elapsed = now.checked_sub(Duration::try_from_secs_f64(age).ok()?)?;
+    SystemTime::UNIX_EPOCH.checked_add(elapsed)
 }
 
 #[cfg(target_os = "linux")]

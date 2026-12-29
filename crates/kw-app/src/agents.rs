@@ -58,6 +58,10 @@ pub struct Place {
     /// The first process of the terminal, which leads its terminal session.
     pub leader: u32,
     pub title: String,
+    /// When the terminal title was last set.
+    pub title_at: Millis,
+    /// Process group in front of the terminal now.
+    pub foreground: Option<u32>,
 }
 
 /// The terminals that run now. Asked for only after the processes were listed: an agent in that list may be in a terminal
@@ -146,8 +150,16 @@ impl Table {
     }
 
     /// Notes that an agent is in this terminal.
-    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis) -> Vec<Change> {
+    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, is_front: bool) -> Vec<Change> {
         agent.session = Some(place.session.clone());
+        let owns_title = is_front && !place.title.is_empty() && place.title_at >= agent.began_at;
+        if owns_title {
+            self.records
+                .values_mut()
+                .filter(|other| other.session == agent.session)
+                .for_each(|other| other.title_owner = false);
+        }
+        agent.title_owner = owns_title;
         if let Some(signal) = read_title(agent.kind, &place.title) {
             agent.status.apply(signal, Source::Title, now);
         }
@@ -237,7 +249,7 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 
 /// Without the prompts, which stay in memory.
 fn record(agent: &Agent) -> Option<Change> {
-    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), ..agent.clone() })
+    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), title_owner: false, ..agent.clone() })
 }
 
 /// Counts another try. git may never answer in a folder, as in a repository of somebody else. Then it is asked less and
@@ -774,6 +786,7 @@ impl Agents {
             status: Status::found(now),
             started_at: now,
             began_at,
+            title_owner: false,
             ended_at: None,
             cut_off: false,
             limited: None,
@@ -789,7 +802,10 @@ impl Agents {
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
-        let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
+        let is_front = place.is_some_and(|place| {
+            place.foreground.is_some_and(|front| self.ports.processes.group_of(process.pid) == Some(front))
+        });
+        let mut changes = place.map(|place| table.enter(&mut agent, place, now, is_front)).unwrap_or_default();
         changes.extend(record(&agent));
         table.records.insert(agent.id.clone(), agent);
         self.save(changes);
@@ -807,7 +823,8 @@ impl Agents {
             let now = self.ports.clock.now();
             let mut table = self.table();
             let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
-            let mut changes = table.enter(&mut agent, place, now);
+            let is_front = place.foreground.is_some_and(|front| self.ports.processes.group_of(pid) == Some(front));
+            let mut changes = table.enter(&mut agent, place, now, is_front);
             changes.extend(record(&agent));
             table.records.insert(agent.id.clone(), agent);
             self.save(changes);
@@ -1148,13 +1165,31 @@ impl Agents {
         self.table().in_session(session).is_some_and(|agent| agent.is_asking())
     }
 
-    pub fn titled(&self, session: &SessionId, title: &str) {
+    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>) {
         let now = self.ports.clock.now();
         // The caller announces the new title anyway.
-        if let Some(agent) = self.table().in_session(session)
-            && let Some(signal) = read_title(agent.kind, title)
-        {
-            agent.status.apply(signal, Source::Title, now);
+        let mut table = self.table();
+        let chosen = table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .filter(|agent| {
+                front.is_none_or(|front| {
+                    agent.pid.is_some_and(|pid| {
+                        self.ports.processes.group_of(pid) == Some(front)
+                            && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                    })
+                })
+            })
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            agent.title_owner = chosen.as_ref() == Some(&agent.id);
+            if agent.title_owner
+                && let Some(signal) = read_title(agent.kind, title)
+            {
+                agent.status.apply(signal, Source::Title, now);
+            }
         }
     }
 
