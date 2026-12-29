@@ -471,11 +471,11 @@ fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bo
     if kind == AgentKind::Claude && matches!(lower, "claude agents" | "\"claude\" agents" | "'claude' agents") {
         return true;
     }
-    if lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
-        return true;
-    }
-    let path = lower.as_bytes();
-    if path.get(1) == Some(&b':') && matches!(path.get(2), Some(b'\\' | b'/')) {
+    let path_start = lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') || {
+        let path = lower.as_bytes();
+        path.get(1) == Some(&b':') && matches!(path.get(2), Some(b'\\' | b'/'))
+    };
+    if path_start && (!marked || !lower.contains(char::is_whitespace)) {
         return true;
     }
     !lower.contains(char::is_whitespace) && lower.is_ascii() && (lower.contains('/') || lower.contains('\\'))
@@ -561,6 +561,8 @@ mod tests {
     #[case::marked_claude_words(AgentKind::Claude, "✳ claude config bug", Some("claude config bug"))]
     #[case::marked_codex_words(AgentKind::Codex, "⠋ codex exec crash", Some("codex exec crash"))]
     #[case::marked_at_word(AgentKind::Claude, "✳ react@19: drop forwardRef", Some("react@19: drop forwardRef"))]
+    #[case::marked_leading_slash(AgentKind::Claude, "✳ /compact fails on resume", Some("/compact fails on resume"))]
+    #[case::marked_leading_tilde(AgentKind::Codex, "✳ ~/.codex config is ignored", Some("~/.codex config is ignored"))]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

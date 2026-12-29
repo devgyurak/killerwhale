@@ -215,8 +215,8 @@ impl Table {
     /// Notes that an agent is in this terminal.
     fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, group: Option<u32>) -> Vec<Change> {
         agent.session = Some(place.session.clone());
-        let owns_title =
-            !place.title.is_empty() && title_is_owned(place.title_at, place.title_front, agent.began_at, group);
+        let owns_title = !place.title.is_empty()
+            && title_is_owned(agent.kind, &place.title, place.title_at, place.title_front, agent.began_at, group);
         if owns_title {
             self.records
                 .values_mut()
@@ -224,11 +224,7 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        let timely = place.title_front.is_some()
-            && place.title_front == group
-            && !place.title.is_empty()
-            && place.title_at >= agent.began_at;
-        if owns_title || timely {
+        if owns_title {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_title(agent.kind, &place.title) {
                 agent.status.apply(signal, Source::Title, now);
@@ -325,8 +321,16 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 /// A title written in the first moments after the process began may still be the shell's launch line.
 const OWN_TITLE_DELAY: Millis = 100;
 
-fn title_is_owned(title_at: Millis, title_front: Option<u32>, began_at: Millis, group: Option<u32>) -> bool {
-    title_front.is_some() && title_front == group && title_at >= began_at.saturating_add(OWN_TITLE_DELAY)
+fn title_is_owned(
+    kind: AgentKind,
+    title: &str,
+    title_at: Millis,
+    title_front: Option<u32>,
+    began_at: Millis,
+    group: Option<u32>,
+) -> bool {
+    let matches = title_front.is_some() && title_front == group && title_at >= began_at;
+    matches && (title_marks_agent(kind, title) || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
 }
 
 /// Without the prompts, which stay in memory.
@@ -1134,13 +1138,7 @@ impl Agents {
             })
             .collect();
         drop(table);
-        let mut claimed = false;
-        for place in &places {
-            if !place.title.is_empty() {
-                claimed |= self.claim_title(&place.session, &place.title, place.title_at, place.title_front);
-            }
-        }
-        if settled || claimed {
+        if settled {
             self.changes.announce();
         }
     }
@@ -1314,6 +1312,7 @@ impl Agents {
         &self,
         table: &mut Table,
         session: &SessionId,
+        title: &str,
         title_at: Millis,
         title_front: Option<u32>,
     ) -> (Option<AgentId>, bool) {
@@ -1327,7 +1326,7 @@ impl Agents {
                         let group = self.ports.processes.group_of(pid);
                         group == Some(front)
                             && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                            && title_is_owned(title_at, title_front, agent.began_at, group)
+                            && title_is_owned(agent.kind, title, title_at, title_front, agent.began_at, group)
                     })
                 })
             })
@@ -1346,7 +1345,7 @@ impl Agents {
         // The caller announces the new title anyway.
         let mut table = self.table();
         *table.title_versions.entry(session.clone()).or_default() += 1;
-        let (chosen, _) = self.choose_title_owner(&mut table, session, now, front);
+        let (chosen, _) = self.choose_title_owner(&mut table, session, title, now, front);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.in_front = front.is_some_and(|front| {
                 agent.pid.is_some_and(|pid| {
@@ -1360,25 +1359,7 @@ impl Agents {
             if let Some(signal) = read_title(agent.kind, title) {
                 agent.status.apply(signal, Source::Title, now);
             }
-        } else if let Some(front) = front {
-            let newest = table
-                .records
-                .values_mut()
-                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
-                .filter(|agent| {
-                    agent.pid.is_some_and(|pid| {
-                        self.ports.processes.group_of(pid) == Some(front)
-                            && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                    }) && now >= agent.began_at
-                })
-                .max_by_key(|agent| agent.started_at);
-            if let Some(agent) = newest {
-                agent.title_applied_at = now;
-                if let Some(signal) = read_title(agent.kind, title) {
-                    agent.status.apply(signal, Source::Title, now);
-                }
-            }
-        } else {
+        } else if front.is_none() {
             // Without a foreground group, as when the terminal cannot say, trust the title as before.
             let newest = table
                 .records
@@ -1397,65 +1378,20 @@ impl Agents {
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
     pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
-        let now = self.ports.clock.now();
-        let (mut chosen, mut changed) = self.choose_title_owner(&mut table, session, title_at, title_front);
-        if chosen.is_none()
-            && let Some(front) = title_front
-        {
-            // A title written just after start may be confirmed once it stayed unchanged past the delay.
-            let confirmed = table
-                .records
-                .values()
-                .filter(|agent| {
-                    agent.is_alive()
-                        && agent.session.as_ref() == Some(session)
-                        && title_at >= agent.began_at
-                        && now >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
-                        && agent.pid.is_some_and(|pid| {
-                            self.ports.processes.group_of(pid) == Some(front)
-                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                        })
-                })
-                .max_by_key(|agent| agent.started_at)
-                .map(|agent| agent.id.clone());
-            if let Some(id) = confirmed {
-                for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
-                    let owner = agent.id == id;
-                    changed |= agent.title_owner != owner;
-                    agent.title_owner = owner;
-                }
-                chosen = Some(id);
-            }
+        if table.records.values().any(|agent| {
+            agent.is_alive() && agent.session.as_ref() == Some(session) && agent.title_applied_at > title_at
+        }) {
+            return false;
         }
-        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
-            if agent.title_applied_at != title_at {
-                if let Some(signal) = read_title(agent.kind, title) {
-                    changed |= agent.status.apply(signal, Source::Title, now);
-                }
-                agent.title_applied_at = title_at;
+        let now = self.ports.clock.now();
+        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, title, title_at, title_front);
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
+            && agent.title_applied_at != title_at
+        {
+            if let Some(signal) = read_title(agent.kind, title) {
+                changed |= agent.status.apply(signal, Source::Title, now);
             }
-        } else if let Some(front) = title_front {
-            let newest = table
-                .records
-                .values_mut()
-                .filter(|agent| {
-                    agent.is_alive()
-                        && agent.session.as_ref() == Some(session)
-                        && agent.title_applied_at != title_at
-                        && title_at >= agent.began_at
-                        && agent.pid.is_some_and(|pid| {
-                            self.ports.processes.group_of(pid) == Some(front)
-                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
-                        })
-                        && title_marks_agent(agent.kind, title)
-                })
-                .max_by_key(|agent| agent.started_at);
-            if let Some(agent) = newest {
-                if let Some(signal) = read_title(agent.kind, title) {
-                    changed |= agent.status.apply(signal, Source::Title, now);
-                }
-                agent.title_applied_at = title_at;
-            }
+            agent.title_applied_at = title_at;
         }
         changed
     }

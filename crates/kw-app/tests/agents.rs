@@ -1694,11 +1694,11 @@ fn given_agent_title_with_a_mark_written_shortly_after_start_when_discovered_the
 
     // Then
     let agent = s.only();
-    assert_eq!((agent.title_owner, agent.status.activity), (false, Activity::Working));
+    assert_eq!((agent.title_owner, agent.status.activity), (true, Activity::Working));
 }
 
 #[test]
-fn given_unmarked_title_written_shortly_after_start_when_a_later_look_sees_it_then_it_names_and_states_the_agent() {
+fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then_it_stays_unowned() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
@@ -1719,11 +1719,42 @@ fn given_unmarked_title_written_shortly_after_start_when_a_later_look_sees_it_th
     // When
     s.clock.0.store(1_200, Ordering::SeqCst);
     s.agents.scan(&title, &owner);
+    s.agents.claim_title(&session(), "app", 1_060, Some(200));
 
     // Then
     let later = s.only();
     assert_eq!(
         ((first.title_owner, first.status.activity), (later.title_owner, later.status.activity)),
-        ((false, Activity::Idle), (true, Activity::Idle))
+        ((false, Activity::Unknown), (false, Activity::Unknown))
     );
+}
+
+#[test]
+fn given_title_changed_during_a_slow_look_when_the_snapshot_is_claimed_then_it_is_not_replayed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let old = || {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: "⠂ Fix login".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&old, &owner);
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "✳ Fix login", Some(200), Some(LEADER), 101_000);
+
+    // When
+    s.clock.0.store(102_000, Ordering::SeqCst);
+    s.agents.scan(&old, &owner);
+    let claimed = s.agents.claim_title(&session(), "⠂ Fix login", 100_000, Some(200));
+
+    // Then
+    let agent = s.only();
+    assert_eq!((claimed, agent.title_owner, agent.status.activity), (false, true, Activity::Done(Outcome::Completed)));
 }
