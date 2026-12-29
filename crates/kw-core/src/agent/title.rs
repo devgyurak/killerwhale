@@ -254,7 +254,7 @@ fn command_arguments(rest: &[&str]) -> bool {
     }
     let subcommands = ["resume", "exec", "mcp", "login", "logout", "auth", "config", "serve"];
     if subcommands.contains(&first) {
-        return true;
+        return rest.len() <= 2;
     }
     let marker = first.starts_with(['/', '~', '\\', '\'', '"', '`', '('])
         || first.starts_with("./")

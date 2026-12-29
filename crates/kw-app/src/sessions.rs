@@ -447,17 +447,18 @@ impl Sessions {
         let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
         let is_cut_off = table.shut && !is_stopped;
         let front = table.live.get(id).and_then(|live| live.terminal.foreground());
+        let leader = table.live.get(id).and_then(|live| live.terminal.leader());
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
             TerminalNotice::Title(title) => {
-                self.agents.titled(id, &title, front, now);
+                self.agents.titled(id, &title, front, leader, now);
                 session.title = title;
                 session.title_at = now;
                 session.title_front = front;
             }
-            TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
+            TerminalNotice::Program(signal) => return self.agents.heard_at(id, signal, front),
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;
@@ -541,7 +542,7 @@ impl Sessions {
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.
             Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
-            None => self.agents.is_asking(id),
+            None => self.agents.is_asking_at(id, terminal.foreground()),
         };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
@@ -569,7 +570,7 @@ impl Sessions {
         }
         drop(table);
         if is_interrupt(bytes) {
-            self.agents.interrupted(id);
+            self.agents.interrupted_at(id, terminal.foreground());
         }
         Ok(true)
     }

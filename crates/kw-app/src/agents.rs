@@ -153,6 +153,31 @@ impl Table {
         own.max_by_key(|agent| (agent.in_front, agent.started_at))
     }
 
+    fn in_session_at(
+        &mut self,
+        session: &SessionId,
+        front: Option<u32>,
+        processes: &dyn Processes,
+    ) -> Option<&mut Agent> {
+        if let Some(front) = front
+            && let Some(id) = self
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .filter(|agent| {
+                    agent.pid.is_some_and(|pid| {
+                        processes.group_of(pid) == Some(front)
+                            && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
+                    })
+                })
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone())
+        {
+            return self.records.get_mut(&id);
+        }
+        self.in_session(session)
+    }
+
     /// Notes that an agent is in this terminal.
     fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, group: Option<u32>) -> Vec<Change> {
         agent.session = Some(place.session.clone());
@@ -801,9 +826,9 @@ impl Agents {
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
         if place.is_some_and(|place| place.leader == process.pid)
-            && self.table().shell_leaders.contains_key(&process.pid)
+            && let Some(shell_title_at) = self.table().shell_leaders.get(&process.pid).copied()
         {
-            began_at = now;
+            began_at = began_at.max(shell_title_at.saturating_sub(OWN_TITLE_DELAY.saturating_sub(1)));
         }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -1191,9 +1216,13 @@ impl Agents {
 
     /// The program in a terminal reported its status, or changed the title.
     pub fn heard(&self, session: &SessionId, signal: Signal) {
+        self.heard_at(session, signal, None);
+    }
+
+    pub fn heard_at(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
         let now = self.ports.clock.now();
         let mut table = self.table();
-        let changed = match table.in_session(session) {
+        let changed = match table.in_session_at(session, front, self.ports.processes.as_ref()) {
             Some(agent) => agent.status.apply(signal, Source::Program, now),
             None => {
                 table.early.insert(session.clone(), signal);
@@ -1208,7 +1237,12 @@ impl Agents {
 
     /// Does the agent in this terminal wait for an answer?
     pub fn is_asking(&self, session: &SessionId) -> bool {
-        self.table().in_session(session).is_some_and(|agent| agent.is_asking())
+        self.is_asking_at(session, None)
+    }
+
+    pub fn is_asking_at(&self, session: &SessionId, front: Option<u32>) -> bool {
+        let mut table = self.table();
+        table.in_session_at(session, front, self.ports.processes.as_ref()).is_some_and(|agent| agent.is_asking())
     }
 
     fn choose_title_owner(
@@ -1243,7 +1277,7 @@ impl Agents {
         (chosen, changed)
     }
 
-    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>, now: Millis) {
+    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>, leader: Option<u32>, now: Millis) {
         // The caller announces the new title anyway.
         let mut table = self.table();
         let (chosen, _) = self.choose_title_owner(&mut table, session, now, front);
@@ -1261,15 +1295,25 @@ impl Agents {
                 agent.status.apply(signal, Source::Title, now);
             }
         } else {
-            let newest = table
-                .records
-                .values_mut()
-                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
-                .max_by_key(|agent| agent.started_at);
-            if let Some(agent) = newest
-                && let Some(signal) = read_title(agent.kind, title)
-            {
-                agent.status.apply(signal, Source::Title, now);
+            let from_agent_or_shell = front.is_none_or(|front| {
+                Some(front) == leader
+                    || table.records.values().any(|agent| {
+                        agent.is_alive()
+                            && agent.session.as_ref() == Some(session)
+                            && agent.pid.is_some_and(|pid| self.ports.processes.group_of(pid) == Some(front))
+                    })
+            });
+            if from_agent_or_shell {
+                let newest = table
+                    .records
+                    .values_mut()
+                    .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                    .max_by_key(|agent| agent.started_at);
+                if let Some(agent) = newest
+                    && let Some(signal) = read_title(agent.kind, title)
+                {
+                    agent.status.apply(signal, Source::Title, now);
+                }
             }
         }
     }
@@ -1308,8 +1352,13 @@ impl Agents {
 
     /// The user pressed Escape or Ctrl-C in a terminal.
     pub fn interrupted(&self, session: &SessionId) {
+        self.interrupted_at(session, None);
+    }
+
+    pub fn interrupted_at(&self, session: &SessionId, front: Option<u32>) {
         let now = self.ports.clock.now();
-        if let Some(agent) = self.table().in_session(session) {
+        let mut table = self.table();
+        if let Some(agent) = table.in_session_at(session, front, self.ports.processes.as_ref()) {
             agent.status.interrupt(now);
         }
     }
