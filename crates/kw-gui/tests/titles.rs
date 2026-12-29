@@ -205,3 +205,24 @@ fn given_title_written_by_another_program_when_named_then_the_agent_keeps_its_ta
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
 }
+
+#[test]
+fn given_an_older_agent_wrote_the_title_and_a_newer_agent_is_suspended_when_named_then_the_tab_shows_the_owner() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠂ Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+    value["agents"][0]["task"] = json!("please fix the login redirect in the router");
+    value["agents"].as_array_mut().unwrap().push(json!({
+        "id": "ag_4", "kind": "codex", "session": "se_1", "workspace": "ws_2", "cwd": "/code/shop-fix-login",
+        "conversation": null, "pid": 2, "task": "Review the login redirect", "started_at": support::desk::now() - 300_000,
+        "began_at": support::desk::now() - 310_000, "title_owner": false, "ended_at": null, "crew": [],
+        "status": {"activity": "working", "source": "hook", "since": support::desk::now() - 60_000, "seen": false, "updated": support::desk::now()},
+    }));
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}

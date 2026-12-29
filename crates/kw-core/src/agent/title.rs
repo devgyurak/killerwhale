@@ -194,6 +194,14 @@ fn without_segment_spinners(text: &str) -> String {
     out
 }
 
+fn is_agent_word(word: &str, aliases: &[&str]) -> bool {
+    let word = word.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';' | '(' | ')'));
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let simple = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".cmd")).unwrap_or(base);
+    let spaced = simple.replace(['-', '_'], " ");
+    aliases.iter().any(|alias| alias.eq_ignore_ascii_case(simple) || alias.eq_ignore_ascii_case(&spaced))
+}
+
 fn is_env_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else { return false };
     !name.is_empty()
@@ -235,17 +243,56 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
     if state_with_context(lower) {
         return true;
     }
-    if lower.split_whitespace().next().is_some_and(|token| token.contains('@') && token.contains(':')) {
+    if lower.split_whitespace().next().is_some_and(|token| {
+        token.contains('@') && token.contains(':') && !token.starts_with('@') && !token.contains('/')
+    }) {
         return true;
     }
     let words: Vec<_> = lower.split_whitespace().collect();
-    let command = words.iter().copied().find(|word| !is_env_assignment(word));
-    if command.is_some_and(|word| aliases.contains(&word)) {
-        return true;
+    let mut at = 0;
+    while at < words.len() && is_env_assignment(words[at]) {
+        at += 1;
     }
-    let runners = ["npx", "bunx", "pnpm", "yarn", "uvx", "pipx", "node", "python", "python3"];
-    if command.is_some_and(|word| runners.contains(&word)) && words.iter().skip(1).any(|word| aliases.contains(word)) {
-        return true;
+    if let Some(first) = words.get(at).copied() {
+        let wrappers = [
+            "sudo",
+            "doas",
+            "env",
+            "caffeinate",
+            "mise",
+            "npx",
+            "bunx",
+            "pnpm",
+            "yarn",
+            "uvx",
+            "pipx",
+            "node",
+            "python",
+            "python3",
+            "exec",
+            "command",
+            "nohup",
+            "nice",
+            "time",
+            "xcrun",
+            "arch",
+        ];
+        if wrappers.contains(&first) {
+            let mut next = words[at + 1..].iter().skip_while(|word| {
+                word.starts_with('-') || is_env_assignment(word) || first == "mise" && **word == "exec"
+            });
+            if next.next().is_some_and(|word| is_agent_word(word, aliases)) {
+                return true;
+            }
+        }
+        if is_agent_word(first, aliases) {
+            let rest = words[at + 1..].join(" ");
+            let command_like =
+                rest.starts_with(['-', '/', '~', '\\', '.', '\'', '"', '`', '(']) || rest.contains(" --");
+            if command_like {
+                return true;
+            }
+        }
     }
     let is_identity = |identity: &str| {
         lower == identity
@@ -319,6 +366,16 @@ mod tests {
     #[case::launch_wrapped(AgentKind::Claude, "npx claude --resume", None)]
     #[case::launch_args(AgentKind::Claude, "claude 'fix the bug'", None)]
     #[case::codex_resume(AgentKind::Codex, "codex resume --last", None)]
+    #[case::launch_wrapped_sudo(AgentKind::Claude, "sudo claude", None)]
+    #[case::launch_wrapped_sleep(AgentKind::Claude, "caffeinate -i claude", None)]
+    #[case::launch_wrapped_mise(AgentKind::Claude, "mise exec -- claude", None)]
+    #[case::launch_package(AgentKind::Claude, "npx @anthropic-ai/claude-code", None)]
+    #[case::launch_path(AgentKind::Claude, "./claude --resume", None)]
+    #[case::real_claude_word(AgentKind::Claude, "Claude hooks fail on restart", Some("Claude hooks fail on restart"))]
+    #[case::real_codex_word(AgentKind::Codex, "Codex sandbox permissions", Some("Codex sandbox permissions"))]
+    #[case::real_cursor_word(AgentKind::Grok, "Cursor position bug", Some("Cursor position bug"))]
+    #[case::real_python_word(AgentKind::Claude, "Python SDK for Claude", Some("Python SDK for Claude"))]
+    #[case::real_scoped_package(AgentKind::Claude, "@types/node: bump version", Some("@types/node: bump version"))]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,
@@ -368,6 +425,7 @@ mod tests {
     #[case::session_and_folder_pi_brand("Pi - fix-auth - web", &["web"], Some("fix-auth"))]
     #[case::session_and_folder_omp_brand("⠋ OMP - fix-auth - web", &["web"], Some("fix-auth"))]
     #[case::session_permission_word("π - fix permission - web", &["web"], Some("fix permission"))]
+    #[case::session_alias_word("π - pi extension cleanup - web", &["web"], Some("pi extension cleanup"))]
     #[case::compaction("⠂ π ~ fix-auth - web", &["web"], Some("fix-auth"))]
     #[case::compaction_folder_only("⠂ π ~ web", &["web"], None)]
     #[case::compaction_without_spinner("π ~ fix-auth - web", &["web"], None)]

@@ -42,7 +42,8 @@ pub struct Desk {
 pub fn session(id: &str, workspace: &str, dir: &str, title: &str) -> Value {
     json!({
         "id": id, "workspace": workspace, "start_dir": dir, "cwd": dir, "command": [], "name": null, "title": title,
-        "size": {"cols": 60, "rows": 12}, "started_at": now(), "title_at": now(), "state": "running",
+        "size": {"cols": 60, "rows": 12}, "started_at": now(), "title_at": now(), "title_front": null,
+        "state": "running",
     })
 }
 

@@ -221,6 +221,24 @@ impl Sessions {
         &self.agents
     }
 
+    /// Re-reads the title of each running terminal, after a scan may have added an agent while a title arrived.
+    pub fn claim_titles(&self) {
+        let current: Vec<_> = {
+            let table = self.table();
+            table
+                .records
+                .iter()
+                .filter(|(id, session)| {
+                    session.is_running() && !session.title.is_empty() && table.live.contains_key(*id)
+                })
+                .map(|(id, session)| (id.clone(), session.title_front))
+                .collect()
+        };
+        for (id, front) in current {
+            self.agents.claim_title(&id, front);
+        }
+    }
+
     /// Where agents can be running.
     pub fn places(&self) -> Vec<Place> {
         let table = self.table();
@@ -231,7 +249,7 @@ impl Sessions {
                 leader: live.terminal.leader()?,
                 title: session.title.clone(),
                 title_at: session.title_at,
-                foreground: live.terminal.foreground(),
+                title_front: session.title_front,
             })
         };
         table.live.iter().filter_map(place).collect()
@@ -282,6 +300,7 @@ impl Sessions {
             name: new.name,
             title: String::new(),
             title_at: 0,
+            title_front: None,
             size: new.size.clamped(),
             started_at: self.ports.clock.now(),
             state: SessionState::Running,
@@ -310,6 +329,7 @@ impl Sessions {
         session.started_at = self.ports.clock.now();
         session.title.clear();
         session.title_at = 0;
+        session.title_front = None;
         session.state = SessionState::Running;
         // An unreadable screen only costs the old output.
         let previous = self.ports.screens.load(id).unwrap_or_default();
@@ -435,6 +455,7 @@ impl Sessions {
                 self.agents.titled(id, &title, front);
                 session.title = title;
                 session.title_at = now;
+                session.title_front = front;
             }
             TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
             TerminalNotice::Cwd(dir) => {

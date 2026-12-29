@@ -56,6 +56,9 @@ pub struct Session {
     /// When the title was last set, to tell a title from before the agent from one it wrote.
     #[serde(default)]
     pub title_at: Millis,
+    /// Process group in front when the title was last set.
+    #[serde(default)]
+    pub title_front: Option<u32>,
     pub size: GridSize,
     pub started_at: Millis,
     #[serde(flatten)]
@@ -351,6 +354,7 @@ mod tests {
             name: None,
             title: String::new(),
             title_at: 0,
+            title_front: None,
             size: GridSize::DEFAULT,
             started_at: 1,
             state,

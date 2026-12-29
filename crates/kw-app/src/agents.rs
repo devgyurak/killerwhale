@@ -60,8 +60,8 @@ pub struct Place {
     pub title: String,
     /// When the terminal title was last set.
     pub title_at: Millis,
-    /// Process group in front of the terminal now.
-    pub foreground: Option<u32>,
+    /// Process group in front of the terminal when the title was last set.
+    pub title_front: Option<u32>,
 }
 
 /// The terminals that run now. Asked for only after the processes were listed: an agent in that list may be in a terminal
@@ -150,9 +150,12 @@ impl Table {
     }
 
     /// Notes that an agent is in this terminal.
-    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, is_front: bool) -> Vec<Change> {
+    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, group: Option<u32>) -> Vec<Change> {
         agent.session = Some(place.session.clone());
-        let owns_title = is_front && !place.title.is_empty() && place.title_at >= agent.began_at;
+        let owns_title = !place.title.is_empty()
+            && place.title_at >= agent.began_at
+            && place.title_front.is_some()
+            && place.title_front == group;
         if owns_title {
             self.records
                 .values_mut()
@@ -802,10 +805,8 @@ impl Agents {
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
-        let is_front = place.is_some_and(|place| {
-            place.foreground.is_some_and(|front| self.ports.processes.group_of(process.pid) == Some(front))
-        });
-        let mut changes = place.map(|place| table.enter(&mut agent, place, now, is_front)).unwrap_or_default();
+        let group = self.ports.processes.group_of(process.pid);
+        let mut changes = place.map(|place| table.enter(&mut agent, place, now, group)).unwrap_or_default();
         changes.extend(record(&agent));
         table.records.insert(agent.id.clone(), agent);
         self.save(changes);
@@ -823,8 +824,8 @@ impl Agents {
             let now = self.ports.clock.now();
             let mut table = self.table();
             let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
-            let is_front = place.foreground.is_some_and(|front| self.ports.processes.group_of(pid) == Some(front));
-            let mut changes = table.enter(&mut agent, place, now, is_front);
+            let group = self.ports.processes.group_of(pid);
+            let mut changes = table.enter(&mut agent, place, now, group);
             changes.extend(record(&agent));
             table.records.insert(agent.id.clone(), agent);
             self.save(changes);
@@ -1165,10 +1166,7 @@ impl Agents {
         self.table().in_session(session).is_some_and(|agent| agent.is_asking())
     }
 
-    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>) {
-        let now = self.ports.clock.now();
-        // The caller announces the new title anyway.
-        let mut table = self.table();
+    fn choose_title_owner(&self, table: &mut Table, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
         let chosen = table
             .records
             .values()
@@ -1185,12 +1183,26 @@ impl Agents {
             .map(|agent| agent.id.clone());
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.title_owner = chosen.as_ref() == Some(&agent.id);
-            if agent.title_owner
-                && let Some(signal) = read_title(agent.kind, title)
-            {
-                agent.status.apply(signal, Source::Title, now);
-            }
         }
+        chosen
+    }
+
+    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>) {
+        let now = self.ports.clock.now();
+        // The caller announces the new title anyway.
+        let mut table = self.table();
+        let chosen = self.choose_title_owner(&mut table, session, front);
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id))
+            && let Some(signal) = read_title(agent.kind, title)
+        {
+            agent.status.apply(signal, Source::Title, now);
+        }
+    }
+
+    /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
+    pub fn claim_title(&self, session: &SessionId, title_front: Option<u32>) {
+        let mut table = self.table();
+        self.choose_title_owner(&mut table, session, title_front);
     }
 
     /// The user pressed Escape or Ctrl-C in a terminal.

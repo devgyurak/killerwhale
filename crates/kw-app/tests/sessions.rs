@@ -709,3 +709,68 @@ fn given_running_terminal_with_a_title_when_it_restarts_then_the_title_and_its_t
     // Then
     assert_eq!((again.title.as_str(), again.title_at), ("", 0));
 }
+
+#[test]
+fn given_title_written_by_the_shell_before_discovery_when_the_agent_starts_then_it_does_not_own_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(!agent.title_owner);
+}
+
+#[test]
+fn given_agent_owns_the_title_when_the_shell_writes_a_new_one_then_it_loses_ownership() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(agent.title_owner);
+
+    // When
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    send_terminal_notice(&s, TerminalNotice::Title("vim main.rs".into()));
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(!after.title_owner);
+}
+
+#[test]
+fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let older = s.sessions.agents().all().into_iter().find(|agent| agent.pid == Some(200)).unwrap();
+    let newer = s.sessions.agents().all().into_iter().find(|agent| agent.pid == Some(201)).unwrap();
+
+    // When
+    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+
+    // Then
+    assert!(s.sessions.agents().get(&older.id).unwrap().title_owner);
+    assert!(!s.sessions.agents().get(&newer.id).unwrap().title_owner);
+}

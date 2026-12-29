@@ -922,12 +922,17 @@ impl Store {
         if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
             return name.to_owned();
         }
-        let agent = self
+        let living: Vec<_> = self
             .state
             .agents
             .iter()
             .filter(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive())
-            .max_by_key(|agent| agent.started_at);
+            .collect();
+        let agent = living
+            .iter()
+            .copied()
+            .find(|agent| agent.title_owner)
+            .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at));
         let Some(agent) = agent else { return crate::panes::title(session) };
         self.summary_of(agent).or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
