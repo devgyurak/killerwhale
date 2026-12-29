@@ -181,10 +181,14 @@ impl Glance {
     /// Whether a turn has begun or ended since the last glance. `before` is None for an agent that nobody has seen yet.
     pub fn after(self, before: Option<Self>) -> Option<Moment> {
         if let Some(before) = before {
-            let asked_in_wait = matches!(before.activity, Activity::NeedsYou(_)) && before.is_over;
-            if asked_in_wait && self.activity == Activity::Background {
+            if before.is_over
+                && !matches!(before.activity, Activity::NeedsYou(_))
+                && self.activity == Activity::Background
+                && self.since > before.since
+            {
                 return Some(Moment::After);
             }
+            let asked_in_wait = matches!(before.activity, Activity::NeedsYou(_)) && before.is_over;
             if asked_in_wait && self.is_busy() && !self.is_over {
                 return Some(Moment::Before);
             }
@@ -256,6 +260,8 @@ mod tests {
     #[case::unknown_asks(Some((Activity::Unknown, 1)), (Activity::NeedsYou(Need::Question), 2), Some(Moment::Before))]
     #[case::working_unknown(Some((Activity::Working, 1)), (Activity::Unknown, 2), Some(Moment::After))]
     #[case::background_unknown(Some((Activity::Background, 1)), (Activity::Unknown, 2), Some(Moment::After))]
+    #[case::whole_turn_into_wait(Some((DONE, 1)), (Activity::Background, 2), Some(Moment::After))]
+    #[case::new_wait_after_wait(Some((Activity::Background, 1)), (Activity::Background, 9), Some(Moment::After))]
     #[case::unknown_agent(None, (Activity::Working, 2), Some(Moment::Before))]
     #[case::unknown_agent_that_rests(None, (DONE, 2), None)]
     #[case::goes_on(Some((Activity::Working, 1)), (Activity::Working, 1), None)]
@@ -295,7 +301,7 @@ mod tests {
         let waits = Glance { activity: Activity::Background, since: 2, is_over: true }.after(Some(question));
 
         // Then
-        assert_eq!((starts, waits), (Some(Moment::Before), Some(Moment::After)));
+        assert_eq!((starts, waits), (Some(Moment::Before), None));
     }
 
     #[rstest]

@@ -244,7 +244,7 @@ impl Status {
         } else {
             self.before_ask = None;
         }
-        if !matches!(activity, Activity::Working | Activity::Background) {
+        if !matches!(activity, Activity::Working | Activity::Background | Activity::NeedsYou(_)) {
             self.waiting_on_subagents = false;
         }
         if self.activity != activity {
@@ -365,7 +365,6 @@ impl Status {
         }
     }
 
-    /// Everything the user has to answer, and since when each kind of it is open.
     pub fn is_turn_over(&self) -> bool {
         matches!(self.activity, Activity::Idle | Activity::Background | Activity::Done(_))
             || matches!(self.activity, Activity::NeedsYou(_)) && self.pending.is_some()
@@ -387,6 +386,7 @@ impl Status {
         false
     }
 
+    /// Everything the user has to answer, and since when each kind of it is open.
     pub fn needs(&self) -> Vec<(Need, Millis)> {
         match self.activity {
             Activity::NeedsYou(need) if self.open.is_empty() => vec![(need, self.since)],
@@ -415,8 +415,10 @@ impl Status {
             return false;
         }
         if source == Source::Hook && call.is_plugin() && matches!(signal, Signal::Working | Signal::ChildWorking) {
-            if matches!(self.activity, Activity::NeedsYou(_))
-                && self.is_answered_by(call)
+            let before = (self.activity, self.open.clone());
+            let answered = self.is_answered_by(call);
+            if answered
+                && matches!(self.activity, Activity::NeedsYou(_))
                 && let Some(previous) = self.before_ask.take()
             {
                 match previous {
@@ -436,7 +438,10 @@ impl Status {
                 self.last_real = now;
                 return true;
             }
-            return false;
+            if !answered {
+                self.show_need(now);
+            }
+            return before != (self.activity, self.open.clone());
         }
         if let Activity::NeedsYou(need) = self.activity {
             self.asked.iter_mut().for_each(|asked| asked.need = asked.need.or(Some(need)));
@@ -1609,6 +1614,40 @@ mod tests {
 
         // Then
         assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_a_subagent_only_wait_when_a_child_asks_and_ends_then_it_is_done() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.mark_waiting_on_subagents();
+        let asked = call("a1", "q1", "");
+        status.apply_call(PERMISSION, &asked, Source::Hook, 3);
+        status.apply_call(Signal::ChildWorking, &asked, Source::Hook, 4);
+
+        // When
+        let changed = status.subagents_ended(5);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.activity, Activity::Done(Outcome::Completed));
+    }
+
+    #[test]
+    fn given_two_open_questions_when_a_plugin_question_is_answered_then_the_other_stays_open() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        let plugin = Call { id: Some("toolu_plugin_1".into()), ..Call::default() };
+        let other = call("", "q1", "");
+        status.apply_call(Signal::NeedsYou(Need::Permission), &plugin, Source::Hook, 2);
+        status.apply_call(Signal::NeedsYou(Need::Question), &other, Source::Hook, 3);
+
+        // When
+        let changed = status.apply_call(Signal::Working, &plugin, Source::Hook, 4);
+
+        // Then
+        assert!(changed);
+        assert_eq!(status.needs(), [(Need::Question, 3)]);
     }
 
     #[test]

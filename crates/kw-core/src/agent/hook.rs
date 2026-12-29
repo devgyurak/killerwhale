@@ -181,7 +181,6 @@ fn background_tasks(payload: &Value) -> Option<&Vec<Value>> {
     payload.get("background_tasks").or_else(|| payload.get("backgroundTasks"))?.as_array()
 }
 
-/// Work that goes on after the agent has answered. None when the agent does not say.
 fn grok_task(task: &Value) -> Option<&'static str> {
     let kind = text(task, &["type"]).map(plain)?;
     match kind.as_str() {
@@ -191,10 +190,16 @@ fn grok_task(task: &Value) -> Option<&'static str> {
     }
 }
 
+/// Work that goes on after the agent has answered. None when the agent does not say.
+/// Work that goes on after the agent has answered. None when the agent does not say.
 fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
     if kind == AgentKind::Grok {
-        return Some(tasks.iter().any(|task| !has_ended(task) && grok_task(task).is_some()));
+        return Some(
+            tasks
+                .iter()
+                .any(|task| !has_ended(task) && !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor")),
+        );
     }
     let is_ambient = |task: &Value| {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
@@ -215,7 +220,8 @@ fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
         match grok_task(task) {
             Some("subagent") => any = true,
             Some(_) => return false,
-            None => {}
+            None if text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor") => {}
+            None => return false,
         }
     }
     any
@@ -409,7 +415,8 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
         "idleprompt" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
-        "taskcomplete" => Some(Signal::Finished { outcome: Outcome::Completed, background: false }),
+        "taskcomplete" if text(payload, &["agent_id"]).is_some() => None,
+        "taskcomplete" => Some(Signal::Unlisted { outcome: Outcome::Completed }),
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
         _ if ["permission", "approv", "allow", "confirm"].iter().any(|word| message.contains(word)) => {
