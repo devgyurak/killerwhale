@@ -78,14 +78,18 @@ impl Engine {
             return Err(busy(&format!("{} works", agent.kind.label())));
         }
         if let Some(agent) = own()
-            .find(|agent| {
-                agent.status.activity == Activity::Background
-                    || agent.status.might_have_background()
-                    || agent.crew.members().iter().any(|member| {
-                        member.is_alive() && member.workspace.as_ref().or(agent.workspace.as_ref()) == Some(id)
-                    })
-            })
+            .find(|agent| agent.status.activity == Activity::Background || agent.status.might_have_background())
             .filter(|_| !is_sure)
+        {
+            let message = format!("{} has work in the background in this worktree", agent.kind.label());
+            return Err(Failure::new(FailureKind::Blocked, message));
+        }
+        if !is_sure
+            && let Some(agent) = agents.iter().filter(|agent| agent.is_alive()).find(|agent| {
+                agent.crew.members().iter().any(|member| {
+                    member.is_alive() && member.workspace.as_ref().or(agent.workspace.as_ref()) == Some(id)
+                })
+            })
         {
             let message = format!("{} has work in the background in this worktree", agent.kind.label());
             return Err(Failure::new(FailureKind::Blocked, message));
