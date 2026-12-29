@@ -172,35 +172,36 @@ impl Table {
         processes: &dyn Processes,
     ) -> Option<&mut Agent> {
         let Some(front) = front else { return self.in_session(session) };
-        let same_agent = |agent: &&Agent, pid: u32| {
-            agent.is_alive()
-                && agent.session.as_ref() == Some(session)
-                && agent.pid == Some(pid)
-                && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
+        let living: Vec<_> =
+            self.records.values().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session)).collect();
+        if living.is_empty() {
+            return None;
+        }
+        let same_run = |agent: &Agent, pid: u32| {
+            agent.pid == Some(pid) && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
         };
-        let id = self
-            .records
-            .values()
+        let id = living
+            .iter()
             .filter(|agent| {
-                same_agent(agent, front) && agent.pid.is_some_and(|pid| processes.group_of(pid) == Some(front))
+                agent.pid.is_some_and(|pid| {
+                    processes.group_of(pid) == Some(front)
+                        && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
+                })
             })
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone())
             .or_else(|| {
-                let list = processes.list().ok()?;
-                let parents: HashMap<u32, u32> = list.iter().map(|process| (process.pid, process.parent)).collect();
                 let mut pid = front;
                 for _ in 0..64 {
-                    let found = self
-                        .records
-                        .values()
-                        .filter(|agent| same_agent(agent, pid))
+                    let found = living
+                        .iter()
+                        .filter(|agent| same_run(agent, pid))
                         .max_by_key(|agent| agent.started_at)
                         .map(|agent| agent.id.clone());
                     if found.is_some() {
                         return found;
                     }
-                    let parent = parents.get(&pid).copied()?;
+                    let parent = processes.parent_of(pid)?;
                     if parent == pid || parent <= 1 {
                         return None;
                     }

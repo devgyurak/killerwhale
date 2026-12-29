@@ -470,6 +470,9 @@ impl Sessions {
                 session.title_at = now;
             }
             TerminalNotice::Program(signal) => return self.agents.heard_at(id, signal, front),
+            TerminalNotice::ProgramAt { signal, foreground, stable } => {
+                return self.agents.heard_at(id, signal, if stable { foreground } else { None });
+            }
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;

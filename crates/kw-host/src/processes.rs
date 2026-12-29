@@ -20,6 +20,16 @@ pub struct SystemProcesses;
 /// Both are 0 for a part of the Linux kernel, and for a program that came from outside our container. `rustix` takes that for
 /// impossible, and panics.
 #[cfg(target_os = "linux")]
+fn parent(pid: u32) -> Option<u32> {
+    stat(pid)?.1.get(1)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn parent(pid: u32) -> Option<u32> {
+    about(pid).ok().flatten().map(|info| info.pbsi_ppid)
+}
+
+#[cfg(target_os = "linux")]
 fn group_and_session(pid: u32) -> Option<(u32, u32)> {
     let (_, fields) = stat(pid)?;
     Some((fields.get(2)?.parse().ok()?, fields.get(3)?.parse().ok()?))
@@ -50,6 +60,10 @@ impl Processes for SystemProcesses {
 
     fn group_of(&self, pid: u32) -> Option<u32> {
         Some(group_and_session(pid)?.0)
+    }
+
+    fn parent_of(&self, pid: u32) -> Option<u32> {
+        parent(pid)
     }
 
     fn started(&self, pid: u32) -> Option<u64> {

@@ -345,6 +345,9 @@ impl ScreenLoop {
             TerminalNotice::Title(title) => {
                 (self.notices)(TerminalNotice::TitleAt { title, foreground: before, stable });
             }
+            TerminalNotice::Program(signal) => {
+                (self.notices)(TerminalNotice::ProgramAt { signal, foreground: before, stable });
+            }
             other => (self.notices)(other),
         });
     }

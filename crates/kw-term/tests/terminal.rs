@@ -305,7 +305,7 @@ fn given_background_job_holding_the_terminal_when_shell_ends_then_session_still_
 fn start_slowly(script: &str) -> (Arc<dyn Terminal>, Receiver<TerminalNotice>) {
     let (sender, notices) = mpsc::channel();
     let hear = move |notice| {
-        if matches!(notice, TerminalNotice::Title(_)) {
+        if matches!(notice, TerminalNotice::Title(_) | TerminalNotice::TitleAt { .. }) {
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(sender.send(notice));
@@ -390,6 +390,13 @@ fn given_program_when_it_runs_and_ends_then_its_leader_is_known_only_while_it_ru
     assert!(leader.is_some_and(|pid| pid > 1));
 }
 
+fn program_signal(notice: TerminalNotice) -> (Signal, bool, bool) {
+    match notice {
+        TerminalNotice::ProgramAt { signal, foreground, stable } => (signal, foreground.is_some(), stable),
+        other => panic!("unexpected notice: {other:?}"),
+    }
+}
+
 #[test]
 fn given_program_that_reports_its_status_when_reading_then_only_reports_about_all_of_it_count() {
     // Given
@@ -409,12 +416,13 @@ fn given_program_that_reports_its_status_when_reading_then_only_reports_about_al
     let signals: Vec<_> = std::iter::from_fn(|| notices.recv_timeout(PATIENCE).ok())
         .take_while(|notice| !matches!(notice, TerminalNotice::Exited { .. }))
         .collect();
+    let read: Vec<_> = signals.into_iter().map(program_signal).collect();
     assert_eq!(
-        signals,
+        read,
         [
-            TerminalNotice::Program(Signal::Working),
-            TerminalNotice::Program(Signal::NeedsYou(Need::Permission)),
-            TerminalNotice::Program(Signal::Withdrawn),
+            (Signal::Working, true, true),
+            (Signal::NeedsYou(Need::Permission), true, true),
+            (Signal::Withdrawn, true, true),
         ]
     );
 }

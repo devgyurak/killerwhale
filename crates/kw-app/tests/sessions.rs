@@ -803,3 +803,52 @@ fn given_suspended_codex_when_the_shell_writes_a_title_then_its_status_stays() {
     let after = s.sessions.agents().all().remove(0);
     assert_eq!((working, after.status.activity), (Activity::Working, Activity::Working));
 }
+
+#[test]
+fn given_stable_title_notice_when_it_arrives_then_the_agent_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt { title: "✳ Fix login".into(), foreground: Some(200), stable: true },
+    );
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(after.title_owner);
+}
+
+#[test]
+fn given_unstable_title_notice_when_it_arrives_then_the_agent_loses_ownership_and_status() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Title("⠂ Fix login".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let owner = s.sessions.agents().all().remove(0).title_owner;
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt { title: "shop (main)".into(), foreground: Some(200), stable: false },
+    );
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(owner);
+    assert!(!after.title_owner);
+    assert_eq!(after.status.activity, Activity::Working);
+}

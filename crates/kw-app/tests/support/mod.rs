@@ -218,6 +218,10 @@ impl Processes for FakeProcesses {
         self.find(pid, |made| made.group)
     }
 
+    fn parent_of(&self, pid: u32) -> Option<u32> {
+        self.find(pid, |made| made.process.parent)
+    }
+
     fn started(&self, pid: u32) -> Option<u64> {
         self.find(pid, |made| made.started)
     }
