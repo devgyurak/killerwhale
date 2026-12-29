@@ -311,7 +311,6 @@ impl Store {
             Ok(Reply::Ui(ui)) => {
                 let mut ui = *ui;
                 let before = ui.versions.clone();
-                crate::versions::merge_runtime(&mut ui.versions, &self.ui.versions);
                 if let Some(saved) = self.home().and_then(|home| crate::versions::read_limit(&home))
                     && saved > ui.versions.limited_until
                     && saved > now()

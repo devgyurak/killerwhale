@@ -843,6 +843,24 @@ fn given_the_check_command_when_pressing_enter_again_then_it_checks_and_changes_
 }
 
 #[test]
+fn given_the_check_label_searched_when_pressing_enter_then_it_checks_not_switches() {
+    // Given
+    let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
+    desk.does(ShowSettings);
+    desk.settle();
+    desk.write("check for a new version");
+
+    // When
+    desk.press("enter", "enter");
+    answered(&mut desk);
+
+    // Then
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.window.new_versions));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(shown(&desk), Some(Check::Found("99.1.0".into())));
+}
+
+#[test]
 fn given_update_setting_chosen_when_clicking_the_check_button_and_pressing_enter_then_it_checks_again() {
     // Given
     let (mut desk, asked) = desk_saying(known(now()), Answer::List(NEWER.to_vec()));
@@ -925,6 +943,22 @@ fn given_a_partial_list_with_a_newer_release_and_a_limit_when_the_user_asks_now_
     assert_eq!(versions(&desk).newest.as_deref(), Some("99.1.0"));
     assert_eq!(read_limit(home.path()), Some(until));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn given_a_partial_list_with_the_stored_release_when_the_user_asks_now_then_it_is_reported() {
+    // Given
+    let same = br#"[{"tag_name": "v99.0.0"}]"#.to_vec();
+    let answer = Answer::Partial { bytes: same, until: None };
+    let (mut desk, _) = desk_saying(known(now()), answer);
+
+    // When
+    desk.does(kw_gui::shell::CheckNewVersion);
+    answered(&mut desk);
+
+    // Then
+    assert_eq!(shown(&desk), Some(Check::Found("99.0.0".into())));
+    assert_eq!(versions(&desk).newest.as_deref(), Some("99.0.0"));
 }
 
 #[test]

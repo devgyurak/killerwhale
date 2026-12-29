@@ -98,6 +98,12 @@ fn fetch_releases() -> Answer {
             incomplete = true;
             break;
         }
+        let is_array =
+            response.body.trim_ascii().strip_prefix(b"[").and_then(|inner| inner.strip_suffix(b"]")).is_some();
+        if !is_array {
+            incomplete = true;
+            break;
+        }
         let next = next_page(&response);
         pages.push(response);
         match next {
@@ -194,24 +200,6 @@ pub fn check_shown<'a>(
     match check {
         Check::Limited { until } if *until <= now => None,
         _ => Some(check),
-    }
-}
-
-/// Keeps a question that was answered while the stored look was on its way, instead of losing it.
-pub fn merge_runtime(loaded: &mut Versions, current: &Versions) {
-    if current.tried_at <= loaded.tried_at {
-        return;
-    }
-    let got_answer = current.asked_at > loaded.asked_at;
-    loaded.asked_at = loaded.asked_at.max(current.asked_at);
-    loaded.tried_at = current.tried_at;
-    loaded.checked_by = current.checked_by.clone();
-    loaded.last_was_answer = current.last_was_answer;
-    if got_answer {
-        loaded.newest = current.newest.clone();
-        loaded.limited_until = current.limited_until;
-    } else {
-        loaded.limited_until = loaded.limited_until.max(current.limited_until);
     }
 }
 
@@ -497,13 +485,17 @@ impl Store {
                     self.ui.versions.limited_until = until;
                     refresh = Some(until);
                 }
-                let found = read(&bytes)
-                    .and_then(|released| newest(VERSION, &released))
-                    .filter(|version| self.ui.versions.newest.as_ref().is_none_or(|old| is_after(version, old)));
-                if let Some(version) = &found {
+                let found = read(&bytes).and_then(|released| newest(VERSION, &released));
+                if let Some(version) = &found
+                    && self.ui.versions.newest.as_ref().is_none_or(|old| is_after(version, old))
+                {
                     self.ui.versions.newest = Some(version.clone());
                 }
-                let outcome = match (found, until) {
+                let reported = found.map(|version| match &self.ui.versions.newest {
+                    Some(stored) if is_after(stored, &version) => stored.clone(),
+                    _ => version,
+                });
+                let outcome = match (reported, until) {
                     (Some(version), _) => Check::Found(version),
                     (None, Some(until)) => Check::Limited { until },
                     (None, None) => Check::Unavailable,
@@ -526,7 +518,16 @@ impl Store {
         self.ui.versions.checked_by = Some(VERSION.to_owned());
         self.save(cx);
         if let Some(home) = self.home() {
-            write_limit(&home, self.ui.versions.limited_until);
+            if answered {
+                write_limit(&home, 0);
+            } else {
+                let saved = read_limit(&home).unwrap_or(0);
+                let until = self.ui.versions.limited_until.max(saved);
+                self.ui.versions.limited_until = until;
+                if until > 0 {
+                    write_limit(&home, until);
+                }
+            }
         }
         if let Some(until) = refresh {
             self.refresh_at_limit(until, cx);
@@ -872,41 +873,6 @@ mod tests {
 
         // Then
         assert_eq!(shown, Some(Check::Asking));
-    }
-
-    #[test]
-    fn given_a_failed_check_while_the_look_was_loading_when_it_arrives_then_the_try_is_kept() {
-        // Given
-        let mut loaded = Versions { asked_at: 10, tried_at: 10, newest: Some("99.0.0".into()), ..Versions::default() };
-        let current = Versions { tried_at: 20, limited_until: 40, ..Versions::default() };
-
-        // When
-        merge_runtime(&mut loaded, &current);
-
-        // Then
-        assert_eq!(
-            (loaded.asked_at, loaded.tried_at, loaded.newest.as_deref(), loaded.limited_until),
-            (10, 20, Some("99.0.0"), 40)
-        );
-    }
-
-    #[test]
-    fn given_a_successful_check_while_the_look_was_loading_when_it_arrives_then_the_answer_is_kept() {
-        // Given
-        let mut loaded = Versions {
-            asked_at: 10,
-            tried_at: 10,
-            newest: Some("99.0.0".into()),
-            limited_until: 90,
-            ..Versions::default()
-        };
-        let current = Versions { asked_at: 20, tried_at: 20, newest: None, limited_until: 0, ..Versions::default() };
-
-        // When
-        merge_runtime(&mut loaded, &current);
-
-        // Then
-        assert_eq!((loaded.asked_at, loaded.tried_at, loaded.newest, loaded.limited_until), (20, 20, None, 0));
     }
 
     #[test]

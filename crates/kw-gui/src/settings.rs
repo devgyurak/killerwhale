@@ -251,20 +251,28 @@ fn finds_backup(text: &str) -> bool {
 }
 
 /// Whose name, place in the file, or explanation has all these words.
-fn found_lines(text: &str) -> Vec<&'static Line> {
+fn line_matches(line: &Line, text: &str, with_button: bool) -> bool {
     let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
-    let is_found = |line: &&Line| {
-        let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
-        let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
-        let own = if line.id == "window.new_versions" {
-            format!("{own} {}", in_all_languages(&[later!("Check for a new version")]))
-        } else {
-            own
-        };
-        let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
-        words.iter().all(|word| all.contains(word))
+    let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
+    let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
+    let own = if with_button && line.id == "window.new_versions" {
+        format!("{own} {}", in_all_languages(&[later!("Check for a new version")]))
+    } else {
+        own
     };
-    let mut found: Vec<_> = LINES.iter().filter(|line| line.is_here()).filter(is_found).collect();
+    let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
+    words.iter().all(|word| all.contains(word))
+}
+
+fn check_button_matches(text: &str) -> bool {
+    let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
+    let own = in_all_languages(&[later!("Check for a new version")]).to_lowercase();
+    !words.is_empty() && words.iter().all(|word| own.contains(word))
+}
+
+fn found_lines(text: &str) -> Vec<&'static Line> {
+    let mut found: Vec<_> =
+        LINES.iter().filter(|line| line.is_here()).filter(|line| line_matches(line, text, true)).collect();
     found.sort_by_key(|line| PARTS.iter().position(|part| *part == line.part));
     found
 }
@@ -405,7 +413,11 @@ impl Shell {
         let backup = finds_backup(&text).then_some(Row::Backup);
         let lines = found_lines(&text).into_iter().flat_map(|line| {
             let check = (line.id == "window.new_versions").then_some(Row::CheckVersion);
-            std::iter::once(Row::Line(line)).chain(check)
+            if line.id == "window.new_versions" && check_button_matches(&text) && !line_matches(line, &text, false) {
+                check.into_iter().chain(std::iter::once(Row::Line(line))).collect::<Vec<_>>()
+            } else {
+                std::iter::once(Row::Line(line)).chain(check).collect()
+            }
         });
         lines.chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
     }
