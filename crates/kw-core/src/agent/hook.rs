@@ -656,9 +656,8 @@ pub fn shorten(payload: &Value) -> Value {
             .take(MOST_TASKS);
         short.insert("tool_calls".into(), ids.collect());
     }
-    if let Some(ids) = text(payload, &["prompt"]).map(notification_tasks).filter(|ids| !ids.is_empty()) {
-        short.insert("background_ended_ids".into(), ids.into());
-    }
+    let ended_ids = text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default();
+    short.insert("background_ended_ids".into(), ended_ids.into());
     if let Some((kind, task)) = called(payload) {
         short.insert("tool_input".into(), json!({"agent_type": kind, "description": task}));
     }
@@ -736,47 +735,66 @@ fn notification_task(block: &str) -> Option<(String, bool)> {
 }
 
 fn notification_tasks(prompt: &str) -> Vec<String> {
-    let mut ids = Vec::new();
     let rest = prompt.trim_start();
     if !rest.starts_with("<task-notification>") {
-        return ids;
+        return Vec::new();
     }
-    fn parse(rest: &str, depth: usize) -> Option<Vec<String>> {
-        if depth > 64 {
+    let tag = "</task-notification>";
+    let mut ends = Vec::new();
+    let mut from = 0;
+    while let Some(at) = rest[from..].find(tag) {
+        let end = from + at + tag.len();
+        ends.push(end);
+        from = end;
+        if ends.len() >= 256 {
+            break;
+        }
+    }
+    let mut memo: std::collections::HashMap<usize, Option<Vec<String>>> = std::collections::HashMap::new();
+    fn solve(
+        rest: &str,
+        start: usize,
+        ends: &[usize],
+        memo: &mut std::collections::HashMap<usize, Option<Vec<String>>>,
+        depth: usize,
+    ) -> Option<Vec<String>> {
+        if let Some(known) = memo.get(&start) {
+            return known.clone();
+        }
+        if depth > 255 {
             return None;
         }
-        let start = rest.find("<task-notification>")?;
-        if !rest[..start].trim().is_empty() {
-            return None;
-        }
-        let after = &rest[start..];
-        let tag = "</task-notification>";
-        let mut from = "<task-notification>".len();
-        while let Some(at) = after[from..].find(tag) {
-            let end = from + at + tag.len();
-            let block = &after[..end];
-            if block.contains("</result>") && !block.contains("<result>") {
-                from = end;
-                continue;
-            }
-            let tail = after[end..].trim_start();
-            if tail.is_empty() || tail.starts_with("<task-notification>") {
-                let next = if tail.is_empty() { Some(Vec::new()) } else { parse(tail, depth + 1) };
-                if let Some(mut rest_ids) = next {
-                    let mut found = Vec::new();
-                    if let Some((id, true)) = notification_task(block) {
-                        found.push(id);
-                    }
-                    found.append(&mut rest_ids);
-                    return Some(found);
+        let found = (|| {
+            for &end in ends.iter().filter(|end| **end > start) {
+                let block = rest.get(start..end)?;
+                if !block.starts_with("<task-notification>") {
+                    continue;
                 }
+                if block.contains("</result>") && !block.contains("<result>") {
+                    continue;
+                }
+                let Some((id, ended)) = notification_task(block) else { continue };
+                let tail = &rest[end..];
+                let trimmed = tail.trim_start();
+                let suffix = if trimmed.is_empty() {
+                    Some(Vec::new())
+                } else if trimmed.starts_with("<task-notification>") {
+                    let next = end + tail.len() - trimmed.len();
+                    solve(rest, next, ends, memo, depth + 1)
+                } else {
+                    continue;
+                };
+                let Some(mut suffix) = suffix else { continue };
+                let mut ids = if ended { vec![id] } else { Vec::new() };
+                ids.append(&mut suffix);
+                return Some(ids);
             }
-            from = end;
-        }
-        None
+            None
+        })();
+        memo.insert(start, found.clone());
+        found
     }
-    ids.extend(parse(rest, 0).unwrap_or_default());
-    ids
+    solve(rest, 0, &ends, &mut memo, 0).unwrap_or_default()
 }
 
 fn claude_stopped_task(payload: &Value) -> Option<String> {
@@ -869,11 +887,10 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && starts_claude_background(payload);
     let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
     let background_ended_ids = if kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none() {
-        payload
-            .get("background_ended_ids")
-            .and_then(Value::as_array)
-            .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_else(|| text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default())
+        match payload.get("background_ended_ids").and_then(Value::as_array) {
+            Some(ids) => ids.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            None => text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default(),
+        }
     } else {
         Vec::new()
     };
@@ -1558,6 +1575,30 @@ mod tests {
 
         // Then
         assert_eq!(report.background_ids, ["s1"]);
+    }
+
+    #[test]
+    fn given_many_statusless_notifications_and_trailing_text_when_read_then_none_become_ended() {
+        // Given
+        let prompt = format!("{} trailing", "<task-notification><task-id>x</task-id></task-notification>".repeat(40));
+
+        // When
+        let ids = notification_tasks(&prompt);
+
+        // Then
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn given_prompt_without_notifications_when_shortened_then_the_ids_field_is_empty_and_present() {
+        // Given
+        let payload = json!({"hook_event_name": "UserPromptSubmit", "prompt": "hello"});
+
+        // When
+        let short = shorten(&payload);
+
+        // Then
+        assert_eq!(short.get("background_ended_ids"), Some(&json!([])));
     }
 
     #[test]

@@ -253,7 +253,7 @@ pub struct Status {
     #[serde(default)]
     grok_unknown: bool,
     /// Grok completion messages that matched no running id, so a late start can be ignored.
-    #[serde(default)]
+    #[serde(skip)]
     grok_finished: Vec<String>,
     /// Number of finished turns, to notice a whole turn between two glances.
     #[serde(default)]
@@ -490,6 +490,12 @@ impl Status {
                 || saved.grace
                 || !saved.tasks.is_empty()
                 || (saved.grok_shells.is_empty() && !saved.waiting_on_subagents && !saved.grok_unknown));
+        let mut tasks = saved.tasks;
+        for id in &self.waiting_tasks {
+            if !tasks.contains(id) {
+                tasks.push(id.clone());
+            }
+        }
         self.enter(Activity::Background, now);
         self.pending = Some(saved.outcome);
         self.background_done = false;
@@ -497,7 +503,7 @@ impl Status {
         self.waiting_on_subagents = saved.waiting_on_subagents;
         self.grok_shells = saved.grok_shells;
         self.grok_unknown = saved.grok_unknown;
-        self.waiting_tasks = saved.tasks;
+        self.waiting_tasks = tasks;
         self.unconfirmed = unconfirmed;
         self.grace = saved.grace;
         true
@@ -1197,8 +1203,19 @@ impl Status {
         self.last_real = now;
         match signal {
             Signal::Started => {
-                let grace = (self.activity == Activity::Background && self.grace)
-                    || self.saved.as_ref().is_some_and(|saved| saved.grace);
+                let graced = if self.activity == Activity::Background && self.grace {
+                    Some(self.waiting_tasks.as_slice())
+                } else {
+                    self.saved.as_ref().filter(|saved| saved.grace).map(|saved| saved.tasks.as_slice())
+                };
+                let outside_grace = graced.is_some_and(|ids| {
+                    self.started_background.iter().any(|id| !ids.contains(id))
+                        || self.waiting_tasks.iter().any(|id| !ids.contains(id))
+                        || !self.grok_shells.is_empty()
+                        || self.waiting_on_subagents
+                        || self.grok_unknown
+                });
+                let grace = graced.is_some() && !outside_grace;
                 let had_background = !grace
                     && (self.activity == Activity::Background
                         || self.pending.is_some()
@@ -1254,7 +1271,9 @@ impl Status {
                         self.pending = None;
                         self.background_done = false;
                         self.background_done_at = None;
-                        self.waiting_on_subagents = false;
+                        if !self.background_maybe {
+                            self.waiting_on_subagents = false;
+                        }
                     }
                     self.note_main_work_in_question();
                 }
@@ -4009,6 +4028,55 @@ mod tests {
         assert!(status.started_background.is_empty());
         assert_eq!(waiting, (Activity::Done(Outcome::Interrupted), false));
         assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_saved_grace_wait_with_newer_task_when_session_starts_then_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(DONE, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.note_background_started(Some("b2"));
+
+        // When
+        status.apply(Signal::Started, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.activity, Activity::Idle);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_failed_grok_subagent_and_child_question_when_main_tool_reports_then_subagent_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.mark_waiting_on_subagents();
+        status.apply(Signal::Unlisted { outcome: Outcome::Failed }, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.apply_call(PERMISSION, &call("a1", "q1", ""), Source::Hook, 4);
+
+        // When
+        status.apply_call(Signal::Working, &call("", "t1", "read"), Source::Hook, 5);
+
+        // Then
+        assert!(status.waiting_on_subagents);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_saved_wait_and_subagent_listed_tasks_when_unlisted_end_restores_then_both_ids_stay() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["s1".into()]);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+        status.set_background_tasks(&["s1".into(), "s2".into()]);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
+
+        // Then
+        assert_eq!(status.waiting_tasks, ["s1", "s2"]);
     }
 
     #[test]
