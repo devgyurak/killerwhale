@@ -19,11 +19,12 @@ const own = (line: number, x: number, time: number) => {
 const together = (x: number, time: number) => 0.34 * Math.sin(2.1 * x * TURN - 0.7 * time) * (0.8 + 0.2 * Math.sin(x * 4 - time * 0.3));
 const spread = (line: number, count: number) => (count === 1 ? 0 : (line / (count - 1)) * 2 - 1);
 
-interface Form { count: number; weight: (line: number, count: number) => number; at: (line: number, count: number, x: number, time: number, trouble: number) => number }
+interface Form { count: number; calls?: number; weight: (line: number, count: number) => number; at: (line: number, count: number, x: number, time: number, trouble: number) => number }
 const FORMS: Record<string, Form> = {
-  // Many become one.
+  // Many become one. The voice that waits for an answer is heard in it, too.
   gather: {
     count: 7,
+    calls: 2,
     weight: () => 0.42,
     at(line, count, x, time) {
       const joined = smooth(0.12, 0.72, x);
@@ -80,7 +81,7 @@ function sing(canvas: HTMLCanvasElement) {
   // The line of one agent says the same as the mark beside it: it moves at work, stops for an answer, and rests when done.
   const agent = voice === undefined ? null : canvas.closest<HTMLElement>("[data-state]");
   const radar = voices === "harmony" ? document.querySelector("[data-radar]") : null;
-  let [width, high, dots, color] = [0, 0, 1, ""];
+  let [width, high, dots, color, signal] = [0, 0, 1, "", ""];
   let [time, last, frame, trouble, lively] = [Number(voice ?? 0) * 7, 0, 0, 0, 1];
   let isSeen = false;
 
@@ -98,15 +99,27 @@ function sing(canvas: HTMLCanvasElement) {
     paper!.strokeStyle = color;
     paper!.lineWidth = 1.25;
     if (form) {
-      for (let at = form.count - 1; at >= 0; at--) line((x) => form.at(at, form.count, x, time, trouble), form.weight(at, form.count));
+      for (let at = form.count - 1; at >= 0; at--) {
+        paper!.strokeStyle = at === form.calls ? called() : color;
+        paper!.lineWidth = at === form.calls ? 1.9 : 1.25;
+        line((x) => form.at(at, form.count, x, time, trouble), at === form.calls ? 1 : form.weight(at, form.count));
+      }
     } else {
       const which = Number(voice);
       line((x) => own(which, x * 1.4, time * 3) * 2.3 * lively, 0.9);
     }
   }
 
+  function called() {
+    const fade = paper!.createLinearGradient(0, 0, width, 0);
+    fade.addColorStop(0.3, signal);
+    fade.addColorStop(0.66, color);
+    return fade;
+  }
+
   function look() {
-    color = getComputedStyle(canvas).color;
+    const style = getComputedStyle(canvas);
+    [color, signal] = [style.color, style.getPropertyValue("--signal").trim()];
   }
 
   function wanted() {

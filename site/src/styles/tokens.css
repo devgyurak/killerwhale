@@ -1,67 +1,8 @@
-/* Seiren: ink of deep water and the color of foam. --voice is only for waves.
+/* The colors of the window: crates/kw-gui/src/theme.rs, Palette::light and Palette::dark.
    --signal only means "this needs you". It is never used for buttons, links, or decoration. */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  --sunken: #dfe7e4;
-  --ground: #f3f6f3;
-  --panel: #e9efec;
-  --hover: #d9e2df;
-  --selected: #cbd8d4;
-  --line: #c3d0cc;
-  --text: #0e2024;
-  --dim: #34494c;
-  --faint: #4b6063;
-  --signal: #943700;
-  --waiting: #edd9c4;
-  --danger: #a0201b;
-  --added: #35662f;
-  --added-ground: #dcebd9;
-  --added-word: #b9d8b2;
-  --removed: #9c3a24;
-  --removed-ground: #f7e5dd;
-  --removed-word: #eec5b7;
-  --voice: #2c6a6c;
-  --water: #07161b;
-  --deepest: #030b0e;
-  --air: var(--ground);
-  --surface: #8fa8a5;
-  --font: "Hanken Grotesk Variable", "Pretendard Variable", sans-serif;
-  --mono: "JetBrains Mono Variable", "Pretendard Variable", ui-monospace, monospace;
-  --out: cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-:root[data-theme="dark"],
-.deep {
-  color-scheme: dark;
-  --sunken: #050f13;
-  --ground: #0a1b21;
-  --panel: #0e232a;
-  --hover: #15303a;
-  --selected: #1b3a45;
-  --line: #1f3d47;
-  --text: #e6efeb;
-  --dim: #aebfbc;
-  --faint: #879d9b;
-  --signal: #ff7a1a;
-  --waiting: #27190e;
-  --danger: #f0756b;
-  --added: #8fc08a;
-  --added-ground: #11302b;
-  --added-word: #22513f;
-  --removed: #dd8f80;
-  --removed-ground: #2f1e1f;
-  --removed-word: #5b3230;
-  --voice: #b9ddd3;
-}
-:root[data-theme="dark"] {
-  /* The page is nearly as dark as water, so the air is lighter just above it, and light lies on its surface. */
-  --air: #17343d;
-  --water: #050f13;
-  --deepest: #02080a;
-  --surface: #87a5a2;
-}
-/* The window keeps the colors it has in the program: crates/kw-gui/src/theme.rs, Palette::light and Palette::dark. */
-:root .window {
   --sunken: #ebe6db;
   --ground: #fbf9f4;
   --panel: #f4f0e8;
@@ -71,17 +12,28 @@
   --text: #23201b;
   --dim: #474239;
   --faint: #585247;
+  --signal: #943700;
+  --waiting: #edd9c4;
+  --danger: #a0201b;
   --added: #4c6b1f;
   --added-ground: #e9f0dc;
   --added-word: #cbdeb1;
   --removed: #9c3a24;
   --removed-ground: #f7e5dd;
   --removed-word: #eec5b7;
-  color: var(--text);
+  /* Only for waves. */
+  --voice: #5c5548;
+  --water: #171614;
+  --deepest: #0f0e0d;
+  --air: var(--ground);
+  --surface: var(--line);
+  --font: "Hanken Grotesk Variable", "Pretendard Variable", sans-serif;
+  --mono: "JetBrains Mono Variable", "Pretendard Variable", ui-monospace, monospace;
+  --out: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-/* The terminal in it is dark in both themes. */
-:root[data-theme="dark"] .window,
-:root .window .deep {
+:root[data-theme="dark"],
+.deep {
+  color-scheme: dark;
   --sunken: #0f0e0d;
   --ground: #171614;
   --panel: #1f1d1a;
@@ -91,10 +43,21 @@
   --text: #eae5db;
   --dim: #bdb6a9;
   --faint: #a0998c;
+  --signal: #ff7a1a;
+  --waiting: #27190e;
+  --danger: #f0756b;
   --added: #93b37c;
   --added-ground: #1f2a1c;
   --added-word: #364d2d;
   --removed: #cf8476;
   --removed-ground: #2f1e1a;
   --removed-word: #58332b;
+  --voice: #d9d3c6;
+}
+:root[data-theme="dark"] {
+  /* The page is nearly as dark as water, so the air is lighter just above it, and light lies on its surface. */
+  --water: #0a0908;
+  --deepest: #060505;
+  --air: #2e2a25;
+  --surface: #a0998c;
 }

@@ -169,8 +169,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | License | MIT, in the name of "The killerwhale authors" |
 | Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
-| Name on the site | Seiren, on a branch of its own that is not merged yet. A release puts the site online, so merging it shows the new name while the program still has the old one. The sign is a provisional one, and nobody has checked yet whether the name is free to use |
-| Colors of the site | Those of deep water around the window, which keeps the warm colors it has in the program. Orange still only means that an agent needs the user |
+| Name on the site | Seiren, on a branch of its own that is not merged yet. A release puts the site online, so merging it shows the new name while the program still has the old one. The sign, several voices that join into one line, is decided. Nobody has checked yet whether the name is free to use |
+| Colors of the site | Those of the program: black, white, and the warm grays between them. Orange is the only accent, and still only means that an agent needs the user. In the wave at the top it is the one voice that waits |
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 

@@ -26,10 +26,15 @@
     <script>
       // Several voices that become one, as at the top of the landing page (src/scripts/voices.ts).
       const paper = document.querySelector("canvas").getContext("2d");
-      paper.strokeStyle = getComputedStyle(document.querySelector("canvas")).color;
+      const voice = getComputedStyle(document.querySelector("canvas")).color;
       paper.lineWidth = 2.6;
-      paper.globalAlpha = 0.5;
       for (let line = 0; line < 7; line++) {
+        // One of them is the agent that waits for an answer.
+        const fade = paper.createLinearGradient(1100, 0, 1900, 0);
+        fade.addColorStop(0, line === 2 ? "#ff7a1a" : voice);
+        fade.addColorStop(1, voice);
+        paper.strokeStyle = fade;
+        paper.globalAlpha = line === 2 ? 1 : 0.5;
         paper.beginPath();
         for (let x = 0; x <= 1; x += 0.004) {
           const part = Math.min(1, Math.max(0, (x - 0.4) / 0.42));
