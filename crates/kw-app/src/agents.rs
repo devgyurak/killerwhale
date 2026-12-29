@@ -367,6 +367,9 @@ impl Table {
         processes: &dyn Processes,
     ) -> Vec<Change> {
         agent.session = Some(place.session.clone());
+        agent.in_front = place.foreground.is_some_and(|front| {
+            in_front_with_groups(processes, &self.last_processes, &self.last_groups, agent, front)
+        });
         let title_in_front = {
             let snapshot = &self.last_processes;
             let groups = &self.last_groups;
@@ -1282,7 +1285,8 @@ impl Agents {
                 if agent.in_front != in_front {
                     settled = true;
                     if in_front {
-                        front_since.insert(agent.id.clone(), now);
+                        let since = place.map(|place| place.title_at).filter(|at| *at > 0).unwrap_or(now);
+                        front_since.insert(agent.id.clone(), since);
                     }
                     agent.in_front = in_front;
                 }
@@ -1649,7 +1653,7 @@ impl Agents {
                 let in_front = front
                     .is_some_and(|front| in_front_with_groups(processes, last_processes, last_groups, agent, front));
                 if in_front && !agent.in_front {
-                    front_since.insert(agent.id.clone(), now);
+                    front_since.insert(agent.id.clone(), title_at);
                 }
                 agent.in_front = in_front;
             }
@@ -1743,7 +1747,9 @@ impl Agents {
     pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
         let mut table = self.table();
         if table.records.values().any(|agent| {
-            agent.is_alive() && agent.session.as_ref() == Some(session) && agent.title_applied_at > title_at
+            agent.is_alive()
+                && agent.session.as_ref() == Some(session)
+                && (agent.title_applied_at > title_at || agent.title_owner && agent.title_applied_at == title_at)
         }) {
             return false;
         }
