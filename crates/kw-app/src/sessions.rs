@@ -482,13 +482,20 @@ impl Sessions {
                 session.title_at = now;
                 session.title_front = front;
             }
-            TerminalNotice::TitleAt { title, foreground, stable, at } => {
+            TerminalNotice::TitleAt { title, foreground, after, stable, at } => {
                 if stable {
                     self.agents.titled_at(id, &title, foreground, leader, now, at);
                     session.title_front = foreground;
                 } else {
-                    self.agents.titled_unknown(id);
-                    session.title_front = None;
+                    let recovered = after
+                        .filter(|after| Some(*after) != foreground)
+                        .filter(|after| self.agents.titled_after(id, &title, *after, leader, now, at));
+                    if let Some(after) = recovered {
+                        session.title_front = Some(after);
+                    } else {
+                        self.agents.titled_unknown(id);
+                        session.title_front = None;
+                    }
                 }
                 session.title = title;
                 session.title_at = at;

@@ -607,6 +607,7 @@ pub enum TerminalNotice {
     TitleAt {
         title: String,
         foreground: Option<u32>,
+        after: Option<u32>,
         stable: bool,
         at: Millis,
     },

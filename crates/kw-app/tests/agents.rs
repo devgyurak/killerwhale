@@ -1880,3 +1880,22 @@ fn given_child_group_title_without_activity_mark_when_read_then_the_agent_keeps_
     assert!(!agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Unknown);
 }
+
+#[test]
+fn given_script_with_job_control_below_the_agent_when_its_child_group_writes_a_title_then_the_agent_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "/opt/bin/claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.scan();
+    assert_eq!(s.only().pid, Some(200));
+
+    // When
+    s.agents.titled(&session(), "✳ Fix login", Some(201), Some(LEADER), 100_000);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Idle);
+}

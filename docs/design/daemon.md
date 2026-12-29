@@ -65,7 +65,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - `kw-term` runs four threads per terminal: reader, screen, writer, waiter.
 - Queues are bounded, so output that arrives faster than it is processed slows the program instead of filling memory.
 - The daemon's libghostty state is authoritative and answers the queries programs send.
-- A title or program report carries the foreground group and time sampled by the reader around the terminal read; when the group changed, the title names no agent and changes no status, and an unstable report reaches only an agent in front through either sampled group, including a dead leader's living members, or waits; a title applies only to the agent whose own group is in front.
+- A title or program report carries the foreground group and time sampled by the reader around the terminal read; when the group changed, the title names no agent and changes no status, and an unstable report reaches only an agent in front through either sampled group, including a dead leader's living members, or waits; a marked title retries the after group, and a title applies only to the agent whose own group, or a same-kind descendant's group under a wrapper, is in front except when the terminal cannot name a group.
 - A client gets a snapshot of that state and then the same bytes, with no gap between them.
 - A client that falls too far behind is cut off and attaches again.
 - Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds, including jobs that were started while the session was ending.

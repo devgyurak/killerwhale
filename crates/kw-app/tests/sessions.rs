@@ -13,7 +13,7 @@ use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
 use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
-use kw_core::agent::{Activity, Need, Signal};
+use kw_core::agent::{Activity, Need, Outcome, Signal};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -819,7 +819,13 @@ fn given_stable_title_notice_when_it_arrives_then_the_agent_owns_it() {
     // When
     send_terminal_notice(
         &s,
-        TerminalNotice::TitleAt { title: "✳ Fix login".into(), foreground: Some(200), stable: true, at: 100_000 },
+        TerminalNotice::TitleAt {
+            title: "✳ Fix login".into(),
+            foreground: Some(200),
+            after: None,
+            stable: true,
+            at: 100_000,
+        },
     );
 
     // Then
@@ -843,7 +849,13 @@ fn given_unstable_title_notice_when_it_arrives_then_the_agent_loses_ownership_an
     // When
     send_terminal_notice(
         &s,
-        TerminalNotice::TitleAt { title: "shop (main)".into(), foreground: Some(200), stable: false, at: 100_000 },
+        TerminalNotice::TitleAt {
+            title: "shop (main)".into(),
+            foreground: Some(200),
+            after: None,
+            stable: false,
+            at: 100_000,
+        },
     );
 
     // Then
@@ -851,6 +863,36 @@ fn given_unstable_title_notice_when_it_arrives_then_the_agent_loses_ownership_an
     assert!(owner);
     assert!(!after.title_owner);
     assert_eq!(after.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_unstable_title_with_marked_after_group_when_it_arrives_then_ownership_recovers() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Title("⠂ Fix login".into()));
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "✳ Fix login".into(),
+            foreground: Some(999),
+            after: Some(200),
+            stable: false,
+            at: 100_000,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Done(Outcome::Completed));
 }
 
 #[test]

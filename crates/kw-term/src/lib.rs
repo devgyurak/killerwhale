@@ -361,7 +361,7 @@ impl ScreenLoop {
         self.broadcast(&TerminalEvent::Output(bytes.into()));
         notices.into_iter().for_each(|notice| match notice {
             TerminalNotice::Title(title) => {
-                (self.notices)(TerminalNotice::TitleAt { title, foreground, stable, at });
+                (self.notices)(TerminalNotice::TitleAt { title, foreground, after, stable, at });
             }
             TerminalNotice::Program(signal) => {
                 (self.notices)(TerminalNotice::ProgramAt { signal, foreground, after, stable });
