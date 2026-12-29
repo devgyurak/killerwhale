@@ -1584,3 +1584,73 @@ fn given_shell_that_execs_an_agent_when_its_title_arrives_before_the_next_look_t
     assert!(agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Working);
 }
+
+#[test]
+fn given_program_report_when_agent_was_out_of_front_then_it_applies_once_in_front_again() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+    let before = s.only().status.activity;
+
+    // When
+    s.agents.titled(&session(), "shop (main)", Some(200), Some(LEADER), 1_000);
+
+    // Then
+    assert_eq!((before, s.only().status.activity), (Activity::Unknown, Activity::NeedsYou(Need::Permission)));
+}
+
+#[test]
+fn given_shell_title_written_after_the_last_look_when_it_execs_then_it_does_not_become_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title("shop (main)", 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+}
+
+#[test]
+fn given_agent_title_with_a_mark_written_shortly_after_start_when_discovered_then_it_sets_the_status() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(1_060, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "⠋ Working | web".into(),
+                title_at: 1_060,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.title_owner, agent.status.activity), (false, Activity::Working));
+}

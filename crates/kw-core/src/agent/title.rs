@@ -52,6 +52,30 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
     }
 }
 
+/// Whether a title carries the agent's own activity mark, which a shell does not write.
+pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
+    let text = title.trim_start();
+    if text.chars().take(3).any(is_activity) {
+        return true;
+    }
+    kind == AgentKind::Codex
+        && text.split('|').next().is_some_and(|first| {
+            let state = first.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            matches!(
+                state.as_str(),
+                "working"
+                    | "thinking"
+                    | "running"
+                    | "waiting"
+                    | "starting"
+                    | "ready"
+                    | "idle"
+                    | "done"
+                    | "action required"
+            )
+        })
+}
+
 /// What a harness wrote in its terminal title about its work, without the mark of what it does. None when the title
 /// says nothing about the work, such as the name of the agent, its state, or a folder.
 pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
@@ -63,6 +87,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇', '\u{23f2}']) {
         return None;
     }
+    let marked = title_marks_agent(kind, title);
     let leading = title.trim_start().chars().next();
     let braille = leading.is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
     let leading_mark = leading.filter(|c| is_activity(*c)).map(|c| c.to_string());
@@ -100,7 +125,7 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
         return parsed;
     }
     let lower = text.to_lowercase();
-    if is_unusable(kind, &lower, text) {
+    if is_unusable(kind, &lower, text, marked) {
         return None;
     }
     Some(text.to_owned())
@@ -166,7 +191,7 @@ fn pi_summary(text: &str, folders: &[&str], compaction: bool) -> Option<Option<S
             body.strip_suffix(&suffix).map(str::trim).filter(|session| !session.is_empty())
         })
         .unwrap_or(body);
-    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase(), label) {
+    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase(), label, false) {
         return Some(None);
     }
     Some(Some(label.to_owned()))
@@ -370,7 +395,7 @@ fn agent_aliases(kind: AgentKind) -> &'static [&'static str] {
     }
 }
 
-fn is_unusable(kind: AgentKind, lower: &str, original: &str) -> bool {
+fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bool {
     let aliases = agent_aliases(kind);
     let states = ["ready", "idle", "done", "working", "thinking", "running"];
     let state_with_context = |text: &str| {
@@ -391,21 +416,25 @@ fn is_unusable(kind: AgentKind, lower: &str, original: &str) -> bool {
     if state_with_context(lower) {
         return true;
     }
-    if lower.split_whitespace().next().is_some_and(|token| {
-        token.contains('@') && token.contains(':') && !token.starts_with('@') && !token.contains('/')
-    }) {
-        return true;
-    }
-    if lower.starts_with('-') {
-        return true;
-    }
-    let lower_parts = lower.split("&&").flat_map(|part| part.split(';'));
-    let original_parts = original.split("&&").flat_map(|part| part.split(';'));
-    if lower_parts
-        .zip(original_parts)
-        .any(|(part, source)| starts_with_launch_command(part.trim(), source.trim(), aliases))
+    if !marked
+        && lower.split_whitespace().next().is_some_and(|token| {
+            token.contains('@') && token.contains(':') && !token.starts_with('@') && !token.contains('/')
+        })
     {
         return true;
+    }
+    if !marked && lower.starts_with('-') {
+        return true;
+    }
+    if !marked {
+        let lower_parts = lower.split("&&").flat_map(|part| part.split(';'));
+        let original_parts = original.split("&&").flat_map(|part| part.split(';'));
+        if lower_parts
+            .zip(original_parts)
+            .any(|(part, source)| starts_with_launch_command(part.trim(), source.trim(), aliases))
+        {
+            return true;
+        }
     }
     let is_identity = |identity: &str| {
         lower == identity
@@ -529,6 +558,9 @@ mod tests {
     #[case::subcommand_prose(AgentKind::Claude, "Claude config", Some("Claude config"))]
     #[case::command_option_value(AgentKind::Claude, "claude --model opus", None)]
     #[case::command_resume_id(AgentKind::Codex, "codex resume abc123", None)]
+    #[case::marked_claude_words(AgentKind::Claude, "✳ claude config bug", Some("claude config bug"))]
+    #[case::marked_codex_words(AgentKind::Codex, "⠋ codex exec crash", Some("codex exec crash"))]
+    #[case::marked_at_word(AgentKind::Claude, "✳ react@19: drop forwardRef", Some("react@19: drop forwardRef"))]
     #[case::claude_permission_word(AgentKind::Claude, "✳ Fix upload permission", Some("Fix upload permission"))]
     #[case::claude_waiting_word(
         AgentKind::Claude,

@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use kw_core::agent::{
     Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook, read_title,
-    recognize, runs_once,
+    recognize, runs_once, title_marks_agent,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -177,6 +177,18 @@ impl Table {
         self.records.get_mut(&id)
     }
 
+    fn apply_early_if_in_front(&mut self, session: &SessionId, now: Millis) -> bool {
+        let id = self
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        let Some(id) = id else { return false };
+        let Some((signal, _)) = self.early.remove(session) else { return false };
+        self.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
+    }
+
     /// Notes that an agent is in this terminal.
     fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis, group: Option<u32>) -> Vec<Change> {
         agent.session = Some(place.session.clone());
@@ -189,7 +201,12 @@ impl Table {
                 .for_each(|other| other.title_owner = false);
         }
         agent.title_owner = owns_title;
-        if owns_title {
+        let marked_early = place.title_front.is_some()
+            && place.title_front == group
+            && !place.title.is_empty()
+            && place.title_at >= agent.began_at
+            && title_marks_agent(agent.kind, &place.title);
+        if owns_title || marked_early {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_title(agent.kind, &place.title) {
                 agent.status.apply(signal, Source::Title, now);
@@ -830,7 +847,8 @@ impl Agents {
         if place.is_some_and(|place| place.leader == process.pid)
             && let Some(seen_at) = self.table().shell_leaders.get(&process.pid).copied()
         {
-            began_at = began_at.max(seen_at);
+            let marked = place.is_some_and(|place| title_marks_agent(kind, &place.title));
+            began_at = began_at.max(if marked { seen_at.saturating_sub(OWN_TITLE_DELAY) } else { now });
         }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
@@ -958,6 +976,7 @@ impl Agents {
         // Taken first: an agent met after the list was made is not in it, and not gone either.
         let tracked: Vec<_> = self.table().alive().map(|agent| (agent.id.clone(), agent.pid, agent.kind)).collect();
         let before = self.signs();
+        let listed_at = self.ports.clock.now();
         let Ok(processes) = self.ports.processes.list() else {
             self.table().unverified = true;
             return;
@@ -1078,11 +1097,15 @@ impl Agents {
                 }
             }
         }
+        let early_sessions: Vec<_> = table.early.keys().cloned().collect();
+        for session in early_sessions {
+            settled |= table.apply_early_if_in_front(&session, now);
+        }
         table.shell_leaders = places
             .iter()
             .filter_map(|place| {
                 let process = by_pid.get(&place.leader)?;
-                is_shell(&process.arguments).then_some((place.leader, now))
+                is_shell(&process.arguments).then_some((place.leader, listed_at))
             })
             .collect();
         drop(table);
@@ -1306,7 +1329,26 @@ impl Agents {
             if let Some(signal) = read_title(agent.kind, title) {
                 agent.status.apply(signal, Source::Title, now);
             }
-        } else if front.is_none() {
+        } else if let Some(front) = front {
+            let newest = table
+                .records
+                .values_mut()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .filter(|agent| {
+                    agent.pid.is_some_and(|pid| {
+                        self.ports.processes.group_of(pid) == Some(front)
+                            && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                    }) && now >= agent.began_at
+                        && title_marks_agent(agent.kind, title)
+                })
+                .max_by_key(|agent| agent.started_at);
+            if let Some(agent) = newest {
+                agent.title_applied_at = now;
+                if let Some(signal) = read_title(agent.kind, title) {
+                    agent.status.apply(signal, Source::Title, now);
+                }
+            }
+        } else {
             // Without a foreground group, as when the terminal cannot say, trust the title as before.
             let newest = table
                 .records
@@ -1319,6 +1361,7 @@ impl Agents {
                 agent.status.apply(signal, Source::Title, now);
             }
         }
+        let _ = table.apply_early_if_in_front(session, now);
     }
 
     /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
@@ -1333,6 +1376,29 @@ impl Agents {
                 changed |= agent.status.apply(signal, Source::Title, now);
             }
             agent.title_applied_at = title_at;
+        } else if let Some(front) = title_front {
+            let newest = table
+                .records
+                .values_mut()
+                .filter(|agent| {
+                    agent.is_alive()
+                        && agent.session.as_ref() == Some(session)
+                        && agent.title_applied_at != title_at
+                        && title_at >= agent.began_at
+                        && agent.pid.is_some_and(|pid| {
+                            self.ports.processes.group_of(pid) == Some(front)
+                                && agent.pid_since.is_none_or(|since| self.ports.processes.started(pid) == Some(since))
+                        })
+                        && title_marks_agent(agent.kind, title)
+                })
+                .max_by_key(|agent| agent.started_at);
+            if let Some(agent) = newest {
+                let now = self.ports.clock.now();
+                if let Some(signal) = read_title(agent.kind, title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                agent.title_applied_at = title_at;
+            }
         }
         changed
     }

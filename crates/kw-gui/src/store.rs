@@ -74,6 +74,8 @@ pub struct Store {
     is_ready: bool,
     is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
+    /// Repository roots of folders outside every workspace, looked up once when state arrives.
+    repo_roots: HashMap<PathBuf, Option<PathBuf>>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     /// Counts the changes of the look.
@@ -212,6 +214,7 @@ impl Store {
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
+            repo_roots: HashMap::new(),
             may_start,
             saving: None,
             revision: 0,
@@ -265,6 +268,7 @@ impl Store {
                 self.state = *state;
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
+                self.remember_repo_roots();
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view, cx);
@@ -859,6 +863,25 @@ impl Store {
         session.name.clone().filter(|name| !name.is_empty())
     }
 
+    fn remember_repo_roots(&mut self) {
+        let workspaces: Vec<PathBuf> =
+            self.state.workspaces.iter().map(|workspace| workspace.path.as_path().to_path_buf()).collect();
+        let mut paths = Vec::new();
+        for session in &self.state.sessions {
+            paths.extend([session.cwd.clone(), session.start_dir.clone()]);
+        }
+        for agent in &self.state.agents {
+            paths.push(agent.cwd.clone());
+        }
+        for path in paths {
+            if workspaces.iter().any(|root| path.starts_with(root)) || self.repo_roots.contains_key(&path) {
+                continue;
+            }
+            let root = path.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf);
+            self.repo_roots.insert(path, root);
+        }
+    }
+
     /// The summary the harness put in the terminal title of the agent, when it is about its work.
     fn summary_of(&self, agent: &Agent) -> Option<String> {
         if !agent.is_alive() || !agent.title_owner {
@@ -878,7 +901,7 @@ impl Store {
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
             let limit = root
                 .filter(|root| path.starts_with(root))
-                .or_else(|| path.ancestors().find(|folder| folder.join(".git").exists()));
+                .or_else(|| self.repo_roots.get(path).and_then(|root| root.as_deref()));
             let mut current = Some(path);
             while let Some(folder) = current {
                 if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {

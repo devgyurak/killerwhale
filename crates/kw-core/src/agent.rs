@@ -14,7 +14,9 @@ pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
 pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
-pub use title::{plain_title, read_title, summary, summary_with, title_shows_questions, title_shows_rest};
+pub use title::{
+    plain_title, read_title, summary, summary_with, title_marks_agent, title_shows_questions, title_shows_rest,
+};
 
 use crate::id::{AgentId, SessionId, WorkspaceId};
 use crate::path::any_path;
@@ -44,7 +46,7 @@ pub struct Agent {
     pub task: Option<String>,
     pub status: Status,
     pub started_at: Millis,
-    /// When its process began, in milliseconds since the Unix epoch. 0 when unknown.
+    /// When its process began, in milliseconds since the Unix epoch; the discovery time when the system does not tell.
     #[serde(default)]
     pub began_at: Millis,
     /// Whether the terminal title was last written while this agent was in front. Never stored.
