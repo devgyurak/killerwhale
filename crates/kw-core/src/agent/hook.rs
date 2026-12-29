@@ -75,6 +75,8 @@ pub struct HookReport {
     pub grok_unknown_tasks: bool,
     /// Grok's post tool event says a background shell just started.
     pub grok_started_task: Option<String>,
+    /// Ids of Claude background tasks the turn end listed as still running.
+    pub background_ids: Vec<String>,
     /// A Claude tool event says a background task started.
     pub starts_background: bool,
     /// Id of the Claude background task that started, when known.
@@ -225,6 +227,20 @@ fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     // They are listed as running for as long as the team exists, also when they are done.
     let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
+}
+
+fn claude_background_ids(payload: &Value) -> Vec<String> {
+    let Some(tasks) = background_tasks(payload) else { return Vec::new() };
+    let is_ambient = |task: &Value| {
+        let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
+        is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
+    };
+    let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
+    tasks
+        .iter()
+        .filter(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task))
+        .map(|task| text(task, &["id"]).unwrap_or_default().to_owned())
+        .collect()
 }
 
 fn grok_shell_ids(payload: &Value) -> Vec<String> {
@@ -731,6 +747,12 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         && background_subagents_only(kind, payload);
     let listed_background =
         kind == AgentKind::Grok && matches!(signal, Some(Signal::Finished { background: true, .. }));
+    let background_ids =
+        if kind == AgentKind::Claude && matches!(signal, Some(Signal::Finished { background: true, .. })) {
+            claude_background_ids(payload)
+        } else {
+            Vec::new()
+        };
     let grok_shell_ids = if listed_background { grok_shell_ids(payload) } else { Vec::new() };
     let grok_subagents = listed_background && grok_has_subagent(payload);
     let grok_unknown_tasks = listed_background && grok_unknown_tasks(payload);
@@ -775,6 +797,7 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
         background_subagents_only,
         subagents_ended,
+        background_ids,
         grok_shell_ids,
         grok_subagents,
         grok_task_message,
@@ -1306,6 +1329,24 @@ mod tests {
 
         // Then
         assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
+    }
+
+    #[test]
+    fn given_claude_stop_with_running_tasks_when_read_then_it_lists_their_ids() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "Stop",
+            "background_tasks": [
+                {"id": "b1", "type": "shell", "status": "running"},
+                {"id": "b2", "type": "shell", "status": "completed"}
+            ]
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ids, ["b1"]);
     }
 
     #[test]

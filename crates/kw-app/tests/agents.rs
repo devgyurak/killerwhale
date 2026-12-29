@@ -1600,7 +1600,7 @@ fn given_claude_background_notification_when_escaped_then_it_is_not_left_with_do
 }
 
 #[test]
-fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keeps_doubt() {
+fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keeps_waiting() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
@@ -1625,6 +1625,5 @@ fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keep
 
     // Then
     let agent = s.only();
-    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
-    assert!(agent.status.might_have_background());
+    assert_eq!(agent.status.activity, Activity::Background);
 }

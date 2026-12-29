@@ -147,13 +147,15 @@ impl Shell {
     /// Why no other agent can begin in a worktree now: two at the same files would undo each other's work.
     pub(crate) fn hindrance(&self, workspace: &WorkspaceId, cx: &Context<Self>) -> Option<&'static str> {
         let agents = &self.store.read(cx).state.agents;
-        let there = agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace));
-        let states: Vec<_> = there.map(|agent| &agent.status.activity).collect();
-        if states.iter().any(|state| matches!(state, Activity::Working | Activity::Background | Activity::NeedsYou(_)))
-        {
+        let there: Vec<_> =
+            agents.iter().filter(|agent| agent.is_alive() && agent.workspace.as_ref() == Some(workspace)).collect();
+        if there.iter().any(|agent| {
+            matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+                || agent.status.might_have_background()
+        }) {
             return Some(t!("An agent can solve it once the one at work there is done."));
         }
-        let is_unknown = states.contains(&&Activity::Unknown);
+        let is_unknown = there.iter().any(|agent| agent.status.activity == Activity::Unknown);
         is_unknown.then_some(t!(
             "Nobody can tell whether the agent there is at work. Another one can solve it once it has ended."
         ))

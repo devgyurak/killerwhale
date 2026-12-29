@@ -51,6 +51,7 @@ impl Merges {
         let is_busy = |id: &WorkspaceId| {
             store.agents_in(id).any(|agent| {
                 matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+                    || agent.status.might_have_background()
             })
         };
         let own = store.state.workspaces.iter().filter(|w| w.project == project && w.present);
