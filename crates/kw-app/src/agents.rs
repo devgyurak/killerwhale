@@ -77,10 +77,26 @@ fn leader_readable(processes: &dyn Processes, front: u32) -> bool {
     processes.group_of(front).is_some() || processes.parent_of(front).is_some()
 }
 
+fn program_name(argument: &str) -> &str {
+    Path::new(argument).file_name().and_then(|name| name.to_str()).unwrap_or(argument)
+}
+
 fn is_relay(arguments: &[String]) -> bool {
     let Some(first) = arguments.first() else { return false };
-    let name = Path::new(first).file_name().and_then(|name| name.to_str()).unwrap_or(first);
-    matches!(name, "script" | "asciinema" | "unbuffer")
+    let name = program_name(first);
+    if matches!(name, "script" | "asciinema" | "unbuffer") {
+        return true;
+    }
+    let interpreter = matches!(
+        name,
+        "sh" | "bash" | "zsh" | "python" | "python3" | "perl" | "ruby" | "node" | "tclsh" | "wish" | "expect"
+    );
+    interpreter
+        && arguments
+            .iter()
+            .skip(1)
+            .filter(|argument| !argument.starts_with('-'))
+            .any(|argument| matches!(program_name(argument), "script" | "asciinema" | "unbuffer"))
 }
 
 fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Agent, front: u32) -> bool {
@@ -227,42 +243,25 @@ fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32, members: &[
     front_touches(processes, front, agent, members)
 }
 
-fn attached_place<'a>(
-    processes: &dyn Processes,
-    by_pid: &HashMap<u32, &Process>,
-    pid: u32,
-    places: &'a [Place],
-) -> Option<&'a Place> {
+fn attached_place<'a>(processes: &dyn Processes, lookup: &'a Lookup<'_>, pid: u32) -> Option<&'a Place> {
     if let Some(leader) = processes.session_of(pid)
-        && let Some(place) = places.iter().find(|place| place.leader == leader)
+        && let Some(place) = lookup.places.iter().find(|place| place.leader == leader)
     {
         return Some(place);
     }
-    for place in places {
-        let Some(front) = place.foreground else { continue };
-        let relay: HashSet<u32> = by_pid
-            .values()
-            .filter(|process| {
-                process.pid != place.leader
-                    && processes.group_of(process.pid) == Some(front)
-                    && is_relay(&process.arguments)
-            })
-            .map(|process| process.pid)
-            .collect();
-        if relay.is_empty() {
-            continue;
+    if lookup.relays.is_empty() {
+        return None;
+    }
+    let mut parent = processes.parent_of(pid);
+    for _ in 0..64 {
+        let Some(current) = parent else { break };
+        if current <= 1 {
+            break;
         }
-        let mut parent = processes.parent_of(pid);
-        for _ in 0..64 {
-            let Some(current) = parent else { break };
-            if current <= 1 {
-                break;
-            }
-            if relay.contains(&current) {
-                return Some(place);
-            }
-            parent = processes.parent_of(current);
+        if let Some(place) = lookup.relays.get(&current) {
+            return Some(place);
         }
+        parent = processes.parent_of(current);
     }
     None
 }
@@ -270,6 +269,28 @@ fn attached_place<'a>(
 struct Lookup<'a> {
     places: &'a [Place],
     by_pid: &'a HashMap<u32, &'a Process>,
+    relays: HashMap<u32, Place>,
+}
+
+fn make_lookup<'a>(
+    processes: &dyn Processes,
+    places: &'a [Place],
+    by_pid: &'a HashMap<u32, &'a Process>,
+) -> Lookup<'a> {
+    let candidates: Vec<u32> =
+        by_pid.values().filter(|process| is_relay(&process.arguments)).map(|process| process.pid).collect();
+    let mut relays = HashMap::new();
+    if !candidates.is_empty() {
+        for place in places {
+            let Some(front) = place.foreground else { continue };
+            for pid in &candidates {
+                if processes.group_of(*pid) == Some(front) {
+                    relays.insert(*pid, place.clone());
+                }
+            }
+        }
+    }
+    Lookup { places, by_pid, relays }
 }
 
 #[derive(Clone)]
@@ -362,6 +383,8 @@ struct Table {
     front_since: HashMap<AgentId, Millis>,
     /// Unmarked title held for 100 ms after a return to the foreground, by session: title, title time, front group.
     held_titles: HashMap<SessionId, (String, Millis, u32)>,
+    /// Agents attached through a transparent relay.
+    proxied: HashSet<AgentId>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
     /// Status a program sent before its agent was found, with its group, time and possible sender.
@@ -499,10 +522,16 @@ impl Table {
         // Only the last agent of a terminal can be resumed.
         let mut changes = Vec::new();
         self.records.retain(|id, old| {
-            let replaced = !proxy && !old.is_alive() && old.session == agent.session;
+            let replaced = !old.is_alive() && old.session == agent.session && (!proxy || self.proxied.contains(id));
             changes.extend(replaced.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
             !replaced
         });
+        self.proxied.retain(|id| self.records.contains_key(id));
+        if proxy {
+            self.proxied.insert(agent.id.clone());
+        } else {
+            self.proxied.remove(&agent.id);
+        }
         changes
     }
 
@@ -1003,7 +1032,8 @@ impl Agents {
         let met = if self.is_known(root) {
             Met::Yes
         } else {
-            self.meet(process, own, kind, said, &Lookup { places: &places, by_pid: &by_pid }, owner)
+            let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
+            self.meet(process, own, kind, said, &lookup, owner)
         };
         let known = self.table().itself.get(&root).copied();
         // One that was started by the agent may have spoken before it.
@@ -1157,7 +1187,7 @@ impl Agents {
         lookup: &Lookup<'_>,
         owner: Owner<'_>,
     ) -> Met {
-        let (places, by_pid) = (lookup.places, lookup.by_pid);
+        let (places, _by_pid) = (lookup.places, lookup.by_pid);
         // Nobody can talk to it.
         if runs_once(kind, &process.arguments) {
             return Met::No;
@@ -1166,10 +1196,7 @@ impl Agents {
         let session = self.ports.processes.session_of(process.pid);
         let direct = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
         let place = direct.or_else(|| {
-            process
-                .interactive
-                .then(|| attached_place(self.ports.processes.as_ref(), by_pid, process.pid, places))
-                .flatten()
+            process.interactive.then(|| attached_place(self.ports.processes.as_ref(), lookup, process.pid)).flatten()
         });
         let proxy = direct.is_none() && place.is_some();
         if place.is_none() && !process.interactive {
@@ -1184,10 +1211,16 @@ impl Agents {
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
             .unwrap_or(now);
-        if place.is_some_and(|place| place.leader == process.pid)
-            && let Some(shell) = self.table().shell_leaders.get(&process.pid).cloned()
+        let own_place = self
+            .ports
+            .processes
+            .session_of(process.pid)
+            .and_then(|leader| places.iter().find(|place| place.leader == leader))
+            .or(place);
+        if let Some(shell) = self.table().shell_leaders.get(&process.pid).cloned()
+            && let Some(place) = own_place
         {
-            let (title, title_at) = place.map_or(("", 0), |place| (place.title.as_str(), place.title_at));
+            let (title, title_at) = (place.title.as_str(), place.title_at);
             let marked = title_marks_agent(kind, title);
             let old =
                 !marked && (title == shell.title || title_at <= shell.seen_at || looks_like_shell_title(kind, title));
@@ -1238,11 +1271,11 @@ impl Agents {
     }
 
     /// A terminal is known only a moment after its first process runs, and an agent may be found in between.
-    fn settle_in(&self, places: &[Place], by_pid: &HashMap<u32, &Process>) {
+    fn settle_in(&self, lookup: &Lookup<'_>) {
         let outside: Vec<_> = self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| a.pid).collect();
         let processes = self.ports.processes.as_ref();
         for pid in outside {
-            let Some(place) = attached_place(processes, by_pid, pid, places) else { continue };
+            let Some(place) = attached_place(processes, lookup, pid) else { continue };
             let proxy = processes.session_of(pid) != Some(place.leader);
             let now = self.ports.clock.now();
             let mut table = self.table();
@@ -1354,7 +1387,8 @@ impl Agents {
 
         let title_versions = self.table().title_versions.clone();
         let places = places();
-        self.settle_in(&places, &by_pid);
+        let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
+        self.settle_in(&lookup);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
             let found = match family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid) {
@@ -1378,7 +1412,7 @@ impl Agents {
                     itself(self.ports.processes.as_ref(), &by_pid, root, kind),
                     kind,
                     None,
-                    &Lookup { places: &places, by_pid: &by_pid },
+                    &lookup,
                     owner,
                 ),
                 None => Met::No,
@@ -1462,13 +1496,16 @@ impl Agents {
             table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
         let mut shell_leaders = std::mem::take(&mut table.shell_leaders);
         shell_leaders.retain(|pid, _| by_pid.contains_key(pid) && !registered.contains(pid));
-        for place in places {
-            if let Some(process) = by_pid.get(&place.leader)
-                && is_shell(&process.arguments)
-            {
-                let known = shell_leaders.get(&place.leader).map(|leader| leader.title.clone());
+        for process in processes.iter().filter(|process| is_shell(&process.arguments)) {
+            let place = self
+                .ports
+                .processes
+                .session_of(process.pid)
+                .and_then(|leader| places.iter().find(|place| place.leader == leader));
+            if let Some(place) = place {
+                let known = shell_leaders.get(&process.pid).map(|leader| leader.title.clone());
                 let title = if place.title_at <= listed_at { place.title.clone() } else { known.unwrap_or_default() };
-                shell_leaders.insert(place.leader, ShellLeader { seen_at: listed_at, title });
+                shell_leaders.insert(process.pid, ShellLeader { seen_at: listed_at, title });
             }
         }
         table.shell_leaders = shell_leaders;

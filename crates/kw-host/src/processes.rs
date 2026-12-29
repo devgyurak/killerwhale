@@ -143,10 +143,9 @@ fn started(pid: u32) -> Option<u64> {
 fn began(pid: u32) -> Option<SystemTime> {
     let since_start = started(pid)? as f64 / rustix::param::clock_ticks_per_second() as f64;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    if let Some(uptime) = std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
-        && since_start <= uptime
+    let boottime = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let uptime = boottime.tv_sec as f64 + boottime.tv_nsec as f64 / 1_000_000_000.0;
+    if since_start <= uptime
         && let Ok(age) = Duration::try_from_secs_f64(uptime - since_start)
         && let Some(elapsed) = now.checked_sub(age)
         && let Some(began) = SystemTime::UNIX_EPOCH.checked_add(elapsed)

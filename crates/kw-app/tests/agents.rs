@@ -1952,3 +1952,29 @@ fn given_agent_in_another_app_terminal_when_looking_then_it_is_not_attached_to_o
     // Then
     assert_eq!(s.only().session, None);
 }
+
+#[rstest]
+#[case::interpreter_relay("expect /usr/bin/unbuffer claude")]
+#[case::leader_relay("script -q /dev/null claude")]
+fn given_agent_under_an_interpreter_or_leader_relay_when_looking_then_it_is_attached(#[case] command: &str) {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, command, "/w/app");
+    s.processes.run(400, 300, 400, "claude", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: 300,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, Some(session()));
+}

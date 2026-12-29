@@ -111,9 +111,11 @@ fn grok_frame(title: &str) -> Option<(bool, Option<&str>)> {
     if !spinner_ok || activity.trim().is_empty() {
         return None;
     }
-    let (_, session) = match activity.trim().rsplit_once(" - ") {
-        Some((_, session)) if !session.trim().is_empty() => (true, Some(session.trim())),
-        _ => (false, None),
+    let (_, session) = match activity.trim().split_once(" - ") {
+        Some((activity, session)) if !activity.trim().is_empty() && !session.trim().is_empty() => {
+            (activity, Some(session.trim()))
+        }
+        _ => (activity.trim(), None),
     };
     Some((permission, session))
 }
@@ -216,7 +218,7 @@ pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
     if text.chars().next().is_some_and(is_activity) {
         return true;
     }
-    kind == AgentKind::Codex && codex_state(text).is_some()
+    kind == AgentKind::Grok && grok_frame(title).is_some() || kind == AgentKind::Codex && codex_state(text).is_some()
 }
 
 /// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
@@ -811,6 +813,11 @@ mod tests {
     #[case::opencode_native_state(AgentKind::Opencode, "OC | Working", None)]
     #[case::opencode_header_glyph(AgentKind::Opencode, "▣ OC | Fix login", Some("Fix login"))]
     #[case::grok_frame(AgentKind::Grok, "⠋ - Run tests - Fix login - grok", Some("Fix login"))]
+    #[case::grok_frame_dash_session(
+        AgentKind::Grok,
+        "⠋ - Run tests - Fix login - step 2 - grok",
+        Some("Fix login - step 2")
+    )]
     #[case::grok_frame_no_session(AgentKind::Grok, "⠋ - Run tests - grok", None)]
     #[case::opencode_wrapped(AgentKind::Opencode, "devbox | OC | Fix login", Some("Fix login"))]
     #[case::opencode_empty(AgentKind::Opencode, "OC | ", None)]
