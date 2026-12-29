@@ -92,17 +92,17 @@ pub fn draw_within(bytes: &[u8], painter: &Path, longest: Duration) -> Option<Rg
 pub fn draw_diagram(source: &str, is_dark: bool, painter: &Path) -> Result<RgbaImage, String> {
     // Counted as Orca does it.
     if source.encode_utf16().nth(LONGEST_DIAGRAM).is_some() {
-        return Err(format!("it is longer than {LONGEST_DIAGRAM} letters"));
+        return Err(t!("it is longer than {most} letters", most = LONGEST_DIAGRAM));
     }
     let kind = DIAGRAMS[usize::from(is_dark)];
     let longest = LONGEST + Duration::from_secs(5);
     match ask(source.as_bytes(), Some(kind), painter, longest) {
-        Some((0, answer)) => picture(&answer).ok_or_else(|| "it has no picture".to_owned()),
+        Some((0, answer)) => picture(&answer).ok_or_else(|| t!("it has no picture").to_owned()),
         Some((code, answer)) if code == i32::from(REFUSED) => {
             Err(one_line(&String::from_utf8_lossy(&answer)).chars().take(LONGEST_REASON).collect())
         }
-        Some((TOO_MUCH, _)) => Err("it needs too much time or memory".to_owned()),
-        _ => Err("it could not be understood".to_owned()),
+        Some((TOO_MUCH, _)) => Err(t!("it needs too much time or memory").to_owned()),
+        _ => Err(t!("it could not be understood").to_owned()),
     }
 }
 

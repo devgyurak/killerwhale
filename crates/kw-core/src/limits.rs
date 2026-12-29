@@ -14,6 +14,8 @@ const SESSION_MINUTES: u32 = 300;
 const WEEK_MINUTES: u32 = 10_080;
 /// Plans say "month", whatever its length is.
 const MONTH_MINUTES: u32 = 43_200;
+/// From here on a limit is about to stop an agent.
+const URGENT: u8 = 90;
 /// How long nobody asks again after the user did, so that no provider takes us for a flood.
 pub const HOLD: Millis = 30_000;
 /// How often an agent that runs is asked without the user.
@@ -58,6 +60,11 @@ pub struct Limits {
 }
 
 impl LimitWindow {
+    /// Is it about to stop an agent?
+    pub fn is_urgent(&self) -> bool {
+        self.used_percent >= URGENT
+    }
+
     pub fn label(&self) -> String {
         let model = self.model.as_ref().map(|model| format!("{model} ")).unwrap_or_default();
         model + &self.length()
@@ -65,11 +72,11 @@ impl LimitWindow {
 
     fn length(&self) -> String {
         match self.minutes {
-            WEEK_MINUTES => "week".into(),
-            MONTH_MINUTES => "month".into(),
-            minutes if minutes % 1440 == 0 => format!("{}d", minutes / 1440),
-            minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
-            minutes => format!("{minutes}m"),
+            WEEK_MINUTES => t!("week").into(),
+            MONTH_MINUTES => t!("month").into(),
+            minutes if minutes % 1440 == 0 => t!("{days}d", days = minutes / 1440),
+            minutes if minutes % 60 == 0 => t!("{hours}h", hours = minutes / 60),
+            minutes => t!("{minutes}m", minutes = minutes),
         }
     }
 
@@ -77,10 +84,10 @@ impl LimitWindow {
     pub fn left(&self, now: Millis) -> Option<String> {
         let hours = self.resets_at?.saturating_sub(now) / 3_600_000;
         Some(match (hours / 24, hours % 24) {
-            (0, 0) => "<1h".to_owned(),
-            (0, hours) => format!("{hours}h"),
-            (days, 0) => format!("{days}d"),
-            (days, hours) => format!("{days}d {hours}h"),
+            (0, 0) => t!("<1h").to_owned(),
+            (0, hours) => t!("{hours}h", hours = hours),
+            (days, 0) => t!("{days}d", days = days),
+            (days, hours) => t!("{days}d {hours}h", days = days, hours = hours),
         })
     }
 
@@ -313,8 +320,8 @@ impl Limits {
         })
     }
 
-    /// From `grok usage --json`, which the CLI of Cursor has, too, since it became Grok. None when there is no plan.
-    pub fn from_grok(kind: AgentKind, answer: &Value, now: Millis) -> Option<Self> {
+    /// From `grok usage --json`. None when there is no plan.
+    pub fn from_grok(answer: &Value, now: Millis) -> Option<Self> {
         let minutes = match answer.get("period").and_then(Value::as_str) {
             Some("monthly") => MONTH_MINUTES,
             Some("daily") => 1440,
@@ -326,7 +333,7 @@ impl Limits {
         let window = LimitWindow::read(answer, minutes, "usedPercent", "resetsAt").filter(|_| is_plan)?;
         let plan = answer.get("plan").and_then(Value::as_str).map(str::to_owned);
         Some(Self {
-            kind,
+            kind: AgentKind::Grok,
             windows: vec![window],
             plan,
             updated: now,
@@ -512,11 +519,12 @@ impl Limits {
         self.windows.iter().map(refresh).collect()
     }
 
-    /// The windows a narrow window has room for: the one for all models that is nearest to its end, because it stops the agent,
-    /// and those of single models, because they stop only these.
-    pub fn shown(&self, now: Millis) -> Vec<LimitWindow> {
+    /// Those that matter while an agent works: the fullest one of all models, because it stops the agent next, and those of
+    /// single models that are nearly used up, because they stop only these.
+    pub fn next(&self, now: Millis) -> Vec<LimitWindow> {
         let (models, all): (Vec<_>, Vec<_>) = self.current(now).into_iter().partition(|window| window.model.is_some());
-        all.into_iter().max_by_key(|window| window.used_percent).into_iter().chain(models).collect()
+        let fullest = all.into_iter().max_by_key(|window| window.used_percent);
+        fullest.into_iter().chain(models.into_iter().filter(LimitWindow::is_urgent)).collect()
     }
 }
 
@@ -648,17 +656,22 @@ mod tests {
         assert_eq!(limits.windows[0].resets_at, Some(1_800_000_000_000));
     }
 
-    #[test]
-    fn given_several_windows_when_there_is_little_room_then_the_fullest_and_those_of_models_are_shown() {
+    #[rstest]
+    #[case::with_room_left(89, &["week"])]
+    #[case::nearly_used_up(90, &["week", "Fable week"])]
+    fn given_limit_of_a_single_model_when_asking_what_stops_an_agent_next_then_it_counts_near_its_end(
+        #[case] used: u8,
+        #[case] expected: &[&str],
+    ) {
         // Given
-        let limits = usage(fable(3));
+        let limits = usage(fable(used));
 
         // When
-        let shown = limits.shown(1);
+        let next = limits.next(1);
 
         // Then
-        let shown: Vec<_> = shown.iter().map(LimitWindow::label).collect();
-        assert_eq!(shown, ["week", "Fable week"]);
+        let next: Vec<_> = next.iter().map(LimitWindow::label).collect();
+        assert_eq!(next, expected);
     }
 
     #[test]
@@ -1018,7 +1031,7 @@ mod tests {
         let now = 5;
 
         // When
-        let limits = Limits::from_grok(AgentKind::Grok, &answer, now);
+        let limits = Limits::from_grok(&answer, now);
 
         // Then
         assert_eq!(limits, None);
@@ -1091,7 +1104,7 @@ mod tests {
         // Given
         let answer = |used: u8, reset: &str| {
             let answer = json!({"status": "ok", "usedPercent": used, "period": "weekly", "resetsAt": reset});
-            Limits::from_grok(AgentKind::Grok, &answer, 5).unwrap()
+            Limits::from_grok(&answer, 5).unwrap()
         };
         let mut known = answer(90, "2026-12-08T01:56:22Z");
 
@@ -1109,7 +1122,7 @@ mod tests {
         let answer = json!({"status": "ok", "usedPercent": 5, "period": "yearly"});
 
         // When
-        let limits = Limits::from_grok(AgentKind::Grok, &answer, 5);
+        let limits = Limits::from_grok(&answer, 5);
 
         // Then
         assert_eq!(limits, None);

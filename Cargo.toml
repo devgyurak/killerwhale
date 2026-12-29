@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -23,7 +23,16 @@ kw-ipc = { path = "crates/kw-ipc" }
 kw-lsp = { path = "crates/kw-lsp" }
 kw-store = { path = "crates/kw-store" }
 kw-term = { path = "crates/kw-term" }
+kw-vault = { path = "crates/kw-vault" }
 
+# Encrypted backups of the settings: the cipher, how a password becomes a key, how easily one is guessed, and the keychain.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+argon2 = { version = "0.6", features = ["zeroize"] }
+zxcvbn = { version = "3.1", default-features = false }
+zeroize = "1"
+security-framework = "3.7"
+# With the version of zbus that gpui brings along.
+secret-service = { version = "6", features = ["crypto-rust"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
 # The parts of ripgrep.
@@ -34,23 +43,30 @@ ignore = "0.4.35"
 # gpui-component accepts only this version of gpui.
 gpui = "=0.3.0"
 gpui-component = { version = "1.1.0", features = [
+    "tree-sitter-astro",
     "tree-sitter-bash",
     "tree-sitter-c",
+    "tree-sitter-cmake",
     "tree-sitter-cpp",
     "tree-sitter-csharp",
     "tree-sitter-css",
+    "tree-sitter-diff",
     "tree-sitter-go",
+    "tree-sitter-graphql",
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
     "tree-sitter-kotlin",
+    "tree-sitter-lua",
     "tree-sitter-make",
     "tree-sitter-markdown",
     "tree-sitter-php",
+    "tree-sitter-proto",
     "tree-sitter-python",
     "tree-sitter-ruby",
     "tree-sitter-rust",
     "tree-sitter-sql",
+    "tree-sitter-svelte",
     "tree-sitter-swift",
     "tree-sitter-toml",
     "tree-sitter-tsx",
@@ -78,9 +94,9 @@ objc2-application-services = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL"] }
-# Whether macOS shows our notifications. gpui sends them with the same library.
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSNotification", "NSString", "NSURL"] }
+# Shows notifications on macOS, with a sound, and tells whether the user lets us. Also the library of gpui.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 # The same on Linux, also the library of gpui.
 notify-rust = "4"
 # Reads the headings of a Markdown file as gpui-component does, which draws them with the same library.
@@ -112,14 +128,19 @@ tree-sitter-c-sharp = "0.23"
 tree-sitter-cpp = "0.23"
 tree-sitter-go = "0.23"
 tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.23"
 tree-sitter-kotlin-sg = "0.4"
+tree-sitter-php = "0.24"
 tree-sitter-python = "0.23"
+tree-sitter-ruby = "0.23"
 tree-sitter-rust = "0.24"
+tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
 unicode-normalization = "0.1"
-# Computer use on Linux: the accessibility bus, and input and pictures through the X server.
-x11rb = { version = "0.13", features = ["xtest"] }
+# On Linux: the accessibility bus for computer use, and whether the screen is locked. gpui has the library, too.
 zbus = "5"
+# Computer use on Linux: input and pictures through the X server.
+x11rb = { version = "0.13", features = ["xtest"] }
 unicode-width = "0.2"
 
 rstest = "0.26"

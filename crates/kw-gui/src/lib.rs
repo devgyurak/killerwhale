@@ -2,8 +2,13 @@
 //!
 //! The daemon owns everything that lasts. The window shows its state, sends requests, and can end at any time.
 
+#[macro_use(t, tn, later)]
+extern crate kw_core;
+
+mod absence;
 pub mod app;
 pub mod assets;
+mod backups;
 pub mod boxes;
 mod bring;
 pub mod changes;
@@ -13,6 +18,7 @@ pub mod classes;
 mod closed;
 pub mod commands;
 mod costs;
+pub mod diagram;
 pub mod dialogs;
 pub mod drawings;
 pub mod editor;
@@ -25,6 +31,7 @@ pub mod finder;
 mod forms;
 pub mod ghostty;
 pub mod glance;
+mod grammar;
 pub mod graph;
 mod ground;
 mod handover;
@@ -43,8 +50,10 @@ pub mod motion;
 pub mod news;
 pub mod notes;
 pub mod notices;
+mod notifier;
 pub mod open_files;
 pub mod outcomes;
+pub mod overlay;
 pub mod palette;
 pub mod pane;
 pub mod panes;
@@ -54,6 +63,8 @@ pub mod preview;
 mod questions;
 mod reading;
 pub mod review;
+mod screen;
+pub mod settings;
 pub mod sheet;
 pub mod shell;
 pub mod shortcuts;
@@ -68,6 +79,8 @@ mod tool;
 mod tour;
 pub mod trees;
 mod turns;
+mod usage;
 pub mod versions;
 pub mod web;
 mod welcome;
+pub mod words;

@@ -23,7 +23,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Groups of projects, pictures of owners, icons of agents | `src/shared/sidebar-list`, `src/renderer/src/components/agent/icons` | done | `kw-core`, `kw-app`, `kw-gui` |
 | Keeping the computer awake | `src/main/power` | done | `kw-app`, `kw-host` |
 | Ghostty settings import | `src/main/ghostty` | done | `kw-gui`. Nothing is imported: they are read at each start |
-| File watching | `native/orca-sidecar` (Rust) | excluded | Files are read again from time to time instead, see [open decisions](decisions.md) |
+| File watching | `src/main/ipc/filesystem/watchers`, `src/main/ipc/filesystem/watcher-process` (with their tests beside them, such as `watchers/filesystem-file-watch.test.ts` and `watcher-process/native-subscriptions/parcel-watcher-file-subscription.test.ts`) | done | `kw-host`, `kw-app`, `kw-ipc`, `kw-gui`. Shallow folder and per-file watches of visible paths, with link rebinding, a 30-second sweep, and polling where watching fails, see [open decisions](decisions.md) |
 
 Bots, the mobile app, the built-in browser, the emulator, voice, and external issue tracker integrations are not in the table. The user decides if they are needed.
 
@@ -79,6 +79,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens. Those of single models, such as Fable, come from Claude Code itself, where Orca asks the service with its token |
 | The conversation of a Claude Code that has no hooks of ours is read from the note it keeps about itself | Orca knows only what its hooks report. Users start `claude` in a shell, too, and its restarted terminal would begin from nothing |
+| The status bar has only the limits of agents that work in the selected project, and one number for each; Orca shows every provider and folds them together when there is no room | User decision. All of them in a row were too long. A click opens a panel upwards with every limit, as in Orca |
+| Cursor is no agent of its own; Orca has both | User decision. Its program is Grok under another name, so everything about it was there twice |
 | Nobody asks for limits for 30 seconds after the user did | Orca has no pause. The user wants one, so that no provider limits us |
 | A report counts only from the terminal of the worker and names the worker; Orca asks for task, dispatch, and outcome | One id is in the brief as a complete command, so there is little to mix up |
 | A worker whose start shows no effect keeps its task running and is marked unconfirmed; Orca blocks the task | The same authority, one state less |
@@ -104,7 +106,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | The dialog for a new worktree starts with Enter; Orca wants Command or Control with it | One line is the usual prompt. Shift+Enter begins another |
 | A permission and a question have their own words in the list; in Orca both look the same | A permission takes a second, a question needs thought |
 | No stash, amend, force push, or rebase | Agents and the user have a terminal beside it, and none of them can lose commits by a click |
-| Visible folders and open files are looked at every second or two; Orca watches the whole repository | No watcher process, no lost events, and folders such as `target` are up to date, too |
+| Only visible folders, open files, and preview pictures are watched, shallowly and per file; Orca watches the whole repository with its sidecar and also has shallow and per-file watchers | No watcher process follows the whole repository, and a folder such as `target` stops when it closes. Missing or retargeted links are rebound in place and watched again, links that lead outside the workspace or into git data are left out on their own and polled while the rest stays watched, attribute-only macOS events whose size and times did not change are ignored as read-only mappings raise them, and a full queue on Linux asks for all watched paths again, while the 30-second sweep catches anything else |
 | Files that are not UTF-8 can only be read; Orca saves them as UTF-8 after a question | Bytes that could not be read would be lost |
 | Files up to 10 MiB open in the editor instead of 50 | The editor keeps text, colors, and history in memory |
 | Quick open leaves out what git ignores, and offers everything else, `.vscode` and `.husky` included; Orca lists ignored files as far as there is room, and has a fixed list of folders it hides | Build output would hide the files somebody wants. An ignored file opens from the explorer |
@@ -112,12 +114,18 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Folders dropped into the explorer are copied under a name of their own first, and links in them are counted for the user | Nobody takes half a copy for a whole one, and nothing is missing without a word |
 | Closed tabs come back from one list for the whole window, 30 at most | The last one closed is the one meant, whichever worktree it was in |
 | Markdown has its views in one tab, with the source and the preview side by side as a third; Orca opens a preview as a tab of its own | One file is one tab, with one unsaved text |
+| `schema.prisma` has no colors. Orca gives it those of GraphQL | The grammar of GraphQL cannot read a model of Prisma, so only a few words would have a color |
 | The preview of Markdown can only be read. Orca also has a rich editor | The source beside it does the same without changing the form of the text |
 | Pictures from the web are loaded in a preview only after a click, or with a setting | The address could carry away what an agent has read |
 | Animated pictures stand still in a preview, and pictures in a drawing are left out | Every frame would be kept in memory, and the drawing could open any file |
 | Very deep, long, or large Markdown has no preview, and the window says why | It would end or stop the window |
 | Mermaid diagrams are drawn by a library in Rust, in a process of its own, and not by Mermaid in a browser | There is no browser here. Some details of a diagram look different, and tags in its words are left out |
 | A preview has no formulas, `[[links]]` to documents, or export as PDF, and a single line break is a blank as in CommonMark | Not yet done |
+| The name of a language in Markdown counts as `rust`, `Rust`, `RUST`, and as it is usually written, such as `GraphQL`; Orca takes any mix of capitals | The library looks for the exact name, so each spelling is made known by itself. Nobody writes `rUsT` |
+| A script without an ending has the colors of the program in its first line also in the review and with a name such as `.xinitrc`, but only from when it is opened; Orca looks at it only in the editor, and again after each key | The review shows what is saved, so its colors do not flicker. Somebody who begins a new script opens it again |
+| `<style lang="scss">` and `lang="less"` in Svelte and Astro have the colors of CSS, and so have files in SCSS; Orca has colors of their own for both | The library for colors has no grammar for them |
+| A block of code of more than 32 KB has no colors in the preview of Markdown. Orca colors it, and only does not remember the result | The library colors a block while the window draws, so a long one would hold the window up |
+| Scripts in Svelte and Astro are read as TypeScript, also with `lang="js"`; Orca reads those as JavaScript, and in Astro also a `<script>` without `lang` | JavaScript is part of TypeScript, so only text that is no JavaScript looks different |
 | Icons of files show the language or tool, in color, and there are no themes of icons from plugins | A list of files is easier to read. We have no plugins |
 | The indentation of a file is found out from its text, and follows its language when there is none; Orca always uses two columns | Agents and formatters of the project keep to it |
 | Deleting a worktree, or taking its project off the list, asks about unsaved text also on the command line. A worktree that was removed by other means stays in the list until its unsaved text is given up | The daemon keeps that text, and would lose it with the worktree |
@@ -127,10 +135,15 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | The computer stays awake while agents work without being told to; in Orca this is off at first. There is no switch for the screen, an agent that has finished counts for another minute, and one that still tells by its title that it works counts for as long as it does, where Orca stops after two hours | The user asked for it. An agent that is told to go on right away finds the computer awake |
 | The icon in the menu bar of macOS counts the agents that wait, work, failed, or are done, and its menu lists them; Orca's only has a dot when something happened while the window was hidden. Ours has no entry that also ends the daemon with all agents, and there is no such icon on Linux, where Orca can have one | The user wanted to see what runs without the window. `kw daemon stop` ends the daemon, after a look at what runs |
 | Notifications also come while the window is closed; on macOS those of Orca end with it | The agents go on, and may wait for an answer |
+| Notifications have the sound of the system, which is what Orca does at first. Its other sounds, one of the user's own, and their volume are not ported. On Linux we name a sound, where Orca leaves it to the desktop | The system can turn the sound off for each app. Many desktops on Linux play nothing unless a sound is named |
+| Every agent that waits, failed, or is done is told, also when several are at once; Orca leaves out most of those that come from one workspace within five seconds | Each names another agent, and one that is left out would never be told |
+| macOS asks with the first notification that matters whether it may show any, and what comes before the answer is kept; Orca asks at its first start with a notification of its own | Nobody is asked before there is a reason, and the first agent that waits is not missed |
+| A click on a notification that starts the application leads to its agent, unless the daemon needs more than half a minute | The agents go on without the window, so one from before can still matter |
+| Notifications on Linux stay until the desktop puts them away; Orca can take back those that are over | The library shows one and waits for the click in one step. This can follow |
 | A new version is told with a link in the status bar, and nothing is downloaded; Orca downloads it and installs it with a restart | Packages come from several places, and an app that updates itself is not ported yet |
 | A daemon of an earlier version always goes on until the user restarts it; Orca replaces one without terminals by itself | One rule is easier to foresee, and nothing ends without a click |
 | Whether notifications are allowed is looked up at the start and when the window comes to the front; Orca looks every few seconds while its card is open | Whoever comes back from the settings brings the window to the front |
-| The first questions are about the agent and its hooks, the look, the project, and its tests; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are switched in the system. Cloning and creating are not ported yet |
+| The first questions are about the agent and its hooks, the look, the project, and its tests; Orca also asks about GitHub and notifications, and can clone or create the first project | Nothing here needs the tool of GitHub, and notifications are all on, with a switch for each kind in the settings. Cloning and creating are not ported yet |
 | One tour goes through the whole window, darkens the rest of it, and leaves out what is not there; Orca has several short ones that point at a tab, a split, or a new worktree while the window can be used, and end when their part goes away | The user asked for every button to be explained at the first project |
 | Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
@@ -183,18 +196,22 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | --- | --- | --- |
 | `libghostty` terminal | User decision | done |
 | Archive and restore of worktrees | A mistake can be undone | done |
+| Summary after an absence | The user, issue #47. Whoever comes back should not have to look through all worktrees | done |
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | done |
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
+| Changes of all worktrees in one view, by file and by class | User decision. `kw changes --all`, `kw classes --all`, and "Worktrees" in the title bar | done |
 | Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |
 | Checks of worktrees that the daemon runs, and that are out of date after the next change | User decision. `kw check`, and the tab "Merge order" | done |
 | Files of a worktree before and after each turn of an agent, and going back to them | User decision. `kw rewind`, and "Go back to earlier files" in the window | done |
-| Agents that go on by themselves when a usage limit is over | User decision. Off until the user says so; the window asks once. `kw limits --resume on\|off`, `settings.toml`, and the sidebar | done for Claude Code; Grok and Cursor not tried live |
+| Agents that go on by themselves when a usage limit is over | User decision. Off until the user says so; the window asks once. `kw limits --resume on\|off`, `settings.toml`, and the sidebar | done for Claude Code; Grok not tried live |
 | Another agent or model goes on in the middle of a conversation | User decision. `kw agent replace`, and "Continue with another agent" | done; formats of transcripts not checked with all real agents |
-| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok and Cursor, prices of Codex and its names of models taken from Orca, tried only with written examples |
+| What a worktree and a task of a run have cost | User decision. `kw cost`, the sidebar, the tree of agents, and "Costs and scores of the agents" | done; not for Grok, prices of Codex and its names of models taken from Orca, tried only with written examples |
 | How the work of each agent went in a project: first checks, and changes after a review | User decision. `kw score`, and the same dialog | done |
 | New tests tried with the old code, where they have to fail | User decision. `kw check run --swap` | done |
+| Window in the language of the system or of the settings | Orca has it, with eleven languages; here are English and Korean. The first language of the system counts, a missing text is English, and `kw` stays English, as there. [Languages](design/languages.md) | done |
+| Encrypted backup of the settings in a git repository | User decision. "Back up or restore the settings…", and `kw settings`. [Backup of the settings](design/backup.md) | done; the keychain of Linux not tried live |
 | Order to merge the worktrees of a project in | User decision. `kw merge-order`, and the tab "Merge order" | done |
 
 ## Moving the pinned commit

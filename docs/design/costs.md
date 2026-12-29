@@ -29,7 +29,7 @@ In short:
 
 - Those of the API, in tables with their date. <!-- sync: crates/kw-core/src/prices.rs::cost_of --> Who has a subscription pays something else, so the sums are for comparing.
 - A model without a known price is shown in tokens and never as free.
-- Not counted: searches in the web, surcharges for a region, and what Grok and Cursor use, which they do not write down.
+- Not counted: searches in the web, surcharges for a region, and what Grok uses, which it does not write down.
 - Of Gemini only the tokens are known.
 
 ## Tasks

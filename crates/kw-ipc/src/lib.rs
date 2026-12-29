@@ -1,8 +1,8 @@
 //! Requests, replies and terminal streams over a Unix socket.
 //!
 //! A connection starts with a greeting in each direction. After that the client sends one request at a time, until
-//! `Attach` or `Subscribe` turns the connection into a stream. One stream per connection means that a slow terminal
-//! view never delays anything else.
+//! `Attach`, `Subscribe`, or `Watch` turns the connection into a stream. One stream per connection means that a slow
+//! terminal view never delays anything else.
 
 mod client;
 mod endpoint;
@@ -12,7 +12,7 @@ mod server;
 use kw_app::api::{Caller, Failure, Reply, StreamEvent};
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, ClientError, Input, StateStream, TerminalMessage, TerminalStream};
+pub use client::{Client, ClientError, Input, StateStream, TerminalMessage, TerminalStream, WatchCloser, WatchStream};
 pub use endpoint::{Endpoint, Lock};
 pub use server::serve;
 

@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
+use kw_core::absence::{Event, LookedAt};
 use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord};
 use kw_core::archive::Archive;
 use kw_core::awake::{Awake, AwakeMode};
+use kw_core::backup::{BackupView, Origin, Readers, Secret, Shelf};
 use kw_core::checkpoint::History;
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::comeback::Comeback;
@@ -31,10 +33,14 @@ use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backup::BackUp;
 use crate::rewinds::Changes;
 
 /// Raised on every incompatible change of the types below or of the framing, once a version has been released.
 pub const PROTOCOL: u32 = 1;
+
+/// The answer to a look while the same look of the workspace is still running.
+pub const LOOK_BUSY: &str = "another look is still waiting for this workspace";
 
 /// Who is asking, from the environment of the client process.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,6 +426,10 @@ pub enum Request {
     FindConflicts {
         project: ProjectId,
     },
+    /// The branch that the worktrees of a project are merged into, by its full name.
+    DefaultBranch {
+        project: ProjectId,
+    },
     /// In which order its worktrees are merged with the least to solve.
     OrderMerges {
         project: ProjectId,
@@ -680,6 +690,10 @@ pub enum Request {
         decision: DecisionId,
         answer: String,
     },
+    /// The user has looked at something new.
+    SeeNews {
+        seen: LookedAt,
+    },
     /// How the window looked the last time.
     Ui,
     SaveUi {
@@ -689,6 +703,41 @@ pub enum Request {
     ChangeSettings {
         from: Box<Settings>,
         to: Box<Settings>,
+    },
+    /// Puts the settings, encrypted, into a git repository of the user. With another repository than before that one counts
+    /// from now on.
+    BackUpSettings(BackUp),
+    /// Changes are not backed up by themselves any more. What is in the repository stays.
+    StopBackups {
+        /// Also which repository it was.
+        #[serde(default)]
+        forgets: bool,
+    },
+    /// What can be restored from a repository, or from the one that is set up.
+    ListBackups {
+        repository: Option<String>,
+        password: Secret,
+    },
+    /// Takes all settings of a backup. Those from before are kept.
+    RestoreSettings {
+        repository: Option<String>,
+        password: Secret,
+        backup: String,
+    },
+    /// Takes the settings from before the last time that others were restored.
+    UndoRestore,
+    AskReaders {
+        repository: String,
+    },
+    /// Where the projects come from, to choose one of these repositories.
+    ListOrigins,
+    /// Watches these paths of the workspace until the connection ends. Answers `Watching`, then sends `Watched` events.
+    Watch {
+        workspace: WorkspaceId,
+        #[serde(with = "any_path::list")]
+        folders: Vec<PathBuf>,
+        #[serde(with = "any_path::list")]
+        files: Vec<PathBuf>,
     },
     /// Turns this connection into the stream of one terminal.
     Attach {
@@ -754,6 +803,20 @@ pub struct State {
     pub task_costs: Vec<TaskCost>,
     #[serde(default)]
     pub settings: SettingsView,
+    #[serde(default)]
+    pub backup: BackupView,
+    #[serde(default)]
+    pub news: News,
+}
+
+/// What the user has not looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    /// What needs the user first.
+    pub events: Vec<Event>,
+    /// Worktrees whose pull request can still change. Only the window asks for it.
+    pub open_pulls: Vec<WorkspaceId>,
 }
 
 /// What the user has chosen, as it counts now.
@@ -786,6 +849,10 @@ pub enum Reply {
     Session(Session),
     Installed(Vec<AgentKind>),
     Settings(Box<SettingsView>),
+    Backup(Box<BackupView>),
+    Shelf(Box<Shelf>),
+    Readers(Readers),
+    Origins(Vec<Origin>),
     Hooks(Vec<AgentHooks>),
     Ledger(Report),
     Plan {
@@ -825,6 +892,7 @@ pub enum Reply {
     PullDraft(PullDraft),
     Classes(ClassAnswer),
     Conflicts(Findings),
+    DefaultBranch(String),
     MergeOrder(MergeOrder),
     Check(Box<Card>),
     /// None when nothing tells it, or more than one thing does.
@@ -861,6 +929,14 @@ pub enum Reply {
     Attached {
         size: GridSize,
     },
+    /// Watches are set up. Changed paths follow as `StreamEvent::Watched`.
+    Watching {
+        /// Paths of the request that the watcher left out, for the client to poll.
+        #[serde(default, with = "any_path::list")]
+        dropped_folders: Vec<PathBuf>,
+        #[serde(default, with = "any_path::list")]
+        dropped_files: Vec<PathBuf>,
+    },
 }
 
 impl Reply {
@@ -875,6 +951,11 @@ impl Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum StreamEvent {
+    /// Paths that changed, relative to the root of the watched workspace.
+    Watched {
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     Resized {
         size: GridSize,
     },
@@ -896,6 +977,25 @@ pub enum FailureKind {
     Conflict,
     /// git, the disk or a program failed.
     Unavailable,
+    /// The request took too long on this computer.
+    #[serde(rename = "timeout")]
+    Timeout,
+    /// Too few descriptors remain for this watch.
+    #[serde(rename = "busy")]
+    Busy,
+    /// This workspace is still being registered for watching.
+    #[serde(rename = "pending")]
+    Pending,
+    /// The request names more than the limit allows.
+    #[serde(rename = "too_many")]
+    TooMany,
+    /// The key that is kept here is not enough.
+    NeedsPassword,
+    /// This file system does not report changes.
+    Remote,
+    /// A kind from a newer daemon.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

@@ -24,7 +24,7 @@ In short:
 
 - `cmd+shift+t`, on Linux `ctrl+alt+shift+t`, brings back the tab closed last, up to 30 of them, one after the other. They are remembered until the application quits. <!-- sync: crates/kw-core/src/closed.rs::ClosedTabs -->
 - Each comes back to its workspace and to its place among the tabs, as far as that is still there. <!-- sync: crates/kw-core/src/layout.rs::put_back -->
-- A file comes back with the cursor where it was.
+- A file comes back with the cursor where it was. When it was closed before its text was there, that is the line it was to be opened at, if one was given.
 - A terminal starts anew in the same folder, because closing it has ended its program. With an agent in it, the conversation goes on. When that cannot be, the window says why, and a shell opens in the folder. It opens in the workspace when the folder is gone or not in it, because nobody would see a terminal that belongs to no workspace. <!-- sync: crates/kw-gui/src/closed.rs::successors -->
 - A shell that somebody has left with `exit` is not remembered.
 
@@ -56,7 +56,8 @@ An agent that does not start gives its prompt back: the question about it opens 
 
 ## Look of terminals
 
-- In the same dialog the user chooses a background, a theme of Ghostty, and the size of the letters for this window, and sees it at once. <!-- sync: crates/kw-gui/src/look.rs::look_question --> That is kept with the look of the window and counts before the files of Ghostty, which are never written.
+- In the same dialog, or in the settings, the user chooses a background, a theme of Ghostty, and the size of the letters for this window. The dialog leaves the terminals in sight, so that it is seen at once. <!-- sync: crates/kw-gui/src/look.rs::look_question --> That is kept in `settings.toml` and counts before the files of Ghostty, which are never written.
+- Choosing a theme, also the same one again, takes a background away that was chosen before, because it would hide that of the theme. <!-- sync: crates/kw-gui/src/look.rs::wear_theme -->
 - A light background after a dark one, or the other way round, also changes the other colors, because they could not be read any more. <!-- sync: crates/kw-gui/src/ghostty.rs::changed -->
 
 ## Drawing as in Ghostty

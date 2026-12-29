@@ -689,7 +689,7 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     let mut value = busy();
     let window =
         |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": now() + 178_000_000});
-    let mut fable = window(10_080, 57);
+    let mut fable = window(10_080, 96);
     fable["model"] = json!("Fable");
     value["limits"] = json!([
         {"kind": "claude", "windows": [window(300, 34), window(10_080, 92), fable], "plan": null, "updated": now()},
@@ -712,109 +712,6 @@ fn given_plan_limits_and_working_agents_when_looking_then_both_are_in_the_status
     // Then
     assert_eq!((warns(&with), warns(&without)), (true, false));
     assert!(with != without_fable, "the limit of a single model is not there");
-}
-
-/// Two windows of Codex, of which the one of the week is fuller.
-fn codex_limits(five_hours: u8) -> Value {
-    let mut value = busy();
-    let window = |minutes: u32, used: u8| json!({"minutes": minutes, "used_percent": used, "resets_at": null});
-    let windows = [window(300, five_hours), window(10_080, 60)];
-    value["limits"] = json!([{"kind": "codex", "windows": windows, "plan": "pro", "updated": 1}]);
-    value
-}
-
-#[rstest]
-#[case::with_room(1180.0, true)]
-#[case::narrow(700.0, false)]
-fn given_window_of_five_hours_that_is_not_the_fullest_when_it_fills_then_the_bar_tells_if_it_has_room(
-    #[case] width: f32,
-    #[case] expected: bool,
-) {
-    // Given
-    let mut desk = desk_of((width, 720.0), selected("ws_2"), codex_limits(10), |_| None);
-    desk.opened("se_1");
-    // Without the marks on the left, one of which moves.
-    let bar = |picture: &image::RgbaImage| {
-        let (width, height) = picture.dimensions();
-        image::imageops::crop_imm(picture, width * 2 / 5, height - 48, width * 3 / 5, 48).to_image()
-    };
-    let before = shot(&mut desk.cx, desk.window.into(), "limits-before");
-
-    // When
-    desk.learns(codex_limits(44));
-    let after = shot(&mut desk.cx, desk.window.into(), "limits-after");
-
-    // Then
-    assert_eq!(bar(&before) != bar(&after), expected);
-}
-
-/// The button beside the limits.
-const REFRESH: (f32, f32) = (1045.0, 708.0);
-
-/// How often the limits were asked for, once a later request has arrived.
-fn questions(desk: &mut Desk) -> usize {
-    desk.click(MouseButton::Left, 1130.0, 708.0);
-    desk.asked("the later one", |request| matches!(request, Request::StayAwake { .. }));
-    desk.daemon.count(|request| matches!(request, Request::RefreshLimits))
-}
-
-#[test]
-fn given_button_beside_the_limits_when_clicking_it_twice_then_the_agents_are_asked_once() {
-    // Given
-    let mut desk = desk(selected("ws_2"), busy());
-    desk.opened("se_1");
-    let before = shot(&mut desk.cx, desk.window.into(), "refresh");
-
-    // When
-    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
-    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
-
-    // Then
-    desk.asked("the limits", |request| matches!(request, Request::RefreshLimits));
-    assert_eq!(questions(&mut desk), 1);
-    let after = shot(&mut desk.cx, desk.window.into(), "refresh-held");
-    let button = |picture: &image::RgbaImage| image::imageops::crop_imm(picture, 2070, 1396, 40, 40).to_image();
-    assert!(button(&before) != button(&after), "it looks the same as before");
-}
-
-#[rstest]
-#[case::asked_by_another_window(20_000, 0)]
-#[case::long_ago(-1_000, 1)]
-#[case::clock_that_was_set_back(3_600_000, 1)]
-fn given_time_until_nobody_may_ask_when_clicking_the_button_then_it_works_only_after_that(
-    #[case] left: i64,
-    #[case] expected: usize,
-) {
-    // Given
-    let mut value = busy();
-    value["limits_held_until"] = json!(now().saturating_add_signed(left));
-    let mut desk = desk(selected("ws_2"), value);
-    desk.opened("se_1");
-
-    // When
-    desk.click(MouseButton::Left, REFRESH.0, REFRESH.1);
-
-    // Then
-    assert_eq!(questions(&mut desk), expected);
-}
-
-#[test]
-fn given_agent_that_does_not_tell_when_looking_then_its_icon_stands_in_the_status_bar() {
-    // Given
-    let mut desk = desk(selected("ws_2"), busy());
-    desk.opened("se_1");
-    let without = shot(&mut desk.cx, desk.window.into(), "untold-none");
-    let mut value = busy();
-    value["untold_limits"] = json!([{"kind": "gemini", "why": "it does not tell other programs"}]);
-
-    // When
-    desk.learns(value);
-
-    // Then
-    let with = shot(&mut desk.cx, desk.window.into(), "untold");
-    let beside_the_button =
-        |mut picture: image::RgbaImage| image::imageops::crop(&mut picture, 1800, 1396, 230, 40).to_image();
-    assert!(beside_the_button(with) != beside_the_button(without));
 }
 
 /// Nearly used up, until this time.
@@ -1344,11 +1241,12 @@ fn given_closed_group_when_dropping_a_folder_on_it_then_the_project_is_added_the
     desk.drops(&[Path::new("/code/blog")], WORK, "drop-on-group");
     desk.asked("the project", |request| adds(request, "blog", Some("Work")));
     desk.learns(with_blog(grouped(), Some("Work")));
+    // It opens with the answer, which another thread brings.
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the open group", |cx| store.read_with(cx, |store, _| store.ui.collapsed_groups.is_empty()));
 
     // Then
-    let is_open = |desk: &Desk| desk.store.read_with(&desk.cx, |store, _| store.ui.collapsed_groups.is_empty());
     assert_eq!(desk.shelves(), names(&[("", &["notes"]), ("Work", &["shop", "blog"])]));
-    assert!(is_open(&desk));
     assert!(!desk.daemon.asked(|request| matches!(request, Request::GroupProject { .. })));
 }
 
@@ -1590,7 +1488,7 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
 }
 
 /// Middles of what stands on the right of the title bar.
-const MORE: (f32, f32) = (848.0, 17.0);
+const MORE: (f32, f32) = (758.0, 17.0);
 const PANEL: (f32, f32) = (1156.0, 17.0);
 
 /// Chooses the nth entry of the menu beside the button for agents.
@@ -1894,7 +1792,7 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
-    let kinds = json!(["claude", "codex", "grok", "pi", "gemini", "opencode", "cursor", "copilot"]);
+    let kinds = json!(["claude", "codex", "grok", "pi", "gemini", "opencode", "copilot"]);
     let kinds: Vec<AgentKind> = serde_json::from_value(kinds).unwrap();
     desk.answers(move |request| {
         matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(kinds.clone())))
@@ -2108,6 +2006,9 @@ fn given_new_user_when_answering_all_questions_then_the_first_project_opens_with
     desk.asked("the tests", |request| *request == Request::SetCheck(tests_of_shop("cargo test")));
     desk.asked("the agent", |request| starts_agent(request, AgentKind::Claude, "ws_1"));
     assert_eq!((done, steps(&desk).are_over, before), (FirstSteps { done: 2, are_over: false }, true, false));
+    // It begins once the answers of the daemon are there.
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the tour", |cx| shell.read_with(cx, |shell, cx| shell.tour_words(cx).is_some()));
     assert_eq!(stop(&desk), Some("Your projects and agents"));
 }
 
@@ -2361,7 +2262,7 @@ fn given_tour_when_clicking_then_only_its_buttons_do_something(#[case] x: f32, #
 
     // When
     // First on the button for an agent, below the tour.
-    desk.click(MouseButton::Left, 800.0, 17.0);
+    desk.click(MouseButton::Left, 710.0, 17.0);
     desk.click(MouseButton::Left, x, 450.0);
 
     // Then

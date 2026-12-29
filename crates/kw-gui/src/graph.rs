@@ -89,11 +89,11 @@ fn draw(edges: &[Edge], origin: Point<Pixels>, palette: Palette, window: &mut Wi
 /// All of its time. The sidebar shows for how long an agent has been as it is now.
 fn took(node: &Node, now: Millis) -> String {
     match node.ended_at {
-        Some(end) if end.saturating_sub(node.started_at) < 60_000 => "took less than 1m".to_owned(),
-        Some(end) => format!("took {}", ago(node.started_at, end)),
+        Some(end) if end.saturating_sub(node.started_at) < 60_000 => t!("took less than 1m").to_owned(),
+        Some(end) => t!("took {ago}", ago = ago(node.started_at, end)),
         None => match ago(node.started_at, now) {
-            new if new == "now" => "just started".to_owned(),
-            time => format!("up {time}"),
+            new if new == t!("now") => t!("just started").to_owned(),
+            time => t!("up {time}", time = time),
         },
     }
 }
@@ -108,7 +108,7 @@ impl Shell {
         let mut trees = forest(&store.state.agents, &store.state.teams);
         trees.retain(|tree| tree.is_in(&own));
         if trees.is_empty() {
-            let text = "No agent works in this project. Start one here, or in any terminal below its folder.";
+            let text = t!("No agent works in this project. Start one here, or in any terminal below its folder.");
             let text = div().w(dp(420.0)).text_color(palette.dim).child(text);
             return div().size_full().flex().items_center().justify_center().child(text).into_any_element();
         }

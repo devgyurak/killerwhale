@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,12 +19,16 @@ use gpui_component::text::{
     FrontmatterPlugin, MarkdownExtensions, MarkdownNode, RangeHighlight, RenderedText, TextViewState, markdown_ast,
 };
 use gpui_component::tooltip::Tooltip;
+use kw_core::files::is_inside;
 use kw_core::markdown::{self, BESIDE, COLUMN, FoldHead, Heading, LETTER, Look, Obstacle, Shown, Table, is_diagram};
 use kw_core::path::one_line;
 use kw_core::seek::seek;
+use kw_core::words::text;
 
 use crate::assets::{COPY, arrow};
+use crate::files::Files;
 use crate::pictures::{self, Pictures, Scope, Wanted, on_deep_stack, pictures};
+use crate::syntax::block_colors;
 use crate::theme::{self, Palette, dp};
 use crate::tool::{toggle, tool};
 
@@ -45,13 +49,18 @@ const GAP: f32 = 10.0;
 const TRACKS: f32 = 240.0;
 
 /// Quotes that begin with `[!NOTE]` and the like, as on GitHub.
-const CALLOUTS: [(&str, &str); 5] =
-    [("note", "Note"), ("tip", "Tip"), ("important", "Important"), ("warning", "Warning"), ("caution", "Caution")];
+const CALLOUTS: [(&str, &str); 5] = [
+    ("note", later!("Note")),
+    ("tip", later!("Tip")),
+    ("important", later!("Important")),
+    ("warning", later!("Warning")),
+    ("caution", later!("Caution")),
+];
 
 fn callout(title: &'static str, cx: &App) -> Div {
     let palette = Palette::get(cx);
     let color = if matches!(title, "Warning" | "Caution") { palette.danger } else { palette.dim };
-    let heading = div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(title);
+    let heading = div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(text(title));
     div().pl(dp(14.0)).py(dp(6.0)).mb(dp(10.0)).border_l_2().border_color(color).child(heading)
 }
 
@@ -63,13 +72,15 @@ pub enum ReaderSignal {
     /// Opens or closes one of the parts that fold.
     Turn(usize),
     LoadPictures,
+    /// The set of picture files in this preview changed.
+    Pictures,
 }
 
-type Tell = dyn Fn(ReaderSignal, &mut App) + Send + Sync;
+pub(crate) type Tell = dyn Fn(ReaderSignal, &mut App) + Send + Sync;
 
 /// What the parts of a text need that are drawn here and not by the library.
 struct Parts {
-    tell: Box<Tell>,
+    tell: Arc<Tell>,
     /// Of the last frame.
     look: Mutex<(WeakEntity<Pictures>, SharedString)>,
     /// What somebody looks for. The library marks nothing in these parts.
@@ -88,6 +99,7 @@ impl Parts {
         let (pictures, mono) = self.look.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = self.clone();
         view.style(style(mono, cx))
+            .shared_code_block_highlighter(block_colors(&cx.theme().highlight_theme))
             .image_source(move |address| pictures::named(pictures.clone(), address))
             .on_link_click(move |address, _, _, cx| (own.tell)(ReaderSignal::Follow(address.clone()), cx))
             .link_tooltip(|address, window, cx| Tooltip::new(shown(address)).build(window, cx))
@@ -162,7 +174,7 @@ fn draw_diagram(source: &SharedString, parts: &Arc<Parts>, cx: &App) -> Div {
         .pb(dp(4.0))
         .text_size(theme::SMALL)
         .text_color(palette.dim)
-        .child(format!("This diagram is not drawn: {why}"));
+        .child(t!("This diagram is not drawn: {why}", why = why));
     part.child(why).child(text.child(source.clone()))
 }
 
@@ -292,7 +304,7 @@ pub async fn check(text: String, look: Look) -> Result<Checked, SharedString> {
         let shown = markdown::show(&text, &look)?;
         Ok(Checked { shown, look })
     };
-    let checked = on_deep_stack(read).await.ok_or("The file could not be read")?;
+    let checked = on_deep_stack(read).await.ok_or(t!("The file could not be read"))?;
     checked.map_err(|obstacle: Obstacle| obstacle.to_string().into())
 }
 
@@ -310,6 +322,7 @@ struct Seeking {
 
 pub struct Preview {
     state: Entity<TextViewState>,
+    files: Entity<Files>,
     shown: Shown,
     /// How it was read.
     look: Look,
@@ -327,15 +340,25 @@ pub struct Preview {
     kept: Rc<Cell<Option<ListOffset>>>,
     /// Of the last frame.
     width: Rc<Cell<Pixels>>,
+    /// Local pictures of this text in order, for this folder and root.
+    known: Vec<PathBuf>,
+    known_for: Option<(PathBuf, PathBuf)>,
 }
 
 impl Preview {
     /// `tell` hears what the reader does.
-    pub fn new(checked: Checked, tell: impl Fn(ReaderSignal, &mut App) + Send + Sync + 'static, cx: &mut App) -> Self {
+    pub fn new(
+        checked: Checked,
+        tell: impl Fn(ReaderSignal, &mut App) + Send + Sync + 'static,
+        files: Entity<Files>,
+        cx: &mut App,
+    ) -> Self {
         let look = Mutex::new((WeakEntity::new_invalid(), SharedString::default()));
-        let parts = Arc::new(Parts { tell: Box::new(tell), look, words: Mutex::default() });
+        let tell: Arc<Tell> = Arc::new(tell);
+        let parts = Arc::new(Parts { tell: tell.clone(), look, words: Mutex::default() });
         Self {
             state: cx.new(|cx| TextViewState::markdown(&checked.shown.text, cx)),
+            files,
             shown: checked.shown,
             look: checked.look,
             turned: BTreeSet::new(),
@@ -347,6 +370,8 @@ impl Preview {
             waited: 0,
             kept: Rc::default(),
             width: Rc::default(),
+            known: Vec::new(),
+            known_for: None,
         }
     }
 
@@ -358,6 +383,12 @@ impl Preview {
     /// How it was read.
     pub fn shown_look(&self) -> &Look {
         &self.look
+    }
+
+    /// Pictures of the workspace that this preview shows, relative to its root.
+    pub fn picture_paths(&self, cx: &App) -> Vec<PathBuf> {
+        let weak = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
+        weak.upgrade().map(|pictures| pictures.read(cx).watched_paths()).unwrap_or_default()
     }
 
     /// Opens or closes a part. False when there is none.
@@ -376,13 +407,16 @@ impl Preview {
     pub fn show(&mut self, checked: Checked, cx: &mut App) {
         let old = std::mem::replace(&mut self.shown, checked.shown).text;
         self.look = checked.look;
+        self.known_for = None;
         let text = &self.shown.text;
         if old == *text {
             return;
         }
         let pictures = self.parts.look.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
         // Without them none were shown yet.
-        let _ = pictures.update(cx, |pictures, _| pictures.begin_anew());
+        let _ = pictures.update(cx, |pictures, _| {
+            pictures.begin_anew();
+        });
         self.state.update(cx, |state, cx| {
             if self.kept.get().is_none() {
                 self.kept.set(Some(state.list_state().logical_scroll_top()));
@@ -585,15 +619,11 @@ impl Preview {
     /// Pictures from the web are only there when the user wants them, here or everywhere.
     fn offer(&self, count: usize, cx: &App) -> Div {
         let palette = Palette::get(cx);
-        let text = if count == 1 {
-            "One picture from the web is not loaded".to_owned()
-        } else {
-            format!("{count} pictures from the web are not loaded")
-        };
+        let text = tn!(count, "One picture from the web is not loaded", "{count} pictures from the web are not loaded");
         let parts = self.parts.clone();
         let row = div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).py(dp(4.0)).bg(palette.panel);
         row.border_b_1().border_color(palette.line).text_size(theme::SMALL).text_color(palette.dim).child(text).child(
-            toggle("load-pictures", "Load", false, palette)
+            toggle("load-pictures", t!("Load"), false, palette)
                 .border_1()
                 .border_color(palette.line)
                 .text_color(palette.text)
@@ -615,7 +645,30 @@ impl Preview {
         let palette = Palette::get(cx);
         let web = if has_web { Wanted::All } else { Wanted::These(self.wanted.clone()) };
         let scope = Scope { folder: folder.to_path_buf(), root: root.to_path_buf(), web };
-        let pictures = pictures(scope, &self.state, window, cx).downgrade();
+        let place = (folder.to_path_buf(), root.to_path_buf());
+        if self.known_for.as_ref() != Some(&place) {
+            let mut known = Vec::new();
+            let mut seen = BTreeSet::new();
+            for address in &self.shown.pictures {
+                let Some(path) = pictures::picture(address, folder, root) else { continue };
+                let Ok(relative) = path.strip_prefix(root) else { continue };
+                if !is_inside(relative) {
+                    continue;
+                }
+                let relative = relative.to_path_buf();
+                if seen.insert(relative.clone()) {
+                    known.push(relative);
+                    if known.len() >= pictures::MOST_WATCHED_PICTURES {
+                        break;
+                    }
+                }
+            }
+            self.known = known;
+            self.known_for = Some(place);
+        }
+        let known = self.known.clone();
+        let pictures =
+            pictures(scope, &self.state, self.parts.tell.clone(), &self.files, known, window, cx).downgrade();
         *self.parts.look.lock().unwrap_or_else(PoisonError::into_inner) = (pictures, mono);
         let widest = dp(COLUMN).to_pixels(window.rem_size());
         let margin = ((self.width.get() - widest) / 2.0).max(dp(MARGIN).to_pixels(window.rem_size()));
@@ -627,7 +680,7 @@ impl Preview {
             .scrollable(true)
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
-                tool("copy-code", COPY, "Copy the code", palette)
+                tool("copy-code", COPY, t!("Copy the code"), palette)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
             })
             .px(margin)

@@ -105,6 +105,10 @@ impl Shell {
                     shell.trouble = Some(trouble.clone());
                     return cx.notify();
                 }
+                EditorSignal::Watched => {
+                    cx.defer_in(window, |shell, _, cx| shell.watch_files(cx));
+                    return;
+                }
             }
             let (workspace, content) = {
                 let view = view.read(cx);
@@ -136,7 +140,7 @@ impl Shell {
         if let Ok(inside) = path.strip_prefix(root.as_path()) {
             return self.open_file(inside.to_path_buf(), false, Some(goal), window, cx);
         }
-        self.trouble = Some(format!("This is defined outside of the workspace: {}", path.display()).into());
+        self.trouble = Some(t!("This is defined outside of the workspace: {path}", path = path.display()).into());
         cx.notify();
     }
 
@@ -171,7 +175,7 @@ impl Shell {
             let _ = shell.update_in(cx, |shell, window, cx| match found {
                 Some(file) => shell.show_found(&workspace, &file, goal, window, cx),
                 None => {
-                    shell.trouble = Some(format!("There is no such file: {}", path.display()).into());
+                    shell.trouble = Some(t!("There is no such file: {path}", path = path.display()).into());
                     cx.notify();
                 }
             });
@@ -201,8 +205,8 @@ impl Shell {
                         }
                         return;
                     }
-                    Some((false, _)) => "This is a folder",
-                    None => "There is no such file",
+                    Some((false, _)) => t!("This is a folder"),
+                    None => t!("There is no such file"),
                 };
                 shell.trouble = Some(format!("{refused}: {}", one_line(&wanted.to_string_lossy())).into());
                 cx.notify();
@@ -224,7 +228,7 @@ impl Shell {
         if let Ok(inside) = file.strip_prefix(root.as_path()) {
             return self.open_file(inside.to_path_buf(), true, goal, window, cx);
         }
-        self.trouble = Some(format!("This file is outside of the workspace: {}", file.display()).into());
+        self.trouble = Some(t!("This file is outside of the workspace: {file}", file = file.display()).into());
         cx.notify();
     }
 
@@ -269,13 +273,30 @@ impl Shell {
     /// The disk is only asked about what somebody sees.
     pub(crate) fn watch_files(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let workspace = store.selected().filter(|_| store.connection == Connection::Live).map(|w| w.id.clone());
+        let selected = store.selected().filter(|_| store.connection == Connection::Live);
+        let workspace = selected.map(|w| w.id.clone());
+        let root = selected.map(|w| w.path.as_path().to_path_buf());
         let folders = if store.ui.side == Some(Side::Files) { self.explorer.read(cx).folders() } else { Vec::new() };
-        let own = self.files_open.iter().map(|open| open.view.read(cx));
-        let mut files: Vec<_> =
-            own.filter(|view| Some(&view.workspace) == workspace.as_ref()).map(|view| view.path.clone()).collect();
+        let mut files = Vec::new();
+        let mut pictures = Vec::new();
+        for open in &self.files_open {
+            let view = open.view.read(cx);
+            if Some(&view.workspace) != workspace.as_ref() {
+                continue;
+            }
+            files.push(view.path.clone());
+            pictures.extend(view.picture_paths(cx));
+        }
         files.sort();
-        self.files.update(cx, |files_seen, cx| files_seen.watch(Watched { workspace, folders, files }, cx));
+        let mut unique = Vec::with_capacity(pictures.len());
+        for picture in pictures {
+            if !unique.contains(&picture) {
+                unique.push(picture);
+            }
+        }
+        self.files.update(cx, |files_seen, cx| {
+            files_seen.watch(Watched { workspace, root, folders, files, pictures: unique }, cx)
+        });
     }
 
     /// Whether a file was deleted, and whether something in it is not saved.
@@ -510,7 +531,8 @@ impl Shell {
                 Ok(_) => shell.followed_move(&workspace, &from, &to, &views, window, cx),
                 Err(why) => {
                     shell.stayed(&workspace, &views, cx);
-                    shell.trouble = Some(format!("\"{}\" was not moved: {why}", title(&from)).into());
+                    shell.trouble =
+                        Some(t!("\"{title}\" was not moved: {why}", title = title(&from), why = why).into());
                     cx.notify();
                 }
             });
@@ -580,7 +602,8 @@ impl Shell {
             for view in unsaved {
                 if let Err(why) = view.update(cx, |view, cx| view.save(SaveBy::User, cx)).await {
                     let _ = shell.update(cx, |shell, cx| {
-                        shell.trouble = Some(format!("\"{}\" was not deleted: {why}", title(&path)).into());
+                        shell.trouble =
+                            Some(t!("\"{title}\" was not deleted: {why}", title = title(&path), why = why).into());
                         cx.notify();
                     });
                     return;
@@ -597,13 +620,17 @@ impl Shell {
                 match answer {
                     // The user is busy with another dialog by now, and can delete it again after that.
                     Ok(FileAnswer::NoTrash { why }) if shell.modal.is_some() => {
-                        shell.trouble = Some(format!("\"{}\" was not deleted: {why}", title(&path)).into());
+                        shell.trouble =
+                            Some(t!("\"{title}\" was not deleted: {why}", title = title(&path), why = why).into());
                     }
                     Ok(FileAnswer::NoTrash { why }) => {
                         shell.ask_plain(Modal::Delete { workspace, path, why }, window, cx);
                     }
                     Ok(_) => shell.taken_away(&workspace, &path, cx),
-                    Err(why) => shell.trouble = Some(format!("\"{}\" was not deleted: {why}", title(&path)).into()),
+                    Err(why) => {
+                        shell.trouble =
+                            Some(t!("\"{title}\" was not deleted: {why}", title = title(&path), why = why).into())
+                    }
                 }
                 cx.notify();
             });
@@ -725,6 +752,7 @@ async fn ask_files(
     ask: FileAsk,
     cx: &mut AsyncWindowContext,
 ) -> Result<FileAnswer, String> {
-    let files = shell.read_with(cx, |shell, _| shell.files.clone()).map_err(|_| "the window was closed".to_owned())?;
+    let files =
+        shell.read_with(cx, |shell, _| shell.files.clone()).map_err(|_| t!("the window was closed").to_owned())?;
     files.update(cx, |files, cx| files.ask(workspace.clone(), ask, cx)).await
 }

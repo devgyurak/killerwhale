@@ -45,9 +45,11 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `kw` command they read, and can say no there. An agent that runs `kw` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
-| Limits of agents that do not run | Asked only when the user asks. Grok, Cursor and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
-| Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI, of the older Cursor CLI, and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
-| Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, the older Cursor CLI, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
+| Limits of agents that do not run | Asked only when the user asks. Grok and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
+| Agents that run as `cursor-agent` | They are shown as Grok, so that none of them is overlooked, also the older program of Cursor, which was another one. We start, resume, and ask them only as `grok`, so somebody who has only `cursor-agent` sees no limits and cannot start one from the window |
+| Limits in the status bar | A limit that is used up is not shown there when none of its agents works in the project, because it stops nobody there; the panel has it. The limit of a single model comes into the bar from 90% on |
+| Limits without tokens | Orca reads the agents' tokens and calls the providers. We only use what the agents tell. So those of Gemini CLI and of OpenCode before 2.2 stay unknown. Google's terms forbid other programs to ask its service |
+| Subagents of other agents | From their hooks, or a plugin of ours. OpenCode 1, and OpenCode's `run` and `mini` do not tell. Only OpenCode was tried with the real program, against a model of our own; the others follow their published source |
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
 | Several conversations in one OpenCode | A terminal counts as doing what it shows. One that goes on in the background of the server is not seen until it is shown again |
 | Agents in other terminals | All that have a terminal are shown, those outside every workspace as unregistered. Removing a workspace cannot pull the folder away from them |
@@ -81,7 +83,10 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The window asks about it once for each project that is added there: right after the first one, and later in a line above the terminals, which is in nobody's way (#44). The command the files of the project tell is only a suggestion, and none is made when they tell more than one. The swap check is off at first, because most projects need a command to prepare a fresh copy |
 | Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
-| Class diagram | Relations of declarations only, for eight languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Class diagram | Relations of declarations only, for twelve languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
+| Changes of all worktrees: conflicts | Looked for by the tab itself, also while the watch is on, because the watch does not say which changes it has looked at. Only when several have changed the same file, and once for each state of the changes |
+| Changes of all worktrees: main worktree | Counts like the others, because agents work there, too. It has no changes, and is not shown, while nobody does |
+| Class diagram: JavaScript, Swift, PHP, and Ruby | All four are in, although `kw` grows by 7.9 MB, from 37.6 to 45.5 MB. Swift is about half of that, Ruby and PHP a quarter each, and JavaScript has 0.4 MB. Leaving Swift out would be the way to win most of it back |
 
 ## Files and editor
 
@@ -91,8 +96,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Saving files | In place, as Orca and VSCode do. A new file in the place of the old one would survive a power failure, but lose links and some attributes |
 | Files with other encodings | Read only. Orca saves them as UTF-8 after a question, which loses the bytes it could not read |
 | Unsaved text | Kept by the daemon in the document of the window, as Orca does in its session. A deletion of the worktree, or taking its project off the list, has to be confirmed with `--lose unsaved-files`, and an archive keeps it. A worktree that somebody else removed stays in the list as missing while it has unsaved text, also when another one is in its place by now; giving the text up touches nothing there |
-| Watching files | None. What is visible is read again from time to time, more rarely in repositories where that is slow |
-| Languages with colors | 23 that `gpui-component` has a grammar for and that are common. Each one makes the program larger |
+| Watching files | Visible folders, open files, and preview pictures are watched without following folders: kqueue on macOS and one shared inotify instance on Linux through `rustix`, where events only say when to look and `FileAsk::Look` marks decide what changed. kqueue is used instead of FSEvents because FSEvents always follows subfolders, the daemon watches at most 64 paths in at most 8 connections without raising the descriptor limit, and anything that cannot be watched falls back to polling as before; details are in [the editor design](design/editor.md#looking) |
+| Languages with colors | 30 that `gpui-component` has a grammar for and that are common. The seven added in 0.1.2 (Svelte, Astro, GraphQL, Protocol Buffers, CMake, Lua, diffs) make the program 383 KB larger, 83.6 MB in all, so none was left out. Scala, Elixir, and Zig can follow when somebody asks, while Vue and Dart would need a grammar from elsewhere |
 | Language servers | On at first, with a command that turns them off. Like in every editor, some run code of the project, such as build scripts and lint rules. The agents beside them do that anyway |
 | Markdown | Opens with its preview, as most files with it are read and not written here. A setting opens the source first |
 | Mermaid diagrams | `mermaid-rs-renderer` (MIT), which adds about 4 MB to the program. `merman` keeps closer to Mermaid, but adds 20 to 26 MB. Mermaid itself needs a browser |
@@ -108,10 +113,17 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
+| Changes of all worktrees in the title bar | A fourth view "Worktrees" beside agents, classes, and merges, because it is about the whole project, too. The names of all four give way to their signs in a window below 990 points instead of 900 |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
-| Notifications | On, without a setting of our own: both systems have a switch for each app. Not sent while the window is in front, as in Orca |
+| Notifications | All on, with a switch for each kind and none for all of them: both systems have that one for each app. Orca has one switch for permission and questions together, and none for work that failed. Not sent while the window is in front, as in Orca |
+| Screen for the settings | One dialog with all parts below each other and one search, and the shortcuts are a part of it. Orca has a page with more than forty parts. A list that is short enough to scroll needs no pages |
+| What counts as news after an absence | What needs the user or is finished: questions, agents that are done or failed, checks, conflicts, and pull requests. Checks that have passed count, too, because a result was waited for |
+| The worktree on the screen after an absence | Its news stays in the line until the worktree is opened again, although it is on the screen. Otherwise the first key would take away what somebody with one worktree came back for |
+| Hiding the line | "Not now" forgets nothing, and only "Mark all as seen" does |
+| Whether somebody is at the computer | Only what the window sees itself. The system could tell when the mouse was moved last in any application, but somebody who works elsewhere has not seen the window either |
+| Sound of notifications | The one of the system, as in Orca at first, without a choice of others. A choice can follow when somebody misses it |
 | Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
 | New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
 | Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
@@ -128,7 +140,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Shortcuts on Linux | Ctrl+Shift and Ctrl+Alt, because the terminal needs Ctrl alone |
 | Shortcuts of the user | In `settings.toml` with the other choices, and not in a file of their own as in Orca. Keys that would take letters from whoever types are refused: a shortcut needs cmd, ctrl, or alt, except F keys in files, reviews, and the search, and the keys for editing stay with the fields. Orca only does the last for its chat |
 | Pictures of owners | Fetched from github.com, as in Orca, which tells GitHub that this computer has a repository of that owner. There is no switch for it yet |
-| Icons of harnesses | Shapes of the brands in the color of the text. Those of Gemini and Cursor are drawn by us after theirs, because Orca has only pixels for them |
+| Icons of harnesses | Shapes of the brands in the color of the text. That of Gemini is drawn by us after theirs, because Orca has only pixels for it |
 | Icons of files | Those of Material Icon Theme (MIT), one for each language and tool, in the color of quiet text. Their own colors were too loud beside the rest of the window. Orca has one drawing for each kind of file, which says little about a list of sources |
 
 ## Computer use
@@ -152,11 +164,33 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Key of the repository | One key for packages and lists of both kinds, without an end, kept by the maintainer. A key that ends would stop updates for everybody who did not fetch the new one |
 | AUR and Homebrew | A package that takes the finished archive, and a cask in a tap of our own. Building from source would need Zig and the source of Ghostty on every computer, and the list of Homebrew itself takes only projects that are known well enough. `--zap` leaves the worktrees, because work in them may be nowhere else |
 | No AUR in 0.1.1 | Its registration was closed because of malicious packages, and we have no account, so a release leaves the AUR out until there is a key. Its code and tests stay. `README.md` does not name a package that somebody else could put there first, and neither does the window, which only links to the release |
+| Korean documents | `README.md` and `CONTRIBUTING.md` are translated as `*.ko.md` next to them, and English stays the source. The pages in `docs/` stay English, because they are for those who work on the code and change with it, so a second copy would soon be wrong |
 | License | MIT, in the name of "The killerwhale authors" |
 | Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
+
+## Backup of the settings
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Another password | It counts from the next backup on, and older ones in the branch stay readable with the old one. Taking them away needs a forced push, which could lose the backup of another computer. The dialog says so |
+| Message of the commit | Always "Back up the settings of killerwhale [skip ci]", from "killerwhale" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
+| Who made a backup and when | Inside of what is encrypted. The time of the commit can still be seen, because git needs one |
+| Weak passwords | Refused below three of four points of `zxcvbn`, instead of asking for capitals and digits, which people satisfy with passwords that are easy to guess |
+| Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |
+| Dates of backups | In UTC, because `kw` and the daemon do not know the time zone without another library |
+
+## Languages
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Which languages | English and Korean. Orca has eleven. The others wait for somebody who reads them over; adding one is a file and an entry |
+| Who reads the Korean texts over | Nobody has yet: an agent has written them |
+| What is the key of a text | The English text itself. One sees in the program what is shown, and a text that is missing somewhere is still right |
+| Reasons from the daemon, git, and GitHub | Stay English, because `kw` and agents get the same ones. A translation would need a number for each |
+| Particles after names in Korean | Both forms in brackets, because the names are mostly English and nobody can tell how they are read. Texts about agents say "agent" behind the name and need none |
 
 ## Ideas from other tools
 

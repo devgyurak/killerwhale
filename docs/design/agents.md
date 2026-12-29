@@ -6,7 +6,9 @@ In short:
 - What it is doing comes from hooks first, then from what its terminal shows. What nobody has told is unknown, never idle.
 - Prompts are typed only when they cannot answer a question by mistake.
 
-Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- sync: crates/kw-core/src/agent/catalog.rs::AgentKind -->
+
+`cursor-agent`, the program of Cursor, is Grok under another name and counts as Grok. So does what earlier versions stored as `cursor`. <!-- sync: crates/kw-core/src/agent/catalog.rs::recognize -->
 
 ## An agent is a process
 
@@ -55,9 +57,10 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 ### Open questions
 
 - A question that hooks reported stays open until the tool call or dialog that asked goes on, the turn ends, or the title shows work again after it rested.
+- One that names no tool call, as those of Grok, counts as answered with the next report of any other tool: what follows an answer looks the same. With tools that run beside it, it can look answered too early. The other way around the agent would look as if it waited until the end of its turn, each time.
 - Copilot tells that it needs a permission, but not for which tool, so that question is open until every tool that had begun by then is done, or the turn is over.
 - It can look open for longer than it is when Copilot refuses a tool and does not say so, but never shorter, because a prompt that is written into an open dialog would answer it. Its dialogs of servers have no end that it tells, so they last until the turn ends.
-- Other tools and subagents work on meanwhile, and several may ask at once.
+- Other tools and subagents work on meanwhile, and several may ask at once. A question that names no tool counts as one more beside an open permission, and the other way around. When that tool is done, the question stays open until something else is. <!-- sync: crates/kw-core/src/agent/status.rs::note -->
 - A prompt the user writes ends all of them, because no dialog can be open then.
 - Prompts agents write themselves do not: they are told apart by how they begin, with the list of Orca. One that begins with an element that is not on it is taken for the user's, but ends no question. <!-- sync: crates/kw-core/src/agent/hook.rs::OWN_ELEMENTS -->
 
@@ -71,6 +74,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, Cursor, and Copilot. 
 
 - What nobody has told us is shown as unknown, never as idle.
 - Not every end is reported, so a question also ends when the title shows work again or when the user pressed Escape or Ctrl-C and nothing followed, and work ends when the title rests. A key alone ends nothing for a program that reports through the terminal, because it reports only changes. <!-- sync: crates/kw-core/src/agent/status.rs::settle -->
+  - A question that an agent tells twice, once as a permission without a name, counts as two when Escape closes it, as Grok does it. The permission stays then until the next prompt or report: nobody can say that it is not another one, and a prompt would answer it with Enter.
 - When such a program rests within 1.5 seconds after the key, also with a moment of work in between, the turn was interrupted, and later it was done. When it withdraws its report, what it had told becomes unknown. <!-- sync: crates/kw-core/src/agent/status.rs::apply_call -->
 - Work nobody has reported on for 30 minutes becomes unknown, and so does a question in another application.
 - A question in our terminals stays.
@@ -140,6 +144,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
 - Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
+- Enter does not wait behind text that the terminal has not taken yet. What the system holds for the program, such as one short line, counts as taken, because nobody is told when that was read. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 
 ### Agents that may be asking something
 
@@ -156,17 +161,17 @@ An agent that has not told what it is doing may be asking something, so that nee
 - Claude Code tells its limits through the status line, which then shows the one in the user's own settings.
 - A status line in the settings of a project is not run in agents we start, because only Claude Code knows whether the user trusts that project. That has only the windows for all models, and only while it works. So it is also asked `get_usage`, a question the SDK of Anthropic declares as an experiment, which also has the models with a limit of their own, such as Fable.
 - It is started for that without hooks, servers, and tools, also when the user has a shell function with its name. It never gets a prompt, and has a few seconds to end by itself. <!-- sync: crates/kw-agents/src/usage.rs::claude -->
-- The status bar shows every window, such as the one of 5 hours and the one of the week. In a narrow window it shows only the fullest one of all models and each of those models; the tooltip always has all of them, and the plan.
+- The [status bar](window.md#usage-limits) shows only what stops an agent next, and a click on it shows every window and the plan.
 
 ### Other agents
 
-- The others are asked with commands of their own, too: Codex through `codex app-server`, Grok and the CLI of Cursor that became Grok with `grok usage --json`, OpenCode since 2.2 with `opencode api get`, and Copilot through its headless mode. <!-- sync: crates/kw-agents/src/usage.rs::copilot -->
+- The others are asked with commands of their own, too: Codex through `codex app-server`, Grok with `grok usage --json`, OpenCode since 2.2 with `opencode api get`, and Copilot through its headless mode. <!-- sync: crates/kw-agents/src/usage.rs::copilot -->
 - The program asks its provider with its own account, and we never read or send a token.
 
 ### How often
 
 - An agent that runs is asked every five minutes. <!-- sync: crates/kw-core/src/limits.rs::INTERVAL=300_000 -->
-- The user can ask at any time with the button beside the limits or `kw limits --refresh`; then nobody asks for 30 seconds, no window and no timer, so that no provider takes us for a flood. <!-- sync: crates/kw-core/src/limits.rs::HOLD=30_000 -->
+- The user can ask at any time with the button in the panel of the limits or `kw limits --refresh`; then nobody asks for 30 seconds, no window and no timer, so that no provider takes us for a flood. <!-- sync: crates/kw-core/src/limits.rs::HOLD=30_000 -->
 - An agent that has not answered yet is not asked a second time.
 
 ### Several accounts
@@ -180,9 +185,9 @@ An agent that has not told what it is doing may be asking something, so that nee
 ### Agents that do not run
 
 - Without the user only agents that run are asked. The user's own question goes to every agent that is installed, and the answer stays until the next one.
-- Grok, Cursor and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
+- Grok and OpenCode start a service of their own for the answer, which may go on after it. We do not end it, because we cannot tell whether something else of the user has begun to use it.
 - Gemini CLI does not let other programs ask, and Pi has no plan of its own.
-- The status bar shows such an agent with a dash, and why when the mouse is over it.
+- The status bar shows such an agent with a dash when it works in the project, and the panel above it says why.
 
 ## Changing the agent
 
@@ -211,7 +216,7 @@ Only the user: it ends an agent, and tells another provider what was said.
 
 ### What agents write down
 
-- `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok, Cursor and Gemini, a database for OpenCode. They are only read.
+- `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok and Gemini, a database for OpenCode. They are only read.
 - Compressed rollouts of Codex are not read.
 - The forms were taken from Orca and are checked with written examples, not with files of real agents. <!-- sync: crates/kw-core/src/transcript.rs::Reader -->
 
@@ -222,12 +227,12 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 ### Consent
 
 - It uses the plan of the user, so nobody goes on before they have said so. The first time a limit stops an agent the window asks, and `kw limits` names the command. <!-- sync: crates/kw-app/src/comebacks.rs::unasked -->
-- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer.
+- The answer is `go_on_after_limit` in `[agents]` of `settings.toml`, and counts for all agents from then on. One that already waits goes on, too, also when its limit is over by the time of the answer, or when the answer was no before. After a no nobody else is told, also not when the text is typed already: then it stays on the line, and the agent waits for another yes and an empty line. A no counts as soon as the daemon has it, before it is written to the file. The window shows it at once, and sends it after the answer to a change from right before. <!-- sync: crates/kw-app/src/prompts.rs::send_while -->
 - An agent in one of our terminals cannot give it. <!-- sync: crates/kw-app/src/engine/settings.rs::change_settings -->
 
 ### Who
 
-- Agents that report such an end with their hook `StopFailure`: Claude Code, and by the same form Grok and the new Cursor, which nobody has tried with a real limit yet.
+- Agents that report such an end with their hook `StopFailure`: Claude Code, and by the same form Grok, which nobody has tried with a real limit yet.
 - Codex and the others report no reason for the end of a turn, so they are not told. <!-- sync: crates/kw-core/src/agent/hook.rs::HookReport -->
 
 ### When it is told
@@ -238,7 +243,7 @@ An agent whose turn has ended because a usage limit was reached is told to go on
 
 ### How
 
-- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again.
+- It gets one line, only while it rests, nothing is written on its input line, and no list to choose from is on its screen: Claude Code asks in such a list whether to buy more usage, and Enter could do that. The screen is looked at once more before each Enter, again whenever something new was written on it meanwhile, and when such a list has opened since, the text stays without one, and it is tried again once the line is empty. Nothing is typed either when it has begun to ask something while its screen was read, or when another limit has stopped it since. What the program writes in the very moment of the Enter cannot be seen before. <!-- sync: crates/kw-core/src/comeback.rs::shows_choice --> When it cannot be told, the reason is shown and it is tried again. That is so as well when its program has not read the line for half a minute: then the text stands there, and it is tried again once the line is empty. Several are told at the same time, and nobody waits for one whose program does not read. <!-- sync: crates/kw-app/src/comebacks.rs::begin -->
 - When it goes on in another way, for example because the user writes something or Claude Code continues by itself, the matter is over.
 
 ### Asleep

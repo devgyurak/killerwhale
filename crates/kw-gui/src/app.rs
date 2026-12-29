@@ -65,6 +65,9 @@ fn greets_input_method(modifiers: Option<&str>, has_wayland: bool) -> bool {
 
 fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     gpui_component::init(cx);
+    // Tests start without a screen, whatever the language of their computer is.
+    crate::words::of_system(&if is_shown { kw_host::wanted_languages() } else { Vec::new() }, cx);
+    crate::syntax::prepare();
     cx.set_app_identity("dev.killerwhale", "killerwhale");
     shortcuts::install(cx);
     // Only for when there is no window. The window asks first whether anything would be lost.
@@ -76,6 +79,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
         cx.set_global(crate::versions::from_github());
         cx.set_global(crate::versions::installed());
         cx.set_global(crate::notices::of_system());
+        crate::notifier::install(cx);
     }
     let last = last_look(&daemon, cx);
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
@@ -99,15 +103,15 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 /// Runs until the user quits. With `is_shown` false nothing appears on the screen, for tests of all this. `then` runs once
 /// the window is being opened. The error says why it cannot start.
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
-    let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or("there is no home folder")?;
+    let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
     // The same as `kw`, or the two would use different daemons.
     let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
     let own = own.and_then(|own| std::path::absolute(own).ok());
     let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
     let _only_window = match endpoint.lock_window() {
         Ok(Some(lock)) => lock,
-        Ok(None) => return Err("its window is open already".to_owned()),
-        Err(error) => return Err(format!("cannot use {}: {error}", endpoint.home().display())),
+        Ok(None) => return Err(t!("its window is open already").to_owned()),
+        Err(error) => return Err(t!("cannot use {home}: {error}", home = endpoint.home().display(), error = error)),
     };
     let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));

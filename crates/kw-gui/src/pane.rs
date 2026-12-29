@@ -119,7 +119,7 @@ impl TerminalPane {
         let emulator = match Emulator::new(&attached.snapshot, attached.size, &self.settings) {
             Ok(emulator) => emulator,
             Err(error) => {
-                self.link = Link::Broken(format!("the terminal cannot be shown: {error}"));
+                self.link = Link::Broken(t!("the terminal cannot be shown: {error}", error = error));
                 return;
             }
         };
@@ -147,6 +147,7 @@ impl TerminalPane {
         match output {
             Output::Bytes(bytes) => view.update(cx, |view, cx| view.feed(&bytes, cx)),
             Output::Event(StreamEvent::Resized { size }) => view.update(cx, |view, cx| view.resized(size, cx)),
+            Output::Event(StreamEvent::Watched { .. }) => {}
             Output::Event(StreamEvent::Exited { code }) => {
                 self.link = Link::Ended(code);
                 if !is_new {
@@ -159,7 +160,7 @@ impl TerminalPane {
                 return false;
             }
             Output::Closed => {
-                self.link = Link::Broken("the connection to the daemon is gone".to_owned());
+                self.link = Link::Broken(t!("the connection to the daemon is gone").to_owned());
                 return false;
             }
         }

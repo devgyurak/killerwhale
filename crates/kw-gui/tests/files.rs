@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use gpui::{App, Entity, MouseButton, Window};
+use gpui::{App, ClipboardItem, Entity, MouseButton, Window};
 use kw_app::api::{
     Failure, FailureKind, FileAnswer, FileAsk, FileName, FileState, FolderState, Look, Reply, Request, Seen,
 };
@@ -23,11 +23,11 @@ use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::text::{Document, Form};
 use kw_core::ui::{Draft, FilesUi, Side, Ui};
 use kw_gui::editor::{FileView, Goal, Reading};
-use kw_gui::shell::{OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
+use kw_gui::shell::{CloseTab, OpenPalette, RemoveWorktree, ReopenTab, SaveAll, ToggleSaveAlone};
 use kw_gui::store::Connection;
 use rstest::rstest;
-use support::desk::{Desk, busy, desk_with, selected};
-use support::{shot, wait_for};
+use support::desk::{Desk, busy, desk_with, desk_with_watching, selected};
+use support::{WatchLog, shot, wait_for};
 
 const LOGIN: &str = "use crate::session::Session;\n\n/// Where to go after signing in.\npub fn redirect(session: &Session, wanted: Option<&str>) -> String {\n    match wanted {\n        Some(url) => url.to_owned(),\n        None => \"/\".to_owned(),\n    }\n}\n";
 
@@ -169,7 +169,7 @@ impl Disk {
 
 type Shared = Arc<Mutex<Disk>>;
 
-fn desk(ui: Ui) -> (Desk, Shared) {
+fn desk_with_backend(ui: Ui, watching: bool) -> (Desk, Shared) {
     let mut disk = Disk { has_trash: true, ..Disk::default() };
     disk.put("crates/web/src/login.rs", LOGIN);
     disk.put("crates/web/src/main.rs", "fn main() {}\n");
@@ -190,13 +190,39 @@ fn desk(ui: Ui) -> (Desk, Shared) {
         on_disk: 0,
     };
     let tree = WorkingTree { files: vec![changed], ..WorkingTree::default() };
-    let mut desk = desk_with(ui, busy(), move |request| match request {
+    let answer = move |request: &Request| match request {
         Request::Files { ask, .. } => Some(own.lock().unwrap().answer(ask).map(Reply::Files)),
         Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(tree.clone())))),
         _ => None,
-    });
+    };
+    let mut desk = if watching { desk_with_watching(ui, busy(), answer) } else { desk_with(ui, busy(), answer) };
     desk.opened("se_1");
     (desk, disk)
+}
+
+fn desk(ui: Ui) -> (Desk, Shared) {
+    desk_with_backend(ui, false)
+}
+
+fn desk_watching(ui: Ui) -> (Desk, Shared) {
+    desk_with_backend(ui, true)
+}
+
+fn wait_watching(desk: &mut Desk, path: &str) {
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch", |_| daemon.is_watching(path));
+    desk.settle();
+}
+
+fn opens_file(entry: &WatchLog, path: &str) -> bool {
+    matches!(entry, WatchLog::Opened(_, _, paths) if paths.files.iter().any(|own| own == Path::new(path)))
+}
+
+fn look_targets(request: &Request) -> Option<(Vec<Seen>, Vec<Seen>)> {
+    match request {
+        Request::Files { ask: FileAsk::Look { folders, files }, .. } => Some((folders.clone(), files.clone())),
+        _ => None,
+    }
 }
 
 fn with_files() -> Ui {
@@ -264,6 +290,10 @@ fn look(desk: &mut Desk) {
     desk.settle();
 }
 
+fn look_count(desk: &Desk) -> usize {
+    desk.daemon.count(|request| matches!(request, Request::Files { ask: FileAsk::Look { .. }, .. }))
+}
+
 fn is_dirty(desk: &Desk, view: &Entity<FileView>) -> bool {
     view.read_with(&desk.cx, |view, _| view.is_dirty())
 }
@@ -320,8 +350,13 @@ fn given_files_of_languages_with_colors_when_listing_them_then_their_icons_have_
     assert_eq!(icons.pixels().filter(has_color).count(), 0);
 }
 
-/// The last tool above the panel, at the edge of the window.
-const COLLAPSE: (f32, f32) = (1155.0, 49.0);
+/// The last tool above the panel, at the edge of the window. With wide letters it is on a line below the names.
+fn last_tool(picture: &image::RgbaImage) -> (f32, f32) {
+    // Two pixels for each point. Above it is the bar of the window.
+    let is_dark = |y: &u32| (1148..1162).any(|x| picture.get_pixel(x * 2, *y)[0] < 130);
+    let top = (38 * 2..picture.height()).find(is_dark).unwrap();
+    (1155.0, top as f32 / 2.0 + 5.0)
+}
 
 #[test]
 fn given_panel_that_was_made_very_narrow_when_clicking_its_last_tool_then_it_is_there() {
@@ -332,10 +367,10 @@ fn given_panel_that_was_made_very_narrow_when_clicking_its_last_tool_then_it_is_
     desk.press("down", "down");
     desk.press("right", "right");
     wait_for_row(&mut desk, "login.rs");
-    shot(&mut desk.cx, desk.window.into(), "explorer-narrow");
+    let (x, y) = last_tool(&shot(&mut desk.cx, desk.window.into(), "explorer-narrow"));
 
     // When
-    desk.click(MouseButton::Left, COLLAPSE.0, COLLAPSE.1);
+    desk.click(MouseButton::Left, x, y);
     desk.settle();
 
     // Then
@@ -422,6 +457,73 @@ fn given_file_that_can_only_be_read_when_somebody_makes_text_of_it_then_that_is_
     assert_eq!(shown, ("# Theirs\n".to_owned(), false));
     assert_eq!((on_disk(&disk, "README.md").as_deref(), saves(&desk)), (Some("# Theirs\n"), 0));
     assert!(is_dirty(&desk, &view), "it can be edited now");
+}
+
+/// More parts inside of each other than the library for YAML can read. As it is, it would end the whole program.
+fn too_deep() -> String {
+    "? ".repeat(2_000)
+}
+
+#[rstest]
+#[case::yaml("deep.yaml", "", "")]
+#[case::yaml_in_markdown("deep.md", "```yaml\n", "\n```\n")]
+fn given_open_file_when_others_write_more_than_can_be_read_then_it_is_shown_and_undoing_does_no_harm(
+    #[case] path: &str,
+    #[case] before: &str,
+    #[case] after: &str,
+) {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put(path, "a: 1\n");
+    let view = open(&mut desk, path);
+    let deep = format!("{before}{}{after}", too_deep());
+
+    // When
+    others_write(&mut desk, &disk, path, &deep);
+    desk.pass(1_000);
+    let shown = text(&desk, &view);
+    others_write(&mut desk, &disk, path, "a: 2\n");
+    desk.press("cmd-z", "ctrl-z");
+
+    // Then
+    assert_eq!((shown, text(&desk, &view)), (deep.clone(), deep));
+}
+
+#[test]
+fn given_text_that_had_more_than_can_be_read_when_it_becomes_yaml_then_undoing_does_no_harm() {
+    // Given
+    let (mut desk, disk) = desk(with_files());
+    disk.lock().unwrap().put("docs/deep.txt", "a: 1\n");
+    let view = open(&mut desk, "docs/deep.txt");
+    others_write(&mut desk, &disk, "docs/deep.txt", &too_deep());
+    others_write(&mut desk, &disk, "docs/deep.txt", "a: 2\n");
+
+    // When
+    explore(&mut desk, |shell, window, cx| {
+        shell.rename_file("docs/deep.txt".into(), "docs/deep.yaml".into(), window, cx);
+    });
+    desk.press("cmd-z", "ctrl-z");
+    desk.pass(1_000);
+
+    // Then
+    assert_eq!(desk.tabs()[0], "file docs/deep.yaml");
+    assert_eq!(text(&desk, &view), too_deep());
+}
+
+#[test]
+fn given_open_file_when_pasting_more_than_can_be_read_then_it_is_there() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    disk.lock().unwrap().put("deep.yaml", "a: 1\n");
+    let view = open(&mut desk, "deep.yaml");
+    desk.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(too_deep())));
+
+    // When
+    desk.press("cmd-v", "ctrl-v");
+    desk.settle();
+
+    // Then
+    assert_eq!(text(&desk, &view), format!("{}a: 1\n", too_deep()));
 }
 
 #[test]
@@ -787,12 +889,43 @@ fn given_closed_file_when_opening_it_again_much_later_then_the_cursor_is_where_i
     desk.does(ReopenTab);
     let after = desk.tabs();
     let view = open(&mut desk, "crates/web/src/login.rs");
+    desk.settle();
 
     // Then
     let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
     assert_eq!((cursor.line, cursor.character), (3, 7));
     let own = "file crates/web/src/login.rs".to_owned();
     assert_eq!((before.contains(&own), after.contains(&own)), (false, true));
+}
+
+#[test]
+fn given_file_closed_before_its_text_was_there_when_opening_it_again_then_the_place_is_shown() {
+    // Given
+    let (mut desk, _) = desk(selected("ws_2"));
+    let (shell, goal) = (desk.shell(), Goal { line: 4, part: Some((7, 7)) });
+    let was_loading = desk
+        .cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file("crates/web/src/login.rs".into(), true, Some(goal), window, cx);
+                shell.file_shown(window, cx).unwrap().read(cx).is_loading()
+            })
+        })
+        .unwrap();
+    // The answer waits until the tasks of the window go on, which is after this.
+    desk.does(CloseTab);
+    let between = desk.tabs();
+
+    // When
+    desk.does(ReopenTab);
+    let view = open(&mut desk, "crates/web/src/login.rs");
+    desk.settle();
+
+    // Then
+    let cursor = view.read_with(&desk.cx, |view, cx| view.editor().unwrap().read(cx).cursor_position());
+    assert_eq!((cursor.line, cursor.character), (3, 7));
+    let own = "file crates/web/src/login.rs".to_owned();
+    assert_eq!((was_loading, between.contains(&own)), (true, false));
 }
 
 /// The first row below the title of the file list, and a place below all rows.
@@ -1368,4 +1501,549 @@ fn given_file_on_its_way_to_the_trash_when_typing_in_it_then_nothing_is_written_
     assert_eq!(saves_meanwhile, 0);
     assert_eq!(desk.tabs(), ["file README.md", "se_1", "se_2"]);
     assert_eq!(on_disk(&disk, "README.md").as_deref(), Some("mine # Shop\n"));
+}
+
+#[test]
+fn given_watched_folder_when_a_file_is_added_then_it_is_shown_before_the_poll_time() {
+    // Given
+    let (mut desk, disk) = desk_watching(with_files());
+    wait_for_row(&mut desk, "crates");
+    wait_watching(&mut desk, "");
+
+    let before = look_count(&desk);
+
+    // When
+    disk.lock().unwrap().put("new.md", "# New\n");
+    let sent = desk.daemon.change_watch(&[""]);
+    desk.pass_until("the watch event", |desk| look_count(desk) > before);
+
+    // Then
+    wait_for_row(&mut desk, "new.md");
+    assert!(sent);
+}
+
+#[test]
+fn given_watched_file_when_another_writes_it_then_the_text_is_shown_before_the_poll_time() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+
+    let before = look_count(&desk);
+
+    // When
+    disk.lock().unwrap().put("README.md", "# Shop\n\nNew.\n");
+    let sent = desk.daemon.change_watch(&["README.md"]);
+    desk.pass_until("the watch event", |desk| look_count(desk) > before);
+
+    // Then
+    let own = view.clone();
+    wait_for(&mut desk.cx, "the watch event", |cx| {
+        own.read_with(cx, |view, cx| view.editor().is_some_and(|editor| editor.read(cx).text() == "# Shop\n\nNew.\n"))
+    });
+    assert!(sent);
+}
+
+#[test]
+fn given_daemon_that_does_not_know_watches_when_the_poll_time_comes_then_the_file_still_changes() {
+    // Given
+    let (mut desk, disk) = desk(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    disk.lock().unwrap().put("README.md", "# Theirs\n");
+
+    // When
+    desk.pass_until_up_to("the poll", 2_100, |desk| {
+        view.read_with(&desk.cx, |view, cx| view.editor().is_some_and(|editor| editor.read(cx).text() == "# Theirs\n"))
+    });
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().is_some());
+    assert!(!trouble);
+}
+
+#[test]
+fn given_daemon_that_refuses_watches_when_the_poll_time_comes_then_the_file_still_changes() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    *desk.daemon.watch_refusal.lock().unwrap() =
+        Some(Failure::new(FailureKind::Unavailable, "no space left on the disk"));
+    let view = open(&mut desk, "README.md");
+    disk.lock().unwrap().put("README.md", "# Theirs\n");
+
+    // When
+    desk.pass_until_up_to("the poll", 2_100, |desk| {
+        view.read_with(&desk.cx, |view, cx| view.editor().is_some_and(|editor| editor.read(cx).text() == "# Theirs\n"))
+    });
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().is_some());
+    assert!(!trouble);
+}
+
+#[test]
+fn given_watch_that_ends_when_the_poll_time_comes_then_the_file_still_changes() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    let sent = desk.daemon.close_watch();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch to close", |_| daemon.open_watches() == 0);
+
+    // When
+    disk.lock().unwrap().put("README.md", "# Theirs\n");
+    desk.pass_until_up_to("the poll", 2_100, |desk| {
+        view.read_with(&desk.cx, |view, cx| view.editor().is_some_and(|editor| editor.read(cx).text() == "# Theirs\n"))
+    });
+
+    // Then
+    assert!(sent);
+}
+
+#[test]
+fn given_one_watched_file_when_another_is_opened_then_the_new_watch_opens_before_the_old_closes() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+
+    // When
+    open(&mut desk, "docs/login.md");
+    wait_watching(&mut desk, "docs/login.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the old watch to close", |_| daemon.open_watches() == 1);
+
+    // Then
+    let log = desk.daemon.watch_log();
+    let first = log.iter().position(|entry| matches!(entry, WatchLog::Opened(_, _, _))).unwrap();
+    let second = log.iter().position(|entry| opens_file(entry, "docs/login.md")).unwrap();
+    let closed = log.iter().position(|entry| matches!(entry, WatchLog::Closed(_))).unwrap();
+    assert!(first < second && second < closed, "{log:?}");
+}
+
+#[test]
+fn given_watched_file_when_its_tab_closes_then_its_watch_ends() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch to end", |_| daemon.open_watches() == 0);
+
+    // Then
+    let log = desk.daemon.watch_log();
+    assert!(log.iter().any(|entry| matches!(entry, WatchLog::Closed(_))), "{log:?}");
+}
+
+#[test]
+fn given_watched_folder_when_the_explorer_closes_then_its_watch_ends() {
+    // Given
+    let (mut desk, _) = desk_watching(with_files());
+    wait_for_row(&mut desk, "crates");
+    wait_watching(&mut desk, "");
+
+    // When
+    desk.press("cmd-shift-e", "ctrl-shift-e");
+    desk.press("cmd-shift-e", "ctrl-shift-e");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch to end", |_| daemon.open_watches() == 0);
+
+    // Then
+    let log = desk.daemon.watch_log();
+    assert!(log.iter().any(|entry| matches!(entry, WatchLog::Closed(_))), "{log:?}");
+}
+
+#[test]
+fn given_watch_when_nothing_reports_a_change_then_it_still_looks_every_thirty_seconds() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    let view = open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    disk.lock().unwrap().put("README.md", "# Later\n");
+
+    // When
+    desk.pass(29_000);
+    let still = text(&desk, &view);
+    desk.pass(1_500);
+
+    // Then
+    let own = view.clone();
+    wait_for(&mut desk.cx, "the sweep", |cx| {
+        own.read_with(cx, |view, cx| view.editor().is_some_and(|editor| editor.read(cx).text() == "# Later\n"))
+    });
+    assert_eq!(still, "# Shop\n");
+}
+
+#[test]
+fn given_replacement_watch_over_the_limit_when_the_old_closes_then_it_opens_the_new_one() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    desk.daemon.watch_limit.store(1, Ordering::SeqCst);
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+
+    // When
+    open(&mut desk, "docs/login.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the old watch to close", |_| daemon.open_watches() == 0);
+    desk.pass(600);
+
+    // Then
+    wait_watching(&mut desk, "docs/login.md");
+    assert_eq!(desk.daemon.open_watches(), 1);
+}
+
+#[test]
+fn given_watch_that_closed_when_time_passes_then_it_opens_again() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    let sent = desk.daemon.close_watch();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch to close", |_| daemon.open_watches() == 0);
+
+    // When
+    desk.pass(1_100);
+
+    // Then
+    wait_for(&mut desk.cx, "the watch to open again", |_| {
+        daemon.open_watches() == 1 && daemon.is_watching("README.md")
+    });
+    assert!(sent);
+}
+
+#[test]
+fn given_two_open_files_when_one_changes_then_only_that_file_is_looked_at() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    open(&mut desk, "docs/login.md");
+    wait_watching(&mut desk, "docs/login.md");
+    desk.settle();
+    let before = look_count(&desk);
+
+    // When
+    disk.lock().unwrap().put("docs/login.md", "# Sign in again\n");
+    let sent = desk.daemon.change_watch(&["docs/login.md"]);
+    desk.pass_until("the look", |desk| look_count(desk) > before);
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let last = requests.iter().rev().find_map(look_targets).unwrap();
+    assert!(sent);
+    assert!(last.0.is_empty(), "{last:?}");
+    assert_eq!(last.1.iter().map(|seen| seen.path.clone()).collect::<Vec<_>>(), vec![PathBuf::from("docs/login.md")]);
+}
+
+#[test]
+fn given_watched_file_when_the_workspace_folder_changes_then_the_watch_opens_again() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    let opens = |log: &[WatchLog]| log.iter().filter(|entry| matches!(entry, WatchLog::Opened(_, _, _))).count();
+    let before = opens(&desk.daemon.watch_log());
+    let mut moved = busy();
+    moved["workspaces"][1]["path"] = serde_json::json!("/code/shop-fix-login-moved");
+
+    // When
+    desk.learns(moved);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the new watch", |_| opens(&daemon.watch_log()) > before && daemon.open_watches() == 1);
+
+    // Then
+    assert_eq!(opens(&desk.daemon.watch_log()), before + 1);
+    assert!(desk.daemon.is_watching("README.md"));
+}
+
+fn time_out_while_looking(desk: &Desk) {
+    desk.answers(|request| match request {
+        Request::Files { ask: FileAsk::Look { .. }, .. } => {
+            Some(Err(Failure::new(FailureKind::Timeout, "the request took too long")))
+        }
+        _ => None,
+    });
+}
+
+#[test]
+fn given_look_that_times_out_when_a_file_has_no_content_yet_then_the_file_stops_loading_with_why() {
+    // Given
+    let (mut desk, _) = desk(selected("ws_2"));
+    time_out_while_looking(&desk);
+
+    // When
+    let view = open(&mut desk, "README.md");
+    let looks =
+        |desk: &Desk| desk.daemon.count(|request| matches!(request, Request::Files { ask: FileAsk::Look { .. }, .. }));
+    let asked = looks(&desk);
+    desk.pass(1_000);
+    let within_pause = looks(&desk);
+    desk.pass_until_up_to("the retry", 2_100, |desk| looks(desk) > asked);
+
+    // Then
+    assert!(view.read_with(&desk.cx, |view, _| !view.is_loading() && view.editor().is_none()));
+    assert_eq!(within_pause, asked);
+}
+
+fn refuse_watch_as_permanent(desk: &Desk) {
+    *desk.daemon.watch_refusal.lock().unwrap() =
+        Some(Failure::new(FailureKind::Invalid, "this path leads outside the workspace"));
+}
+
+#[test]
+fn given_watch_refused_as_permanent_when_time_passes_then_it_is_not_asked_again() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    refuse_watch_as_permanent(&desk);
+    open(&mut desk, "README.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the watch attempt", |_| daemon.watch_attempts() > 0);
+    let before = daemon.watch_attempts();
+
+    // When
+    desk.pass(5_000);
+
+    // Then
+    assert_eq!(daemon.watch_attempts(), before);
+}
+
+fn refuse_watch_until_the_path_works(desk: &Desk) {
+    *desk.daemon.watch_refusal.lock().unwrap() =
+        Some(Failure::new(FailureKind::Unavailable, "the path currently leads outside the workspace"));
+}
+
+#[test]
+fn given_watch_refused_for_now_when_the_path_works_again_then_it_opens_without_new_targets() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    refuse_watch_until_the_path_works(&desk);
+    open(&mut desk, "README.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the refused watch", |_| daemon.watch_attempts() > 0);
+    *desk.daemon.watch_refusal.lock().unwrap() = None;
+
+    // When
+    desk.pass(1_100);
+
+    // Then
+    wait_for(&mut desk.cx, "the watch again", |_| daemon.open_watches() == 1 && daemon.is_watching("README.md"));
+}
+
+fn time_out_watch_until_the_daemon_works(desk: &Desk) {
+    *desk.daemon.watch_refusal.lock().unwrap() = Some(Failure::new(FailureKind::Timeout, "the watch took too long"));
+}
+
+fn refuse_watch_while_the_folder_is_gone(desk: &Desk) {
+    *desk.daemon.watch_refusal.lock().unwrap() =
+        Some(Failure::new(FailureKind::NotFound, "the folder of the workspace is gone"));
+}
+
+#[test]
+fn given_watch_refused_while_the_folder_is_gone_when_it_returns_then_it_opens_without_new_targets() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    refuse_watch_while_the_folder_is_gone(&desk);
+    open(&mut desk, "README.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the refused watch", |_| daemon.watch_attempts() > 0);
+    *desk.daemon.watch_refusal.lock().unwrap() = None;
+
+    // When
+    desk.pass(1_100);
+
+    // Then
+    wait_for(&mut desk.cx, "the watch again", |_| daemon.open_watches() == 1 && daemon.is_watching("README.md"));
+}
+
+#[test]
+fn given_watch_that_leaves_out_a_file_when_another_is_watched_then_only_that_file_is_polled() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    *desk.daemon.watch_dropped.lock().unwrap() =
+        kw_app::ports::WatchPaths { folders: vec![], files: vec![PathBuf::from("README.md")] };
+    let view = open(&mut desk, "README.md");
+    open(&mut desk, "docs/login.md");
+    wait_watching(&mut desk, "docs/login.md");
+    assert!(desk.daemon.is_watching("docs/login.md"));
+    assert!(!desk.daemon.is_watching("README.md"));
+    let before = look_count(&desk);
+
+    // When
+    disk.lock().unwrap().put("README.md", "# Shop\n\nNew.\n");
+    desk.pass_until_up_to("the poll", 2_100, |desk| text(desk, &view) == "# Shop\n\nNew.\n");
+
+    // Then
+    assert!(look_count(&desk) > before);
+    let requests = desk.daemon.requests.lock().unwrap();
+    let last = requests.iter().rev().find_map(look_targets).unwrap();
+    assert_eq!(last.0, Vec::new());
+    assert_eq!(last.1.iter().map(|seen| seen.path.clone()).collect::<Vec<_>>(), vec![PathBuf::from("README.md")]);
+}
+
+fn send_watch_events(desk: &mut Desk, count: usize) {
+    for _ in 0..count {
+        assert!(desk.daemon.change_watch(&["docs/login.md"]));
+        desk.pass(1_000);
+    }
+}
+
+#[test]
+fn given_left_out_file_when_watch_events_keep_coming_then_it_is_still_polled_every_couple_of_seconds() {
+    // Given
+    let (mut desk, disk) = desk_watching(selected("ws_2"));
+    *desk.daemon.watch_dropped.lock().unwrap() =
+        kw_app::ports::WatchPaths { folders: vec![], files: vec![PathBuf::from("README.md")] };
+    let view = open(&mut desk, "README.md");
+    open(&mut desk, "docs/login.md");
+    wait_watching(&mut desk, "docs/login.md");
+    disk.lock().unwrap().put("README.md", "# Shop\n\nNew.\n");
+
+    // When
+    send_watch_events(&mut desk, 4);
+
+    // Then
+    assert_eq!(text(&desk, &view), "# Shop\n\nNew.\n");
+}
+
+fn looked_at(daemon: &support::FakeDaemon, workspace: &str) -> bool {
+    daemon.requests.lock().unwrap().iter().any(|request| match request {
+        Request::Files { workspace: own, ask: FileAsk::Look { .. }, .. } => own.as_str() == workspace,
+        _ => false,
+    })
+}
+
+#[test]
+fn given_look_waiting_in_one_workspace_when_another_is_selected_then_the_other_is_looked_at_at_once() {
+    // Given
+    let (mut desk, _) = desk_watching(with_files());
+    let (release, wait) = mpsc::channel();
+    *desk.daemon.look_gate.lock().unwrap() = Some(wait);
+    let shell = desk.shell();
+    desk.cx.update(|cx| shell.update(cx, |shell, cx| shell.look_at_files(cx)));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the held look", |_| daemon.look_blocked.load(Ordering::SeqCst));
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_4"), cx));
+    let own = daemon.clone();
+    wait_for(&mut desk.cx, "the other workspace", |_| looked_at(&own, "ws_4"));
+    let conflicts = daemon.look_conflicts.load(Ordering::SeqCst);
+
+    // Then
+    assert_eq!(conflicts, 0);
+    release.send(()).unwrap();
+}
+
+fn looks_of(daemon: &support::FakeDaemon) -> usize {
+    daemon.count(|request| matches!(request, Request::Files { ask: FileAsk::Look { .. }, .. }))
+}
+
+fn request_looks(desk: &mut Desk, count: usize) {
+    let shell = desk.shell();
+    for _ in 0..count {
+        desk.cx.update(|cx| shell.update(cx, |shell, cx| shell.look_at_files(cx)));
+    }
+}
+
+#[test]
+fn given_look_when_called_many_times_while_one_is_running_then_only_one_more_look_follows() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    desk.settle();
+    let before = look_count(&desk);
+    let (release, wait) = mpsc::channel();
+    *desk.daemon.look_gate.lock().unwrap() = Some(wait);
+    request_looks(&mut desk, 1);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the held look", |_| daemon.look_blocked.load(Ordering::SeqCst));
+
+    // When
+    request_looks(&mut desk, 5);
+    release.send(()).unwrap();
+    wait_for(&mut desk.cx, "the follow-up look", |_| looks_of(&daemon) >= before + 2);
+    desk.pass(100);
+
+    // Then
+    assert_eq!(looks_of(&daemon), before + 2);
+    assert_eq!(daemon.look_conflicts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_look_stuck_on_one_file_when_another_file_is_opened_then_it_loads_without_waiting() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    open(&mut desk, "README.md");
+    wait_watching(&mut desk, "README.md");
+    desk.settle();
+    let (release, wait) = mpsc::channel();
+    *desk.daemon.look_gate.lock().unwrap() = Some(wait);
+    let shell = desk.shell();
+    desk.cx.update(|cx| shell.update(cx, |shell, cx| shell.look_at_files(cx)));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the stuck look", |_| daemon.look_blocked.load(Ordering::SeqCst));
+
+    // When
+    let view = open(&mut desk, "docs/login.md");
+    let shown = text(&desk, &view);
+    release.send(()).unwrap();
+
+    // Then
+    assert_eq!(shown, "# Sign in\n");
+    assert_eq!(daemon.look_conflicts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn given_look_still_running_when_the_watch_opens_then_no_second_look_is_refused_or_shown_as_an_error() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    let (release, wait) = mpsc::channel();
+    *desk.daemon.look_gate.lock().unwrap() = Some(wait);
+    let shell = desk.shell();
+    let window = desk.window.into();
+    let view = desk
+        .cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file("README.md".into(), true, None, window, cx);
+                shell.file_shown(window, cx).unwrap()
+            })
+        })
+        .unwrap();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the held look", |_| daemon.look_blocked.load(Ordering::SeqCst));
+
+    // When
+    wait_for(&mut desk.cx, "the watch", |_| daemon.open_watches() == 1 && daemon.is_watching("README.md"));
+    let conflicts = daemon.look_conflicts.load(Ordering::SeqCst);
+    release.send(()).unwrap();
+    let own = view.clone();
+    wait_for(&mut desk.cx, "the file", |cx| own.read_with(cx, |view, _| view.editor().is_some()));
+
+    // Then
+    assert_eq!(conflicts, 0);
+    assert_eq!(daemon.look_conflicts.load(Ordering::SeqCst), 0);
+    assert!(!view.read_with(&desk.cx, |view, _| view.is_loading()));
+}
+
+#[test]
+fn given_watch_that_times_out_when_the_daemon_works_again_then_it_opens_without_new_targets() {
+    // Given
+    let (mut desk, _) = desk_watching(selected("ws_2"));
+    time_out_watch_until_the_daemon_works(&desk);
+    open(&mut desk, "README.md");
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the timed out watch", |_| daemon.watch_attempts() > 0);
+    *desk.daemon.watch_refusal.lock().unwrap() = None;
+
+    // When
+    desk.pass(1_100);
+
+    // Then
+    wait_for(&mut desk.cx, "the watch again", |_| daemon.open_watches() == 1 && daemon.is_watching("README.md"));
 }

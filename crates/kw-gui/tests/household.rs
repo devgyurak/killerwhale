@@ -15,9 +15,10 @@ use kw_app::api::{Failure, FailureKind, Reply, Request, State};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, DecisionId, WorkspaceId};
 use kw_core::ui::Ui;
+use kw_core::words::Language;
 use kw_gui::ghostty::Places;
 use kw_gui::glance::{Errand, Glance};
-use kw_gui::household::{House, Sign, move_in, run_errand, store};
+use kw_gui::household::{House, Sign, answer_notification, move_in, run_errand, store};
 use kw_gui::news::{Herald, Notice};
 use kw_gui::shell::{NewTerminal, Shell, ShowKeys};
 use kw_gui::shortcuts;
@@ -43,13 +44,17 @@ struct Home {
 
 /// The application with its window, on a system that has a menu bar or not.
 fn home(has_menu_bar: bool, value: Value) -> Home {
+    home_in(application(), has_menu_bar, value)
+}
+
+/// In an application that has run for a while without a window.
+fn home_in(mut cx: HeadlessAppContext, has_menu_bar: bool, value: Value) -> Home {
     let (daemon, states) = FakeDaemon::new();
     let ui = Ui { selected: Some(WorkspaceId::new("ws_2")), ..Ui::default() };
     *daemon.answer.lock().unwrap() = Some(Arc::new(move |request| match request {
         Request::Ui => Some(Ok(Reply::Ui(Box::new(ui.clone())))),
         _ => None,
     }));
-    let mut cx = application();
     let (signs, heard) = (Rc::<RefCell<Vec<_>>>::default(), Rc::<RefCell<Vec<_>>>::default());
     let (sign, ear) = (signs.clone(), heard.clone());
     let quit = |cx: &mut gpui::App| cx.set_global(Ended);
@@ -132,6 +137,15 @@ impl Home {
         self.signs.borrow().last().cloned().flatten().unwrap()
     }
 
+    fn titles(&self) -> Vec<String> {
+        let heard = self.heard.borrow();
+        let shown = heard.iter().filter_map(|notice| match notice {
+            Notice::Show(n) => Some(n.title.to_string()),
+            Notice::TakeBack(_) => None,
+        });
+        shown.collect()
+    }
+
     fn told(&self) -> Vec<String> {
         let heard = self.heard.borrow();
         let shown = heard.iter().filter_map(|notice| match notice {
@@ -177,8 +191,37 @@ fn given_closed_window_when_an_agent_asks_then_the_user_is_told_once_and_the_ico
     home.cx.run_until_parked();
 
     // Then
-    assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1".to_owned()], 0, false));
+    assert_eq!((home.told(), home.windows().len(), home.has_ended()), (vec!["ag_1?".to_owned()], 0, false));
     assert_eq!(home.sign().sign, Some((NodeState::NeedsYou, 2)));
+}
+
+#[rstest]
+#[case::nothing_else(None)]
+#[case::another_state(Some(()))]
+fn given_agent_that_has_just_asked_when_the_language_changes_then_the_user_is_told_in_it_and_the_icon_has_it(
+    #[case] learns_later: Option<()>,
+) {
+    // Given
+    let before = busy();
+    let mut home = home(true, before.clone());
+    home.close();
+    let asks = asking(before);
+    let mut later = asks.clone();
+    later["agents"][2]["cwd"] = json!("/elsewhere");
+    home.learns(asks);
+
+    // When
+    home.changes(|store, cx| store.change_settings(|settings| settings.language = Some(Language::Korean), cx));
+    learns_later.iter().for_each(|()| home.learns(later.clone()));
+    home.passes();
+
+    // Then
+    assert_eq!((home.told(), home.sign().language), (vec!["ag_1?".to_owned()], Language::Korean));
+    let titles = home.titles();
+    assert_eq!(
+        titles,
+        ["Claude Code \u{c5d0}\u{c774}\u{c804}\u{d2b8}\u{ac00} \u{c9c8}\u{bb38}\u{d569}\u{b2c8}\u{b2e4}"]
+    );
 }
 
 #[test]
@@ -194,6 +237,70 @@ fn given_closed_window_when_choosing_an_agent_then_the_window_comes_back_with_it
     let daemon = home.daemon.clone();
     wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
     assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_closed_window_when_clicking_on_a_notification_then_the_window_comes_back_with_its_agent() {
+    // Given
+    let mut home = home(true, busy());
+    home.close();
+
+    // When
+    home.cx.update(|cx| answer_notification("ag_3", cx));
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+    assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_click_on_a_notification_that_starts_the_application_when_the_window_opens_then_it_shows_the_agent() {
+    // Given
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_3", cx));
+
+    // When
+    let mut home = home_in(cx, true, busy());
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+    assert_eq!(home.windows().len(), 1);
+}
+
+#[test]
+fn given_two_clicks_on_notifications_when_the_first_is_too_long_ago_then_the_window_shows_the_second_agent() {
+    // Given
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_2", cx));
+    cx.advance_clock(Duration::from_secs(20));
+    cx.update(|cx| answer_notification("ag_3", cx));
+    cx.advance_clock(Duration::from_secs(15));
+
+    // When
+    let mut home = home_in(cx, true, busy());
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "its terminal", |_| daemon.times_opened("se_4") == 1);
+}
+
+#[test]
+fn given_click_on_a_notification_long_ago_when_the_daemon_tells_what_runs_then_nobody_goes_to_the_agent() {
+    // Given
+    let mut cx = application();
+    cx.update(|cx| answer_notification("ag_3", cx));
+    cx.advance_clock(Duration::from_secs(31));
+
+    // When
+    let mut home = home_in(cx, true, busy());
+
+    // Then
+    let daemon = home.daemon.clone();
+    wait_for(&mut home.cx, "the terminal from last time", |_| daemon.times_opened("se_1") == 1);
+    home.cx.run_until_parked();
+    assert_eq!(daemon.times_opened("se_4"), 0);
 }
 
 #[test]
@@ -262,7 +369,7 @@ fn given_window_in_front_when_an_agent_asks_then_nothing_is_told_until_the_windo
     home.passes();
 
     // Then
-    assert_eq!((in_front, home.told()), (vec![], vec!["ag_1".to_owned()]));
+    assert_eq!((in_front, home.told()), (vec![], vec!["ag_1?".to_owned()]));
 }
 
 #[test]
@@ -281,8 +388,8 @@ fn given_agent_that_was_told_about_when_the_window_comes_back_in_front_then_it_i
     home.comes_to_front();
 
     // Then
-    assert_eq!(told, ["ag_1"]);
-    assert_eq!(home.heard.borrow().last(), Some(&Notice::TakeBack("ag_1".into())));
+    assert_eq!(told, ["ag_1?"]);
+    assert_eq!(home.heard.borrow().last(), Some(&Notice::TakeBack("ag_1?".into())));
 }
 
 #[test]

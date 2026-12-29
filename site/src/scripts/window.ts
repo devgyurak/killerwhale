@@ -11,6 +11,8 @@ interface Agent {
   tree: string;
   state: State;
   since: number;
+  /** When its last turn has ended. It is news as long as nothing has begun since. */
+  ended?: number;
   started: number;
   /** Since when it was in which state, for the line below its row. */
   history: [at: number, state: State][];
@@ -107,7 +109,7 @@ const agents: Record<string, Agent> = {
   },
   notes: {
     id: "notes", kind: "claude", title: "Sort the notes", tree: "notes/main", state: "done",
-    since: now - 2.1 * MINUTE, started: now - 9 * MINUTE, history: [[now - 9 * MINUTE, "working"], [now - 2.1 * MINUTE, "done"]],
+    since: now - 2.1 * MINUTE, ended: now - 2.1 * MINUTE, started: now - 9 * MINUTE, history: [[now - 9 * MINUTE, "working"], [now - 2.1 * MINUTE, "done"]],
     lines: [...begin("~/notes", "main", "claude"), ["you", "Sort the notes by date, and commit"], ["run", "Bash(git mv …)"], ["out", "14 files"], ["say", "All 14 notes are sorted and committed."]],
     next: [],
   },
@@ -118,7 +120,7 @@ const trees: Record<string, Tree> = {
   "shop/checkout": { path: "/code/shop-checkout", tabs: ["agent:checkout"], front: "agent:checkout" },
   "notes/main": { path: "/code/notes", tabs: ["agent:notes"], front: "agent:notes" },
 };
-const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order" };
+const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order", worktrees: "All worktrees" };
 /** There is no more room for them below the window. */
 const MOST_STARTED = 2;
 
@@ -132,6 +134,18 @@ let shells = 1;
 let started = 0;
 let closedAt = 0;
 let linesWhileClosed = 0;
+/** When the window was closed and opened the last time, as long as somebody wants to hear about it. */
+let absence: { from: number; to: number } | undefined;
+/** Since when the two worktrees conflict, until that is looked at. */
+let clashedAt = 0;
+let hasSeenClash = false;
+let returnedAt = 0;
+/** News of agents that was looked at, by the agent and when it began. */
+const looked = new Set<string>();
+const isNews = (agent: Agent, state: "needs" | "done") => (state === "needs" ? agent.state === state : agent.ended === agent.since);
+const newsOf = (agent: Agent) => `${agent.id} ${agent.since}`;
+/** The worktrees that are not laid over the others. */
+const hiddenLayers = new Set<string>();
 let notes: Note[] = [];
 /** The files that Codex has edited. */
 const edited = new Set<string>();
@@ -290,7 +304,66 @@ function show() {
 
   showChanges();
   showMerges(project);
+  showWorktrees(project);
+  showNews();
   showStatus();
+}
+
+/** What has happened and was not looked at, what needs the user first. The words of crates/kw-core/src/absence.rs. */
+interface News { state: "needs" | "failed" | "done"; text: string; tree: string; at: number; go: () => void; see: () => void }
+function news(): News[] {
+  if (!absence) return [];
+  const { to } = absence;
+  const told = (state: "needs" | "done") => Object.values(agents).filter((agent) => isNews(agent, state) && agent.since <= to && !looked.has(newsOf(agent)));
+  const about = (state: "needs" | "done", says: string) => told(state).map((agent) => ({ state, text: `${label(agent)} ${says}`, tree: agent.tree, at: agent.since, go: () => choose(agent.id), see: () => look(agent) }));
+  const isClash = clashedAt && clashedAt <= to && watch !== "off";
+  const clash: News[] = isClash ? [{ state: "failed", text: "New conflict with checkout", tree: "shop/fix-login", at: clashedAt, go: () => openTree("shop/fix-login", "merges"), see: seeClash }] : [];
+  return [...about("needs", "asks for permission"), ...clash, ...about("done", "is done").sort((one, other) => other.at - one.at)];
+}
+const signOf = (state: News["state"]) => (state === "failed" ? one<HTMLTemplateElement>("[data-x]").content.firstElementChild!.cloneNode(true) : make("span", "mark"));
+/** Looked at, so there is nothing new about it any more. */
+function look(agent: Agent) {
+  looked.add(newsOf(agent));
+  if (agent.state === "done") agent.state = "idle";
+}
+function seeClash() {
+  if (clashedAt) [clashedAt, hasSeenClash] = [0, true];
+}
+const awayFor = () => {
+  const minutes = absence ? Math.floor((absence.to - absence.from) / MINUTE) : 0;
+  return minutes ? `${minutes} minute${minutes === 1 ? "" : "s"}` : "less than a minute";
+};
+function showNews() {
+  const events = news();
+  const line = one("[data-news]");
+  line.hidden = !events.length;
+  shell.classList.toggle("has-news", events.length > 0);
+  if (!events.length) return;
+  const count = (state: News["state"]) => events.filter((event) => event.state === state).length;
+  const [needs, failed, done] = [count("needs"), count("failed"), count("done")];
+  const parts = [`Away for ${awayFor()}`, needs && `${needs} ${needs === 1 ? "waits" : "wait"} for you`, failed && `${failed} new conflict`, done && `${done} done`];
+  one("[data-tell]").dataset.state = events[0].state;
+  one("[data-tell]").firstElementChild!.replaceWith(signOf(events[0].state));
+  one("[data-sums]").textContent = parts.filter(Boolean).join(" · ");
+}
+
+function showWorktrees(project: string) {
+  const isShown = (share: HTMLElement) => project === "shop" && isChanged(share.dataset.share!, share.dataset.path!);
+  const shares = all("[data-share]");
+  for (const share of shares) share.hidden = !isShown(share) || hiddenLayers.has(share.dataset.share!);
+  for (const group of all("[data-shared]")) {
+    const seen = [...group.querySelectorAll<HTMLElement>("[data-share]")].filter((share) => !share.hidden).length;
+    group.hidden = !seen;
+    group.querySelector("[data-both]")?.toggleAttribute("hidden", seen < 2);
+  }
+  for (const layer of all("[data-layer]")) {
+    const count = shares.filter((share) => share.dataset.share === layer.dataset.layer && isShown(share)).length;
+    layer.hidden = !count;
+    layer.querySelector("small")!.textContent = String(count);
+    layer.setAttribute("aria-pressed", String(!hiddenLayers.has(layer.dataset.layer!)));
+  }
+  one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
+  one("[data-unshared]").textContent = shares.some(isShown) ? "All worktrees with changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
 
 function showChanges() {
@@ -390,6 +463,7 @@ function focusTab() {
 function add(agent: Agent, line: Line) {
   agent.lines.push(line);
   if (line[0] === "run" && line[1].startsWith("Edited ")) edited.add(line[1].split(" ")[1]);
+  if (!clashedAt && edited.has(LOGIN_FILE) && !hasSeenClash) clashedAt = Date.now();
   if (agent.lines.length > 80) agent.lines.shift();
   if (closedAt) linesWhileClosed++;
 }
@@ -409,11 +483,23 @@ function front(tab: string) {
   const tree = trees[chosen];
   if (!tree.tabs.includes(tab)) tree.tabs.splice(tree.tabs.indexOf(tree.front) + 1, 0, tab);
   tree.front = tab;
-  // Looked at, so there is nothing new about it any more.
   const agent = agentOf(tab);
   if (agent?.state === "done") agent.state = "idle";
   draw();
 }
+/** Only this looks at what has happened there during an absence. Another tab of the same worktree does not. */
+function openTree(tree: string, tab = trees[tree].front) {
+  chosen = tree;
+  seeWorktree();
+  front(tab);
+}
+/** Looks at all news of the worktree on the screen from after that time, also of agents behind the tab in front. */
+function seeWorktree(after = 0) {
+  for (const agent of Object.values(agents)) if (agent.tree === chosen && agent.since > after && (isNews(agent, "done") || isNews(agent, "needs"))) looked.add(newsOf(agent));
+  if (chosen === "shop/fix-login" && clashedAt > after) seeClash();
+}
+// What happens on the screen was looked at with the next touch. That of an absence stays until its worktree is opened.
+for (const touch of ["click", "keydown", "wheel", "touchmove"]) shell.addEventListener(touch, () => seeWorktree(returnedAt), { capture: true, passive: true });
 function closeTab(tab: string) {
   const tree = trees[chosen];
   const at = tree.tabs.indexOf(tab);
@@ -422,8 +508,7 @@ function closeTab(tab: string) {
   front(tree.front);
 }
 function choose(id: string) {
-  chosen = agents[id].tree;
-  front(`agent:${id}`);
+  openTree(agents[id].tree, `agent:${id}`);
 }
 
 /** What an agent is told about a conflict, as a prompt. The words of tidings() in crates/kw-core/src/radar.rs. */
@@ -441,7 +526,10 @@ setInterval(() => {
     }
     if (agent.next.length) continue;
     if (agent.id === "login") agent.next = [...LOGIN];
-    else become(agent, !closedAt && inFront() === agent ? "idle" : "done");
+    else {
+      become(agent, !closedAt && inFront() === agent ? "idle" : "done");
+      agent.ended = agent.since;
+    }
   }
   draw();
 }, 1500);
@@ -462,6 +550,7 @@ function close() {
   closedAt = Date.now();
   linesWhileClosed = 0;
   endDialog();
+  endList();
   stage.classList.add("is-closed");
   shell.inert = true;
   one("[data-away]").textContent = words.sayAway.replace("{s}", "0");
@@ -472,10 +561,13 @@ function close() {
 function open() {
   if (!closedAt) return;
   const seconds = Math.floor((Date.now() - closedAt) / 1000);
+  returnedAt = Date.now();
+  absence = { from: closedAt, to: returnedAt };
   closedAt = 0;
   stage.classList.remove("is-closed");
   shell.inert = false;
   one("[data-said]").textContent = words.sayBack.replace("{s}", String(seconds)).replace("{n}", String(linesWhileClosed));
+  show();
   stage.dispatchEvent(new Event("surface"));
   one("[data-shut]").focus({ preventScroll: true });
 }
@@ -496,24 +588,37 @@ for (const button of all("[data-fold]")) button.addEventListener("click", () => 
 one(".projects").addEventListener("click", (event) => {
   const row = (event.target as Element).closest<HTMLElement>("[data-agent], [data-tree]");
   if (row?.dataset.agent) choose(row.dataset.agent);
-  if (row?.dataset.tree) go(row.dataset.tree);
+  if (row?.dataset.tree) openTree(row.dataset.tree);
 });
-function go(tree: string) {
-  chosen = tree;
-  front(trees[tree].front);
-}
-for (const button of all("[data-goes]")) button.addEventListener("click", () => go(button.dataset.goes!));
+for (const button of all("[data-goes]")) button.addEventListener("click", () => openTree(button.dataset.goes!));
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
     if (view === "classes" || view === "changes") showsClasses = view === "classes";
     front(view === "classes" ? "changes" : view);
-    if (!button.dataset.entryFile) return;
-    const file = one(`[data-file="${button.dataset.entryFile}"][data-of="${chosen}"]`);
-    heading(file).ariaExpanded = "true";
+    if (button.dataset.entryFile) showFile(button.dataset.entryFile);
+  });
+}
+function showFile(path: string) {
+  const file = one(`[data-file="${path}"][data-of="${chosen}"]`);
+  heading(file).ariaExpanded = "true";
+  show();
+  const sheet = file.parentElement!;
+  sheet.scrollTop += file.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
+}
+// All worktrees: a name takes its changes out, and a line of a file goes to where it was changed.
+for (const layer of all("[data-layer]")) {
+  layer.addEventListener("click", () => {
+    if (!hiddenLayers.delete(layer.dataset.layer!)) hiddenLayers.add(layer.dataset.layer!);
     show();
-    const sheet = file.parentElement!;
-    sheet.scrollTop += file.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
+  });
+}
+for (const share of all("[data-share]")) {
+  share.addEventListener("click", () => {
+    showsClasses = false;
+    openTree(share.dataset.share!, "changes");
+    showFile(share.dataset.path!);
+    focusTab();
   });
 }
 one("[data-graph]").addEventListener("click", (event) => {
@@ -707,7 +812,8 @@ one("[data-send]").addEventListener("click", () => {
 // Starting an agent
 const dialog = one<HTMLFormElement>("[data-dialog]");
 const prompt = one<HTMLTextAreaElement>("[data-prompt]");
-const rest = () => [...shell.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part !== dialog);
+const besides = (over: HTMLElement) => [...shell.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part !== over);
+const rest = () => besides(dialog);
 function endDialog() {
   if (dialog.hidden) return;
   dialog.hidden = true;
@@ -725,20 +831,67 @@ one("[data-start]").addEventListener("click", () => {
   prompt.focus({ preventScroll: true });
 });
 one("[data-cancel]").addEventListener("click", endDialog);
-dialog.addEventListener("pointerdown", (event) => {
-  if (event.target === dialog) endDialog();
+/** Escape and a click beside it end it, and Tab goes round and round as long as it is open. */
+function keepsKeyboard(over: HTMLElement, end: () => void) {
+  over.addEventListener("pointerdown", (event) => {
+    if (event.target === over) end();
+  });
+  over.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") end();
+    if (event.key !== "Tab") return;
+    const stops = [...over.querySelectorAll<HTMLElement>("button:not(:disabled), textarea")];
+    const [first, last] = [stops[0], stops[stops.length - 1]];
+    const isOut = event.shiftKey ? document.activeElement === first || !stops.includes(document.activeElement as HTMLElement) : document.activeElement === last;
+    if (!isOut) return;
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  });
+}
+keepsKeyboard(dialog, endDialog);
+
+// What has happened while the window was closed
+const list = one("[data-told]");
+function endList() {
+  if (list.hidden) return;
+  list.hidden = true;
+  for (const part of besides(list)) part.inert = false;
+  if (one("[data-news]").hidden) focusTab();
+  else one("[data-tell]").focus({ preventScroll: true });
+}
+one("[data-tell]").addEventListener("click", () => {
+  one("[data-time]").textContent = awayFor();
+  one("[data-events]").replaceChildren(
+    ...news().map((event) => {
+      const row = make("button", "", signOf(event.state), make("span", "", event.text), make("span", "at", event.tree.replace("/", " / ")), make("small", "", short(event.at)));
+      row.dataset.state = event.state;
+      row.addEventListener("click", () => {
+        endList();
+        event.go();
+        focusTab();
+      });
+      return row;
+    }),
+  );
+  list.hidden = false;
+  for (const part of besides(list)) part.inert = true;
+  one("[data-first]").focus({ preventScroll: true });
 });
-dialog.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") endDialog();
-  if (event.key !== "Tab") return;
-  // Round and round, as long as it is open.
-  const stops = [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), textarea")];
-  const [first, last] = [stops[0], stops[stops.length - 1]];
-  const isOut = event.shiftKey ? document.activeElement === first || !stops.includes(document.activeElement as HTMLElement) : document.activeElement === last;
-  if (!isOut) return;
-  event.preventDefault();
-  (event.shiftKey ? last : first).focus();
+one("[data-first]").addEventListener("click", () => one("[data-events] button").click());
+one("[data-shut-list]").addEventListener("click", endList);
+one("[data-seen]").addEventListener("click", () => {
+  // What the list does not have yet comes the next time.
+  for (const event of news()) event.see();
+  absence = undefined;
+  show();
+  endList();
 });
+one("[data-later-on]").addEventListener("click", () => {
+  absence = undefined;
+  show();
+  focusTab();
+});
+keepsKeyboard(list, endList);
+
 prompt.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   event.preventDefault();

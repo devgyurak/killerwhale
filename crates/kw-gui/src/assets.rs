@@ -16,7 +16,6 @@ pub fn icon_of(kind: AgentKind) -> &'static str {
         AgentKind::Pi => "agents/pi.svg",
         AgentKind::Gemini => "agents/gemini.svg",
         AgentKind::Opencode => "agents/opencode.svg",
-        AgentKind::Cursor => "agents/cursor.svg",
         AgentKind::Copilot => "agents/copilot.svg",
     }
 }
@@ -39,11 +38,13 @@ pub const MERGES: &str = "merges.svg";
 pub const MINUS: &str = "minus.svg";
 pub const NEW_FOLDER: &str = "new-folder.svg";
 pub const OUTSIDE: &str = "outside.svg";
+pub const OVERLAY: &str = "overlay.svg";
 pub const PANEL: &str = "panel.svg";
 pub const PLUS: &str = "plus.svg";
 pub const REFRESH: &str = "refresh.svg";
 pub const SEARCH: &str = "search.svg";
 pub const SIDEBAR: &str = "sidebar.svg";
+pub const SLIDERS: &str = "sliders.svg";
 pub const SPLIT_DOWN: &str = "split-down.svg";
 pub const SPLIT_RIGHT: &str = "split-right.svg";
 pub const UNDO: &str = "undo.svg";
@@ -52,7 +53,7 @@ pub const WARNING: &str = "warning.svg";
 pub const ZOOM_IN: &str = "zoom-in.svg";
 pub const ZOOM_OUT: &str = "zoom-out.svg";
 /// What stands below a row is shown, or hidden.
-const OPEN: &str = "open.svg";
+pub const OPEN: &str = "open.svg";
 const CLOSED: &str = "closed.svg";
 
 /// Shapes in the color of the text around them. The colors of the brands would drown the one that means "needs you".
@@ -75,7 +76,6 @@ fn find(path: &str) -> Option<&'static [u8]> {
         "agents/pi.svg" => include_bytes!("../assets/agents/pi.svg"),
         "agents/gemini.svg" => include_bytes!("../assets/agents/gemini.svg"),
         "agents/opencode.svg" => include_bytes!("../assets/agents/opencode.svg"),
-        "agents/cursor.svg" => include_bytes!("../assets/agents/cursor.svg"),
         "agents/copilot.svg" => include_bytes!("../assets/agents/copilot.svg"),
         BELL => include_bytes!("../assets/bell.svg"),
         CHECK => include_bytes!("../assets/check.svg"),
@@ -95,11 +95,13 @@ fn find(path: &str) -> Option<&'static [u8]> {
         NEW_FOLDER => include_bytes!("../assets/new-folder.svg"),
         OPEN => include_bytes!("../assets/open.svg"),
         OUTSIDE => include_bytes!("../assets/outside.svg"),
+        OVERLAY => include_bytes!("../assets/overlay.svg"),
         PANEL => include_bytes!("../assets/panel.svg"),
         PLUS => include_bytes!("../assets/plus.svg"),
         REFRESH => include_bytes!("../assets/refresh.svg"),
         SEARCH => include_bytes!("../assets/search.svg"),
         SIDEBAR => include_bytes!("../assets/sidebar.svg"),
+        SLIDERS => include_bytes!("../assets/sliders.svg"),
         SPLIT_DOWN => include_bytes!("../assets/split-down.svg"),
         SPLIT_RIGHT => include_bytes!("../assets/split-right.svg"),
         UNDO => include_bytes!("../assets/undo.svg"),
@@ -134,7 +136,6 @@ mod tests {
     #[case(AgentKind::Pi)]
     #[case(AgentKind::Gemini)]
     #[case(AgentKind::Opencode)]
-    #[case(AgentKind::Cursor)]
     #[case(AgentKind::Copilot)]
     fn given_kind_of_agent_when_loading_its_icon_then_it_is_part_of_the_program(#[case] kind: AgentKind) {
         // Given

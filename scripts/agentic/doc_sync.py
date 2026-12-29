@@ -339,7 +339,7 @@ def verify_links(doc_paths: Iterable[Path]) -> list[str]:
 
 def all_docs() -> list[Path]:
     """Docs git knows or would add. Walking the folders would also find other worktrees in .claude/worktrees."""
-    roots = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", ".claude")
+    roots = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", "README.ko.md", "CONTRIBUTING.md", "CONTRIBUTING.ko.md", ".claude")
     listed = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots)
     return [p for name in sorted(set(listed.split("\0"))) if name.endswith(".md") and (p := ROOT / name).is_file() and _is_own(p)]
 

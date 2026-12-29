@@ -1,0 +1,10 @@
+Shop/BaseEntity Implements Shop/Auditable
+Shop/BaseEntity/Listener Holds 1 Shop/BaseEntity entity
+Shop/Order Extends Shop/BaseEntity
+Shop/Order Holds 1 Shop/BaseEntity/Listener listener
+Shop/Order Holds 1 Shop/Money total
+Shop/Order Implements Shop/Order/Finders
+Shop/Pay/Receipt Implements Shop/Auditable
+Shop/Pay/StripeGateway Extends Shop/Pay/Gateway
+Shop/Pay/StripeGateway Holds 1 Shop/Money fee
+Shop/Pay/StripeGateway Holds 1 Shop/Pay/Receipt LAST

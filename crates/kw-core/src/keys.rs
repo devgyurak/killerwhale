@@ -20,15 +20,15 @@ pub struct Shortcut {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    #[error("use a shortcut like cmd+k or ctrl+shift+p")]
+    #[error("{}", t!("use a shortcut like cmd+k or ctrl+shift+p"))]
     Unknown,
-    #[error("press a key, not only cmd, ctrl, alt, or shift")]
+    #[error("{}", t!("press a key, not only cmd, ctrl, alt, or shift"))]
     NoKey,
-    #[error("use at least one of cmd, ctrl, and alt")]
+    #[error("{}", t!("use at least one of cmd, ctrl, and alt"))]
     NoModifier,
-    #[error("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1")]
+    #[error("{}", t!("use a number from 1 to 9 with cmd, ctrl, or alt, like cmd+1"))]
     NoNumber,
-    #[error("fields for text need it themselves")]
+    #[error("{}", t!("fields for text need it themselves"))]
     ForText,
 }
 
@@ -185,6 +185,8 @@ pub struct Keyed {
     pub usual: Vec<Shortcut>,
     /// Its shortcut ends with 1 and stands for all numbers up to 9.
     pub is_numbered: bool,
+    /// It came later than the shortcuts that users have chosen for others, so it does not take them away.
+    pub yields: bool,
 }
 
 impl Keyed {
@@ -257,13 +259,13 @@ pub fn effective(
     let (mut own, mut problems) = (BTreeSet::new(), Vec::new());
     for (id, wanted) in chosen {
         let Some(command) = all.iter().find(|command| command.id == id) else {
-            problems.push(format!("there is no command {id}"));
+            problems.push(t!("there is no command {id}", id = id));
             continue;
         };
         let read = |text: &String| {
             text.parse()
                 .and_then(|new| allowed(all, command, &new, keyboard))
-                .map_err(|why| format!("{id} cannot have {text}: {why}"))
+                .map_err(|why| t!("{id} cannot have {keys}: {why}", id = id, keys = text, why = why))
         };
         match wanted.iter().map(read).collect::<Result<Vec<_>, _>>() {
             Ok(mut new) => {
@@ -276,8 +278,16 @@ pub fn effective(
         }
     }
     problems.truncate(MOST_PROBLEMS);
-    // One that gets its usual shortcuts back can be in the way of the next.
+    // One that gets its usual shortcuts back can be in the way of the next, and leaves its own to a late one again.
     loop {
+        for late in all.iter().filter(|command| command.yields && !own.contains(command.id)) {
+            let is_free = |usual: &Shortcut| {
+                let is_theirs = |other: &&Keyed| own.contains(other.id);
+                !conflicts(all, &now, late, usual).iter().any(is_theirs)
+            };
+            let left = late.usual.iter().filter(|usual| is_free(usual)).cloned().collect();
+            now.insert(late.id, left);
+        }
         let is_in_the_way = |command: &&Keyed| {
             let mine = now.get(command.id).into_iter().flatten();
             own.contains(command.id) && mine.into_iter().any(|own| !conflicts(all, &now, command, own).is_empty())
@@ -287,7 +297,7 @@ pub fn effective(
             return (now, problems);
         }
         let names = bad.iter().map(|command| command.id).collect::<Vec<_>>().join(", ");
-        problems.push(format!("these shortcuts conflict and do not count: {names}"));
+        problems.push(t!("these shortcuts conflict and do not count: {names}", names = names));
         for command in bad {
             own.remove(command.id);
             now.insert(command.id, command.usual.clone());
@@ -303,7 +313,7 @@ mod tests {
 
     fn keyed(id: &'static str, scope: Scope, usual: &[&str]) -> Keyed {
         let usual = usual.iter().map(|text| text.parse().unwrap()).collect();
-        Keyed { id, scope, usual, is_numbered: false }
+        Keyed { id, scope, usual, is_numbered: false, yields: false }
     }
 
     fn all() -> Vec<Keyed> {
@@ -417,6 +427,33 @@ mod tests {
         // Then
         assert_eq!(now, effective(&all(), &BTreeMap::new(), Keyboard::Mac).0);
         assert_eq!(problems, [expected]);
+    }
+
+    #[test]
+    fn given_command_that_came_later_when_the_user_has_its_shortcut_elsewhere_then_theirs_go_on() {
+        // Given
+        let all = [all(), vec![Keyed { yields: true, ..keyed("settings", Scope::Everywhere, &["cmd+,"]) }]].concat();
+        let chosen = chosen(&[("split", "cmd+, cmd+alt+y")]);
+
+        // When
+        let (now, problems) = effective(&all, &chosen, Keyboard::Mac);
+
+        // Then
+        assert_eq!((now["split"].len(), now["settings"].len(), problems), (2, 0, vec![]));
+    }
+
+    #[test]
+    fn given_command_that_came_later_when_who_has_its_shortcut_does_not_count_then_it_keeps_its_own() {
+        // Given
+        let all = [all(), vec![Keyed { yields: true, ..keyed("settings", Scope::Everywhere, &["cmd+,"]) }]].concat();
+        let chosen = chosen(&[("split", "cmd+, cmd+=")]);
+
+        // When
+        let (now, problems) = effective(&all, &chosen, Keyboard::Mac);
+
+        // Then
+        assert_eq!(now, effective(&all, &BTreeMap::new(), Keyboard::Mac).0);
+        assert_eq!(problems, ["these shortcuts conflict and do not count: split"]);
     }
 
     #[rstest]

@@ -4,6 +4,7 @@ use gpui::{Action, Context, Menu, MenuItem};
 use gpui_component::input::{GoToDefinition, ShowCompletions};
 use kw_core::keys::Scope;
 use kw_core::ui::EditStyle;
+use kw_core::words::{Language, language, text};
 
 use crate::store::Store;
 use crate::{editor, review, shell, terminal};
@@ -26,11 +27,11 @@ impl Place {
         match self {
             // macOS shows the name of the application for the first one.
             Self::App => "killerwhale",
-            Self::File => "File",
-            Self::View => "View",
-            Self::Go => "Go",
-            Self::Agents => "Agents",
-            Self::Changes => "Changes",
+            Self::File => t!("File"),
+            Self::View => t!("View"),
+            Self::Go => t!("Go"),
+            Self::Agents => t!("Agents"),
+            Self::Changes => t!("Changes"),
         }
     }
 }
@@ -58,6 +59,16 @@ pub struct Command {
 }
 
 impl Command {
+    /// Its name in the language of the window.
+    pub fn shown(&self) -> &'static str {
+        text(self.name)
+    }
+
+    /// What it can be looked for with. The English name counts as well: it stands in what others write about killerwhale.
+    pub fn words(&self) -> String {
+        [self.shown(), self.name, self.id, self.place.name()].join(" ")
+    }
+
     /// Can it do anything on this system?
     pub fn is_here(&self) -> bool {
         cfg!(target_os = "macos") || self.id != "menu_bar_icon"
@@ -78,6 +89,8 @@ pub struct Switches {
     pub has_comebacks: bool,
     pub menu_bar: bool,
     pub new_versions: bool,
+    /// The menus have texts.
+    pub language: Language,
 }
 
 impl Switches {
@@ -87,6 +100,7 @@ impl Switches {
             has_comebacks: store.state.has_comebacks,
             menu_bar: store.settings.window.menu_bar,
             new_versions: store.settings.window.new_versions,
+            language: language(),
         }
     }
 }
@@ -147,6 +161,7 @@ pub const COMMANDS: &[Command] = commands! {
     View look: "Look: text size, terminal background, theme\u{2026}", Everywhere [] [] => shell::ChangeLook;
     Go go_to_anything: "Go to anything\u{2026}", Everywhere ["cmd+k", "cmd+j"] ["ctrl+shift+k", "ctrl+shift+j"] => shell::OpenPalette;
     Go back: "Back to where you were", Everywhere ["cmd+alt+u"] ["ctrl+alt+u"] => shell::GoBack;
+    Go while_away: "What happened while you were away", Everywhere [] [] => shell::ShowNews;
     Go next_tab: "Next tab", Everywhere ["ctrl+tab"] ["ctrl+tab"] => shell::NextTab;
     Go previous_tab: "Previous tab", Everywhere ["ctrl+shift+tab"] ["ctrl+shift+tab"] => shell::PreviousTab;
     Go next_split: "Next split", Everywhere ["cmd+]"] ["ctrl+shift+]"] => shell::NextPane;
@@ -162,10 +177,12 @@ pub const COMMANDS: &[Command] = commands! {
     Agents continue_with_another_agent: "Continue with another agent\u{2026}", Everywhere [] [] => shell::HandOver;
     Agents hooks: "Hooks of agents: let them report what they do\u{2026}", Everywhere [] [] => shell::ShowHooks;
     Agents costs: "Costs and scores of the agents", Everywhere [] [] => shell::ShowCosts;
+    Agents usage_limits: "Usage limits of the agents", Everywhere [] [] => shell::ShowLimits;
     Agents go_on_after_limits: "Let agents go on after a usage limit", Everywhere [] [] => shell::ToggleComebacks, on if |on| on.has_comebacks;
     Changes review_changes: "Review changes", Everywhere ["cmd+alt+g"] ["ctrl+alt+g"] => shell::ReviewChanges;
     Changes review_branch: "Review the whole branch", Everywhere [] [] => shell::ReviewBranch;
     Changes merge_order: "Merge order of the worktrees", Everywhere ["cmd+shift+m"] ["ctrl+shift+m"] => shell::ShowMerges;
+    Changes all_worktrees: "Changes of all worktrees", Everywhere ["cmd+alt+m"] ["ctrl+alt+m"] => shell::ShowAllWorktrees;
     Changes check_worktree: "Check the worktree", Everywhere [] [] => shell::CheckWorktree;
     Changes go_back_to_earlier_files: "Go back to earlier files\u{2026}", Everywhere [] [] => shell::ShowTurns;
     Changes set_test_command: "Set the test command of the project\u{2026}", Everywhere [] [] => shell::SetCheck;
@@ -175,6 +192,8 @@ pub const COMMANDS: &[Command] = commands! {
     App menu_bar_icon: "Show the agents in the menu bar of macOS", Everywhere [] [] => shell::ToggleMenuBar, on if |on| on.menu_bar;
     App new_versions: "Tell about new versions of killerwhale", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
+    App settings: "Settings\u{2026}", Everywhere ["cmd+,"] ["ctrl+,"] => shell::ShowSettings;
+    App backup: "Back up or restore the settings\u{2026}", Everywhere [] [] => shell::ShowBackups;
     App shortcuts: "Keyboard shortcuts\u{2026}", Everywhere [] [] => shell::ShowKeys;
     App settings_file: "Open the file with the settings", Everywhere [] [] => shell::OpenSettings;
     App restart_language_servers: "Restart language servers and linters", Everywhere [] [] => shell::RestartServers;
@@ -221,7 +240,7 @@ pub const NUMBERED: &[Command] = &[
 
 pub fn menus(switches: Switches) -> Vec<Menu> {
     let item = |command: &Command| MenuItem::Action {
-        name: command.name.into(),
+        name: command.shown().into(),
         action: command.action(),
         os_action: None,
         checked: command.is_on.is_some_and(|is_on| is_on(&switches)),
@@ -256,7 +275,8 @@ mod tests {
         // Given
         let edit =
             EditStyle { wraps: false, saves_alone: true, previews: false, asks_servers: true, web_pictures: false };
-        let switches = Switches { edit, has_comebacks: true, menu_bar: false, new_versions: true };
+        let switches =
+            Switches { edit, has_comebacks: true, menu_bar: false, new_versions: true, language: Language::English };
 
         // When
         let menus = menus(switches);

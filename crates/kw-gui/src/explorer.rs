@@ -501,19 +501,22 @@ impl Explorer {
             let naming = Naming::New { folder: folder.clone(), is_folder };
             Rc::new(move |explorer, window, cx| explorer.name(naming.clone(), window, cx))
         };
-        let mut menu = menu.item(item("New File\u{2026}", new(false))).item(item("New Folder\u{2026}", new(true)));
+        let mut menu =
+            menu.item(item(t!("New File\u{2026}"), new(false))).item(item(t!("New Folder\u{2026}"), new(true)));
         let find = folder.clone();
         menu = menu.item(item(
-            "Find in Folder\u{2026}",
+            t!("Find in Folder\u{2026}"),
             Rc::new(move |_, _, cx| cx.emit(ExplorerSignal::FindIn(find.clone()))),
         ));
         let terminal = folder.clone();
         menu = menu.item(item(
-            "Open in Terminal",
+            t!("Open in Terminal"),
             Rc::new(move |_, _, cx| cx.emit(ExplorerSignal::Terminal(terminal.clone()))),
         ));
         let Some(row) = row.filter(|row| !row.is_remark()) else {
-            return menu.separator().item(item("Collapse All", Rc::new(|explorer, _, cx| explorer.collapse_all(cx))));
+            return menu
+                .separator()
+                .item(item(t!("Collapse All"), Rc::new(|explorer, _, cx| explorer.collapse_all(cx))));
         };
         let path = &row.path;
         let with = |act: fn(&mut Explorer, &Path, &mut Window, &mut Context<Explorer>)| -> Act {
@@ -522,19 +525,19 @@ impl Explorer {
         };
         menu = menu
             .separator()
-            .item(item("Copy Path", with(|explorer, path, _, cx| explorer.copy_path(path, false, cx))))
-            .item(item("Copy Relative Path", with(|explorer, path, _, cx| explorer.copy_path(path, true, cx))))
+            .item(item(t!("Copy Path"), with(|explorer, path, _, cx| explorer.copy_path(path, false, cx))))
+            .item(item(t!("Copy Relative Path"), with(|explorer, path, _, cx| explorer.copy_path(path, true, cx))))
             .separator()
             .item(item(
-                "Rename\u{2026}",
+                t!("Rename\u{2026}"),
                 with(|explorer, path, window, cx| {
                     explorer.name(Naming::Rename(path.to_path_buf()), window, cx);
                 }),
             ));
         if !row.is_folder() {
-            menu = menu.item(item("Duplicate", with(|explorer, path, _, cx| explorer.duplicate(path.into(), cx))));
+            menu = menu.item(item(t!("Duplicate"), with(|explorer, path, _, cx| explorer.duplicate(path.into(), cx))));
         }
-        menu.item(item("Delete", with(|_, path, _, cx| cx.emit(ExplorerSignal::Trash(path.to_path_buf())))))
+        menu.item(item(t!("Delete"), with(|_, path, _, cx| cx.emit(ExplorerSignal::Trash(path.to_path_buf())))))
     }
 
     fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> AnyElement {
@@ -661,11 +664,11 @@ impl Explorer {
         div()
             .flex()
             .gap(dp(4.0))
-            .child(small("new-file", PLUS, "New file", |explorer, window, cx| explorer.new_here(false, window, cx)))
-            .child(small("new-folder", NEW_FOLDER, "New folder", |explorer, window, cx| {
+            .child(small("new-file", PLUS, t!("New file"), |explorer, window, cx| explorer.new_here(false, window, cx)))
+            .child(small("new-folder", NEW_FOLDER, t!("New folder"), |explorer, window, cx| {
                 explorer.new_here(true, window, cx);
             }))
-            .child(small("collapse", COLLAPSE, "Collapse all folders", |explorer, _, cx| explorer.collapse_all(cx)))
+            .child(small("collapse", COLLAPSE, t!("Collapse all folders"), |explorer, _, cx| explorer.collapse_all(cx)))
     }
 
     /// Something new beside the selected file, or in the selected folder.
@@ -741,7 +744,7 @@ impl Render for Explorer {
             .children(error)
             .children(self.progress().map(|(text, can_stop)| {
                 let row = div().flex_none().flex().items_center().px(dp(12.0)).py(dp(6.0)).text_size(theme::SMALL);
-                let stop = tool("stop-copying", CLOSE, "Stop copying", palette);
+                let stop = tool("stop-copying", CLOSE, t!("Stop copying"), palette);
                 let stop =
                     can_stop.then(|| stop.on_click(cx.listener(|explorer, _, _, cx| explorer.stop_bringing(cx))));
                 row.text_color(palette.dim).child(div().flex_1().child(text)).children(stop)

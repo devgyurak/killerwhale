@@ -4,8 +4,8 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
@@ -20,6 +20,8 @@ use rstest::rstest;
 use serde_json::json;
 use support::{Counter, FakeProcesses, FakeTerminals, LEADER, MemoryScreens, MemoryStore, MovedFolders, SetClock};
 
+/// Another agent in the same terminal.
+const LATER: u32 = 47;
 const TYPED: &str = "\x1b[200~fix `it`\x1b[201~";
 const AGENT: u32 = 200;
 
@@ -195,6 +197,24 @@ fn given_agent_that_can_lose_an_enter_when_prompting_then_it_is_repeated_only_wh
 }
 
 #[test]
+fn given_agent_that_can_lose_an_enter_when_the_second_one_finds_the_terminal_full_then_it_is_tried_again() {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let (refused, typed) = (s.terminals.refuse_input.clone(), s.terminals.typed.clone());
+    let watcher = std::thread::spawn(move || {
+        support::eventually(|| typed.lock().unwrap().ends_with(b"\r"));
+        refused.store(2, Ordering::SeqCst);
+    });
+
+    // When
+    let sent = s.send(false);
+    watcher.join().unwrap();
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r\r")));
+}
+
+#[test]
 fn given_agent_that_can_lose_an_enter_when_somebody_types_meanwhile_then_it_is_not_repeated() {
     // Given
     let s = setup("codex", Some("SessionStart"));
@@ -225,6 +245,173 @@ fn given_text_somebody_typed_after_the_paste_when_prompting_then_it_is_not_submi
     // Then
     assert!(refused.starts_with("the text was typed but not submitted"), "{refused}");
     assert_eq!(s.typed(), format!("{TYPED} and rm -r"));
+}
+
+#[rstest]
+#[case::before_it_is_typed(0, "")]
+#[case::before_it_is_submitted(1, TYPED)]
+fn given_prompt_that_is_not_wanted_any_more_when_sending_it_then_it_is_not_submitted(
+    #[case] wanted: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert!(sent.is_err());
+    assert_eq!(s.typed(), expected);
+}
+
+#[rstest]
+#[case::before_it_is_typed(0, "")]
+#[case::before_it_is_submitted(1, TYPED)]
+#[case::before_it_is_submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r")]
+fn given_agent_that_asks_something_while_its_screen_is_looked_at_when_sending_a_prompt_then_no_key_answers_it(
+    #[case] looks: usize,
+    #[case] expected: &str,
+) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let asks = || (looked.fetch_add(1, Ordering::SeqCst) == looks).then(|| report(&s.sessions, "PermissionRequest"));
+    let look = || asks().or(Some(()));
+
+    // When
+    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
+
+    // Then
+    assert_eq!(s.typed(), expected);
+}
+
+/// Its program is looked at after the screen and right before a key.
+#[rstest]
+#[case::submitted(1, TYPED, true)]
+#[case::submitted_again(2, "\u{1b}[200~fix `it`\u{1b}[201~\r", false)]
+fn given_agent_that_asks_something_after_its_screen_was_looked_at_when_it_is_about_to_be_then_no_key_answers_it(
+    #[case] looks: usize,
+    #[case] expected: &str,
+    #[case] is_told: bool,
+) {
+    // Given
+    let s = setup("codex", Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let asks = || {
+        let sessions = s.sessions.clone();
+        *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || report(&sessions, "PermissionRequest")));
+    };
+    let look = || (looked.fetch_add(1, Ordering::SeqCst) == looks).then(asks).or(Some(()));
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, look);
+
+    // Then
+    let why = sent.err().map(|unsent| unsent.failure.message).unwrap_or_default();
+    assert_eq!((why.contains("is waiting for an answer"), s.typed()), (is_told, expected.to_owned()));
+}
+
+#[rstest]
+#[case::shows_a_list("claude", 1, false, TYPED.to_owned())]
+#[case::shows_nothing_of_the_kind("claude", 1, true, format!("{TYPED}\r"))]
+#[case::shows_a_list_before_the_second_enter("codex", 2, false, format!("{TYPED}\r"))]
+#[case::shows_nothing_before_the_second_enter("codex", 2, true, format!("{TYPED}\r\r"))]
+fn given_screen_that_has_changed_since_it_was_looked_at_when_submitting_then_it_is_looked_at_again(
+    #[case] program: &str,
+    #[case] changes_after: usize,
+    #[case] allows: bool,
+    #[case] expected: String,
+) {
+    // Given
+    let s = setup(program, Some("SessionStart"));
+    let looked = AtomicUsize::new(0);
+    let writes = || {
+        let output = s.terminals.output.clone();
+        *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || output.store(1, Ordering::SeqCst)));
+    };
+    let look = || {
+        let nth = looked.fetch_add(1, Ordering::SeqCst);
+        (nth == changes_after).then(writes);
+        (nth <= changes_after || allows).then_some(())
+    };
+
+    // When
+    let _ = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, look);
+
+    // Then
+    assert_eq!((looked.load(Ordering::SeqCst), s.typed()), (changes_after + 2, expected));
+}
+
+/// The one in the background was started last.
+#[test]
+fn given_another_agent_that_asks_in_the_background_of_the_terminal_when_prompting_the_one_in_front_then_it_is_submitted()
+ {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    s.processes.run(LATER, LEADER, LEADER, "claude", "/w/app");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(None));
+    let event = json!({"hook_event_name": "PermissionRequest", "session_id": "c2"});
+    s.sessions.agents().report(AgentKind::Claude, LATER, &event, &|| s.sessions.places(), &|_| Some(None));
+    let asking: Vec<_> = s.sessions.agents().all().iter().map(|agent| agent.is_asking()).collect();
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!(asking.iter().filter(|is_asking| **is_asking).count(), 1);
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[rstest]
+#[case::still_wanted(usize::MAX, true, format!("{TYPED}\r"))]
+#[case::not_wanted_any_more(2, false, TYPED.to_owned())]
+fn given_program_that_has_not_read_the_text_yet_when_submitting_it_then_the_user_can_still_say_no(
+    #[case] wanted: usize,
+    #[case] is_sent: bool,
+    #[case] expected: String,
+) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let refused = s.terminals.refuse_input.clone();
+    s.after_typing(move || refused.store(2, Ordering::SeqCst));
+    let asked = AtomicUsize::new(0);
+    let is_wanted = || (asked.fetch_add(1, Ordering::SeqCst) < wanted).then_some(());
+
+    // When
+    let sent = Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, is_wanted);
+
+    // Then
+    assert_eq!((sent.is_ok(), &s.typed()[..expected.len()]), (is_sent, expected.as_str()));
+    assert_eq!(s.typed().contains('\r'), is_sent);
+}
+
+/// Looks at what was typed when it is let go.
+struct Permit<'a>(&'a Setup, &'a Mutex<Vec<String>>);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().push(self.0.typed());
+    }
+}
+
+#[test]
+fn given_user_who_may_say_no_when_sending_a_prompt_then_what_allows_it_is_held_until_each_part_was_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let seen = Mutex::new(Vec::new());
+
+    // When
+    let sent =
+        Prompts::default().send_while(&s.sessions, &s.agent, "fix `it`", Manner::Careful, || Some(Permit(&s, &seen)));
+
+    // Then
+    assert!(sent.is_ok());
+    let submitted = format!("{TYPED}\r");
+    assert_eq!(seen.lock().unwrap()[..2], [TYPED.to_owned(), submitted]);
 }
 
 /// The new program may be anything, also a shell.

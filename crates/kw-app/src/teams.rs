@@ -308,7 +308,7 @@ impl Teams {
             let sent = prompts.send(sessions, &agent.id, &pointer(mail.len()), Manner::Resting);
             // An agent that cannot be reached now is tried again on the next call. Its mail stays unread. When the text
             // is on the line without having been submitted, another one would only make it longer.
-            if sent.is_ok() || sent.is_err_and(|unsent| unsent.typed) {
+            if sent.is_ok() || sent.is_err_and(|unsent| unsent.is_typed()) {
                 let told = Told { mail, at: self.ports.clock.now() };
                 self.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session, told);
             }

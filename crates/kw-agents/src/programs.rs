@@ -140,17 +140,17 @@ impl AgentPrograms for Programs {
 
     fn hooks(&self) -> Vec<AgentHooks> {
         let (hooks, is_certain) = self.hooks_of_the_user();
-        let all = Hooks::SUPPORTED.into_iter().filter_map(|kind| hooks.told(kind));
+        let all = Hooks::SUPPORTED.into_iter().map(|kind| hooks.told(kind));
         all.map(|told| if is_certain { told } else { Self::uncertain(told) }).collect()
     }
 
     fn set_hooks(&self, kind: AgentKind, installed: bool) -> Option<AgentHooks> {
         let (hooks, is_certain) = self.hooks_of_the_user();
         if !is_certain {
-            return hooks.told(kind).map(Self::uncertain);
+            return Some(Self::uncertain(hooks.told(kind)));
         }
         let result = hooks.set(kind, installed);
-        let told = hooks.told(kind)?;
+        let told = hooks.told(kind);
         Some(match result {
             Ok(_) => told,
             Err(e) => AgentHooks { state: Err(e.to_string()), ..told },
@@ -160,7 +160,7 @@ impl AgentPrograms for Programs {
     fn withdraw_hooks(&self) -> Vec<AgentHooks> {
         let (hooks, is_certain) = self.hooks_of_the_user();
         let withdraw = |kind| {
-            let told = hooks.told(kind)?;
+            let told = hooks.told(kind);
             if !is_certain {
                 return Some(Self::uncertain(told));
             }
@@ -186,8 +186,8 @@ impl AgentPrograms for Programs {
         let (inherited, usual) = (self.hooks_with(|name| std::env::var_os(name)), self.hooks_with(|_| None));
         // A folder outside of the home that whoever started us has set may be that of another home.
         let is_theirs = |kind: AgentKind| {
-            let Ok(file) = hooks.file(kind) else { return false };
-            let is_from = |other: &Hooks| other.file(kind).is_ok_and(|other| other == file);
+            let file = hooks.file(kind);
+            let is_from = |other: &Hooks| other.file(kind) == file;
             resolved(&file).starts_with(&home) || is_from(&usual) || !is_from(&inherited)
         };
         let installed = if with_installed { self.installed() } else { Vec::new() };
@@ -277,7 +277,7 @@ impl AgentPrograms for Programs {
     fn limits(&self, kind: AgentKind, now: Millis) -> Result<Limits, String> {
         match kind {
             AgentKind::Codex => codex::limits(&self.shell, now),
-            AgentKind::Grok | AgentKind::Cursor => usage::grok(&self.shell, kind, now),
+            AgentKind::Grok => usage::grok(&self.shell, now),
             AgentKind::Opencode => usage::opencode(&self.shell, now),
             AgentKind::Copilot => usage::copilot(&self.shell, now),
             AgentKind::Claude => usage::claude(&self.shell, now),

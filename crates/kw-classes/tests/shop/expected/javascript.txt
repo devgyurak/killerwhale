@@ -1,0 +1,8 @@
+lib/receipts/Refund Extends lib/receipts/Receipt
+lib/stripe/StripeGateway Extends lib/gateway/Gateway
+lib/stripe/StripeGateway Holds 1 lib/receipts/Receipt last
+src/order/OrderList/OrderList Holds 1 src/order/order/OrderLine empty
+src/order/order/Order Extends src/common/base-entity/BaseEntity
+src/order/order/Order Holds 1 src/common/money/Money total
+src/order/order/OrderLine Holds 1 src/common/money/Money price
+test/checkout/Checkout Holds 1 lib/stripe/StripeGateway gateway

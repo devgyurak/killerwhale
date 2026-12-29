@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::kbd::Kbd;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_core::project::ProjectKind;
+use kw_core::words::text;
 
 use crate::dialogs::Modal;
 use crate::shell::{NewWorktree, OpenPalette, Shell, SplitRight, StartAgent, TogglePanel, ToggleSidebar};
@@ -36,56 +37,64 @@ pub(crate) enum Stop {
 impl Stop {
     fn title(self, has_git: bool) -> &'static str {
         match self {
-            Self::Projects => "Your projects and agents",
-            Self::Agent => "Start an agent",
-            Self::More if has_git => "Make a worktree or a terminal",
-            Self::More => "Open more terminals",
-            Self::Views => "See all of it at once",
-            Self::Panel if has_git => "Files and changes",
-            Self::Panel => "Your files",
-            Self::Tabs => "Work side by side",
-            Self::Status => "What is left of your plans",
+            Self::Projects => t!("Your projects and agents"),
+            Self::Agent => t!("Start an agent"),
+            Self::More if has_git => t!("Make a worktree or a terminal"),
+            Self::More => t!("Open more terminals"),
+            Self::Views => t!("See all of it at once"),
+            Self::Panel if has_git => t!("Files and changes"),
+            Self::Panel => t!("Your files"),
+            Self::Tabs => t!("Work side by side"),
+            Self::Status => t!("What is left of your plans"),
         }
     }
 
     /// Without git there are no worktrees, and nothing to merge.
-    fn lines(self, has_git: bool) -> &'static [&'static str] {
-        match self {
+    fn lines(self, has_git: bool) -> impl Iterator<Item = &'static str> {
+        let lines: &[&str] = match self {
             Self::Projects if has_git => &[
-                "Every worktree stands below its project, with the agents that run in it. The mark of an agent tells whether it works, is done, or needs you.",
-                "Click one to go there.",
+                later!(
+                    "Every worktree stands below its project, with the agents that run in it. The mark of an agent tells whether it works, is done, or needs you."
+                ),
+                later!("Click one to go there."),
             ],
             Self::Projects => &[
-                "The agents that run in a project stand below it. The mark of an agent tells whether it works, is done, or needs you.",
-                "Click one to go there.",
+                later!(
+                    "The agents that run in a project stand below it. The mark of an agent tells whether it works, is done, or needs you."
+                ),
+                later!("Click one to go there."),
             ],
-            Self::Agent => {
-                &["This button starts an agent in the folder that is selected. You can give it the task right away."]
-            }
+            Self::Agent => &[later!(
+                "This button starts an agent in the folder that is selected. You can give it the task right away."
+            )],
             Self::More if has_git => &[
-                "This menu makes a new worktree, where another agent can work on a branch of its own.",
-                "It also opens terminals, and leads to all commands and shortcuts.",
+                later!("This menu makes a new worktree, where another agent can work on a branch of its own."),
+                later!("It also opens terminals, and leads to all commands and shortcuts."),
             ],
-            Self::More => &["This menu opens terminals, and leads to all commands and shortcuts."],
+            Self::More => &[later!("This menu opens terminals, and leads to all commands and shortcuts.")],
             Self::Views if !has_git => &[
-                "Agents shows who works on what, and who started whom.",
-                "Classes and Merges are about changes, and need a git repository.",
+                later!("Agents shows who works on what, and who started whom."),
+                later!("Classes, Merges, and Worktrees are about changes, and need a git repository."),
             ],
             Self::Views => &[
-                "Agents shows who works on what, and who started whom.",
-                "Classes draws the classes that were changed.",
-                "Merges tells in which order to merge the worktrees, and where they conflict.",
+                later!("Agents shows who works on what, and who started whom."),
+                later!("Classes draws the classes that were changed."),
+                later!("Merges tells in which order to merge the worktrees, and where they conflict."),
+                later!("Worktrees lays the changes of all of them over each other."),
             ],
-            Self::Panel if !has_git => &["This button shows the files, and a search in them."],
-            Self::Panel => &[
-                "This button shows the files, a search in them, and the changes, which you can review and commit there.",
-            ],
-            Self::Tabs => &["These buttons open another terminal: in a new tab, on the right, or below."],
+            Self::Panel if !has_git => &[later!("This button shows the files, and a search in them.")],
+            Self::Panel => &[later!(
+                "This button shows the files, a search in them, and the changes, which you can review and commit there."
+            )],
+            Self::Tabs => &[later!("These buttons open another terminal: in a new tab, on the right, or below.")],
             Self::Status => &[
-                "The usage limits of your agents are shown here. The round arrow asks for them again.",
-                "The words beside it tell whether the computer may fall asleep. Click them to change that.",
+                later!(
+                    "The usage limits of the agents in this project are shown here. Click them to see those of all agents."
+                ),
+                later!("The words beside it tell whether the computer may fall asleep. Click them to change that."),
             ],
-        }
+        };
+        lines.iter().map(|line| text(line))
     }
 
     fn action(self, has_git: bool) -> Box<dyn Action> {
@@ -103,12 +112,12 @@ impl Stop {
     /// What the keys do, when that is not what the title says.
     fn key_does(self) -> &'static str {
         match self {
-            Self::Projects | Self::Panel => "Show or hide",
-            Self::Agent => "Start an agent",
-            Self::More => "New worktree",
-            Self::Views => "Agents",
-            Self::Tabs => "Split right",
-            Self::Status => "All commands",
+            Self::Projects | Self::Panel => t!("Show or hide"),
+            Self::Agent => t!("Start an agent"),
+            Self::More => t!("New worktree"),
+            Self::Views => t!("Agents"),
+            Self::Tabs => t!("Split right"),
+            Self::Status => t!("All commands"),
         }
     }
 }
@@ -254,7 +263,7 @@ impl Shell {
     #[must_use]
     pub fn tour_words(&self, cx: &App) -> Option<(&'static str, String)> {
         let has_git = self.has_git(cx);
-        self.tour_now().map(|(stop, ..)| (stop.title(has_git), stop.lines(has_git).join(" ")))
+        self.tour_now().map(|(stop, ..)| (stop.title(has_git), stop.lines(has_git).collect::<Vec<_>>().join(" ")))
     }
 
     /// Which card is shown, from 1, and of how many.
@@ -366,19 +375,21 @@ impl Shell {
             row.child(keys).child(does)
         });
         let is_last = at + 1 == count;
-        let skip = self.button("tour-skip", "Skip", false, cx);
-        let back = self.button("tour-back", "Back", false, cx);
-        let next = self.button("tour-next", if is_last { "Done" } else { "Next" }, true, cx);
+        let skip = self.button("tour-skip", t!("Skip"), false, cx);
+        let back = self.button("tour-back", t!("Back"), false, cx);
+        let next = self.button("tour-next", if is_last { t!("Done") } else { t!("Next") }, true, cx);
         let buttons = div()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(dp(8.0))
             .child(
-                div()
-                    .flex_1()
-                    .text_size(theme::SMALL)
-                    .text_color(palette.faint)
-                    .child(format!("{} of {count}", at + 1)),
+                div().flex_grow(1.0).whitespace_nowrap().text_size(theme::SMALL).text_color(palette.faint).child(t!(
+                    "{at} of {count}",
+                    at = at + 1,
+                    count = count
+                )),
             )
             .when(!is_last, |row| {
                 row.child(skip.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx))))
@@ -417,7 +428,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .child(lines.children(stop.lines(has_git).iter().map(|line| div().child(*line))))
+                    .child(lines.children(stop.lines(has_git).map(|line| div().child(line))))
                     .child(Scrollbar::vertical(&self.modal_scroll).mode(ScrollbarMode::Always)),
             )
             .children(keys)

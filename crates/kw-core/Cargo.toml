@@ -23,6 +23,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 toml_edit.workspace = true
 unicode-normalization.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true

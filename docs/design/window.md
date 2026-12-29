@@ -49,23 +49,32 @@ One window for each data folder, because two would undo what the other one has c
 
 ### Settings
 
-What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text, look of terminals, how files and changes are shown, the first agent, and what is done around agents. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
+What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](languages.md), size of the text, look of terminals, how files and changes are shown, the first agent, what is done around agents, and which notifications are sent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
 
 - The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->
 - An entry that cannot be read is named with its line, and the others count. Only the first 20 are named. <!-- sync: crates/kw-core/src/settings.rs::MOST_PROBLEMS=20 --> A file that is no TOML is never written, and the last settings go on. <!-- sync: crates/kw-app/src/settings.rs::change -->
 - `[agents]` has `watch_conflicts` (`"off"`, `"show"`, `"tell"`), `go_on_after_limit`, `stay_awake` (`"off"`, `"agents"`, `"always"`), and `add_hooks`. <!-- sync: crates/kw-core/src/settings.rs::AgentCare -->
 - `[window]` has `menu_bar`, for the icon in the menu bar of macOS, and `new_versions`, for the daily question to GitHub. <!-- sync: crates/kw-core/src/settings.rs::Presence -->
+- `[notifications]` has `permission`, `question`, `done`, `failed`, and `decision`, all on at first. <!-- sync: crates/kw-core/src/settings.rs::Notices -->
 - What an older version kept with the window is taken over once, when there is no file yet. <!-- sync: crates/kw-core/src/settings.rs::of_window --> What it kept in the database about agents is written into the file, and stays in the database until it was read and written. <!-- sync: crates/kw-app/src/settings.rs::take_over -->
+
+### The screen
+
+- "Settings…" has every setting in eight parts: look, terminals, agents, files and changes, notifications, network, [backup](backup.md), and keyboard shortcuts. It opens with Cmd+, (Ctrl+, on Linux), from the list of commands, and from the menu beside "Agent". <!-- sync: crates/kw-gui/src/settings.rs::Part -->
+- It writes nothing but the entry that was changed, and shows a change made in the file as soon as the daemon has read it. A setting that is missing on the screen fails a test. <!-- sync: crates/kw-gui/src/settings.rs::LINES -->
+- The search finds settings by their words and by their names in the file, commands by name, and shortcuts by keys. Parts without a hit are pale.
+- Nothing is chosen when it opens, except by "Keyboard shortcuts…", which begins with the first of these. The arrows go up and down and change a value, and Enter switches or chooses. Whether agents go on after a limit is "Ask me" until the user has said it, and "No" comes before "Yes", because that spends usage. Tab goes down as well, also out of a field of the look. In the row of a command the arrows to the sides choose one of its shortcuts, one more, or the usual ones, and Backspace takes away those that wait for keys. <!-- sync: crates/kw-gui/src/shortcuts.rs::Piece --> "As in Ghostty", typed as a theme or a color, takes away the one that was chosen at once. <!-- sync: crates/kw-gui/src/look.rs::PLAIN --> Everything on the screen can be done so; the file has a command of its own, "Open the file with the settings".
+- Entries that cannot be read are listed above it with their lines, with a button that opens the file. A file that is no TOML is told in the same place, and nothing can be changed until it is right again. <!-- sync: crates/kw-gui/src/settings.rs::settings_trouble -->
 
 ### Shortcuts
 
 - Every command has a name, a place where its keys count, and usual keys for macOS and Linux, all in one table. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
-- The palette, the menus, and the dialog "Keyboard shortcuts" are made from it.
+- The palette, the menus, and "Keyboard shortcuts" in the settings are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
-- The dialog refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so.
+- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
 - Keys that write or edit text, such as Cmd+Z or on macOS Option with a letter, cannot be chosen, except those that a command has from the beginning. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
-- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and this dialog, so nobody is locked in.
+- Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and the settings, so nobody is locked in.
 
 ### Commands
 
@@ -97,7 +106,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Title bar
 
-- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, classes, and merges, which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; four in one frame for the views that open in a tab, agents, classes, merges, and [all worktrees](overlay.md), which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
 
@@ -144,10 +153,18 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 
 ### Status bar
 
-- On the left the plan limits of each harness, with the time until a limit is empty again, such as `2d 1h`, in whole hours, and a button that asks for them again. <!-- sync: crates/kw-core/src/limits.rs::left --> Then how many agents wait, are done, or work; a click on a number goes from one of them to the next.
-- In a narrow window the limits give way first, and the sidebar lies over the content when it is opened.
+- On the left how many agents wait, are done, or work. A click on a number goes from one of them to the next.
+- In a narrow window the sidebar lies over the content when it is opened.
 - "Version X is out" when there is a newer one. A click opens its page, and the cross next to it is for not hearing of that version again.
-- On the right whether the computer stays awake.
+- On the right the usage limits, and whether the computer stays awake.
+
+### Usage limits
+
+- The status bar has those of the agents that work in the selected project, in any of its worktrees. When none does, it has the one that ended last there, and otherwise the one that starts in new worktrees. <!-- sync: crates/kw-gui/src/store.rs::kinds_here -->
+- Of each agent it shows the fullest limit for all models, and one for a single model only from 90% on. <!-- sync: crates/kw-core/src/limits.rs::URGENT=90 --> From there on it is red, with the time until it is empty again.
+- An agent that does not tell its limits has a dash. In a narrow window only the numbers are left, and agents at the end are left out when there is no room for all of them. Those with a limit from 90% on come first, the fullest before the others.
+- A click opens a panel above the bar with all limits of all agents, those of the project first: the plan, how much is used, and when each limit is empty again, such as `2d 1h`, in whole hours. <!-- sync: crates/kw-core/src/limits.rs::left --> It also says why a limit is not known, and has the button that asks again.
+- "Usage limits of the agents" in the list of commands opens it, too. Escape, a click elsewhere, a dialog, and going to another place close it. <!-- sync: crates/kw-gui/src/usage.rs::usage -->
 
 ### Agents tab
 
@@ -167,11 +184,21 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: size of the text,
 ### Notifications
 
 - Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
-- A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and they go away when nothing waits there any more. macOS shows them only for an app in a bundle.
+- They come with the sound of the system, also when the application is in front without its window. macOS plays its own; on Linux we name one, and the desktop decides whether it plays it. <!-- sync: crates/kw-gui/src/notifier.rs::install -->
+- There is no choice of sounds. Whoever wants none turns it off for killerwhale in the settings of the system.
+- A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and on macOS they go away when nothing waits there any more; on Linux we cannot take one back, and the desktop puts it away in its own time. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
-
+- An agent that waits for a permission and for an answer at once is told once for each, also when only one of the two kinds is on. The sidebar shows the permission. <!-- sync: crates/kw-core/src/agent/status.rs::needs -->
+- A kind that is being turned off counts as off when the file has it. Until then what happens is held back, and it is told when the file cannot be written. <!-- sync: crates/kw-gui/src/news.rs::tell_held -->
+- Each kind can be turned off in the settings: permission, a question of an agent, done, failed, and a decision that a run needs. What is off is not sent, what was sent of it is taken back on macOS, and the sidebar and the status bar still show it. Turned on again, it counts for what happens once that is saved, and not for what waited for its two seconds. While one is being turned off nothing of that kind is sent, until it is known whether that was saved. <!-- sync: crates/kw-gui/src/news.rs::drop_unwanted_news --> <!-- sync: crates/kw-core/src/settings.rs::NoticeKind -->
+- A click can also start the application. It is kept for up to half a minute, until the daemon has told what runs and how the window looked last, and then leads to the agent. <!-- sync: crates/kw-gui/src/household.rs::LONGEST_CLICK -->
+- macOS asks the user with the first notification whether it may show any. What comes before the answer is shown after it, if it still waits. Whoever puts the question away and allows them in the settings later sees them a few seconds after that. <!-- sync: crates/kw-gui/src/notifier.rs::Permit -->
 - When the system shows none, a line above the terminals says so once, with a button to its settings on macOS. The system is asked without bringing up its own question, at the start and each time the window comes to the front, so the line goes away by itself. Whoever has not been asked yet, or where the system does not tell, sees nothing. <!-- sync: crates/kw-gui/src/notices.rs::Permission -->
 - "Leave it" is remembered until notifications are allowed again. <!-- sync: crates/kw-gui/src/notices.rs::lacks_notices -->
+
+### After an absence
+
+One line tells what has happened while the user was away: [While you were away](absence.md).
 
 ### New versions
 
@@ -246,7 +273,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 ### Tests
 
 - Tests draw into a picture without a screen, so they never open a window.
-- With `KW_GUI_SHOTS=<folder>` they leave the pictures there, and with `KW_GUI_DARK=1` also those of the dark theme.
+- With `KW_GUI_SHOTS=<folder>` they leave the pictures there, and with `KW_GUI_DARK=1` also those of the dark theme. [Other languages](languages.md#longer-texts) have variables, too.
 - Tests that count requests fail then, because new colors make the window ask again.
 
 ### Trying it out

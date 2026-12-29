@@ -226,7 +226,7 @@ impl Ground {
             .text_color(palette.dim)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.text))
-            .tooltip(|window, cx| Tooltip::new("Back to 100%").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(t!("Back to 100%")).build(window, cx))
             .on_click(self.to(|_| 1.0))
             .child(format!("{:.0}%", self.zoom() * 100.0));
         div()
@@ -240,11 +240,13 @@ impl Ground {
             .border_t_1()
             .border_color(palette.line)
             .child(
-                tool("zoom-out", ZOOM_OUT, "Zoom out, or hold Control and drag down", palette)
+                tool("zoom-out", ZOOM_OUT, t!("Zoom out, or hold Control and drag down"), palette)
                     .on_click(self.to(smaller)),
             )
             .child(size)
-            .child(tool("zoom-in", ZOOM_IN, "Zoom in, or hold Control and drag up", palette).on_click(self.to(larger)))
+            .child(
+                tool("zoom-in", ZOOM_IN, t!("Zoom in, or hold Control and drag up"), palette).on_click(self.to(larger)),
+            )
     }
 
     /// `size` is that of the picture when it is not magnified.
