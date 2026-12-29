@@ -237,7 +237,7 @@ fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row()
     assert_eq!(*opened.lock().unwrap(), ["https://github.com/acme/shop/pull/7"]);
     desk.click(MouseButton::Left, 200.0, 112.0);
     desk.settle();
-    assert_eq!(desk.selected(), "ws_2", "the added room of the row did not take the click");
+    assert_eq!(desk.selected(), "ws_2", "the row did not take the click");
 }
 
 fn asked_for<const N: usize>(ids: [&str; N], is_so: impl Fn(&str) -> bool) {

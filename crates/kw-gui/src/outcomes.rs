@@ -497,7 +497,7 @@ pub fn tone_of(tone: Tone, palette: &Palette) -> Hsla {
     }
 }
 
-/// Where links of the window are opened. Without one, the browser of the system is asked.
+/// Where the link of a pull request is opened. Without one, the browser of the system is asked.
 pub struct Opener(pub Arc<dyn Fn(&str) + Send + Sync>);
 
 impl Global for Opener {}
