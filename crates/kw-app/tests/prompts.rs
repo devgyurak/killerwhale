@@ -110,6 +110,7 @@ fn given_agent_in_front_when_prompting_then_the_text_is_pasted_and_submitted_onc
 
 #[rstest]
 #[case::suspended("SessionStart", LEADER, "not in front")]
+#[case::child_group_in_front("SessionStart", AGENT + 1, "not in front")]
 #[case::asks_for_permission("PermissionRequest", AGENT, "waiting for an answer")]
 fn given_agent_that_would_not_read_it_when_prompting_then_nothing_is_typed(
     #[case] event: &str,

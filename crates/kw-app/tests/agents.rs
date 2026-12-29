@@ -1848,32 +1848,6 @@ fn given_program_report_when_the_front_group_leader_is_gone_then_the_only_agent_
 }
 
 #[test]
-fn given_agent_under_an_inner_pty_when_its_group_reports_then_the_agent_receives_it() {
-    // Given
-    let s = setup();
-    s.processes.run(300, LEADER, LEADER, "script -q /dev/null codex", "/w/app");
-    s.processes.run(400, 300, LEADER, "codex", "/w/app");
-    s.processes.use_terminal(400, 400);
-    let places = || {
-        vec![Place {
-            session: session(),
-            leader: LEADER,
-            title: String::new(),
-            title_at: 0,
-            title_front: Some(300),
-            foreground: Some(300),
-        }]
-    };
-    s.agents.scan(&places, &owner);
-
-    // When
-    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Question), Some(300));
-
-    // Then
-    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Question));
-}
-
-#[test]
 fn given_unrelated_pipeline_with_a_dead_leader_when_reporting_then_the_suspended_agent_is_not_chosen() {
     // Given
     let s = setup();
@@ -1886,4 +1860,23 @@ fn given_unrelated_pipeline_with_a_dead_leader_when_reporting_then_the_suspended
 
     // Then
     assert_eq!(s.only().status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_child_group_title_without_activity_mark_when_read_then_the_agent_keeps_its_own_title() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, 201, "vim", "/w/app");
+    s.processes.join(201, 300);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "notes.txt - VIM", Some(300), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
 }
