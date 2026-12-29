@@ -261,6 +261,8 @@ fn descriptors_are_clean() -> bool {
     let before = open_fds();
     let watch = watches.watch(&root(dir.path()), &targets(&["folder"], &["a.txt"])).unwrap();
     drop(watch);
+    // On Linux the shared inotify instance lives with the watcher service until it is dropped.
+    drop(watches);
     let after = open_fds();
     before == after
 }
