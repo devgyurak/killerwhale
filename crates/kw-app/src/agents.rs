@@ -110,7 +110,7 @@ fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Age
         return false;
     }
     let has_relay =
-        snapshot.iter().any(|process| processes.group_of(process.pid) == Some(front) && is_relay(&process.arguments));
+        snapshot.iter().any(|process| is_relay(&process.arguments) && processes.group_of(process.pid) == Some(front));
     if !has_relay {
         return false;
     }
@@ -196,9 +196,12 @@ fn title_front_matches(
     front: u32,
     title: &str,
 ) -> bool {
+    let live = agent.pid.is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
-        || title_marks_agent(agent.kind, title) && proxy_descendant(processes, snapshot, agent, front)
+        || title_marks_agent(agent.kind, title)
+            && live
+            && (front_belongs_to(processes, front, agent) || proxy_descendant(processes, snapshot, agent, front))
 }
 
 fn in_front_with_groups(
@@ -535,7 +538,7 @@ impl Table {
         changes
     }
 
-    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis) -> bool {
+    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis, places: &[Place]) -> bool {
         let sessions: Vec<_> = self.held_titles.keys().cloned().collect();
         let mut changed = false;
         for session in sessions {
@@ -550,7 +553,17 @@ impl Table {
                         && title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
                         && !title_marks_agent(agent.kind, &title)
                         && !looks_like_shell_title(agent.kind, &title)
-                        && title_front_matches(processes, &self.last_processes, &self.last_groups, agent, front, &title)
+                        && (title_front_matches(
+                            processes,
+                            &self.last_processes,
+                            &self.last_groups,
+                            agent,
+                            front,
+                            &title,
+                        ) || places.iter().find(|place| place.session == session).is_some_and(|place| {
+                            place.foreground.is_some_and(|current| own_group_in_front(processes, agent, current))
+                                && front_belongs_to(processes, front, agent)
+                        }))
                 })
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
@@ -1487,7 +1500,7 @@ impl Agents {
                 }
             }
         }
-        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now);
+        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now, &places);
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
             settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &processes, &session, now);
@@ -1850,14 +1863,17 @@ impl Agents {
                 .filter(|agent| {
                     !title_marks_agent(agent.kind, title)
                         && !looks_like_shell_title(agent.kind, title)
-                        && title_front_matches(
+                        && (title_front_matches(
                             processes,
                             &table.last_processes,
                             &table.last_groups,
                             agent,
                             front,
                             title,
-                        )
+                        ) || front_belongs_to(processes, front, agent)
+                            && agent
+                                .pid_since
+                                .is_none_or(|since| agent.pid.is_some_and(|pid| processes.started(pid) == Some(since))))
                 })
                 .max_by_key(|agent| agent.started_at)
                 .is_some();

@@ -1978,3 +1978,61 @@ fn given_agent_under_an_interpreter_or_leader_relay_when_looking_then_it_is_atta
     // Then
     assert_eq!(s.only().session, Some(session()));
 }
+
+#[test]
+fn given_child_group_in_front_when_the_agent_title_is_marked_then_it_still_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let front = |title: &str, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at: 100_000,
+            title_front: Some(front),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| front("", 201), &owner);
+
+    // When
+    s.agents.titled(&session(), "⠹ Working | app", Some(201), Some(LEADER), 100_000);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_claimed_after_returning() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(201),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| place("", 0, 201), &owner);
+    s.agents.titled(&session(), "app", Some(201), Some(LEADER), 100_100);
+    let held = s.only().title_owner;
+
+    // When
+    s.clock.0.store(100_300, Ordering::SeqCst);
+    s.agents.scan(&|| place("app", 100_100, 200), &owner);
+
+    // Then
+    assert!(!held);
+    assert!(s.only().title_owner);
+}

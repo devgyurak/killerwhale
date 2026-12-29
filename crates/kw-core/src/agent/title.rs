@@ -200,7 +200,11 @@ fn codex_state(title: &str) -> Option<CodexState> {
     if !title.contains('|') {
         return None;
     }
-    title.split('|').find_map(codex_state_of)
+    let states: Vec<_> = title.split('|').filter_map(codex_state_of).collect();
+    if states.contains(&CodexState::Permission) {
+        return Some(CodexState::Permission);
+    }
+    states.first().copied()
 }
 
 /// Whether a folder name is this one, also when a terminal shortened it with an ellipsis.
@@ -260,10 +264,14 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
         return true;
     }
-    if lower
-        .split_whitespace()
-        .next()
-        .is_some_and(|first| matches!(first, "fg" | "bg" | "jobs" | "exit" | "logout" | "disown" | "suspend"))
+    let mut words = text.split_whitespace();
+    if let Some(first) = words.next()
+        && matches!(first, "fg" | "bg" | "jobs" | "exit" | "logout" | "disown" | "suspend")
+        && words.all(|word| {
+            word.starts_with('-')
+                || word.starts_with('%')
+                || (!word.is_empty() && word.chars().all(|c| c.is_ascii_digit()))
+        })
     {
         return true;
     }
@@ -735,6 +743,24 @@ mod tests {
     }
 
     #[rstest]
+    #[case::job_nothing("jobs", true)]
+    #[case::job_percent("fg %1", true)]
+    #[case::job_number("exit 1", true)]
+    #[case::job_option("jobs -l", true)]
+    #[case::capital_prose("Jobs page pagination", false)]
+    #[case::exit_prose("Exit code 137 on deploy", false)]
+    fn given_title_when_checking_shell_like_then_only_job_commands_count(#[case] title: &str, #[case] expected: bool) {
+        // Given
+        let input = title;
+
+        // When
+        let looked = looks_like_shell_title(AgentKind::Codex, input);
+
+        // Then
+        assert_eq!(looked, expected);
+    }
+
+    #[rstest]
     #[case::working_pipe("Working | shop", Some(Signal::Working))]
     #[case::waiting_pipe("Waiting | shop", Some(Signal::Working))]
     #[case::ready_pipe("Ready | shop", Some(Signal::Resting))]
@@ -750,6 +776,7 @@ mod tests {
     #[case::plain_working("Working", Some(Signal::Resting))]
     #[case::plain_thinking("Thinking", Some(Signal::Resting))]
     #[case::first_state_wins("Ready | running", Some(Signal::Resting))]
+    #[case::permission_after_state("done | shop | Action Required", Some(Signal::NeedsYou(Need::Permission)))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(
         #[case] title: &str,
         #[case] expected: Option<Signal>,
