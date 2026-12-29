@@ -125,6 +125,11 @@ fn grok_frame(title: &str) -> Option<(bool, Option<&str>)> {
 
 /// None when the title says nothing about activity.
 pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
+    read_title_in_folders(kind, title, &[])
+}
+
+/// Reads a title knowing the folders of the agent, so a folder named like a state word is not taken for one.
+pub fn read_title_in_folders(kind: AgentKind, title: &str, folders: &[&str]) -> Option<Signal> {
     let title = title.trim();
     let first = title.chars().next()?;
     if kind == AgentKind::Gemini {
@@ -159,7 +164,7 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
         if is_codex_action_required(title) {
             return Some(Signal::NeedsYou(Need::Permission));
         }
-        if let Some(state) = codex_state(title) {
+        if let Some(state) = codex_state_in(title, folders) {
             return Some(match state {
                 CodexState::Busy => Signal::Working,
                 CodexState::Resting => Signal::Resting,
@@ -200,10 +205,18 @@ fn codex_state_of(segment: &str) -> Option<CodexState> {
 }
 
 fn codex_state(title: &str) -> Option<CodexState> {
+    codex_state_in(title, &[])
+}
+
+fn codex_state_in(title: &str, folders: &[&str]) -> Option<CodexState> {
     if !title.contains('|') {
         return None;
     }
-    let states: Vec<_> = title.split('|').filter_map(codex_state_of).collect();
+    let states: Vec<_> = title
+        .split('|')
+        .filter(|segment| !folders.iter().any(|folder| folder_matches(segment.trim(), folder)))
+        .filter_map(codex_state_of)
+        .collect();
     if states.contains(&CodexState::Permission) {
         return Some(CodexState::Permission);
     }
@@ -284,15 +297,25 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
         return true;
     }
     let mut words = text.split_whitespace();
-    if let Some(first) = words.next()
-        && matches!(first, "fg" | "bg" | "jobs" | "exit" | "logout" | "disown" | "suspend")
-        && words.all(|word| {
+    if let Some(first) = words.next() {
+        let rest: Vec<_> = words.collect();
+        let job_arg = |word: &str| {
             word.starts_with('-')
                 || word.starts_with('%')
                 || (!word.is_empty() && word.chars().all(|c| c.is_ascii_digit()))
-        })
-    {
-        return true;
+        };
+        if matches!(first, "fg" | "bg")
+            && (rest.is_empty()
+                || rest.len() == 1
+                || rest.iter().all(|word| {
+                    job_arg(word) || word.starts_with('~') || word.starts_with('/') || word.starts_with('.')
+                }))
+        {
+            return true;
+        }
+        if matches!(first, "jobs" | "exit" | "logout" | "disown" | "suspend") && rest.iter().all(|word| job_arg(word)) {
+            return true;
+        }
     }
     if let Some(command) = text.strip_prefix("exec ")
         && !command.trim().is_empty()
@@ -753,6 +776,32 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn given_fg_folder_title_when_checking_shell_like_then_it_counts_as_shell() {
+        // Given
+        let title = "fg ~/w/app";
+
+        // When
+        let shell = looks_like_shell_title(AgentKind::Codex, title);
+
+        // Then
+        assert!(shell);
+    }
+
+    #[test]
+    fn given_folder_named_like_a_state_when_reading_codex_title_then_the_folder_is_ignored() {
+        // Given
+        let title = "running | Fix login";
+
+        // When
+        let without_folder = read_title_in_folders(AgentKind::Codex, title, &["running"]);
+        let with_other_folder = read_title_in_folders(AgentKind::Codex, title, &["shop"]);
+
+        // Then
+        assert_eq!(without_folder, Some(Signal::Resting));
+        assert_eq!(with_other_folder, Some(Signal::Working));
+    }
 
     #[test]
     fn given_a_non_activity_prefix_when_checking_the_agents_mark_then_it_is_not_marked() {

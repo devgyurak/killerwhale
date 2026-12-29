@@ -231,11 +231,14 @@ impl Sessions {
                 .filter(|(id, session)| {
                     session.is_running() && !session.title.is_empty() && table.live.contains_key(*id)
                 })
-                .map(|(id, _)| id.clone())
+                .map(|(id, _)| {
+                    let front = table.live.get(id).and_then(|live| live.terminal.foreground());
+                    (id.clone(), front)
+                })
                 .collect()
         };
-        for id in &sessions {
-            self.agents.prefetch_terminals(id);
+        for (id, front) in &sessions {
+            self.agents.prefetch_terminals(id, *front);
         }
         let table = self.table();
         let mut changed = false;
@@ -464,7 +467,14 @@ impl Sessions {
             return;
         }
         if matches!(notice, TerminalNotice::TitleAt { .. }) {
-            self.agents.prefetch_terminals(id);
+            let front = {
+                let table = self.table();
+                if !table.records.contains_key(id) {
+                    return;
+                }
+                table.live.get(id).and_then(|live| live.terminal.foreground())
+            };
+            self.agents.prefetch_terminals(id, front);
         }
         let now = self.ports.clock.now();
         let mut table = self.table();
@@ -584,8 +594,9 @@ impl Sessions {
         only_if: Option<(&AgentId, LineCheck<'_>)>,
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
-        self.agents.prefetch_terminals(id);
-        let target = self.agents.id_at(id, terminal.foreground());
+        let front = terminal.foreground();
+        self.agents.prefetch_terminals(id, front);
+        let target = self.agents.id_at(id, front);
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.
             Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
