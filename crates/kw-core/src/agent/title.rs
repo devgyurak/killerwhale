@@ -40,8 +40,11 @@ fn pi_maintenance(title: &str) -> bool {
 
 fn pi_marker_status(title: &str) -> Option<Signal> {
     let tokens: Vec<&str> = title.split_whitespace().collect();
-    for pair in tokens.windows(2) {
+    for (at, pair) in tokens.windows(2).enumerate() {
         let [brand, marker] = pair else { continue };
+        if at > 0 && tokens[at - 1] != "|" {
+            continue;
+        }
         if !matches!(*brand, "π" | "Pi" | "OMP") {
             continue;
         }
@@ -225,6 +228,22 @@ pub fn title_marks_agent(kind: AgentKind, title: &str) -> bool {
     kind == AgentKind::Grok && grok_frame(title).is_some() || kind == AgentKind::Codex && codex_state(text).is_some()
 }
 
+/// Marks that an agent of this kind writes itself, for titles seen while its own group is not in front.
+pub fn title_has_own_mark(kind: AgentKind, title: &str) -> bool {
+    let text = title.trim_start();
+    let first = text.chars().next();
+    let spinner = first.is_some_and(is_spinner);
+    match kind {
+        AgentKind::Claude => spinner || matches!(first, Some('✳' | '✓' | '⏳' | '⚠' | '▲')),
+        AgentKind::Codex => spinner || codex_state(text).is_some(),
+        AgentKind::Grok => grok_frame(text).is_some() || spinner,
+        AgentKind::Pi => pi_marker_status(text).is_some() || spinner,
+        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲' | '▲')),
+        AgentKind::Opencode => spinner || matches!(first, Some('▣')) || opencode_native(text),
+        _ => spinner,
+    }
+}
+
 /// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
 pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     let text = title.trim();
@@ -304,9 +323,6 @@ pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
 
 /// The summary, knowing the folders it may stand for so that a title that only names one of them is no summary.
 pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<String> {
-    if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇', '\u{23f2}']) {
-        return None;
-    }
     if kind == AgentKind::Grok
         && let Some((_, session)) = grok_frame(title)
     {
@@ -370,6 +386,14 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     let lower = text.to_lowercase();
     if is_unusable(kind, &lower, text, marked) {
         return None;
+    }
+    if kind == AgentKind::Gemini {
+        let base =
+            lower.rsplit_once(" (").filter(|(_, rest)| rest.ends_with(')')).map_or(lower.as_str(), |(head, _)| head);
+        let state = base.trim_end_matches(['…', '.', ' ']);
+        if matches!(state, "working" | "action required" | "permission" | "waiting" | "ready" | "idle" | "done") {
+            return None;
+        }
     }
     Some(text.to_owned())
 }
@@ -761,6 +785,28 @@ mod tests {
     }
 
     #[rstest]
+    #[case::claude_spinner(AgentKind::Claude, "⠋ working", true)]
+    #[case::claude_claude_mark(AgentKind::Claude, "✳ rest", true)]
+    #[case::claude_foreign_mark(AgentKind::Claude, "✦ working", false)]
+    #[case::codex_spinner(AgentKind::Codex, "⠋ working", true)]
+    #[case::codex_foreign_check(AgentKind::Codex, "✓ ~/repo", false)]
+    #[case::gemini_mark(AgentKind::Gemini, "✦ working", true)]
+    fn given_title_when_checking_the_kinds_own_mark_then_only_that_kinds_marks_count(
+        #[case] kind: AgentKind,
+        #[case] title: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let marked = title_has_own_mark(kind, input);
+
+        // Then
+        assert_eq!(marked, expected);
+    }
+
+    #[rstest]
     #[case::working_pipe("Working | shop", Some(Signal::Working))]
     #[case::waiting_pipe("Waiting | shop", Some(Signal::Working))]
     #[case::ready_pipe("Ready | shop", Some(Signal::Resting))]
@@ -798,6 +844,8 @@ mod tests {
     #[case::pi_maintenance(AgentKind::Pi, "⠂ π ~ fix-auth - web", None)]
     #[case::pi_spinner_after_brand(AgentKind::Pi, "Pi ⠋ fix-auth - web", Some(Signal::Working))]
     #[case::pi_wrapped_spinner(AgentKind::Pi, "devbox | π ⠋ fix-auth - web", Some(Signal::Working))]
+    #[case::pi_marker_word_in_session(AgentKind::Pi, "π - Compare Pi : Claude - web", Some(Signal::Resting))]
+    #[case::pi_bang_word_in_session(AgentKind::Pi, "π - Compare Pi ! Claude - web", Some(Signal::Resting))]
     #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
     #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
     #[case::grok_frame(AgentKind::Grok, "⠋ - Run tests - Fix login - grok", Some(Signal::Working))]
@@ -832,6 +880,7 @@ mod tests {
     #[case::gemini_working(AgentKind::Gemini, "✦  Working… (web)", None)]
     #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
     #[case::gemini_identity_context(AgentKind::Gemini, "Gemini CLI (web)", None)]
+    #[case::gemini_work_content(AgentKind::Gemini, "✦ Refactoring parser (web)", Some("Refactoring parser (web)"))]
     #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
     #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", Some("shop"))]
     #[case::codex_permission_bracketed(AgentKind::Codex, "[ ! ] Action Required | shop", Some("shop"))]

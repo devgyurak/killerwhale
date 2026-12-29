@@ -437,18 +437,6 @@ impl Sessions {
     }
 
     fn notice(&self, id: &SessionId, notice: TerminalNotice) {
-        if let TerminalNotice::Program(signal) = &notice {
-            let signal = *signal;
-            let front = {
-                let table = self.table();
-                if !table.records.contains_key(id) {
-                    return;
-                }
-                table.live.get(id).and_then(|live| live.terminal.foreground())
-            };
-            self.agents.heard_at(id, signal, front);
-            return;
-        }
         if let TerminalNotice::ProgramAt { signal, foreground, after, stable } = &notice {
             let (signal, foreground, after, stable) = (*signal, *foreground, *after, *stable);
             if !self.table().records.contains_key(id) {
@@ -470,18 +458,11 @@ impl Sessions {
         }
         let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
         let is_cut_off = table.shut && !is_stopped;
-        let front = table.live.get(id).and_then(|live| live.terminal.foreground());
         let leader = table.live.get(id).and_then(|live| live.terminal.leader());
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
-            TerminalNotice::Title(title) => {
-                self.agents.titled(id, &title, front, leader, now);
-                session.title = title;
-                session.title_at = now;
-                session.title_front = front;
-            }
             TerminalNotice::TitleAt { title, foreground, after, stable, at } => {
                 if stable {
                     self.agents.titled_at(id, &title, foreground, leader, now, at);
@@ -505,8 +486,12 @@ impl Sessions {
                 keep = session.cwd != dir;
                 session.cwd = dir;
             }
-            TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
-            TerminalNotice::Program(_) | TerminalNotice::ProgramAt { .. } => return,
+            // The terminal turns Title and Program into TitleAt and ProgramAt before passing them on.
+            TerminalNotice::Title(_)
+            | TerminalNotice::Bell
+            | TerminalNotice::Notification { .. }
+            | TerminalNotice::Program(_)
+            | TerminalNotice::ProgramAt { .. } => return,
             TerminalNotice::Exited { code, .. } => {
                 // One that ends with the daemon can go on in the next one.
                 // Some shells end with an ordinary code when they are stopped, which would look like a result.

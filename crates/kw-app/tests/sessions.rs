@@ -104,6 +104,20 @@ fn send_terminal_notice(s: &Setup, notice: TerminalNotice) {
     (sinks[0])(notice);
 }
 
+/// A stable title notice sampled at the fake clock and terminal foreground, as the terminal would send it.
+fn send_title(s: &Setup, title: &str) {
+    send_terminal_notice(
+        s,
+        TerminalNotice::TitleAt {
+            title: title.into(),
+            foreground: Some(s.terminals.front.load(Ordering::SeqCst)),
+            after: None,
+            stable: true,
+            at: s.clock.0.load(Ordering::SeqCst),
+        },
+    );
+}
+
 #[test]
 fn given_program_that_ends_while_starting_when_creating_then_the_exit_is_recorded() {
     // Given
@@ -644,7 +658,7 @@ fn given_title_written_after_the_process_started_when_notice_arrives_then_the_ag
     let agent = s.sessions.agents().all().remove(0);
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_title(&s, "✳ Fix login");
 
     // Then
     s.sessions.claim_titles();
@@ -666,7 +680,7 @@ fn given_title_written_before_the_agent_was_discovered_when_it_is_found_then_it_
     s.sessions.create(terminal()).unwrap();
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_title(&s, "✳ Fix login");
     s.clock.0.store(101_000, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.sessions.claim_titles();
@@ -687,7 +701,7 @@ fn given_title_written_before_the_process_started_when_the_agent_is_found_then_i
     s.sessions.create(terminal()).unwrap();
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Old task".into()));
+    send_title(&s, "✳ Old task");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.sessions.claim_titles();
 
@@ -706,7 +720,7 @@ fn given_running_terminal_with_a_title_when_it_restarts_then_the_title_and_its_t
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     let session = s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_title(&s, "✳ Fix login");
     send_terminal_notice(&s, TerminalNotice::Exited { code: Some(0), screen: None });
 
     // When
@@ -727,7 +741,7 @@ fn given_title_written_by_the_shell_before_discovery_when_the_agent_starts_then_
     s.sessions.create(terminal()).unwrap();
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("claude ~/c/shop".into()));
+    send_title(&s, "claude ~/c/shop");
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.sessions.claim_titles();
@@ -746,14 +760,14 @@ fn given_agent_owns_the_title_when_the_shell_writes_a_new_one_then_it_loses_owne
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_title(&s, "✳ Fix login");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     let agent = s.sessions.agents().all().remove(0);
     assert!(agent.title_owner);
 
     // When
     s.terminals.front.store(LEADER, Ordering::SeqCst);
-    send_terminal_notice(&s, TerminalNotice::Title("vim main.rs".into()));
+    send_title(&s, "vim main.rs");
 
     // Then
     s.sessions.claim_titles();
@@ -776,7 +790,7 @@ fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it()
     let newer = s.sessions.agents().all().into_iter().find(|agent| agent.pid == Some(201)).unwrap();
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("✳ Fix login".into()));
+    send_title(&s, "✳ Fix login");
     s.sessions.claim_titles();
 
     // Then
@@ -793,13 +807,13 @@ fn given_suspended_codex_when_the_shell_writes_a_title_then_its_status_stays() {
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("⠹ Fix login".into()));
+    send_title(&s, "⠹ Fix login");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     let working = s.sessions.agents().all().remove(0).status.activity;
 
     // When
     s.terminals.front.store(LEADER, Ordering::SeqCst);
-    send_terminal_notice(&s, TerminalNotice::Title("shop (main)".into()));
+    send_title(&s, "shop (main)");
 
     // Then
     let after = s.sessions.agents().all().remove(0);
@@ -844,7 +858,7 @@ fn given_unstable_title_notice_when_it_arrives_then_the_agent_loses_ownership_an
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("⠂ Fix login".into()));
+    send_title(&s, "⠂ Fix login");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     let owner = s.sessions.agents().all().remove(0).title_owner;
 
@@ -876,7 +890,7 @@ fn given_unstable_title_with_marked_after_group_when_it_arrives_then_ownership_r
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("⠂ Fix login".into()));
+    send_title(&s, "⠂ Fix login");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
 
     // When
@@ -906,7 +920,7 @@ fn given_unstable_title_with_marked_before_group_when_it_arrives_then_ownership_
     s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
-    send_terminal_notice(&s, TerminalNotice::Title("⠂ Fix login".into()));
+    send_title(&s, "⠂ Fix login");
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
 
     // When
@@ -942,7 +956,7 @@ fn given_unmarked_title_after_returning_to_the_foreground_when_scanned_later_the
     s.terminals.front.store(200, Ordering::SeqCst);
 
     // When
-    send_terminal_notice(&s, TerminalNotice::Title("Fix login | shop".into()));
+    send_title(&s, "Fix login | shop");
     s.clock.0.store(101_000, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
 
@@ -965,11 +979,11 @@ fn given_held_title_when_a_newer_title_applies_then_the_old_hold_is_dropped() {
     s.terminals.front.store(LEADER, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.terminals.front.store(200, Ordering::SeqCst);
-    send_terminal_notice(&s, TerminalNotice::Title("Fix one | shop".into()));
+    send_title(&s, "Fix one | shop");
 
     // When
     s.clock.0.store(101_000, Ordering::SeqCst);
-    send_terminal_notice(&s, TerminalNotice::Title("Fix two | shop".into()));
+    send_title(&s, "Fix two | shop");
     s.clock.0.store(102_000, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
 

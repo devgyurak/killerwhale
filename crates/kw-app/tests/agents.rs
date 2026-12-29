@@ -2029,10 +2029,122 @@ fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_claimed_afte
     let held = s.only().title_owner;
 
     // When
+    s.processes.end(201);
     s.clock.0.store(100_300, Ordering::SeqCst);
     s.agents.scan(&|| place("app", 100_100, 200), &owner);
 
     // Then
     assert!(!held);
     assert!(s.only().title_owner);
+}
+
+#[test]
+fn given_living_child_in_front_when_the_agent_returns_then_the_child_title_is_not_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "npm", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(201),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| place("", 0, 201), &owner);
+    s.agents.titled(&session(), "npm run dev", Some(201), Some(LEADER), 100_100);
+    let held = s.only().title_owner;
+
+    // When
+    s.clock.0.store(100_300, Ordering::SeqCst);
+    s.agents.scan(&|| place("npm run dev", 100_100, 200), &owner);
+
+    // Then
+    assert!(!held);
+    assert!(!s.only().title_owner);
+}
+
+#[test]
+fn given_relayed_agent_suspended_in_inner_terminal_when_routing_then_it_is_not_in_front() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&places, &owner);
+    let id = s.only().id;
+
+    // When
+    s.processes.use_terminal(400, 399);
+    let suspended = s.agents.id_at(&session(), Some(300));
+    s.processes.use_terminal(400, 400);
+    let running = s.agents.id_at(&session(), Some(300));
+
+    // Then
+    assert_eq!(suspended, None);
+    assert_eq!(running, Some(id));
+}
+
+#[test]
+fn given_other_app_started_by_interpreter_script_when_looking_then_agent_is_not_attached() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, "bash ./bin/script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, None);
+}
+
+#[test]
+fn given_in_front_agent_when_the_foreground_group_leader_is_unreadable_then_keys_still_reach_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    let id = s.only().id;
+
+    // When
+    let target = s.agents.id_at(&session(), Some(999));
+
+    // Then
+    assert_eq!(target, Some(id));
 }
