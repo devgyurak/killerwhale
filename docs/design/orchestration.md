@@ -55,7 +55,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 - Mail stays unread until the program that fetched it says that it was printed.
 - What a worker had not read when it ended is reported to the coordinator.
 - A mailbox takes 1000 unread messages, and reports always. <!-- sync: crates/kw-core/src/orchestration/mail.rs::MAX_UNREAD=1_000 -->
-- An agent that rests is told that it has mail, by a prompt of one line, never while it works, asks the user something, or somebody is typing in its terminal. That is checked again together with Enter: nothing can be typed in between. It is told again after ten minutes, or when more arrives.
+- An agent that rests, including one waiting for background work, is told that it has mail, by a prompt of one line, never while it works, asks the user something, or somebody is typing in its terminal. That is checked again together with Enter: nothing can be typed in between. It is told again after ten minutes, or when more arrives.
 - Bodies are not typed, so mail cannot be cut in half or look like the words of the user.
 
 ## Decisions

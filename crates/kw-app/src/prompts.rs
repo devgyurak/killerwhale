@@ -140,7 +140,7 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agen
 /// Same, before anything is typed.
 fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
     let (agent, input) = ready(sessions, id, manner)?;
-    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting | Manner::Seen => !rests,
         Manner::Working => agent.status.is_turn_over() || !agent.kind.keeps_prompts(),

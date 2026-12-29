@@ -79,6 +79,9 @@ impl Engine {
             Activity::NeedsYou(_) => losses.push(format!("{name} asks something, which would be lost")),
             Activity::Unknown => losses.push(format!("nobody can tell whether {name} is at work")),
             Activity::Idle | Activity::Done(_) => {
+                if agent.status.might_have_background() {
+                    losses.push(format!("{name} may still have work in the background, which would be cut off"));
+                }
                 let unready = self.prompts.check(&self.sessions, id, Manner::Resting).err();
                 losses.extend(unready.map(|failure| failure.message));
             }

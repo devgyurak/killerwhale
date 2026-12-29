@@ -551,8 +551,11 @@ impl Status {
         if !matches!(self.activity, Activity::Idle | Activity::Done(_)) {
             self.finishes = self.finishes.saturating_add(1);
         }
-        self.grok_shells.clear();
-        self.grok_unknown = false;
+        let keep_grok = outcome == Outcome::Failed && !background && self.wait_has_grok_work();
+        if !keep_grok {
+            self.grok_shells.clear();
+            self.grok_unknown = false;
+        }
         if background {
             self.enter(Activity::Background, now);
             self.pending = Some(outcome);
@@ -563,7 +566,7 @@ impl Status {
             self.pending = None;
             self.waiting_on_subagents = false;
             self.enter(Activity::Done(outcome), now);
-            if outcome == Outcome::Failed && had_background {
+            if outcome == Outcome::Failed && (had_background || keep_grok) {
                 self.background_maybe = true;
             }
         }
@@ -683,6 +686,9 @@ impl Status {
             let _ = saved;
             return false;
         }
+        if self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none() {
+            self.background_maybe = false;
+        }
         self.finish_wait_if_ready(now, true)
     }
 
@@ -694,6 +700,9 @@ impl Status {
         }
         let saved = self.saved_task_ended(None, true);
         let _ = saved;
+        if self.background_maybe && !self.wait_has_grok_work() && self.saved.is_none() {
+            self.background_maybe = false;
+        }
         if active { self.finish_wait_if_ready(now, true) } else { false }
     }
 
@@ -969,6 +978,8 @@ impl Status {
             Signal::Unlisted { outcome } => {
                 if matches!(self.activity, Activity::Done(_)) && outcome == Outcome::Completed {
                     // An idle report does not overwrite the verdict of the finished turn.
+                } else if self.activity == Activity::Unknown && self.background_maybe && outcome == Outcome::Completed {
+                    // An idle report does not lift the doubt left by an unconfirmed background wait.
                 } else if self.activity == Activity::Background {
                     if outcome == Outcome::Interrupted && self.wait_has_grok_work() {
                         self.pending = Some(outcome);
@@ -1005,6 +1016,13 @@ impl Status {
                             || self.wait_has_grok_work())
                     {
                         self.background_maybe = true;
+                    }
+                    if outcome == Outcome::Completed
+                        && self.pending.is_none()
+                        && self.saved.is_none()
+                        && !self.wait_has_grok_work()
+                    {
+                        self.background_maybe = false;
                     }
                     self.finish(outcome, false, now);
                 }
@@ -1052,8 +1070,7 @@ impl Status {
             Signal::Resting if is_cancelled => {
                 if self.pending.is_some() && self.activity == Activity::Working {
                     self.wait_or_finish(now);
-                } else if !self.child_asked() && (self.interrupt_to_wait(now) || self.interrupt_background_started(now))
-                {
+                } else if self.interrupt_to_wait(now) || self.interrupt_background_started(now) {
                 } else {
                     self.finish(Outcome::Interrupted, false, now);
                 }
@@ -1147,7 +1164,7 @@ impl Status {
                     self.continue_work(now);
                 } else if self.saved.is_some() {
                     self.enter(Activity::Working, now);
-                } else if !self.interrupt_background_started(now) {
+                } else if !(self.interrupt_to_wait(now) || self.interrupt_background_started(now)) {
                     self.enter(Activity::Done(Outcome::Interrupted), now);
                 }
             } else if self.interrupt_to_wait(now) {
@@ -1163,6 +1180,7 @@ impl Status {
             && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
         {
             self.enter(Activity::Unknown, now);
+            self.background_maybe = true;
             return true;
         }
         if self.activity == Activity::Background
