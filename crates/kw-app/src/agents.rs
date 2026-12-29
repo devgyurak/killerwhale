@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, read_hook,
-    read_title, recognize, runs_once,
+    Activity, Agent, AgentKind, Crew, Origin, Outcome, Program, Signal, Source, Status, cut_off_in, is_script,
+    read_hook, read_title, recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -519,6 +519,15 @@ impl Agents {
             changed |= agent.task != report.task;
             agent.task = report.task;
         }
+        if report.subagents_ended {
+            changed |= agent.status.subagents_ended(now);
+        }
+        if agent.kind == AgentKind::Grok
+            && matches!(report.signal, Some(Signal::Unlisted { outcome: Outcome::Interrupted }))
+            && agent.crew.alive() > 0
+        {
+            agent.status.mark_waiting_on_subagents();
+        }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
         }
@@ -531,14 +540,8 @@ impl Agents {
         if let Some(task) = report.grok_started_task.as_deref() {
             agent.status.grok_task_started(task);
         }
-        if report.stops_background {
-            agent.status.drop_saved();
-        }
         if let Some(message) = report.grok_task_message.as_deref() {
             changed |= agent.status.grok_task_completed(message, now);
-        }
-        if report.subagents_ended {
-            changed |= agent.status.subagents_ended(now);
         }
         if let Some(change) = report.tool
             && (!report.call.is_plugin()

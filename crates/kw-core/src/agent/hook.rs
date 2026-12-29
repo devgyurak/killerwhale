@@ -75,8 +75,6 @@ pub struct HookReport {
     pub grok_unknown_tasks: bool,
     /// Grok's post tool event says a background shell just started.
     pub grok_started_task: Option<String>,
-    /// A Claude TaskStop call ended one of its background tasks.
-    pub stops_background: bool,
 }
 
 /// How the event reports a tool that begins or ends.
@@ -206,11 +204,7 @@ fn grok_task(task: &Value) -> Option<&'static str> {
 fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
     if kind == AgentKind::Grok {
-        return Some(
-            tasks
-                .iter()
-                .any(|task| !has_ended(task) && !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor")),
-        );
+        return Some(tasks.iter().any(|task| !has_ended(task) && grok_task(task).is_some()));
     }
     let is_ambient = |task: &Value| {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
@@ -225,8 +219,7 @@ fn grok_shell_ids(payload: &Value) -> Vec<String> {
     let Some(tasks) = background_tasks(payload) else { return Vec::new() };
     tasks
         .iter()
-        .filter(|task| !has_ended(task) && grok_task(task) != Some("subagent"))
-        .filter(|task| !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor"))
+        .filter(|task| !has_ended(task) && grok_task(task) == Some("shell"))
         .filter_map(|task| text(task, &["id"]).map(str::to_owned))
         .collect()
 }
@@ -244,10 +237,7 @@ fn grok_started_task(payload: &Value) -> Option<String> {
 
 fn grok_unknown_tasks(payload: &Value) -> bool {
     let Some(tasks) = background_tasks(payload) else { return false };
-    tasks.iter().filter(|task| !has_ended(task)).any(|task| {
-        let monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
-        !monitor && text(task, &["id"]).is_none()
-    })
+    tasks.iter().filter(|task| !has_ended(task) && grok_task(task).is_some()).any(|task| text(task, &["id"]).is_none())
 }
 
 fn grok_has_subagent(payload: &Value) -> bool {
@@ -265,8 +255,7 @@ fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
         match grok_task(task) {
             Some("subagent") => any = true,
             Some(_) => return false,
-            None if text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor") => {}
-            None => return false,
+            None => {}
         }
     }
     any
@@ -693,10 +682,6 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
     let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
         .then(|| grok_started_task(payload))
         .flatten();
-    let stops_background = kind == AgentKind::Claude
-        && event == "posttooluse"
-        && call.agent.is_none()
-        && text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "taskstop");
     let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
@@ -718,7 +703,6 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         grok_task_message,
         grok_unknown_tasks,
         grok_started_task,
-        stops_background,
         tool,
         call,
     })
@@ -1241,19 +1225,6 @@ mod tests {
 
         // Then
         assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
-    }
-
-    #[test]
-    fn given_claude_task_stop_when_read_then_it_says_a_background_task_stopped() {
-        // Given
-        let payload =
-            json!({"hook_event_name": "PostToolUse", "tool_name": "TaskStop", "tool_response": {"task_id": "b1"}});
-
-        // When
-        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
-
-        // Then
-        assert!(report.stops_background);
     }
 
     #[test]

@@ -306,6 +306,7 @@ impl Status {
         }
         if matches!(activity, Activity::Unknown | Activity::Idle | Activity::Done(_)) {
             self.saved = None;
+            self.unconfirmed = false;
         }
         self.activity = activity;
         if !matches!(activity, Activity::NeedsYou(_)) {
@@ -348,6 +349,7 @@ impl Status {
     }
 
     fn save_wait_for_new_turn(&mut self) {
+        let moved = self.pending.is_some();
         if let Some(outcome) = self.pending {
             if self.background_done {
                 self.saved = None;
@@ -364,8 +366,10 @@ impl Status {
         self.pending = None;
         self.background_done = false;
         self.waiting_on_subagents = false;
-        self.grok_shells.clear();
-        self.grok_unknown = false;
+        if moved {
+            self.grok_shells.clear();
+            self.grok_unknown = false;
+        }
     }
 
     fn restore_saved(&mut self, now: Millis) -> bool {
@@ -416,10 +420,6 @@ impl Status {
         } else {
             false
         }
-    }
-
-    pub fn drop_saved(&mut self) {
-        self.saved = None;
     }
 
     /// Records a Grok background shell as it starts, before any turn end lists it.
@@ -623,7 +623,7 @@ impl Status {
         }
         let saved = self.saved_task_ended(None, true);
         let _ = saved;
-        if active { self.finish_wait_if_ready(now, false) } else { false }
+        if active { self.finish_wait_if_ready(now, true) } else { false }
     }
 
     /// Everything the user has to answer, and since when each kind of it is open.
@@ -811,11 +811,13 @@ impl Status {
             }
             Signal::OwnTurn => {
                 self.pending = None;
-                self.saved = None;
+                if !self.saved.as_ref().is_some_and(|saved| {
+                    !saved.grok_shells.is_empty() || saved.waiting_on_subagents || saved.grok_unknown
+                }) {
+                    self.saved = None;
+                }
                 self.background_done = false;
                 self.waiting_on_subagents = false;
-                self.grok_shells.clear();
-                self.grok_unknown = false;
                 self.unconfirmed = false;
                 self.note_main_work_in_question();
                 self.tools.clear();
@@ -896,7 +898,7 @@ impl Status {
                     if outcome == Outcome::Interrupted && self.wait_has_grok_work() {
                         self.pending = Some(outcome);
                     } else if outcome == Outcome::Completed && self.unconfirmed {
-                        self.finish(Outcome::Interrupted, false, now);
+                        self.enter(Activity::Unknown, now);
                     } else if outcome == Outcome::Completed
                         && self.background_done
                         && let Some(outcome) = self.pending
@@ -924,11 +926,15 @@ impl Status {
             }
             // Children work inside a turn and may outlive it. They never open a new one.
             Signal::ChildWorking => {
+                self.unconfirmed = false;
                 if self.is_answered_by(call) && matches!(self.activity, Activity::NeedsYou(_)) {
                     self.continue_work(now);
                 }
             }
             Signal::ChildFinished { background } => {
+                if background {
+                    self.unconfirmed = false;
+                }
                 let asked = self.asked.len();
                 self.requested.retain(|requested| call.agent.is_none() || requested.agent != call.agent);
                 self.asked.retain(|asked| call.agent.is_none() || asked.call.agent != call.agent);
@@ -1049,6 +1055,10 @@ impl Status {
             self.escaped = None;
             if self.activity == Activity::Working && self.pending.is_some() {
                 self.wait_or_finish(now);
+            } else if self.child_asked() && self.pending.is_some() && !self.background_done {
+                let outcome = self.pending;
+                self.enter(Activity::Background, now);
+                self.pending = outcome;
             } else if !self.child_asked() && self.restore_saved(now) {
                 // The newer turn ended while earlier background work still runs.
             } else {
@@ -1061,7 +1071,7 @@ impl Status {
             && self.unconfirmed
             && now.saturating_sub(self.updated.max(self.since)) >= SETTLE
         {
-            self.finish(Outcome::Interrupted, false, now);
+            self.enter(Activity::Unknown, now);
             return true;
         }
         let is_stale = match self.activity {
@@ -1642,7 +1652,7 @@ mod tests {
     }
 
     #[test]
-    fn given_two_open_questions_when_escape_is_pressed_for_each_then_the_second_one_ends_the_work() {
+    fn given_two_open_questions_when_escape_closes_them_then_it_waits_for_background_work() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         status.apply_call(PERMISSION, &call("a", "", "x"), Source::Hook, 3);
@@ -1659,7 +1669,7 @@ mod tests {
 
         // Then
         assert_eq!((first, second), (Activity::NeedsYou(Need::Permission), Activity::NeedsYou(Need::Permission)));
-        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
     }
 
     #[test]
@@ -1977,7 +1987,9 @@ mod tests {
         let changed = status.subagents_ended(5);
 
         // Then
-        assert!(changed);
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::Background);
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 6);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
     }
 
@@ -2092,6 +2104,52 @@ mod tests {
         status.settle(5 + SETTLE, true);
 
         // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+    }
+
+    #[test]
+    fn given_background_wait_when_child_question_is_closed_with_escape_then_it_waits_again() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.apply_call(PERMISSION, &call("a1", "q1", ""), Source::Hook, 3);
+        status.interrupt(4);
+
+        // When
+        status.settle(4 + SETTLE, true);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_started_grok_shells_when_another_prompt_starts_then_they_are_kept() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.grok_task_started("b2");
+        status.apply(Signal::NewTurn, Source::Hook, 2);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Interrupted }, Source::Hook, 3);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Interrupted)));
+    }
+
+    #[test]
+    fn given_owned_prompt_when_shells_are_listed_then_it_keeps_the_running_ids() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_grok_tasks(&["b1".into(), "b2".into()], false, false);
+        status.grok_task_completed("b1 done", 3);
+        status.apply(Signal::OwnTurn, Source::Hook, 4);
+
+        // When
+        status.apply(Signal::Unlisted { outcome: Outcome::Interrupted }, Source::Hook, 5);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Interrupted)));
+        let finished = status.grok_task_completed("b2 done", 6);
+        assert!(finished);
         assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
     }
 
@@ -2264,7 +2322,9 @@ mod tests {
         let changed = status.subagents_ended(3);
 
         // Then
-        assert!(changed);
+        assert!(!changed);
+        assert_eq!(status.activity, Activity::Background);
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 4);
         assert_eq!(status.activity, Activity::Done(Outcome::Completed));
     }
 
@@ -2628,13 +2688,21 @@ mod tests {
         // Then
         assert_eq!(restored, Activity::Background);
         assert!(idle);
-        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(status.activity, Activity::Unknown);
 
         let mut timed = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
         timed.apply(Signal::NewTurn, Source::Hook, 3);
         timed.interrupt(4);
         timed.settle(4 + SETTLE, true);
         timed.settle(4 + 2 * SETTLE, true);
-        assert_eq!(timed.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(timed.activity, Activity::Unknown);
+
+        let mut proved = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        proved.apply(Signal::NewTurn, Source::Hook, 3);
+        proved.interrupt(4);
+        proved.settle(4 + SETTLE, true);
+        proved.apply_call(Signal::ChildWorking, &call("a1", "t1", "make"), Source::Hook, 5);
+        proved.settle(5 + 2 * SETTLE, true);
+        assert_eq!(proved.activity, Activity::Background);
     }
 }
