@@ -157,6 +157,20 @@ fn is_look(request: &Request, wanted: &Look, place: &str) -> bool {
     matches!(request, Request::Look { workspace, look } if look == wanted && workspace.as_str() == place)
 }
 
+/// How high the ground of the selected worktree row is, in pixels.
+fn selected_height(picture: &image::RgbaImage) -> u32 {
+    let background = *picture.get_pixel(520, 230);
+    let mut top = 230;
+    let mut bottom = 230;
+    while top > 0 && *picture.get_pixel(520, top - 1) == background {
+        top -= 1;
+    }
+    while bottom + 1 < picture.height() && *picture.get_pixel(520, bottom + 1) == background {
+        bottom += 1;
+    }
+    bottom - top + 1
+}
+
 #[test]
 fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tells_its_numbers() {
     // Given
@@ -180,6 +194,7 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
         row.pixels().map(|pixel| pixel.0).collect::<std::collections::HashSet<_>>().len()
     };
     assert!(row(&before) != row(&after), "the row did not grow for the line below the worktree");
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the selected row did not grow");
     assert!(ink(&after) > 4, "there is no line below the worktree");
     asked_for(["ws_1", "ws_2", "ws_3"], |id| desk.daemon.asked(|request| is_look(request, &Look::Digest, id)));
 }
