@@ -63,8 +63,10 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     if text.is_empty() {
         return None;
     }
-    if kind == AgentKind::Pi && text.starts_with('π') {
-        return pi_summary(text, folders);
+    if kind == AgentKind::Pi
+        && let Some(parsed) = pi_summary(text, folders)
+    {
+        return parsed;
     }
     let lower = text.to_lowercase();
     if is_unusable(kind, &lower) {
@@ -73,17 +75,71 @@ pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<St
     Some(text.to_owned())
 }
 
-fn pi_summary(text: &str, folders: &[&str]) -> Option<String> {
-    let rest = text.strip_prefix('π')?.trim_start();
-    let rest = rest.strip_prefix('-').unwrap_or(rest).trim();
-    if rest.is_empty() {
+/// Orca: `parsePiCompatibleTitleLabel`. Pi emits "brand separator [session - ]folder". The outer option says whether
+/// this is a Pi title at all; the inner option is its summary, or none when only brand, state, or folder is left.
+fn pi_summary(text: &str, folders: &[&str]) -> Option<Option<String>> {
+    let rest = if let Some(rest) = text.strip_prefix('π') {
+        rest
+    } else if let Some(prefix) = text.get(..2)
+        && prefix.eq_ignore_ascii_case("pi")
+        && pi_boundary(&text[2..])
+    {
+        &text[2..]
+    } else if let Some(prefix) = text.get(..3)
+        && prefix.eq_ignore_ascii_case("omp")
+        && pi_boundary(&text[3..])
+    {
+        &text[3..]
+    } else {
         return None;
+    };
+    let synthetic = rest.trim_start();
+    let synthetic_lower = synthetic.to_lowercase();
+    if synthetic.is_empty() || matches!(synthetic_lower.as_str(), "ready" | "idle" | "done" | "- action required") {
+        return Some(None);
     }
-    let mut parts: Vec<_> = rest.split(" - ").map(str::trim).filter(|part| !part.is_empty()).collect();
-    if parts.last().is_some_and(|last| folders.iter().any(|folder| folder.eq_ignore_ascii_case(last))) {
-        parts.pop();
+    let body = if let Some(after) = rest.strip_prefix(':') {
+        if !(after.is_empty() || after.starts_with(char::is_whitespace)) {
+            return None;
+        }
+        after.trim()
+    } else {
+        let space = rest.chars().next().filter(|c| c.is_whitespace())?;
+        let after = rest.strip_prefix(space)?;
+        let mut chars = after.chars();
+        let separator = chars.next()?;
+        let is_separator = matches!(separator, '!' | '>' | ':' | '-') || is_spinner(separator);
+        if !is_separator {
+            return None;
+        }
+        let after_separator = chars.as_str();
+        if !(after_separator.is_empty() || after_separator.starts_with(char::is_whitespace)) {
+            return None;
+        }
+        after_separator.trim()
+    };
+    if body.is_empty() {
+        return Some(None);
     }
-    if parts.is_empty() { None } else { Some(parts.join(" - ")) }
+    if folders.contains(&body) {
+        return Some(None);
+    }
+    let label = folders
+        .iter()
+        .find_map(|folder| {
+            let suffix = format!(" - {folder}");
+            body.strip_suffix(&suffix).map(str::trim).filter(|session| !session.is_empty())
+        })
+        .unwrap_or(body);
+    if folders.contains(&label) || is_unusable(AgentKind::Pi, &label.to_lowercase()) {
+        return Some(None);
+    }
+    Some(Some(label.to_owned()))
+}
+
+/// A brand is followed by a separator or the end, not by more letters as in `pilot` or `omp-harness`.
+fn pi_boundary(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == ':')
 }
 
 /// The title without the mark of what the agent does.
@@ -268,7 +324,15 @@ mod tests {
     #[rstest]
     #[case::folder_only("π - web", &["web"], None)]
     #[case::folder_only_spinner("⠋ π - web", &["web"], None)]
+    #[case::folder_only_colon("π: web", &["web"], None)]
+    #[case::folder_only_pi_brand("Pi - web", &["web"], None)]
+    #[case::folder_only_omp_brand("OMP - web", &["web"], None)]
     #[case::session_and_folder("π - fix-auth - web", &["web"], Some("fix-auth"))]
+    #[case::session_and_folder_pi_brand("Pi - fix-auth - web", &["web"], Some("fix-auth"))]
+    #[case::session_and_folder_omp_brand("⠋ OMP - fix-auth - web", &["web"], Some("fix-auth"))]
+    #[case::brand_only("Pi", &[], None)]
+    #[case::state_only("OMP - action required", &[], None)]
+    #[case::prose_not_brand("pilot - fix", &[], Some("pilot - fix"))]
     fn given_pi_title_when_reading_with_its_folders_then_only_the_session_is_left(
         #[case] title: &str,
         #[case] folders: &[&str],
