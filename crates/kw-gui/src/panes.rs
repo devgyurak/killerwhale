@@ -71,9 +71,15 @@ pub fn edge_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<Edge> 
 /// What a terminal is called: by the user, by its program, or by what it runs.
 pub fn title(session: &Session) -> String {
     let program = session.command.first().and_then(|program| program.rsplit('/').next());
-    let own = session.name.as_deref().or(Some(session.title.trim())).filter(|name| !name.is_empty());
+    if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    let plain = kw_core::agent::plain_title(&session.title);
+    if !plain.is_empty() {
+        return plain;
+    }
     let folder = session.cwd.file_name().map(|name| name.to_string_lossy().into_owned());
-    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| t!("shell").to_owned())
+    program.map(str::to_owned).or(folder).unwrap_or_else(|| t!("shell").to_owned())
 }
 
 impl Shell {

@@ -85,3 +85,46 @@ fn given_agent_without_summary_or_task_when_named_then_it_keeps_its_kind() {
     // Then
     assert_eq!((row.as_str(), tab.as_str()), ("Claude Code", "Claude Code"));
 }
+#[test]
+fn given_summary_that_names_the_worktree_folder_from_a_subfolder_when_named_then_it_keeps_the_task() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ shop-fix-login");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}
+
+#[test]
+fn given_summary_that_only_names_the_program_when_named_then_it_keeps_the_task() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["command"] = json!(["/usr/bin/foo"]);
+    value["sessions"][0]["title"] = json!("✳ foo");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}
+
+#[test]
+fn given_title_written_before_the_agent_started_when_named_then_it_is_ignored() {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠂ An old title");
+    value["sessions"][0]["title_at"] = json!(0);
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}

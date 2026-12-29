@@ -807,11 +807,43 @@ impl Store {
     /// The summary the harness put in the terminal title of the agent, when it is about its work.
     fn summary_of(&self, agent: &Agent) -> Option<String> {
         let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
-        let summary = kw_core::agent::summary(agent.kind, &session.title)?;
-        let folder = session.cwd.file_name().and_then(|name| name.to_str());
+        if session.title_at < agent.started_at {
+            return None;
+        }
+        let workspace = agent
+            .workspace
+            .as_ref()
+            .or(session.workspace.as_ref())
+            .and_then(|id| self.state.workspaces.iter().find(|workspace| workspace.id == *id));
+        let root = workspace.map(|workspace| workspace.path.as_path());
+        let mut folders = Vec::new();
+        for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
+            let mut current = Some(path);
+            while let Some(folder) = current {
+                if root.is_some_and(|root| !folder.starts_with(root)) {
+                    break;
+                }
+                if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
+                    folders.push(name.to_owned());
+                }
+                if root.is_some_and(|root| folder == root) {
+                    break;
+                }
+                current = folder.parent();
+            }
+        }
+        if let Some(workspace) = workspace {
+            folders.push(workspace.name.clone());
+            if let Some(project) = self.state.projects.iter().find(|project| project.id == workspace.project) {
+                folders.push(project.name.clone());
+            }
+        }
+        let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let summary = kw_core::agent::summary_with(agent.kind, &session.title, &names)?;
         let program = session.command.first().and_then(|program| program.rsplit('/').next());
-        let is_place_or_program = folder == Some(summary.as_str()) || program == Some(summary.as_str());
-        (!is_place_or_program).then_some(summary)
+        let is_place = names.iter().any(|name| name.eq_ignore_ascii_case(&summary));
+        let is_program = program.is_some_and(|program| program.eq_ignore_ascii_case(&summary));
+        (!is_place && !is_program).then_some(summary)
     }
 
     /// What an agent is called: by the user, by the summary of its harness, by its task, or only by what it is.

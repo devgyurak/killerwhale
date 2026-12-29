@@ -605,9 +605,9 @@ impl Shell {
         let agents = agents.into_iter().map(|agent| {
             let own = store.state.workspaces.iter().find(|w| Some(&w.id) == agent.workspace.as_ref());
             let own = own.map_or_else(|| t!("No project").to_owned(), place);
-            let task = store.given_name(agent.session.as_ref()).or_else(|| agent.task.clone());
+            let text = store.label(agent);
             Entry {
-                text: task.unwrap_or_else(|| agent.kind.label().to_owned()).into(),
+                text: text.into(),
                 detail: format!("{own} \u{b7} {}", doing(agent)).into(),
                 also: "",
                 state: Some((state_of(agent), agent.kind)),

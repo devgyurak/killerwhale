@@ -275,6 +275,7 @@ impl Sessions {
             command: new.command,
             name: new.name,
             title: String::new(),
+            title_at: 0,
             size: new.size.clamped(),
             started_at: self.ports.clock.now(),
             state: SessionState::Running,
@@ -301,6 +302,8 @@ impl Sessions {
         session.cwd = dir;
         session.size = size.unwrap_or(session.size).clamped();
         session.started_at = self.ports.clock.now();
+        session.title.clear();
+        session.title_at = 0;
         session.state = SessionState::Running;
         // An unreadable screen only costs the old output.
         let previous = self.ports.screens.load(id).unwrap_or_default();
@@ -424,6 +427,7 @@ impl Sessions {
             TerminalNotice::Title(title) => {
                 self.agents.titled(id, &title);
                 session.title = title;
+                session.title_at = now;
             }
             TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
             TerminalNotice::Cwd(dir) => {

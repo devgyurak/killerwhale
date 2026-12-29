@@ -50,16 +50,45 @@ pub fn read_title(kind: AgentKind, title: &str) -> Option<Signal> {
 /// What a harness wrote in its terminal title about its work, without the mark of what it does. None when the title
 /// says nothing about the work, such as the name of the agent, its state, or a folder.
 pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
+    summary_with(kind, title, &[])
+}
+
+/// The summary, knowing the folders it may stand for so that a title that only names one of them is no summary.
+pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<String> {
+    if kind == AgentKind::Gemini && title.trim_start().starts_with(['✦', '✋', '◇']) {
+        return None;
+    }
     let stripped = without_activity(title);
     let text = stripped.trim();
     if text.is_empty() {
         return None;
+    }
+    if kind == AgentKind::Pi && text.starts_with('π') {
+        return pi_summary(text, folders);
     }
     let lower = text.to_lowercase();
     if is_unusable(kind, &lower) {
         return None;
     }
     Some(text.to_owned())
+}
+
+fn pi_summary(text: &str, folders: &[&str]) -> Option<String> {
+    let rest = text.strip_prefix('π')?.trim_start();
+    let rest = rest.strip_prefix('-').unwrap_or(rest).trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<_> = rest.split(" - ").map(str::trim).filter(|part| !part.is_empty()).collect();
+    if parts.last().is_some_and(|last| folders.iter().any(|folder| folder.eq_ignore_ascii_case(last))) {
+        parts.pop();
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" - ")) }
+}
+
+/// The title without the mark of what the agent does.
+pub fn plain_title(title: &str) -> String {
+    without_activity(title).trim().to_owned()
 }
 
 fn is_activity(c: char) -> bool {
@@ -113,6 +142,39 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
         AgentKind::Copilot => &["github copilot", "copilot"],
     };
     let states = ["ready", "idle", "done", "working", "thinking", "running"];
+    let state_with_context = |text: &str| {
+        let base = text.split_once(" (").filter(|(_, rest)| rest.ends_with(')')).map_or(text, |(base, _)| base);
+        states.contains(&base.trim_end_matches(['…', '.', ' ']))
+    };
+    if WAITING.iter().any(|word| {
+        lower == *word
+            || lower.starts_with(&format!("{word} ("))
+            || lower.ends_with(&format!(" {word}"))
+            || lower.ends_with(&format!(" - {word}"))
+    }) {
+        return true;
+    }
+    if let Some(first) = lower.split('|').next() {
+        let first = first.trim();
+        if first.starts_with("action required")
+            || WAITING.contains(&first)
+            || states.contains(&first.trim_end_matches(['…', '.', ' ']))
+        {
+            return true;
+        }
+    }
+    if state_with_context(lower) {
+        return true;
+    }
+    if lower.split_whitespace().next().is_some_and(|token| token.contains('@') && token.contains(':')) {
+        return true;
+    }
+    if let Some((first, rest)) = lower.split_once(char::is_whitespace)
+        && aliases.contains(&first)
+        && (rest.trim_start().starts_with('-') || rest.trim_start().starts_with('/'))
+    {
+        return true;
+    }
     let is_identity = |identity: &str| {
         lower == identity
             || states.iter().any(|state| lower == format!("{identity} {state}"))
@@ -140,11 +202,6 @@ fn is_unusable(kind: AgentKind, lower: &str) -> bool {
             | "csh"
             | "nu"
     ) {
-        return true;
-    }
-    let has_context =
-        |state: &str| lower.strip_prefix(state).is_some_and(|rest| rest.starts_with(" (") && rest.ends_with(')'));
-    if ["ready", "idle", "done"].iter().any(|state| has_context(state)) {
         return true;
     }
     if lower.strip_prefix("terminal ").is_some_and(|nth| !nth.is_empty() && nth.chars().all(|c| c.is_ascii_digit())) {
@@ -177,6 +234,14 @@ mod tests {
     #[case::interval(AgentKind::Claude, "⏳ Review the change", Some("Review the change"))]
     #[case::plain(AgentKind::Claude, "Fix login", Some("Fix login"))]
     #[case::gemini(AgentKind::Gemini, "✦ Gemini CLI", None)]
+    #[case::gemini_working(AgentKind::Gemini, "✦  Working… (web)", None)]
+    #[case::gemini_permission(AgentKind::Gemini, "✋  Action Required (web)", None)]
+    #[case::codex_permission(AgentKind::Codex, "app - Action Required", None)]
+    #[case::codex_permission_segment(AgentKind::Codex, "Action Required | shop", None)]
+    #[case::shell_prompt(AgentKind::Claude, "user@mac: ~/orca", None)]
+    #[case::shell_prompt_short(AgentKind::Claude, "user@mac:~", None)]
+    #[case::launch_command(AgentKind::Claude, "claude --resume", None)]
+    #[case::pi_session(AgentKind::Pi, "π - fix-auth - web", Some("fix-auth - web"))]
     #[case::identity(AgentKind::Claude, "Claude Code", None)]
     #[case::identity_status(AgentKind::Codex, "Codex ready", None)]
     #[case::context(AgentKind::Gemini, "◇ Ready (app)", None)]
@@ -195,6 +260,25 @@ mod tests {
 
         // When
         let found = summary(kind, input);
+
+        // Then
+        assert_eq!(found.as_deref(), expected);
+    }
+
+    #[rstest]
+    #[case::folder_only("π - web", &["web"], None)]
+    #[case::folder_only_spinner("⠋ π - web", &["web"], None)]
+    #[case::session_and_folder("π - fix-auth - web", &["web"], Some("fix-auth"))]
+    fn given_pi_title_when_reading_with_its_folders_then_only_the_session_is_left(
+        #[case] title: &str,
+        #[case] folders: &[&str],
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let found = summary_with(AgentKind::Pi, input, folders);
 
         // Then
         assert_eq!(found.as_deref(), expected);

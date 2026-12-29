@@ -53,6 +53,9 @@ pub struct Session {
     /// Name given by the user. Wins over the title set by the program.
     pub name: Option<String>,
     pub title: String,
+    /// When the title was last set, to tell a title from before the agent from one it wrote.
+    #[serde(default)]
+    pub title_at: Millis,
     pub size: GridSize,
     pub started_at: Millis,
     #[serde(flatten)]
@@ -347,6 +350,7 @@ mod tests {
             command: vec![],
             name: None,
             title: String::new(),
+            title_at: 0,
             size: GridSize::DEFAULT,
             started_at: 1,
             state,
