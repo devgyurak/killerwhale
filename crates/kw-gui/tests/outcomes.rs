@@ -12,7 +12,7 @@ use kw_app::api::{Edit, Failure, FailureKind, Look, NewAgent, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::WorkspaceId;
 use kw_core::project::Workspace;
-use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
+use kw_core::pull_request::{Agreed, Checks, PullAnswer, PullDraft, PullPlan, PullRequest, PullState};
 use kw_core::session::Session;
 use kw_core::source_control::{Branch, Digest, Distance, Exchange, LineCount, WorkingTree};
 use kw_core::ui::{Side, StartsWith, Ui};
@@ -35,6 +35,13 @@ fn digest() -> Digest {
     let lines = LineCount { added: 120, removed: 30 };
     let distance = Distance { base: "refs/remotes/origin/main".into(), ahead: 2, behind: 3, lines };
     Digest { branch: Some("fix-login".into()), uncommitted: 1, distance: Some(distance), ..Digest::default() }
+}
+
+fn pull() -> PullRequest {
+    let (title, url) = ("Fix the login".into(), "https://github.com/acme/shop/pull/7".into());
+    let (base, head, checks) = ("main".into(), "c1".into(), Checks::Failed);
+    let state = PullState::Open;
+    PullRequest { number: 7, title, url, state, base, head, checks, has_conflicts: false, review: None }
 }
 
 fn possible(needs_push: bool) -> PullPlan {
@@ -189,6 +196,34 @@ fn given_worktrees_when_looking_then_each_is_asked_for_and_the_selected_one_tell
     assert!(selected_height(&after) >= selected_height(&before) + 24, "the selected row did not grow");
     assert!(ink(&after) > 4, "there is no line below the worktree");
     asked_for(["ws_1", "ws_2", "ws_3"], |id| desk.daemon.asked(|request| is_look(request, &Look::Digest, id)));
+}
+
+#[test]
+fn given_worktree_with_a_pull_request_when_looking_then_its_link_grows_the_row() {
+    // Given
+    let before = {
+        let mut desk = desk(with_changes(), published());
+        desk.opened("se_1");
+        shot(&mut desk.cx, desk.window.into(), "outcomes-pull-none")
+    };
+    let mut desk = desk_with(with_changes(), published(), |request| {
+        tells(request, &Digest::default(), &PullAnswer::Found(pull()))
+    });
+
+    // When
+    desk.opened("se_1");
+    knows(&mut desk);
+    let after = shot(&mut desk.cx, desk.window.into(), "outcomes-pull");
+
+    // Then
+    let ink = image::imageops::crop_imm(&after, 60, 276, 460, 24)
+        .to_image()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    assert!(selected_height(&after) >= selected_height(&before) + 24, "the row did not grow for the link");
+    assert!(ink > 4, "there is no link below the worktree");
 }
 
 fn asked_for<const N: usize>(ids: [&str; N], is_so: impl Fn(&str) -> bool) {
