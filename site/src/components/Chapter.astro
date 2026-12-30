@@ -1,0 +1,23 @@
+---
+// One of the four parts of the story. What is not in the program yet says so beside its name.
+interface Props { id: string; at: string; name: string; also?: string; title: string; text: string; planned?: string; plannedText?: string }
+const { id, at, name, also, title, text, planned, plannedText } = Astro.props;
+---
+<header class="chapter wrap five-seven" id={id}>
+  <p class="name"><span>{at}</span><strong>{name}</strong>{also && <em>{also}</em>}</p>
+  <div>
+    <h2>{title}</h2>
+    <p class="text">{text}</p>
+    {planned && <p class="planned"><strong>{planned}</strong><span>{plannedText}</span></p>}
+  </div>
+</header>
+<style>
+  .chapter { row-gap: 20px; scroll-margin-top: 40px; }
+  p { margin: 0; }
+  .name { display: flex; align-items: baseline; gap: 14px; font-size: clamp(1.5rem, 2.4vw, 2.1rem); line-height: 1.2; letter-spacing: -0.02em; padding-top: 0.22em; }
+  .name span { font: 15px/1 var(--font); letter-spacing: 0; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .name strong { font-weight: 500; } .name em { font-style: normal; font-size: 17px; letter-spacing: 0; color: var(--dim); }
+  .chapter .text { margin-top: 18px; font-size: 18px; }
+  .planned { display: flex; align-items: baseline; gap: 12px; margin-top: 22px; font-size: 15px; color: var(--dim); }
+  .planned strong { flex: none; font-weight: 600; color: var(--text); padding: 3px 10px; border: 1px dashed var(--faint); border-radius: 6px; }
+</style>

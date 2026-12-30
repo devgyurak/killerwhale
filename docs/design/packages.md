@@ -48,7 +48,7 @@ The repository:
 - Both contain our license, `NOTICE.md`, and `THIRD-PARTY.txt` with the licenses of all libraries that are built in.
 - `assets/licenses` has those of what the terminal library brings along, and of the icons of files.
 - The icon is the one in `assets/logo/app`: the `.icns` file for macOS and `app-icon.svg` for Linux.
-- `assets/logo/README.md` tells what the other files of the logo are for.
+- `assets/logo/README.md` tells what the other files of the logo are for. Those in `assets/logo/seiren` belong to the new name, and no package has them yet.
 
 ## Releases
 
@@ -61,6 +61,6 @@ The repository:
 - The packages for Linux are tried on x86_64 and arm64 before anything is published.
 - What one job takes from another is named by the number of the artifact, which only the job that made it can tell. Under a name, any job of the run could have put something else. Each system has a folder of its own, and what is taken from it has to have the name of that system, so that a job which builds for Linux cannot replace the app for macOS.
 - The job that may write to the repository runs nothing but `gh`, and publishes only when the tag is still at the commit that was built.
-- After the release its site goes online, unless it is a version to try. It counts as online when the domain names the commit of the release. When that fails, the release stays, and the job can be run again for 30 days, or until there is a newer release.
+- After the release its site goes online, unless it is a version to try. Before that the job looks whether every file that the buttons of the page lead to is in this release, so a package with another name stops it. It counts as online when the domain names the commit of the release. When that fails, the release stays, and the job can be run again for 30 days, or until there is a newer release.
 - Packages are built and started on the oldest systems they are for: macOS 15 and Ubuntu 22.04.
 - A Linux program needs at least the glibc it was built with.

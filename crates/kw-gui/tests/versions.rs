@@ -413,7 +413,18 @@ fn desk_that_may(permission: Permission) -> (Desk, Arc<Mutex<Permission>>) {
     let permissions = Permissions(Arc::new(move || *look.lock().unwrap()));
     let mut desk = desk_with_globals(selected("ws_2"), busy(), move |cx| cx.set_global(permissions));
     desk.settle();
+    if matches!(permission, Permission::Refused | Permission::NoService) {
+        wait_until_told(&mut desk, true);
+    }
     (desk, says)
+}
+
+/// The system is asked on a thread of its own, which `settle` knows nothing about.
+fn wait_until_told(desk: &mut Desk, expected: bool) {
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the answer of the system", |cx| {
+        shell.read_with(cx, |shell, cx| shell.lacks_notices(cx)) == expected
+    });
 }
 
 #[test]
@@ -466,7 +477,7 @@ fn given_refused_notifications_when_the_user_allows_them_and_comes_back_then_the
     // When
     *says.lock().unwrap() = Permission::Allowed;
     desk.cx.update_window(desk.window.into(), |_, window, _| window.activate_window()).unwrap();
-    desk.settle();
+    wait_until_told(&mut desk, false);
 
     // Then
     assert_eq!((before, is_told(&mut desk)), (true, false));
@@ -491,7 +502,9 @@ fn given_refused_notifications_when_the_user_leaves_it_so_then_it_is_told_again_
 
     // When
     looks_again(&mut desk, &says, Permission::Allowed);
+    wait_for(&mut desk.cx, "the change", |cx| desk.store.read_with(cx, |store, _| !store.ui.knows_silence));
     looks_again(&mut desk, &says, Permission::Refused);
+    wait_until_told(&mut desk, true);
 
     // Then
     assert_eq!((after_the_click, is_told(&mut desk)), (false, true));

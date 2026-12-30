@@ -21,6 +21,8 @@
   --removed: #9c3a24;
   --removed-ground: #f7e5dd;
   --removed-word: #eec5b7;
+  /* Only for waves. */
+  --voice: #5c5548;
   --water: #171614;
   --deepest: #0f0e0d;
   --air: var(--ground);
@@ -50,6 +52,7 @@
   --removed: #cf8476;
   --removed-ground: #2f1e1a;
   --removed-word: #58332b;
+  --voice: #d9d3c6;
 }
 :root[data-theme="dark"] {
   /* The page is nearly as dark as water, so the air is lighter just above it, and light lies on its surface. */

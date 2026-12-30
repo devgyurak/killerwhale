@@ -2,19 +2,25 @@
 import "../styles/fonts.css";
 import "../styles/tokens.css";
 import "../styles/landing.css";
+import Board from "./Board.astro";
+import Chapter from "./Chapter.astro";
 import Feature from "./Feature.astro";
 import Film from "./Film.astro";
 import Icon from "./Icon.astro";
+import Logo from "./Logo.astro";
 import Order from "./Order.astro";
+import Preview from "./Preview.astro";
 import Proof from "./Proof.astro";
 import Radar from "./Radar.astro";
 import Subfolder from "./Subfolder.astro";
+import Voices from "./Voices.astro";
 import Window from "./Window.astro";
+import { download, releases, version } from "../release";
 
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
 const GITHUB = "https://github.com/devgyurak/killerwhale";
-const [REWIND, WAITING, NEWS, WORKTREES] = [[1038, 782], [560, 680], [1760, 740], [1240, 928]];
+const [REWIND, NEWS, WORKTREES] = [[1038, 782], [1760, 740], [1240, 928]];
 // A little larger than in the window, whose pictures have two pixels for each of its own.
 const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
 const address = new URL(Astro.url.pathname, Astro.site);
@@ -23,8 +29,8 @@ const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"],
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
 const also = [1, 2, 3, 4, 5, 6, 7, 8].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
-  { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
-  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
+  { id: "macos", label: "macOS", files: [["arm", "macos-arm64.dmg", t.getApple], ["x86", "macos-x86_64.dmg", t.getIntel]], which: t.macosWhich, code: null, last: t.macosLast },
+  { id: "linux", label: "Linux", files: [["x86", "linux-x86_64.deb", t.getX86], ["arm", "linux-aarch64.deb", t.getArm]], which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
 ];
 ---
 <!doctype html>
@@ -36,7 +42,7 @@ const systems = [
     <meta name="description" content={t.lead} />
     <link rel="canonical" href={address} />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="killerwhale" />
+    <meta property="og:site_name" content="Seiren" />
     <meta property="og:locale" content={lang === "ko" ? "ko_KR" : "en_US"} />
     <meta property="og:url" content={address} />
     <meta property="og:title" content={t.title} />
@@ -47,6 +53,7 @@ const systems = [
     <meta property="og:image:alt" content={`${t.h1a} ${t.h1b}`} />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/repo/web/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/repo/web/apple-touch-icon.png" />
     <script is:inline>
       // The same key as in the documentation, so that a choice holds for both. Dark until there is one; empty is "Auto" there.
       const saved = localStorage.getItem("starlight-theme") ?? "dark";
@@ -56,8 +63,7 @@ const systems = [
   <body>
     <header class="top wrap">
       <a class="logo" href={lang === "ko" ? "/ko/" : "/"}>
-        <img class="on-light" src="/repo/logo/horizontal.svg" alt="killerwhale" width="152" height="32" />
-        <img class="on-dark" src="/repo/logo/horizontal-reversed.svg" alt="killerwhale" width="152" height="32" />
+        <Logo />
       </a>
       <nav>
         <a href="/docs/get-started/">{t.docs}</a>
@@ -75,11 +81,12 @@ const systems = [
         <h1>{t.h1a}<br />{t.h1b}</h1>
         <div class="intro">
           <p>{t.lead}</p>
-          <p class="actions"><a class="button" href="#start">{t.start}</a><a href="#film">{t.filmLink}</a></p>
+          <p class="actions"><a class="button" href="#demo" data-dive>{t.shut}</a><a href="#start">{t.start}</a></p>
         </div>
       </section>
+      <div class="gathering"><Voices form="gather" high={210} /></div>
 
-      <section class="stage" data-stage data-say-away={t.away} data-say-back={t.back} data-say-waits={t.waits} data-say-note={t.note} data-say-note-name={t.noteText} data-say-only={t.only}>
+      <section class="stage" id="demo" data-stage data-say-away={t.away} data-say-back={t.back} data-say-waits={t.waits} data-say-note={t.note} data-say-note-name={t.noteText} data-say-only={t.only}>
         <svg class="water" aria-hidden="true"><path data-water /><path data-surface /></svg>
         <div class="hint wrap">
           <span class="demo">{t.demo}</span>
@@ -94,8 +101,9 @@ const systems = [
               <button class="button small quiet" data-open>{t.open}</button>
             </div>
             <div class="keeps">
-              {keeps.map(([id, icon, title, state]) => (
+              {keeps.map(([id, icon, title, state], at) => (
                 <article data-keeps={id} data-state={state}>
+                  <canvas class="voice" data-voice={at} aria-hidden="true"></canvas>
                   <p><span class="mark" /><Icon name={`agents/${icon}`} size={13} /><span>{title}</span><small class="clock"></small></p>
                   <div class="tail"></div>
                 </article>
@@ -106,83 +114,72 @@ const systems = [
       </section>
 
       <section class="deep known">
-        <div class="wrap"><h2>{t.keepTitle}</h2><p class="text">{t.keepText}</p></div>
+        <div class="wrap">
+          <h2 class="conduct"><span>{t.conduct1}</span> <span>{t.conduct2}</span> <span>{t.conduct3}</span></h2>
+          <p class="text">{t.keepText}</p>
+        </div>
         <ul class="names wrap" aria-label={t.agents}>
           {agents.map(([icon, name]) => <li><Icon name={`agents/${icon}`} size={18} />{name}</li>)}
         </ul>
       </section>
 
-      <section class="deep scene clash-scene"><div class="wrap"><Radar t={t} /></div></section>
-
-      <section class="deep deepest"><div class="wrap"><Proof t={t} /></div></section>
-
-      <section class="deep scene rising">
-        <div class="beside five-seven wrap">
-          <div><Feature name={t.backName} commands={["sr rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
-          <div class="pushes" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
+      <section class="deep part echo">
+        <Voices form="echo" high={260} />
+        <Chapter id="echo" at="01" name="Echo" also={t.echoAlso} title={t.echoTitle} text={t.echoText} />
+        <div class="features wrap">
+          <div class="beside five-seven">
+            <div><Feature name={t.newsName} /><h3>{t.newsTitle}</h3><p class="text">{t.newsText}</p></div>
+            <div class="pushes" data-pushed={t.newsAlt}><img src="/repo/shots/news-dark.png" alt={t.newsAlt} width={NEWS[0]} height={NEWS[1]} style={room(NEWS)} loading="lazy" /></div>
+          </div>
+          <div class="beside five-seven">
+            <div><Feature name={t.allName} commands={["sr changes --all", "sr classes --all"]} /><h3>{t.allTitle}</h3><p class="text">{t.allText}</p></div>
+            <div>
+              <div class="pick" role="group" aria-label={t.views}>
+                <button data-show="worktrees" aria-pressed="true">{t.viewClasses}</button>
+                <button data-show="review" aria-pressed="false">{t.viewLines}</button>
+              </div>
+              <div class="picture either">
+                {[["worktrees", t.allAlt, ...WORKTREES], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
+                  <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}><img src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" /></div>
+                ))}
+              </div>
+              <p class="reads">{t.reads}</p>
+            </div>
+          </div>
+          <div class="beside five-seven">
+            <div><Feature name={t.backName} commands={["sr rewind"]} /><h3>{t.backTitle}</h3><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
+            <div class="pushes bare" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
+          </div>
         </div>
+      </section>
+
+      <section class="deep part conductor">
+        <Voices form="split" high={240} />
+        <Chapter id="conductor" at="02" name="Conductor" also={t.conductorAlso} title={t.conductorTitle} text={t.conductorText} planned={t.planned} plannedText={t.plannedText} />
+        <div class="wrap follows"><Board t={t} /></div>
+      </section>
+
+      <section class="deep part harmony">
+        <Chapter id="harmony" at="03" name="Harmony" also={t.harmonyAlso} title={t.harmonyTitle} text={t.harmonyText} />
+        <div class="wrap follows"><Radar t={t} /></div>
+        <Voices form="harmony" high={300} />
+        <div class="features wrap">
+          <Proof t={t} />
+          <Order t={t} />
+          <figure class="turned seven-five">
+            <figcaption><Feature name={t.realName} /><h3>{t.realTitle}</h3><p class="text">{t.realText}</p></figcaption>
+            <div class="picture"><div data-pushed={t.mergesAlt}><img src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" /></div></div>
+          </figure>
+        </div>
+      </section>
+
+      <section class="deep part encore">
+        <Voices form="leave" high={320} />
+        <Chapter id="encore" at="04" name="Encore" also={t.encoreAlso} title={t.encoreTitle} text={t.encoreText} planned={t.planned} plannedText={t.plannedText} />
+        <div class="wrap follows"><Preview t={t} /></div>
       </section>
 
       <div class="edge" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
-
-      <section class="waits wrap">
-        <div class="beside five-seven">
-          <div><Feature name={t.newsName} /><h2>{t.newsTitle}</h2><p class="text">{t.newsText}</p></div>
-          <div class="pushes" data-pushed={t.newsAlt}>
-            <img class="on-light" src="/repo/shots/news.png" alt={t.newsAlt} width={NEWS[0]} height={NEWS[1]} style={room(NEWS)} loading="lazy" />
-            <img class="on-dark" src="/repo/shots/news-dark.png" alt={t.newsAlt} width={NEWS[0]} height={NEWS[1]} style={room(NEWS)} loading="lazy" />
-          </div>
-        </div>
-        <div class="beside five-seven">
-          <div><Feature name={t.waitName} /><h2>{t.waitTitle}</h2><p class="text">{t.waitText}</p></div>
-          <div>
-            <img class="on-light" src="/repo/shots/waiting.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
-            <img class="on-dark" src="/repo/shots/waiting-dark.png" alt={t.waitAlt} width={WAITING[0]} height={WAITING[1]} style={room(WAITING)} loading="lazy" />
-          </div>
-        </div>
-      </section>
-
-      <section class="everyone wrap">
-        <div class="beside five-seven">
-          <div><Feature name={t.allName} commands={["sr changes --all", "sr classes --all"]} /><h2>{t.allTitle}</h2><p class="text">{t.allText}</p></div>
-          <div class="pushes" data-pushed={t.allAlt}>
-            <img class="on-light" src="/repo/shots/worktrees.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
-            <img class="on-dark" src="/repo/shots/worktrees-dark.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
-          </div>
-        </div>
-      </section>
-
-      <section class="real wrap">
-        <figure>
-          <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["sr classes", "sr changes"]} /><h2>{t.linesTitle}</h2></div><p class="text">{t.linesText}</p></figcaption>
-          <div class="pick" role="group" aria-label={t.views}>
-            <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
-            <button data-show="review" aria-pressed="false">{t.viewLines}</button>
-          </div>
-          <div class="picture either">
-            {[["classes", t.classesAlt, 2360, 978], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
-              <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}>
-                <img class="on-light" src={`/repo/shots/${name}.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
-                <img class="on-dark" src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" />
-              </div>
-            ))}
-          </div>
-        </figure>
-      </section>
-
-      <section class="sorts wrap"><Order t={t} /></section>
-
-      <section class="real wrap">
-        <figure class="turned seven-five">
-          <figcaption><Feature name={t.realName} /><h2>{t.realTitle}</h2><p class="text">{t.realText}</p></figcaption>
-          <div class="picture is-part">
-            <div data-pushed={t.mergesAlt}>
-              <img class="on-light" src="/repo/shots/merges.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-              <img class="on-dark" src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" />
-            </div>
-          </div>
-        </figure>
-      </section>
 
       <section class="any wrap">
         <div class="head five-seven"><div><Feature name={t.findName} /><h2>{t.findTitle}</h2></div><p class="text">{t.findText}</p></div>
@@ -200,11 +197,16 @@ const systems = [
         <Film t={t} />
       </section>
 
+      <section class="last-call">
+        <Voices form="one" high={200} />
+        <h2 class="wrap">{t.callTitle}</h2>
+      </section>
       <section class="start five-seven wrap" id="start">
         <div>
-          <h2>{t.startTitle}</h2>
+          <h3>{t.startTitle}</h3>
           <p class="text">{t.startText}</p>
-          <p class="text"><a href="/docs/get-started/#build-it-yourself">{t.self}</a></p>
+          <p class="text renamed">{t.renamed}</p>
+          <p class="text"><a href="/docs/get-started/#build-it-yourself">{t.self}</a> <a href="#demo">{t.demoAgain}</a></p>
         </div>
         <div class="setup">
           <div class="pick" role="group" aria-label={t.system}>
@@ -212,7 +214,8 @@ const systems = [
           </div>
           {systems.map((system, at) => (
             <div data-for-system={system.id} hidden={at !== 0}>
-              <p class="get"><a class="button" href={`${GITHUB}/releases/latest`}>{t.download}</a><span>{system.which}</span></p>
+              <p class="get">{system.files.map(([computer, end, label], first) => <a class:list={["button", { quiet: first !== 0 }]} data-computer={computer} href={download(end)}>{label}</a>)}</p>
+              <p class="which">{t.version} {version}. {system.which} <a href={releases}>{t.older}</a></p>
               {system.code && (
                 <>
                   <p class="step">{t.unpack}</p>
@@ -230,7 +233,7 @@ const systems = [
     <div class="edge last-dive" data-edge aria-hidden="true"><svg class="water"><path data-water /><path data-surface /></svg></div>
     <footer class="deep">
       <div class="wrap">
-        <div class="last"><div><img src="/repo/logo/horizontal-reversed.svg" alt="killerwhale" width="200" height="42" loading="lazy" /><p>{t.foot}</p></div><nav><a href="/docs/get-started/">{t.docs}</a><a href={GITHUB}>GitHub</a><a href={`${GITHUB}/blob/main/LICENSE`}>MIT</a></nav></div>
+        <div class="last"><div><p class="logo"><Logo /></p><p>{t.foot}</p></div><nav><a href="/docs/get-started/">{t.docs}</a><a href={GITHUB}>GitHub</a><a href={`${GITHUB}/blob/main/LICENSE`}>MIT</a></nav></div>
       </div>
     </footer>
     <script type="application/json" data-words set:html={JSON.stringify(t).replaceAll("<", "\\u003c")} />
@@ -241,6 +244,15 @@ const systems = [
       import "../scripts/proof";
       import "../scripts/order";
       import "../scripts/film";
+      import "../scripts/board";
+      import "../scripts/preview";
+      import "../scripts/voices";
+      // Following the link would take the keyboard away from the button that brings the window back.
+      document.querySelector("[data-dive]")!.addEventListener("click", (event) => {
+        event.preventDefault();
+        scrollTo({ top: document.querySelector("#demo")!.getBoundingClientRect().top + scrollY - 20, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        document.querySelector<HTMLElement>(".hint [data-shut]")!.click();
+      });
       const views = [...document.querySelectorAll<HTMLElement>("[data-show]")];
       for (const button of views) {
         button.addEventListener("click", () => {
@@ -282,6 +294,12 @@ const systems = [
       };
       for (const button of systems) button.addEventListener("click", () => pick(button.dataset.system!));
       if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) pick("linux");
+      // Only some browsers tell the kind of processor, and all others say Intel on every Mac. So both files are always there.
+      type Told = { getHighEntropyValues?(names: string[]): Promise<{ architecture?: string }> };
+      (navigator as { userAgentData?: Told }).userAgentData?.getHighEntropyValues?.(["architecture"]).then(({ architecture }) => {
+        if (architecture !== "arm" && architecture !== "x86") return;
+        for (const link of document.querySelectorAll<HTMLElement>("[data-computer]")) link.classList.toggle("quiet", link.dataset.computer !== architecture);
+      }, () => {});
       for (const button of document.querySelectorAll<HTMLElement>("[data-copy]")) {
         const label = button.textContent;
         button.addEventListener("click", async () => {

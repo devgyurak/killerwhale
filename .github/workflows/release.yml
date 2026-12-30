@@ -442,6 +442,16 @@ jobs:
           path: repositories
       - run: mv ../repositories/lists/apt ../repositories/lists/rpm dist/
         if: steps.newest.outputs.yes
+      # The buttons of the page name files of this release. One that got another name would lead nowhere.
+      - name: Its downloads are there
+        if: steps.newest.outputs.yes
+        run: |
+          links=$(grep -ohE 'https://github\.com/[^"]+/releases/download/[^"]+' dist/index.html dist/ko/index.html | sort -u)
+          [ "$(wc -l <<< "$links")" -ge 4 ] || { echo "::error::The page has fewer than four downloads: $links"; exit 1; }
+          while read -r link; do
+            [[ $link == */"$GITHUB_REF_NAME"/* ]] || { echo "::error::$link is not of $GITHUB_REF_NAME."; exit 1; }
+            curl -fsSL --retry 5 --retry-all-errors -r 0-0 -o /dev/null "$link" || { echo "::error::$link is not there."; exit 1; }
+          done <<< "$links"
       - name: Put it online
         if: steps.newest.outputs.yes
         env:
