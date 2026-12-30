@@ -1698,7 +1698,7 @@ fn given_agent_title_with_a_mark_written_shortly_after_start_when_discovered_the
 }
 
 #[test]
-fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then_it_stays_unowned() {
+fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then_it_is_claimed() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
@@ -1725,7 +1725,7 @@ fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then
     let later = s.only();
     assert_eq!(
         ((first.title_owner, first.status.activity), (later.title_owner, later.status.activity)),
-        ((false, Activity::Unknown), (false, Activity::Unknown))
+        ((false, Activity::Unknown), (true, Activity::Idle))
     );
 }
 

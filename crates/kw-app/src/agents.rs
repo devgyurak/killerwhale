@@ -325,11 +325,8 @@ struct Lookup<'a> {
 }
 
 fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
-    let folder = agent.cwd.file_name().and_then(|name| name.to_str());
-    match folder {
-        Some(folder) => read_title_in_folders(agent.kind, title, &[folder]),
-        None => read_title_in_folders(agent.kind, title, &[]),
-    }
+    let folders: Vec<&str> = agent.cwd.ancestors().filter_map(|path| path.file_name()?.to_str()).collect();
+    read_title_in_folders(agent.kind, title, &folders)
 }
 
 struct TitleClaim<'a> {
@@ -339,7 +336,7 @@ struct TitleClaim<'a> {
     fresh: bool,
 }
 
-type TerminalCache = HashMap<u32, (u64, Option<TerminalUse>)>;
+type TerminalCache = HashMap<u32, (Option<u64>, Option<TerminalUse>)>;
 
 struct CachedProcesses<'a> {
     inner: &'a dyn Processes,
@@ -369,12 +366,8 @@ impl Processes for CachedProcesses<'_> {
         self.inner.began(pid)
     }
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
-        if let Some((started, terminal)) = self.cached.get(&pid)
-            && self.inner.started(pid) == Some(*started)
-        {
-            return *terminal;
-        }
-        self.inner.terminal_of(pid)
+        let (started, terminal) = self.cached.get(&pid)?;
+        (self.inner.started(pid) == *started).then_some(*terminal)?
     }
 }
 
@@ -596,7 +589,15 @@ impl Table {
                 .is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front, &place.title))
         };
         let owns_title = !place.title.is_empty()
-            && title_is_owned(agent.kind, &place.title, place.title_at, title_in_front, agent.began_at, false);
+            && (title_is_owned(
+                agent.kind,
+                &place.title,
+                place.title_at,
+                title_in_front,
+                agent.began_at,
+                false,
+                agent.pid_since.is_some(),
+            ) || agent.pid_since.is_none() && title_has_own_mark(agent.kind, &place.title) && title_in_front);
         if owns_title {
             self.records
                 .values_mut()
@@ -783,9 +784,10 @@ fn title_is_owned(
     in_front: bool,
     began_at: Millis,
     fresh: bool,
+    known_start: bool,
 ) -> bool {
     let marked = title_has_own_mark(kind, title);
-    let matches = in_front && (title_at >= began_at || marked && fresh);
+    let matches = in_front && (title_at >= began_at || marked && (fresh || !known_start));
     matches
         && !(!marked && looks_like_shell_title(kind, title))
         && (marked || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
@@ -1031,13 +1033,13 @@ impl Agents {
 
     /// Reads the terminal state of agents in a session without holding either table lock.
     pub fn prefetch_terminals(&self, session: &SessionId, front: Option<u32>) {
-        let (targets, relays): (Vec<(u32, u64)>, Vec<u32>) = {
+        let (targets, relays): (Vec<(u32, Option<u64>)>, Vec<u32>) = {
             let table = self.table();
             let targets = table
                 .records
                 .values()
                 .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
-                .filter_map(|agent| Some((agent.pid?, agent.pid_since?)))
+                .filter_map(|agent| Some((agent.pid?, agent.pid_since)))
                 .collect();
             let relays = table
                 .last_processes
@@ -1058,6 +1060,11 @@ impl Agents {
             fresh.insert(pid, (started, self.ports.processes.terminal_of(pid)));
         }
         lock(&self.terminals).insert(session.clone(), fresh);
+    }
+
+    fn prefetch_process(&self, session: &SessionId, pid: u32, started: Option<u64>) {
+        let terminal = self.ports.processes.terminal_of(pid);
+        lock(&self.terminals).entry(session.clone()).or_default().insert(pid, (started, terminal));
     }
 
     fn cached(&self, session: &SessionId) -> TerminalCache {
@@ -1169,6 +1176,9 @@ impl Agents {
         self.remember_processes(&processes);
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
+        for place in &places {
+            self.prefetch_terminals(&place.session, place.foreground);
+        }
         let leaders = tops(&places);
         let (root, kind) = match family(self.ports.processes.as_ref(), &by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
@@ -1411,6 +1421,11 @@ impl Agents {
             limited: None,
             crew: Crew::default(),
         };
+        if proxy && let Some(place) = place {
+            self.prefetch_process(&place.session, process.pid, agent.pid_since);
+        }
+        let cached = place.map(|place| self.cached(&place.session)).unwrap_or_default();
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
         let (mut table, workspace) = self.table_with_owner(&agent.cwd, owner);
         if table.by_pid(process.pid).is_some() {
             return Met::Yes;
@@ -1422,9 +1437,8 @@ impl Agents {
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
         let group = self.ports.processes.group_of(process.pid);
-        let mut changes = place
-            .map(|place| table.enter(&mut agent, place, now, group, self.ports.processes.as_ref(), proxy))
-            .unwrap_or_default();
+        let mut changes =
+            place.map(|place| table.enter(&mut agent, place, now, group, &view, proxy)).unwrap_or_default();
         changes.extend(record(&agent));
         table.front_since.insert(agent.id.clone(), began_at);
         table.records.insert(agent.id.clone(), agent);
@@ -1436,16 +1450,20 @@ impl Agents {
 
     /// A terminal is known only a moment after its first process runs, and an agent may be found in between.
     fn settle_in(&self, lookup: &Lookup<'_>) {
-        let outside: Vec<_> = self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| a.pid).collect();
+        let outside: Vec<(u32, Option<u64>)> =
+            self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| Some((a.pid?, a.pid_since))).collect();
         let processes = self.ports.processes.as_ref();
-        for pid in outside {
+        for (pid, started) in outside {
             let Some(place) = attached_place(processes, lookup, pid) else { continue };
             let proxy = processes.session_of(pid) != Some(place.leader);
+            self.prefetch_process(&place.session, pid, started);
+            let cached = self.cached(&place.session);
+            let view = CachedProcesses { inner: processes, cached: &cached };
             let now = self.ports.clock.now();
             let mut table = self.table();
             let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
             let group = processes.group_of(pid);
-            let mut changes = table.enter(&mut agent, place, now, group, processes, proxy);
+            let mut changes = table.enter(&mut agent, place, now, group, &view, proxy);
             changes.extend(record(&agent));
             let since = agent.began_at;
             table.front_since.entry(agent.id.clone()).or_insert(since);
@@ -1551,6 +1569,9 @@ impl Agents {
 
         let title_versions = self.table().title_versions.clone();
         let places = places();
+        for place in &places {
+            self.prefetch_terminals(&place.session, place.foreground);
+        }
         let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
         self.settle_in(&lookup);
         let leaders = tops(&places);
@@ -1611,6 +1632,9 @@ impl Agents {
             self.prefetch_terminals(&place.session, place.foreground);
         }
         let cached_all: HashMap<SessionId, TerminalCache> = lock(&self.terminals).clone();
+        let flat: TerminalCache =
+            cached_all.values().flat_map(|cache| cache.iter().map(|(pid, entry)| (*pid, *entry))).collect();
+        let all_view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &flat };
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
@@ -1630,12 +1654,9 @@ impl Agents {
             let place =
                 agent.session.as_ref().and_then(|session| places.iter().find(|place| &place.session == session));
             if agent.session.as_ref().is_none_or(|session| !changed_titles.contains(session)) {
-                let empty = HashMap::new();
-                let cached = agent.session.as_ref().and_then(|session| cached_all.get(session)).unwrap_or(&empty);
-                let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached };
                 let in_front = place
                     .and_then(|place| place.foreground)
-                    .is_some_and(|front| in_front_of(&view, agent, front, &processes));
+                    .is_some_and(|front| in_front_of(&all_view, agent, front, &processes));
                 if agent.in_front != in_front {
                     settled = true;
                     if in_front {
@@ -1658,10 +1679,10 @@ impl Agents {
                 }
             }
         }
-        settled |= table.apply_held_titles(self.ports.processes.as_ref(), now);
+        settled |= table.apply_held_titles(&all_view, now);
         let early_sessions: Vec<_> = table.early.keys().cloned().collect();
         for session in early_sessions {
-            settled |= table.apply_early_if_in_front(self.ports.processes.as_ref(), &processes, &session, now);
+            settled |= table.apply_early_if_in_front(&all_view, &processes, &session, now);
         }
         let registered: HashSet<u32> =
             table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
@@ -1945,11 +1966,12 @@ impl Agents {
     }
 
     pub fn is_asking_at(&self, session: &SessionId, front: Option<u32>) -> bool {
+        self.prefetch_terminals(session, front);
         let members = self.dead_group_members(session, front);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
         let mut table = self.table();
-        table
-            .in_session_at(session, front, self.ports.processes.as_ref(), &members)
-            .is_some_and(|agent| agent.is_asking())
+        table.in_session_at(session, front, &view, &members).is_some_and(|agent| agent.is_asking())
     }
 
     fn choose_title_owner(
@@ -1970,7 +1992,15 @@ impl Agents {
                 claim.front.is_some_and(|front| {
                     let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
                     title_front_matches(processes, snapshot, groups, agent, front, claim.title)
-                        && title_is_owned(agent.kind, claim.title, claim.title_at, true, start, claim.fresh)
+                        && title_is_owned(
+                            agent.kind,
+                            claim.title,
+                            claim.title_at,
+                            true,
+                            start,
+                            claim.fresh,
+                            agent.pid_since.is_some(),
+                        )
                 })
             })
             .max_by_key(|agent| agent.started_at)
@@ -2177,17 +2207,27 @@ impl Agents {
                         agent.is_alive()
                             && agent.session.as_ref() == Some(session)
                             && agent.title_applied_at != title_at
-                            && title_at >= start.saturating_add(OWN_TITLE_DELAY)
+                            && title_at >= start
+                            && (title_at >= start.saturating_add(OWN_TITLE_DELAY)
+                                || now >= start.saturating_add(OWN_TITLE_DELAY))
+                            && (title_has_own_mark(agent.kind, title) || !looks_like_shell_title(agent.kind, title))
                             && title_front_matches(processes, last_processes, last_groups, agent, front, title)
                     })
                     .max_by_key(|agent| agent.started_at)
                     .map(|agent| agent.id.clone())
             };
-            if let Some(agent) = known.and_then(|id| table.records.get_mut(&id)) {
-                if let Some(signal) = read_agent_title(agent, title) {
-                    changed |= agent.status.apply(signal, Source::Title, now);
+            if let Some(id) = known {
+                for other in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+                    let owner = other.id == id;
+                    changed |= other.title_owner != owner;
+                    other.title_owner = owner;
                 }
-                agent.title_applied_at = title_at;
+                if let Some(agent) = table.records.get_mut(&id) {
+                    if let Some(signal) = read_agent_title(agent, title) {
+                        changed |= agent.status.apply(signal, Source::Title, now);
+                    }
+                    agent.title_applied_at = title_at;
+                }
             }
         }
         changed
@@ -2199,10 +2239,13 @@ impl Agents {
     }
 
     pub fn interrupted_at(&self, session: &SessionId, front: Option<u32>) {
+        self.prefetch_terminals(session, front);
         let now = self.ports.clock.now();
         let members = self.dead_group_members(session, front);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
         let mut table = self.table();
-        if let Some(agent) = table.in_session_at(session, front, self.ports.processes.as_ref(), &members) {
+        if let Some(agent) = table.in_session_at(session, front, &view, &members) {
             agent.status.interrupt(now);
         }
     }

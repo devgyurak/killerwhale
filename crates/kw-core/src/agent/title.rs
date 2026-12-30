@@ -317,11 +317,17 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
             return true;
         }
     }
-    if let Some(command) = text.strip_prefix("exec ")
-        && !command.trim().is_empty()
-        && !command.trim().contains(char::is_whitespace)
-    {
-        return true;
+    if let Some(command) = text.strip_prefix("exec ") {
+        let trimmed = command.trim();
+        let program = trimmed.split_whitespace().next().unwrap_or_default();
+        if !trimmed.is_empty()
+            && (!trimmed.contains(char::is_whitespace)
+                || program.contains('/')
+                || program.starts_with('~')
+                || program.starts_with('.'))
+        {
+            return true;
+        }
     }
     let path = lower.as_bytes();
     if (path.get(1) == Some(&b':') && matches!(path.get(2), Some(b'\\' | b'/')))
@@ -776,6 +782,18 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn given_exec_script_with_arguments_when_checking_shell_like_then_it_counts_as_shell() {
+        // Given
+        let title = "exec ./start-codex.sh --fast";
+
+        // When
+        let shell = looks_like_shell_title(AgentKind::Codex, title);
+
+        // Then
+        assert!(shell);
+    }
 
     #[test]
     fn given_fg_folder_title_when_checking_shell_like_then_it_counts_as_shell() {
