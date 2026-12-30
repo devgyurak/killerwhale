@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
@@ -251,8 +251,7 @@ pub struct Shell {
     pub(crate) ghostty: Settings,
     pub(crate) places: Rc<Places>,
     pub(crate) agents_ground: Ground,
-    /// Where the mouse was pressed on a border between terminals, and the border it drags since then.
-    pub(crate) border_pressed: Point<Pixels>,
+    /// Between terminals.
     pub(crate) held_border: Option<HeldBorder>,
     /// What was changed when `settings` were made.
     pub(crate) look: TerminalLook,
@@ -487,7 +486,6 @@ impl Shell {
             ghostty: settings,
             places: Rc::default(),
             agents_ground: Ground::default(),
-            border_pressed: Point::default(),
             held_border: None,
             look: TerminalLook::default(),
             is_welcomed: false,

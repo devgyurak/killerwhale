@@ -95,6 +95,37 @@ pub enum Node {
     Split { axis: Axis, parts: Vec<Part> },
 }
 
+/// A border between two parts of a split that somebody has taken hold of. The layout may change meanwhile, so it knows
+/// what is on its sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Border {
+    path: Vec<usize>,
+    at: usize,
+    sides: [Vec<GroupId>; 2],
+    /// In thousandths of the split. A part that was smaller than usual at first may stay so.
+    least: [u32; 2],
+}
+
+impl Border {
+    pub fn is_in(&self, path: &[usize]) -> bool {
+        self.path == path
+    }
+
+    pub fn at(&self) -> usize {
+        self.at
+    }
+}
+
+/// The groups before and after the border.
+fn sides(parts: &[Part], at: usize) -> Option<[Vec<GroupId>; 2]> {
+    let [before, after] = parts.get(at..at + 2)? else { return None };
+    Some([before, after].map(|part| {
+        let mut groups = Vec::new();
+        part.node.groups(&mut groups);
+        groups.iter().map(|group| group.id).collect()
+    }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Left,
@@ -186,6 +217,23 @@ impl Node {
                 }
                 parts.iter_mut().for_each(|part| part.node.insert_beside(beside, edge, new));
             }
+        }
+    }
+
+    /// The parts of the split that `path` leads to.
+    fn split(&self, path: &[usize]) -> Option<&[Part]> {
+        let Self::Split { parts, .. } = self else { return None };
+        match path {
+            [] => Some(parts),
+            [step, rest @ ..] => parts.get(*step)?.node.split(rest),
+        }
+    }
+
+    fn split_mut(&mut self, path: &[usize]) -> Option<&mut [Part]> {
+        let Self::Split { parts, .. } = self else { return None };
+        match path {
+            [] => Some(parts),
+            [step, rest @ ..] => parts.get_mut(*step)?.node.split_mut(rest),
         }
     }
 
@@ -443,29 +491,35 @@ impl Layout {
         self.focus = groups[step.from(at, groups.len())];
     }
 
-    /// Puts the border after part `at` of the split that `path` leads to at this place, in thousandths of the split. A place
-    /// and not a distance, because the mouse tells several before the window has drawn the first.
-    pub fn drag(&mut self, path: &[usize], at: usize, to_mille: i32) {
-        let mut node = &mut self.root;
-        for step in path {
-            let Node::Split { parts, .. } = node else { return };
-            let Some(part) = parts.get_mut(*step) else { return };
-            node = &mut part.node;
+    /// Takes hold of the border after part `at` of the split that `path` leads to.
+    pub fn hold(&self, path: &[usize], at: usize) -> Option<Border> {
+        let parts = self.root.split(path)?;
+        let whole = parts.iter().map(|part| part.share).sum::<u32>().max(1);
+        let sides = sides(parts, at)?;
+        let least = [at, at + 1].map(|side| (parts[side].share * WHOLE / whole).min(LEAST));
+        Some(Border { path: path.to_vec(), at, sides, least })
+    }
+
+    /// Puts a border that is held at this place, in thousandths of its split. A place and not a distance, because the
+    /// mouse tells several before the window has drawn the first. False when that border is gone.
+    pub fn drag(&mut self, border: &Border, to_mille: i32) -> bool {
+        let Some(parts) = self.root.split_mut(&border.path) else { return false };
+        if sides(parts, border.at).as_ref() != Some(&border.sides) {
+            return false;
         }
-        let Node::Split { parts, .. } = node else { return };
         // Splitting halves shares, so they can become too small to tell places apart.
         let finer = WHOLE / parts.iter().map(|part| part.share).sum::<u32>().clamp(1, WHOLE);
         parts.iter_mut().for_each(|part| part.share *= finer);
         let whole = parts.iter().map(|part| part.share).sum::<u32>();
-        let start = parts.iter().take(at).map(|part| part.share).sum::<u32>();
-        let Some([before, after]) = parts.get_mut(at..at + 2) else { return };
+        let start = parts.iter().take(border.at).map(|part| part.share).sum::<u32>();
+        let Some([before, after]) = parts.get_mut(border.at..border.at + 2) else { return false };
         let both = before.share + after.share;
-        let least = (LEAST * whole / WHOLE).min(both / 2);
+        let least = border.least.map(|least| (least * whole / WHOLE).max(1).min(both / 2));
         let place = (i64::from(to_mille) * i64::from(whole) + i64::from(WHOLE / 2)) / i64::from(WHOLE);
-        let wanted = place - i64::from(start);
-        let wanted = u32::try_from(wanted.max(0)).unwrap_or(u32::MAX);
-        before.share = wanted.clamp(least, both - least);
+        let wanted = u32::try_from((place - i64::from(start)).max(0)).unwrap_or(u32::MAX);
+        before.share = wanted.clamp(least[0], both - least[1]);
         after.share = both - before.share;
+        true
     }
 
     /// Drops the tabs of terminals that are gone, and adds one for each that has none, without showing it: agents and the
@@ -772,7 +826,8 @@ mod tests {
         layout.split(Edge::Right, terminal("b"));
 
         // When
-        layout.drag(&[], 0, to);
+        let border = layout.hold(&[], 0).unwrap();
+        layout.drag(&border, to);
 
         // Then
         assert_eq!(shares(&layout), expected);
@@ -787,7 +842,8 @@ mod tests {
         layout.root.each_part(&mut |part| part.share = tiny.next().unwrap());
 
         // When
-        layout.drag(&[], 0, 333);
+        let border = layout.hold(&[], 0).unwrap();
+        layout.drag(&border, 333);
 
         // Then
         assert_eq!(shares(&layout), [333, 666]);
@@ -802,11 +858,48 @@ mod tests {
         layout.split(Edge::Right, terminal("c"));
 
         // When
-        layout.drag(&[], 1, 600);
-        layout.drag(&[], 1, 600);
+        let border = layout.hold(&[], 1).unwrap();
+        layout.drag(&border, 600);
+        layout.drag(&border, 600);
 
         // Then
         assert_eq!(shares(&layout), [500, 100, 400]);
+    }
+
+    #[test]
+    fn given_part_smaller_than_usual_when_dragging_its_border_out_and_back_then_it_neither_jumps_nor_stays_larger() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        let mut small = [960, 40].into_iter();
+        layout.root.each_part(&mut |part| part.share = small.next().unwrap());
+
+        // When
+        let border = layout.hold(&[], 0).unwrap();
+        layout.drag(&border, 960);
+        let held = shares(&layout);
+        layout.drag(&border, 700);
+        layout.drag(&border, 1000);
+
+        // Then
+        assert_eq!((held, shares(&layout)), (vec![960, 40], vec![960, 40]));
+    }
+
+    #[test]
+    fn given_held_border_when_a_terminal_beside_it_ends_then_no_other_border_moves_instead() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        layout.split(Edge::Right, terminal("c"));
+        let border = layout.hold(&[], 0).unwrap();
+
+        // When
+        layout.follow(&[SessionId::new("b"), SessionId::new("c")]);
+        let before = shares(&layout);
+        let is_there = layout.drag(&border, 900);
+
+        // Then
+        assert_eq!((is_there, shares(&layout)), (false, before));
     }
 
     #[test]

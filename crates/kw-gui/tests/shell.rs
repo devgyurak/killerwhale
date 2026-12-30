@@ -1626,12 +1626,14 @@ fn shares(desk: &Desk) -> Vec<u32> {
 
 /// The border is at 727 at first, in a split from 280 to 1174.
 #[rstest]
-#[case::to_the_right(727.0, 816.0, [600, 400])]
-#[case::let_go_farther_than_told(727.0, 850.0, [638, 362])]
-#[case::held_beside_it_and_back(725.0, 725.0, [500, 500])]
-fn given_two_terminals_when_dragging_their_border_with_several_moves_between_two_pictures_then_it_follows_the_mouse(
+#[case::several_moves(727.0, &[750.0, 780.0, 800.0, 816.0], 850.0, [600, 400], [638, 362])]
+#[case::held_beside_it_and_back(725.0, &[750.0, 816.0, 725.0], 725.0, [500, 500], [500, 500])]
+#[case::one_move(727.0, &[816.0], 816.0, [500, 500], [600, 400])]
+fn given_two_terminals_when_dragging_their_border_faster_than_the_window_draws_then_it_follows_the_mouse(
     #[case] from: f32,
+    #[case] moves: &[f32],
     #[case] to: f32,
+    #[case] held: [u32; 2],
     #[case] expected: [u32; 2],
 ) {
     // Given
@@ -1640,11 +1642,39 @@ fn given_two_terminals_when_dragging_their_border_with_several_moves_between_two
     desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-before");
 
     // When
-    let moves = [(750.0, 400.0), (780.0, 400.0), (800.0, 400.0), (816.0, 400.0)];
-    desk.drag_between_two_pictures((from, 400.0), &moves, (to, 400.0));
+    let moves: Vec<_> = moves.iter().map(|x| (*x, 400.0)).collect();
+    desk.drags_between_two_pictures((from, 400.0), &moves);
+    let while_held = shares(&desk);
+    desk.lets_go((to, 400.0));
 
     // Then
-    assert_eq!(shares(&desk), expected);
+    assert_eq!((while_held, shares(&desk)), (held.to_vec(), expected.to_vec()));
+}
+
+#[test]
+fn given_held_border_when_another_workspace_is_shown_before_letting_go_then_the_border_there_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-other");
+    let other = WorkspaceId::new("ws_1");
+    desk.store.update(&mut desk.cx, |store, _| {
+        let same = store.layout().unwrap().clone();
+        store.ui.layouts.insert(other.clone(), same);
+    });
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (727.0, 400.0)]);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&other, cx));
+    desk.cx.run_until_parked();
+    desk.store.update(&mut desk.cx, |store, _| {
+        let same = store.ui.layouts[&WorkspaceId::new("ws_2")].clone();
+        store.ui.layouts.insert(other, same);
+    });
+    desk.lets_go((900.0, 400.0));
+
+    // Then
+    assert_eq!(shares(&desk), [500, 500]);
 }
 
 /// Its ground is lower than the row, but nothing may go past it.

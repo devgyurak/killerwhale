@@ -357,32 +357,32 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
-    /// Drags with a mouse that tells more often where it is than the window draws: all these places come before one picture.
-    /// It lets go at `to` without having told before that it is there.
-    pub fn drag_between_two_pictures(&mut self, from: (f32, f32), places: &[(f32, f32)], to: (f32, f32)) {
+    /// Presses the mouse and moves it to these places before the window draws again: it tells more often where it is.
+    pub fn drags_between_two_pictures(&mut self, from: (f32, f32), places: &[(f32, f32)]) {
         let place = |(x, y): (f32, f32)| point(px(x), px(y));
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        let moved = |to| {
-            let position = place(to);
-            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers })
-        };
-        let position = place(from);
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        // The first two only begin it.
-        for event in [PlatformInput::MouseDown(down), moved((from.0 + 6.0, from.1 + 6.0)), moved(from)] {
-            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
-            self.cx.run_until_parked();
-        }
-        let events: Vec<_> = places.iter().map(|to| moved(*to)).collect();
+        let down = MouseDownEvent { button, position: place(from), modifiers, click_count: 1, first_mouse: false };
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
-                for event in events {
-                    window.dispatch_event(event, cx);
+                window.dispatch_event(PlatformInput::MouseDown(down), cx)
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                for to in places {
+                    let moved = MouseMoveEvent { position: place(*to), pressed_button: Some(button), modifiers };
+                    window.dispatch_event(PlatformInput::MouseMove(moved), cx);
                 }
             })
             .unwrap();
         self.cx.run_until_parked();
-        let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
+    }
+
+    /// Without having told before that the mouse is there.
+    pub fn lets_go(&mut self, (x, y): (f32, f32)) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let up = MouseUpEvent { button, position: point(px(x), px(y)), modifiers, click_count: 1 };
         self.cx
             .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
             .unwrap();
