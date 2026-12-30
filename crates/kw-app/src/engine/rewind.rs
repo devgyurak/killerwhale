@@ -77,26 +77,26 @@ impl Engine {
         {
             return Err(busy(&format!("{} works", agent.kind.label())));
         }
-        if let Some(agent) = own()
-            .find(|agent| agent.status.activity == Activity::Background || agent.status.might_have_background())
-            .filter(|_| !is_sure)
-        {
-            let message = format!("{} has work in the background in this worktree", agent.kind.label());
-            return Err(Failure::new(FailureKind::Blocked, message));
-        }
-        if !is_sure
-            && let Some(agent) = agents.iter().filter(|agent| agent.is_alive()).find(|agent| {
+        if !is_sure {
+            let mut reasons = Vec::new();
+            if let Some(agent) = own()
+                .find(|agent| agent.status.activity == Activity::Background || agent.status.might_have_background())
+            {
+                reasons.push(format!("{} has work in the background in this worktree", agent.kind.label()));
+            }
+            if let Some(agent) = agents.iter().filter(|agent| agent.is_alive()).find(|agent| {
                 agent.crew.members().iter().any(|member| {
                     member.is_alive() && member.workspace.as_ref().or(agent.workspace.as_ref()) == Some(id)
                 })
-            })
-        {
-            let message = format!("{} may have subagents at work in this worktree", agent.kind.label());
-            return Err(Failure::new(FailureKind::Blocked, message));
-        }
-        if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown).filter(|_| !is_sure) {
-            let message = format!("nobody can tell whether {} is at work in this worktree", agent.kind.label());
-            return Err(Failure::new(FailureKind::Blocked, message));
+            }) {
+                reasons.push(format!("{} may have subagents at work in this worktree", agent.kind.label()));
+            }
+            if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown) {
+                reasons.push(format!("nobody can tell whether {} is at work in this worktree", agent.kind.label()));
+            }
+            if !reasons.is_empty() {
+                return Err(Failure::new(FailureKind::Blocked, reasons.join("; ")));
+            }
         }
         if matches!(self.checks.card(id).stage, Some(Stage::Checking | Stage::Swapping)) {
             return Err(busy("a check runs"));

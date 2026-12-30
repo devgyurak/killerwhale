@@ -784,6 +784,9 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
                 }
                 let Some((id, ended)) = notification_task(block) else { continue };
                 let tail = &rest[end..];
+                if tail.matches("</result>").count() > tail.matches("<result>").count() {
+                    continue;
+                }
                 let trimmed = tail.trim_start();
                 let suffix = if trimmed.is_empty() {
                     Some(Vec::new())
@@ -1534,6 +1537,21 @@ mod tests {
 
         // Then
         assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_quoted_closing_notification_and_text_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>b1</summary><result>quote </result></task-notification><task-notification><task-id>b2</task-id><status>completed</status></task-notification> x</result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
     }
 
     #[test]
