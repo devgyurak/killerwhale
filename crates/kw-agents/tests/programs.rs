@@ -701,3 +701,24 @@ fn given_conversation_that_went_on_in_another_folder_when_reading_it_then_the_ne
     let told = format!("{records:?}");
     assert!(found.unwrap() && told.contains("new") && !told.contains("old"), "{told}");
 }
+
+#[test]
+fn given_subagents_that_worked_before_the_conversation_went_on_elsewhere_when_reading_it_then_they_count() {
+    // Given
+    let home = Home::new();
+    let line = |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
+    home.write(".claude/projects/a/talk-1/subagents/agent-1.jsonl", &line("by a subagent"));
+    home.write(".claude/projects/a/talk-1.jsonl", &line("before"));
+    home.write(".claude/projects/b/talk-1.jsonl", &line("after"));
+    let old = std::fs::File::open(home.path(".claude/projects/a/talk-1.jsonl")).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+
+    // When
+    let mut records = Vec::new();
+    let found =
+        home.programs("/bin/sh").transcript(AgentKind::Claude, "talk-1", true, &mut |record| records.push(record));
+
+    // Then
+    let told = format!("{records:?}");
+    assert!(found.unwrap() && told.contains("after") && told.contains("by a subagent"), "{told}");
+}

@@ -96,8 +96,12 @@ DATA = (
     "settings.toml",
     "state.db*",
     "usual",
+    "worktrees-to-follow",
 )
-KEPT = "\n".join(f"    {name}" for name in DATA)
+# The second one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
+FOLDERS = ("~/.seiren", "~/.killerwhale")
+# Homebrew keeps what this says at the installation, so it cannot depend on what is there.
+ZAP = "\n".join(f'    "{folder}/{name}",' for folder in FOLDERS for name in DATA)
 
 
 def cask(version: str, sums: dict[str, str], releases: str) -> str:
@@ -120,14 +124,10 @@ cask "killerwhale" do
   app "killerwhale.app"
   binary "#{{appdir}}/killerwhale.app/Contents/MacOS/kw"
 
-  # The second one is still in use when it could not be moved. Another program may have a folder of the same name, but
-  # not with our lock in it.
-  ours = ["~/.seiren", "~/.killerwhale"].select {{ |folder| File.exist?(File.expand_path("#{{folder}}/daemon.lock")) }}
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
-  kept = %w[
-{KEPT}
+  zap trash: [
+{ZAP}
   ]
-  zap trash: ours.product(kept).map {{ |folder, name| "#{{folder}}/#{{name}}" }}
 
   caveats <<~EOS
     Terminals and agents go on after an update, and after killerwhale is removed.

@@ -116,7 +116,9 @@ impl SystemGit {
         for other in entries(entry.parent().unwrap_or(&entry)).map_err(failed)? {
             let other = other.path();
             let Some((_, back)) = way_back(&other).map_err(failed)? else { continue };
-            let Some(tree) = now(&back).filter(|own| own.is_file()).and_then(|own| Some(own.parent()?.to_path_buf()))
+            let Some(tree) = now(&back)
+                .filter(|own| !own.symlink_metadata().is_err_and(|e| is_missing(&e)))
+                .and_then(|own| Some(own.parent()?.to_path_buf()))
             else {
                 continue;
             };

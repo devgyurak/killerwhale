@@ -16,6 +16,8 @@ const RECORD: &str = "moved-from-killerwhale";
 /// In the folder that is used when nobody asks for another one. Only this tells it from one of the same name that somebody
 /// has made on their own.
 const USUAL: &str = "usual";
+/// Git does not know the new place of all worktrees yet.
+const LEFT: &str = "worktrees-to-follow";
 /// What all of them say. A file of somebody else may have the same name.
 const WORDS: &[u8] = b"killerwhale\n";
 
@@ -94,6 +96,19 @@ impl DataFolder {
         std::fs::remove_file(self.mark())
     }
 
+    /// Git still has to be told about the worktrees.
+    pub fn leave_worktrees(&self) -> std::io::Result<()> {
+        write_mark(&self.new_place().join(LEFT))
+    }
+
+    pub fn has_left_worktrees(&self) -> bool {
+        self.given.is_none() && is_ours(&self.new_place().join(LEFT))
+    }
+
+    pub fn worktrees_followed(&self) -> std::io::Result<()> {
+        std::fs::remove_file(self.new_place().join(LEFT))
+    }
+
     /// Where the data in `folder` was before it was moved. None when it never was, or when somebody has made a folder
     /// there since.
     pub fn before(folder: &Path) -> Option<PathBuf> {
@@ -117,14 +132,30 @@ impl DataFolder {
             Some(given) => return given.clone(),
             None => {}
         }
-        let is_usual = [MARK, RECORD, USUAL].iter().any(|name| is_ours(&new.join(name)));
-        if is_gone(&old) || self.is_linked() || is_usual {
+        if is_gone(&old) || self.is_linked() || self.is_usual() {
             return new;
         }
         // Both are there, and nothing was moved. An empty folder, that of somebody else, or one that was made to try
         // something must not hide the data of the user.
         let has_data = |folder: &Path| !is_gone(&folder.join("state.db"));
         if !self.is_begun() && has_data(&new) && !has_data(&old) { new } else { old }
+    }
+
+    fn is_usual(&self) -> bool {
+        [MARK, RECORD, USUAL].iter().any(|name| is_ours(&self.new_place().join(name)))
+    }
+
+    /// Something is in the folder that we would use, and nothing says that it is from us. One that was asked for by name is
+    /// never foreign, and has our lock when it is used without being asked for later.
+    pub fn is_foreign(&self) -> bool {
+        let new = self.new_place();
+        if self.given.is_some() || self.now() != new || self.is_usual() || !is_gone(&new.join("daemon.lock")) {
+            return false;
+        }
+        // The first thing we write is a mark, under a name that begins like this.
+        let is_mark = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(USUAL.as_bytes());
+        std::fs::read_dir(new)
+            .is_ok_and(|mut all| all.any(|entry| entry.is_ok_and(|entry| !is_mark(&entry.file_name()))))
     }
 
     /// Notes that the folder with the new name is the usual one, so that data which an older version writes under the old
@@ -176,6 +207,8 @@ impl DataFolder {
         loop {
             let endpoint = Endpoint::new(self.now());
             match self.try_window(&endpoint) {
+                // The socket depends on the name of the folder, which may have changed just before the lock.
+                Ok(Tried::Locked(_)) if self.now() != endpoint.home() => continue,
                 Ok(Tried::Locked(lock)) => return Ok(Some((endpoint, lock))),
                 Ok(Tried::Open) => return Ok(None),
                 Ok(Tried::Moving) => {}
@@ -222,7 +255,7 @@ mod tests {
         for file in files {
             let file = home.path().join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let is_mark = [MARK, RECORD, USUAL].iter().any(|name| file.ends_with(name));
+            let is_mark = [MARK, RECORD, USUAL, LEFT].iter().any(|name| file.ends_with(name));
             std::fs::write(file, if is_mark { WORDS } else { b"" }).unwrap();
         }
         home
@@ -483,5 +516,26 @@ mod tests {
         // Then
         assert!(locked.unwrap().is_some());
         assert_eq!(waited, 1);
+    }
+
+    #[rstest]
+    #[case::nothing_there(&[], false)]
+    #[case::ours(&[".seiren/usual", ".seiren/state.db"], false)]
+    #[case::ours_that_was_asked_for_before(&[".seiren/daemon.lock", ".seiren/state.db"], false)]
+    #[case::mark_that_is_being_written(&[".seiren/usual.new-7"], false)]
+    #[case::of_another_program(&[".seiren/state.db"], true)]
+    #[case::not_used_because_of_the_old_one(&[".seiren/song.txt", ".killerwhale/state.db"], false)]
+    fn given_folder_with_the_new_name_when_nothing_was_moved_then_that_of_another_program_is_known(
+        #[case] files: &[&str],
+        #[case] expected: bool,
+    ) {
+        // Given
+        let home = home(files);
+
+        // When
+        let is_foreign = DataFolder::new(home.path(), None).is_foreign();
+
+        // Then
+        assert_eq!(is_foreign, expected);
     }
 }

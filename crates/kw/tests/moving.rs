@@ -281,3 +281,43 @@ fn given_new_folder_in_use_when_an_older_version_makes_the_old_one_then_the_new_
     assert_eq!(home.tree(), ".seiren/worktrees/app/fix");
     assert!(!old.join("daemon.sock").exists());
 }
+
+#[test]
+fn given_repository_on_a_disk_that_is_away_when_the_folder_moves_then_git_is_told_when_it_is_back() {
+    // Given
+    let home = Home::new();
+    home.kw("", &["daemon", "stop", "--force"]);
+    let (app, away) = (home.world.path("app"), home.world.path("").join("away"));
+    let left = home.world.path("").join(NEW).join("worktrees-to-follow");
+    std::fs::rename(&app, &away).unwrap();
+
+    // When
+    home.kw("", &["daemon", "start"]);
+    let is_left_at_first = left.exists();
+    home.kw("", &["daemon", "stop", "--force"]);
+    std::fs::rename(&away, &app).unwrap();
+    home.kw("", &["daemon", "start"]);
+
+    // Then
+    assert!(is_left_at_first && !left.exists(), "{}", home.log());
+    home.assert_whole();
+}
+
+#[test]
+fn given_folder_of_another_program_when_starting_for_the_first_time_then_nothing_is_written_there() {
+    // Given
+    let world = World::new();
+    let folder = world.path("").join(NEW);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("state.db"), "songs").unwrap();
+
+    // When
+    let mut start = world.command(&world.path(""), &["daemon", "start"]);
+    let out = start.env_remove("KILLERWHALE_HOME").output().unwrap();
+
+    // Then
+    let told = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && told.contains("belongs to another program"), "{told}");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(folder.join("state.db")).unwrap(), "songs");
+}

@@ -241,10 +241,13 @@ impl AgentPrograms for Programs {
 
     fn resuming(&self, kind: AgentKind, conversation: &str, dir: &Path) -> String {
         let (home, own) = (self.shell.home(), |name: &str| std::env::var_os(name));
-        // It is started in a login shell, so what that has set comes first.
-        let look = || {
-            let theirs = transcripts::resumed(&Folders { home, variable: &self.theirs() }, conversation, dir);
-            theirs.or_else(|| transcripts::resumed(&Folders { home, variable: &own }, conversation, dir))
+        // It is started in a login shell, so what that has set counts. A conversation of another profile stays there.
+        let look = || match self.theirs.get(|| self.shell.variables()) {
+            Some(theirs) => {
+                let theirs = |name: &str| theirs.get(OsStr::new(name)).cloned();
+                transcripts::resumed(&Folders { home, variable: &theirs }, conversation, dir)
+            }
+            None => transcripts::resumed(&Folders { home, variable: &own }, conversation, dir),
         };
         let found = if kind == AgentKind::Claude { look() } else { None };
         found.and_then(|found| found.into_string().ok()).unwrap_or_else(|| conversation.to_owned())

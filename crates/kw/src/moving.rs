@@ -34,6 +34,14 @@ fn hold(endpoint: &Endpoint) -> Option<AllLocks> {
     }
 }
 
+/// Is this a worktree? One that cannot be looked at may be, and following it then says why.
+fn may_have_link(tree: &Path) -> bool {
+    match tree.join(".git").symlink_metadata() {
+        Ok(meta) => meta.is_file(),
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
 /// Worktrees we have made: `worktrees/<project>/<name>`.
 fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     // What cannot be looked at is not the same as nothing.
@@ -44,7 +52,7 @@ fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     };
     let projects = below(&folder.join("worktrees"))?;
     let trees = projects.iter().map(|project| below(project)).collect::<std::io::Result<Vec<_>>>()?;
-    Ok(trees.into_iter().flatten().filter(|tree| tree.join(".git").is_file()).collect())
+    Ok(trees.into_iter().flatten().filter(|tree| may_have_link(tree)).collect())
 }
 
 /// Everything after the new name. Can be done again.
@@ -59,6 +67,16 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
         store.relocate(&real_old, &real)?;
         store.relocate(&old, &new)?;
     }
+    // From here on it is moved. Git finds the worktrees through the link until it knows their new place.
+    data.leave_worktrees()?;
+    Ok(data.finished()?)
+}
+
+/// Tells git where the worktrees are now. Can be done again, also while a daemon runs.
+fn follow(data: &DataFolder) -> Result<(), Box<dyn Error>> {
+    let old = data.old_place();
+    let real = data.new_place().canonicalize()?;
+    let real_old = real.with_file_name(old.file_name().unwrap_or_default());
     let git = SystemGit::default();
     let mut failed = Vec::new();
     for tree in worktrees(&real)? {
@@ -66,32 +84,47 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
             failed.push(format!("{}: {error}", tree.display()));
         }
     }
-    if !failed.is_empty() {
-        return Err(format!("git could not be told about {}", failed.join("; ")).into());
-    }
-    Ok(data.finished()?)
+    if failed.is_empty() { Ok(data.worktrees_followed()?) } else { Err(failed.join("; ").into()) }
 }
 
 /// The folder to start a daemon in. It is moved now when that is due and nobody uses it, and otherwise at a later start.
-pub fn settle(data: &DataFolder) -> PathBuf {
-    if !data.is_due() {
-        let folder = data.now();
-        // Without it only an older version, used later, could take its place.
-        let _ = Endpoint::new(&folder).prepare().and_then(|()| data.claim());
-        return folder;
-    }
-    let Some(_locks) = hold(&Endpoint::new(data.now())) else { return data.now() };
-    // Somebody else may have done it while we waited.
+/// The error says why there is none.
+pub fn settle(data: &DataFolder) -> Result<PathBuf, String> {
     if data.is_due() {
-        let is_named = data.is_named() || data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok();
-        if is_named {
-            match finish(data) {
-                Ok(()) => note(data, "moved here", &data.old_place().display()),
-                Err(e) => note(data, "moved here, and the rest is tried again at the next start", &e),
-            }
+        move_it(data);
+    } else if data.is_foreign() {
+        return Err(format!(
+            "{} belongs to another program; set KILLERWHALE_HOME to a folder that killerwhale can use",
+            data.now().display()
+        ));
+    } else {
+        // Without it only an older version, used later, could take its place.
+        let _ = Endpoint::new(data.now()).prepare().and_then(|()| data.claim());
+        if data.has_left_worktrees() {
+            // It was said at the first time. A disk may be away for long.
+            let _ = follow(data);
         }
     }
-    data.now()
+    Ok(data.now())
+}
+
+fn move_it(data: &DataFolder) {
+    let Some(_locks) = hold(&Endpoint::new(data.now())) else { return };
+    // Somebody else may have done it while we waited.
+    let is_named =
+        data.is_named() || (data.is_due() && data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok());
+    if !is_named {
+        return;
+    }
+    if let Err(error) = finish(data) {
+        return note(data, "moved here, and the rest is tried again at the next start", &error);
+    }
+    note(data, "moved here", &data.old_place().display());
+    if let Err(error) = follow(data) {
+        let what = "needs its old name until git can be told about these worktrees, which is tried at every start. Delete \
+                    those whose repository is gone for good";
+        note(data, what, &error);
+    }
 }
 
 fn note(data: &DataFolder, what: &str, why: &dyn std::fmt::Display) {

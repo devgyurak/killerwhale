@@ -117,11 +117,7 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         store: store.clone(),
         clock: Arc::new(SystemClock),
         vault: Arc::new(PasswordVault::default()),
-        keychain: Arc::new(SystemKeychain::new(
-            home,
-            DataFolder::before(home).as_deref(),
-            std::env::var(KEYCHAIN).ok().as_deref(),
-        )),
+        keychain: Arc::new(SystemKeychain::new(home, DataFolder::before, std::env::var(KEYCHAIN).ok().as_deref())),
         place: Arc::new(BackupRepository::new(SystemGit::default(), home.join("backup.git"))),
         audience: github.clone(),
         computer: rustix::system::uname().nodename().to_string_lossy().into_owned(),
@@ -340,7 +336,7 @@ fn keep_descriptors() -> std::io::Result<()> {
 
 /// Starts a daemon that outlives this process, and waits until it answers. No daemon runs, so its folder can be moved.
 pub fn start(data: &DataFolder, caller: &Caller) -> Result<Client, Box<dyn Error>> {
-    let endpoint = &Endpoint::new(crate::moving::settle(data));
+    let endpoint = &Endpoint::new(crate::moving::settle(data)?);
     endpoint.prepare()?;
     let log = endpoint.home().join("daemon.log");
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;

@@ -831,9 +831,9 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
 fn control_daemon(data: &DataFolder, command: &DaemonCommand, json: bool) -> Result<()> {
     let endpoint = &Endpoint::new(data.now());
     match command {
-        DaemonCommand::Run => return daemon::run(&moving::settle(data)),
+        DaemonCommand::Run => return daemon::run(&moving::settle(data)?),
         DaemonCommand::Settle => {
-            moving::settle(data);
+            moving::settle(data)?;
             return Ok(());
         }
         DaemonCommand::Stop { force } => {

@@ -1,6 +1,6 @@
 //! The key of automatic backups. It is never in a file of ours.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -51,49 +51,65 @@ fn read_one(all: &Written) -> Result<Key, String> {
 enum Which {
     None,
     Usual,
-    File(std::path::PathBuf),
+    File(PathBuf),
 }
 
 pub struct SystemKeychain {
     which: Which,
-    /// One entry for each data folder.
-    account: String,
-    /// That of the same folder before it was moved. Its key counts until another one is kept.
-    older: Option<String>,
+    home: PathBuf,
+    before: Before,
+}
+
+/// Where a folder was until it was moved. It is asked every time: a folder that somebody makes in the old place later has a
+/// key of its own.
+type Before = fn(&Path) -> Option<PathBuf>;
+
+fn account(home: &Path) -> String {
+    home.to_string_lossy().into_owned()
 }
 
 impl SystemKeychain {
-    /// `before`: where the folder `home` was until it was moved. `instead`: the file of another keychain, or `none`.
-    pub fn new(home: &Path, before: Option<&Path>, instead: Option<&str>) -> Self {
+    /// `instead`: the file of another keychain, or `none`.
+    pub fn new(home: &Path, before: Before, instead: Option<&str>) -> Self {
         let which = match instead {
             None => Which::Usual,
             Some(path) if cfg!(target_os = "macos") && path.starts_with('/') => Which::File(path.into()),
             Some(_) => Which::None,
         };
-        let name = |home: &Path| home.to_string_lossy().into_owned();
-        Self { which, account: name(home), older: before.map(name) }
+        Self { which, home: home.into(), before }
+    }
+
+    /// One entry for each data folder.
+    fn account(&self) -> String {
+        account(&self.home)
+    }
+
+    /// That of the same folder before it was moved. Its key counts until another one is kept.
+    fn older(&self) -> Option<String> {
+        (self.before)(&self.home).map(|home| account(&home))
     }
 }
 
 impl Keychain for SystemKeychain {
     fn keep(&self, keys: &[Key]) -> Result<(), String> {
-        system::keep(&self.which, &self.account, &written(keys)?)?;
+        system::keep(&self.which, &self.account(), &written(keys)?)?;
         // The new one is found first, so one that stays does no harm.
-        let _ = self.older.as_ref().map(|older| system::forget(&self.which, older));
+        let _ = self.older().map(|older| system::forget(&self.which, &older));
         Ok(())
     }
 
     fn keys(&self) -> Result<Vec<Key>, String> {
-        let mut found = system::key(&self.which, &self.account)?;
-        if let (None, Some(older)) = (&found, &self.older) {
-            found = system::key(&self.which, older)?;
+        let mut found = system::key(&self.which, &self.account())?;
+        if let (None, Some(older)) = (&found, self.older()) {
+            found = system::key(&self.which, &older)?;
         }
         found.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
     }
 
     fn forget(&self) -> Result<(), String> {
         // The older one first: when the other one is gone it would count again.
-        self.older.iter().chain([&self.account]).try_for_each(|account| system::forget(&self.which, account))
+        let all = self.older().into_iter().chain([self.account()]);
+        all.into_iter().try_for_each(|account| system::forget(&self.which, &account))
     }
 }
 

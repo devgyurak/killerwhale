@@ -22,7 +22,7 @@ use kw_ipc::DataFolder;
 
 /// The window opens after this time also when the daemon does not answer.
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
-/// How long the window waits while a `kw` moves the data folder.
+/// How long the window waits while another `kw` moves the data folder, after its own one has given up or is done.
 const LONGEST_MOVE: Duration = Duration::from_secs(30);
 
 /// Beside us in a package and in a build folder.
@@ -109,9 +109,13 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
     // The same as `kw`, or the two would use different daemons.
     let data = DataFolder::of_user().map_err(|_| t!("there is no home folder"))?;
-    if data.is_due() {
+    if data.is_due() || data.has_left_worktrees() {
         // `kw` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
         let _ = Command::new(kw_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
+    }
+    if data.is_foreign() {
+        let error = t!("another program uses this folder");
+        return Err(t!("cannot use {home}: {error}", home = data.now().display(), error = error));
     }
     let until = Instant::now() + LONGEST_MOVE;
     let wait = || {
