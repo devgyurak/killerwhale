@@ -225,6 +225,14 @@ impl Node {
     }
 
     /// The parts of the split that `path` leads to.
+    fn split(&self, path: &[usize]) -> Option<&[Part]> {
+        let Self::Split { parts, .. } = self else { return None };
+        match path {
+            [] => Some(parts),
+            [step, rest @ ..] => parts.get(*step)?.node.split(rest),
+        }
+    }
+
     fn split_mut(&mut self, path: &[usize]) -> Option<&mut [Part]> {
         let Self::Split { parts, .. } = self else { return None };
         match path {
@@ -487,13 +495,18 @@ impl Layout {
         self.focus = groups[step.from(at, groups.len())];
     }
 
+    /// Are the same groups still on its sides?
+    pub fn has(&self, border: &Border) -> bool {
+        self.root.split(&border.path).and_then(|parts| sides(parts, border.at)).as_ref() == Some(&border.sides)
+    }
+
     /// Puts a border that is held at this place, in thousandths of its split. A place and not a distance, because the
     /// mouse tells several before the window has drawn the first. False when that border is gone.
     pub fn drag(&mut self, border: &Border, to_mille: i32) -> bool {
-        let Some(parts) = self.root.split_mut(&border.path) else { return false };
-        if sides(parts, border.at).as_ref() != Some(&border.sides) {
+        if !self.has(border) {
             return false;
         }
+        let Some(parts) = self.root.split_mut(&border.path) else { return false };
         // Splitting halves shares, so they can become too small to tell places apart.
         let finer = WHOLE / parts.iter().map(|part| part.share).sum::<u32>().clamp(1, WHOLE);
         parts.iter_mut().for_each(|part| part.share *= finer);

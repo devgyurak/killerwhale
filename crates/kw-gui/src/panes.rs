@@ -270,6 +270,16 @@ impl Shell {
             if shell.read(cx).holds_border_of(&split) {
                 let style = if split.is_row { CursorStyle::ResizeColumn } else { CursorStyle::ResizeRow };
                 window.set_window_cursor_style(style);
+                // The split may have got another size while the mouse stays where it is.
+                let (own, holder, mouse) = (split.clone(), shell.clone(), window.mouse_position());
+                cx.defer(move |cx| {
+                    holder.update(cx, |shell, cx| {
+                        let has_moved = shell.held_border.as_ref().is_some_and(|held| held.to.is_some());
+                        if has_moved && shell.holds_border_of(&own) {
+                            shell.move_border(&own, mouse, cx);
+                        }
+                    });
+                });
             }
             let (own, holder) = (split.clone(), shell.clone());
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -320,6 +330,19 @@ impl Shell {
         // The system repeats where the mouse is.
         if held.to != to {
             held.to = to;
+            cx.notify();
+        }
+    }
+
+    /// Lets go of the border when another workspace is shown, and forgets it when its sides are no longer beside each
+    /// other, also when they are again later.
+    pub(crate) fn check_held_border(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = &self.held_border else { return };
+        let ui = &self.store.read(cx).ui;
+        if ui.selected.as_ref() != Some(&held.workspace) {
+            self.let_go_of_border(cx);
+        } else if !ui.layouts.get(&held.workspace).is_some_and(|layout| layout.has(&held.border)) {
+            self.held_border = None;
             cx.notify();
         }
     }

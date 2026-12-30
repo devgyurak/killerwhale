@@ -31,7 +31,7 @@ use kw_gui::link::Output;
 use kw_gui::links::Target;
 use kw_gui::motion;
 use kw_gui::news::{Herald, Notice};
-use kw_gui::shell::{LargerText, NextDecision, ShowAround, ShowKeys, ToggleSidebar, UsualText};
+use kw_gui::shell::{LargerText, NextDecision, ShowAround, ShowKeys, ToggleSidebar, UsualText, Zoom};
 use kw_gui::store::{Connection, now};
 use kw_gui::theme::Palette;
 use rstest::rstest;
@@ -1805,6 +1805,80 @@ fn given_held_border_when_another_workspace_was_shown_in_between_then_letting_go
 
     // Then
     assert_eq!(shares(&desk), [600, 400]);
+}
+
+#[test]
+fn given_held_border_when_one_part_is_shown_alone_then_it_is_let_go_of_at_once() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-zoomed");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    desk.does(Zoom);
+    let while_alone = shares(&desk);
+    desk.lets_go((900.0, 400.0));
+    desk.does(Zoom);
+    desk.hovers_at((1000.0, 400.0));
+
+    // Then
+    assert_eq!((while_alone, shares(&desk)), (vec![600, 400], vec![600, 400]));
+}
+
+#[test]
+fn given_held_border_when_the_sidebar_goes_away_then_it_stays_below_the_mouse() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-wider");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    desk.does(ToggleSidebar);
+    desk.settle();
+    let while_held = shown_shares(&desk);
+    desk.lets_go((816.0, 400.0));
+
+    // Then
+    assert!(while_held[0] > 650, "{while_held:?}");
+    assert_eq!(shares(&desk), while_held);
+}
+
+#[test]
+fn given_held_border_when_something_was_between_its_sides_for_a_while_then_it_is_held_no_more() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-between");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_layout(
+            |layout| {
+                layout.focus = layout.groups()[0].id;
+                layout.split(Edge::Right, Content::Agents);
+            },
+            cx,
+        );
+    });
+    desk.cx.run_until_parked();
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_layout(
+            |layout| {
+                let between = layout.find(&Content::Agents).unwrap();
+                layout.close(between);
+            },
+            cx,
+        );
+    });
+    desk.cx.run_until_parked();
+    let before = shares(&desk);
+    desk.lets_go((900.0, 400.0));
+
+    // Then
+    assert_eq!((before.len(), shown_shares(&desk), shares(&desk)), (2, before.clone(), before));
 }
 
 /// The window still shows the layout from before.

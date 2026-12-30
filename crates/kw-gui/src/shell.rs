@@ -402,11 +402,8 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, store, window, cx| {
-                let selected = store.read(cx).ui.selected.as_ref();
-                if shell.held_border.as_ref().is_some_and(|held| selected != Some(&held.workspace)) {
-                    shell.let_go_of_border(cx);
-                }
+            cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.check_held_border(cx);
                 shell.follow_ends(cx);
                 shell.follow(window, cx);
             }),
@@ -1772,6 +1769,8 @@ impl Render for Shell {
                 shell.step_workspace(Step::Previous, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &Zoom, _, cx| {
+                // One part alone has no borders.
+                shell.let_go_of_border(cx);
                 shell.is_zoomed = !shell.is_zoomed;
                 cx.notify();
             }))
