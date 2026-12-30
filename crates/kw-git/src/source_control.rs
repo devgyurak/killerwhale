@@ -444,7 +444,10 @@ impl SourceControl for SystemGit {
             changes: count(has(|change| change.unstaged), &["-z", "--numstat", "--no-renames"]),
             staged: count(has(|change| change.staged), &["-z", "--numstat", "-M", "--cached"]),
         };
-        Ok(WorkingTree::for_path(status, self.operation(dir)?, &counts, path))
+        let mut tree = WorkingTree::for_path(status, self.operation(dir)?, &counts, path);
+        self.count_new_lines(worktree, &mut tree.files);
+        stamp_disk(worktree, tree.files.iter_mut().filter(|file| file.area != Area::Staged));
+        Ok(tree)
     }
 
     fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError> {

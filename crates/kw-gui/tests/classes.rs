@@ -5,7 +5,7 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
@@ -347,6 +347,77 @@ fn capped_uncommitted(request: &Request, report: &ClassReport) -> Option<Result<
     }
 }
 
+fn first_delayed_uncommitted(request: &Request, report: &ClassReport) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::ChangesAt { path }, .. } if path == Path::new(EARLY_FILE) => {
+            let tree =
+                WorkingTree { head: Some("a".repeat(40)), files: vec![changed(EARLY_FILE)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
+fn delayed_change_branch(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::ChangeAt { path, .. }, .. } => {
+            told.lock().unwrap().recv().unwrap();
+            let files = vec![changed(&path.to_string_lossy())];
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
+fn staged_then_unstaged(
+    request: &Request,
+    staged: &AtomicBool,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, .. } => {
+            let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![changed(FILE)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::ChangesAt { path }, .. } if path == Path::new(EARLY_FILE) => {
+            let mut file = changed(EARLY_FILE);
+            if staged.load(Ordering::SeqCst) {
+                file.area = Area::Staged;
+            }
+            let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn blocking_branch(
     request: &Request,
     told: &Mutex<mpsc::Receiver<()>>,
@@ -394,6 +465,18 @@ fn is_early_file(request: &Request) -> bool {
 
 fn is_early_change(request: &Request) -> bool {
     matches!(request, Request::Look { look: Look::ChangeAt { path, .. }, .. } if path == Path::new(EARLY_FILE))
+}
+
+fn is_early_changes_at(request: &Request) -> bool {
+    matches!(request, Request::Look { look: Look::ChangesAt { path }, .. } if path == Path::new(EARLY_FILE))
+}
+
+fn is_early_unstaged(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Look { look: Look::Versions { path, comparison: Comparison::Unstaged, .. }, .. }
+            if path == Path::new(EARLY_FILE)
+    )
 }
 
 fn versions(desk: &Desk, wanted: &str) -> usize {
@@ -757,6 +840,96 @@ fn given_pinned_file_when_the_list_refreshes_then_its_lines_are_read_again() {
 
     // Then
     assert!(versions(&desk, EARLY_FILE) > before);
+}
+
+#[test]
+fn given_uncommitted_member_before_first_list_when_list_omits_it_then_path_lookup_opens_it() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| first_delayed_uncommitted(request, &own));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    let tree =
+        Arc::new(WorkingTree { head: Some("a".repeat(40)), files: vec![changed(FILE)], ..WorkingTree::default() });
+    view.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
+    desk.asked("the path lookup", is_early_changes_at);
+    desk.asked("the earlier file", is_early_file);
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, EARLY_FILE) > 0);
+}
+
+#[test]
+fn given_late_change_lookup_when_classes_are_chosen_then_the_choice_survives() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        delayed_change_branch(request, &told, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the pending lookup", is_early_change);
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
+fn given_pinned_uncommitted_file_when_it_becomes_unstaged_then_its_row_and_lines_update() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let staged = Arc::new(AtomicBool::new(true));
+    let own_staged = staged.clone();
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        staged_then_unstaged(request, &own_staged, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the pinned file", is_early_file);
+    desk.settle();
+    staged.store(false, Ordering::SeqCst);
+
+    // When
+    let tree =
+        Arc::new(WorkingTree { head: Some("a".repeat(40)), files: vec![changed(FILE)], ..WorkingTree::default() });
+    view.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
+    desk.asked("the unstaged lines", is_early_unstaged);
+    desk.settle();
+
+    // Then
+    assert!(desk.daemon.count(is_early_unstaged) > 0);
 }
 
 #[test]

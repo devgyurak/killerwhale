@@ -513,7 +513,12 @@ impl Overlay {
                 let rows = {
                     let every =
                         || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
-                    lay_files_isolated(every(), findings, &only)
+                    let capped: HashSet<WorkspaceId> = self
+                        .layers
+                        .iter()
+                        .filter_map(|(id, layer)| layer.set.as_ref().filter(|set| set.left_out > 0).map(|_| id.clone()))
+                        .collect();
+                    lay_files_isolated(every(), findings, &only, &capped)
                 };
                 let rows = Arc::new(rows);
                 self.isolated_files.insert(only, Arc::clone(&rows));

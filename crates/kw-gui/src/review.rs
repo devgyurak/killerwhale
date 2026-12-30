@@ -94,6 +94,10 @@ pub struct Review {
     tree: Option<Arc<WorkingTree>>,
     /// Files opened beyond the list, kept while the review is open.
     extra: Vec<(ChangedFile, Comparison)>,
+    /// The latest list without pinned files.
+    listed: Vec<(ChangedFile, Comparison)>,
+    /// Which pinned refresh round is newest.
+    refresh_id: u64,
     /// A selected destination could not be opened.
     open_error: Option<String>,
     /// A queued member destination should switch to lines once it resolves.
@@ -215,6 +219,8 @@ impl Review {
             conflicts: 0,
             tree: None,
             extra: Vec::new(),
+            listed: Vec::new(),
+            refresh_id: 0,
             open_error: None,
             awaited_lines: false,
             navigation: 0,
@@ -323,6 +329,7 @@ impl Review {
             let shown = files.iter().find(|(file, _)| file.path == *first).filter(|_| is_first);
             self.goal = shown.map(|(file, _)| (file.area, file.path.clone())).or(self.goal.take());
         }
+        self.listed = files.clone();
         for (file, comparison) in &self.extra {
             let key = (file.area, file.path.clone());
             if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
@@ -332,19 +339,7 @@ impl Review {
         self.keep_place(|sheet| {
             sheet.update(files);
         });
-        let pinned: Vec<Key> = self.extra.iter().map(|(file, _)| (file.area, file.path.clone())).collect();
-        for key in pinned {
-            if let Some(section) = self.sheet.find(&key)
-                && !matches!(self.sheet.sections()[section].load, Load::Waiting | Load::Loading)
-            {
-                self.splice(|sheet| {
-                    sheet.change(section, |section| {
-                        section.load = Load::Waiting;
-                        section.is_stale = false;
-                    })
-                });
-            }
-        }
+        self.refresh_pinned(cx);
         if let Some(goal) = self.goal.take() {
             self.place_file(goal, cx);
         }
@@ -355,13 +350,100 @@ impl Review {
                 if std::mem::take(&mut self.awaited_lines) {
                     self.show_lines(cx);
                 }
-            } else if self.is_outdated || self.scope == Scope::Uncommitted {
+            } else if self.is_outdated {
                 self.awaited = Some((path, line, is_gone));
+            } else if self.scope == Scope::Uncommitted {
+                self.awaited = Some((path.clone(), line, is_gone));
+                self.resolve_uncommitted(path, line, is_gone, cx);
             } else {
                 self.resolve_change(path, line, is_gone, cx);
             }
         }
         cx.notify();
+    }
+
+    fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
+        if self.extra.is_empty() {
+            return;
+        }
+        self.refresh_id = self.refresh_id.wrapping_add(1);
+        let token = self.refresh_id;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for (file, _) in &self.extra {
+            if !paths.contains(&file.path) {
+                paths.push(file.path.clone());
+            }
+        }
+        for path in paths {
+            let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+            let look = if scope == Scope::Uncommitted {
+                Look::ChangesAt { path: path.clone() }
+            } else {
+                Look::ChangeAt { scope, path: path.clone() }
+            };
+            let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+            cx.spawn(async move |review, cx| {
+                let Ok(reply) = reply.recv().await else { return };
+                let _ = review.update(cx, |review, cx| {
+                    if review.refresh_id != token {
+                        return;
+                    }
+                    let replacements: Vec<(ChangedFile, Comparison)> = match reply {
+                        Ok(Reply::WorkingTree(tree)) => tree
+                            .files
+                            .into_iter()
+                            .filter(|file| file.path == path || file.original.as_deref() == Some(path.as_path()))
+                            .map(|file| {
+                                let comparison =
+                                    if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                                (file, comparison)
+                            })
+                            .collect(),
+                        Ok(Reply::ChangeSet(set)) => set
+                            .files
+                            .into_iter()
+                            .filter(|file| file.path == path || file.original.as_deref() == Some(path.as_path()))
+                            .map(|file| (file, set.comparison.clone()))
+                            .collect(),
+                        _ => return,
+                    };
+                    review
+                        .extra
+                        .retain(|(file, _)| file.path != path && file.original.as_deref() != Some(path.as_path()));
+                    review.extra.extend(replacements);
+                    let mut files = review.listed.clone();
+                    for (file, comparison) in &review.extra {
+                        let key = (file.area, file.path.clone());
+                        if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                            files.push((file.clone(), comparison.clone()));
+                        }
+                    }
+                    review.keep_place(|sheet| {
+                        sheet.update(files);
+                    });
+                    let keys: Vec<Key> = review
+                        .extra
+                        .iter()
+                        .filter(|(file, _)| file.path == path || file.original.as_deref() == Some(path.as_path()))
+                        .map(|(file, _)| (file.area, file.path.clone()))
+                        .collect();
+                    for key in keys {
+                        if let Some(section) = review.sheet.find(&key)
+                            && !matches!(review.sheet.sections()[section].load, Load::Waiting | Load::Loading)
+                        {
+                            review.splice(|sheet| {
+                                sheet.change(section, |section| {
+                                    section.load = Load::Waiting;
+                                    section.is_stale = false;
+                                })
+                            });
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Changes the list without moving what the user looks at, or the line they have stepped to.
@@ -442,6 +524,7 @@ impl Review {
                 self.resolve_uncommitted(path.clone(), line, is_gone, cx);
             }
         } else {
+            self.awaited_lines = true;
             self.resolve_change(path.clone(), line, is_gone, cx);
         }
         // Nobody asks for the list of what is not committed, because it comes by itself.
@@ -471,6 +554,7 @@ impl Review {
             self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();
         } else {
+            self.awaited_lines = true;
             self.resolve_change(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();
         }
@@ -489,6 +573,7 @@ impl Review {
                 }
                 let Ok(Reply::ChangeSet(set)) = reply else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
                     cx.notify();
                     return;
                 };
@@ -499,16 +584,19 @@ impl Review {
                     .min_by_key(|file| file.area == Area::Staged);
                 let Some(file) = file else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
                     cx.notify();
                     return;
                 };
                 if review.add_pinned(file, set.comparison, cx) && review.show_place(&path, line, is_gone, cx) {
                     review.open_error = None;
                     review.awaited = None;
-                    review.awaited_lines = false;
-                    review.show_lines(cx);
+                    if std::mem::take(&mut review.awaited_lines) {
+                        review.show_lines(cx);
+                    }
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
                 }
                 cx.notify();
             });
@@ -535,6 +623,7 @@ impl Review {
                     .collect();
                 if files.is_empty() {
                     review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
                     cx.notify();
                     return;
                 }
@@ -546,10 +635,12 @@ impl Review {
                 if added && review.show_place(&path, line, is_gone, cx) {
                     review.open_error = None;
                     review.awaited = None;
-                    review.awaited_lines = false;
-                    review.show_lines(cx);
+                    if std::mem::take(&mut review.awaited_lines) {
+                        review.show_lines(cx);
+                    }
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
                 }
                 cx.notify();
             });
@@ -748,6 +839,7 @@ impl Review {
             self.choose_classes(true, cx);
             return;
         }
+        self.clear_destination();
         let before = self.shows_classes();
         self.preview_lines = false;
         self.local_classes = !self.style.shows_classes;

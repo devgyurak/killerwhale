@@ -23,7 +23,7 @@ In short:
 
 ## Limits
 
-- 1000 files per area, files up to 10 MiB, and comparisons up to 6,000,000 bytes and 120,000 lines per side. A path-specific request reads that path's uncapped metadata, including both uncommitted entries and rename sources.
+- 1000 files per area, files up to 10 MiB, and comparisons up to 6,000,000 bytes and 120,000 lines per side. A path-specific request reads that path's uncapped metadata, including both uncommitted entries, rename sources, line counts, and disk stamps.
 - What is left out is counted or named. <!-- sync: crates/kw-core/src/source_control.rs::MOST_FILES --> <!-- sync: crates/kw-core/src/diff.rs::compare -->
 
 ## One change at a time
