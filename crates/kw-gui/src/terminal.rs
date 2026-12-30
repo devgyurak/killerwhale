@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    App, AppContext, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font,
     FontFallbacks, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Modifiers, ModifiersChangedEvent,
@@ -1468,7 +1468,9 @@ impl Element for TerminalElement {
         if let Some(frame) = frame {
             // Drawing needs the application, which holds the view.
             view.update(cx, |view, cx| {
-                view.draw(frame, bounds, window, cx);
+                // It has its old size until the daemon tells the new one, and what is around it has no ground. The field to
+                // find something may be wider, and is not cut off.
+                window.with_content_mask(Some(ContentMask { bounds }), |window| view.draw(frame, bounds, window, cx));
                 view.tell_place(frame, window);
             });
         }

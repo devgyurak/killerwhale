@@ -1846,16 +1846,17 @@ fn given_held_border_when_the_sidebar_goes_away_then_it_stays_below_the_mouse(
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
     desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-wider");
+    desk.daemon.sizes("se_1");
     desk.drags_between_two_pictures((727.0, 400.0), places);
 
     // When
     desk.does(ToggleSidebar);
     desk.settle();
-    let while_held = shown_shares(&desk);
+    let (while_held, told) = (shown_shares(&desk), desk.daemon.sizes("se_1"));
     desk.lets_go((mouse, 400.0));
 
     // Then
-    assert!(while_held[0] > 600, "{while_held:?}");
+    assert!(while_held[0] > 600 && told.is_empty(), "{while_held:?} {told:?}");
     assert_eq!(shares(&desk), while_held);
 }
 
@@ -1932,7 +1933,7 @@ fn given_narrow_terminal_when_looking_for_something_then_the_whole_field_is_ther
 
 /// It keeps its size meanwhile, so its last rows have no room.
 #[test]
-fn given_terminal_below_another_when_dragging_the_border_down_then_it_does_not_run_over_the_status_bar() {
+fn given_terminal_below_another_when_moving_the_border_down_then_it_does_not_run_over_the_status_bar() {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
@@ -1949,9 +1950,13 @@ fn given_terminal_below_another_when_dragging_the_border_down_then_it_does_not_r
     // When
     desk.drags_between_two_pictures((700.0, 364.0), &[(700.0, 400.0), (700.0, 520.0)]);
 
-    // Then
     let while_held = status_bar(&mut desk, "drag-border-stacked-held");
-    assert_eq!((shown_shares(&desk)[0] > 600, before == while_held), (true, true));
+    desk.lets_go((700.0, 520.0));
+
+    // Then
+    // The daemon has not told the new size yet.
+    let after = status_bar(&mut desk, "drag-border-stacked-after");
+    assert_eq!((shares(&desk)[0] > 600, before == while_held, before == after), (true, true, true));
 }
 
 #[test]
@@ -2025,6 +2030,32 @@ fn given_border_that_is_gone_when_pressing_where_it_was_drawn_then_the_one_in_it
 
     // Then
     assert_eq!(shares(&desk), [250, 250]);
+}
+
+/// The window still shows two of them.
+#[test]
+fn given_last_terminal_when_pressing_where_a_border_was_drawn_then_its_program_is_told_the_new_size() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-last");
+    let before = *desk.daemon.sizes("se_1").last().unwrap();
+    desk.store.update(&mut desk.cx, |store, _| {
+        let layout = store.ui.layouts.get_mut(&WorkspaceId::new("ws_2")).unwrap();
+        let first = layout.tabs().next().unwrap().id;
+        layout.close(first);
+    });
+
+    // When
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+    desk.shell().update(&mut desk.cx, |_, cx| cx.notify());
+    desk.settle();
+    desk.lets_go((816.0, 400.0));
+    desk.settle();
+
+    // Then
+    let after = desk.daemon.sizes("se_1");
+    assert!(after.last().is_some_and(|after| after.cols > before.cols), "{before:?} {after:?}");
 }
 
 /// Its ground is lower than the row, but nothing may go past it.

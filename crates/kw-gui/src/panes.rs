@@ -237,17 +237,14 @@ impl Shell {
     fn border(&self, split: &Rc<DrawnSplit>, parts: &[Part], at: usize, cx: &Context<Self>) -> AnyElement {
         let (own, end) = (split.clone(), split.ends[at]);
         let border = Border::new(&split.path, parts, at).zip(split.workspace.clone());
-        let pressed = cx.listener(move |shell, event: &MouseDownEvent, _, _| {
+        let pressed = cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
             let (place, room) = (own.along(event.position), own.room());
             let grip = place - room.0 - room.1 * end;
-            let held = border.clone();
-            shell.held_border = held.map(|(border, workspace)| HeldBorder {
-                workspace,
-                border,
-                grip,
-                pressed: (place, room),
-                to: None,
-            });
+            let Some((border, workspace)) = border.clone() else { return };
+            shell.held_border = Some(HeldBorder { workspace, border, grip, pressed: (place, room), to: None });
+            shell.keep_terminal_sizes(true, cx);
+            // The window may still show one that is gone.
+            shell.check_held_border(cx);
         });
         let handle = div().id(SharedString::from(format!("border-{:?}-{at}", split.path))).absolute();
         let handle = if split.is_row {
@@ -446,9 +443,6 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // A terminal keeps its size meanwhile, and may have no room. At other times what lies above it, such as
-                    // the field to find something, may be wider than a narrow one.
-                    .when(self.held_border.is_some(), |part| part.overflow_hidden())
                     // The part without the keyboard steps back a little, into its own color.
                     .when(is_terminal, |part| part.bg(self.terminal_ground()))
                     .relative()
