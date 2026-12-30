@@ -258,6 +258,9 @@ pub struct Status {
     /// Tracked background subagents that ended and whose notification is still owed.
     #[serde(default)]
     owed_notifications: Vec<String>,
+    /// Subagents whose stop arrived before their launch report was heard.
+    #[serde(default)]
+    ended_subagents: Vec<String>,
     /// Number of finished turns, to notice a whole turn between two glances.
     #[serde(default)]
     finishes: u64,
@@ -317,6 +320,7 @@ impl Status {
             grok_unknown: false,
             grok_finished: Vec::new(),
             owed_notifications: Vec::new(),
+            ended_subagents: Vec::new(),
             finishes: 0,
             before_ask: None,
             title_worked: false,
@@ -605,6 +609,13 @@ impl Status {
 
     pub fn note_background_started(&mut self, id: Option<&str>) {
         let id = id.unwrap_or_default().to_owned();
+        if self.ended_subagents.iter().any(|known| known == &id) {
+            self.ended_subagents.retain(|known| known != &id);
+            if !self.owed_notifications.contains(&id) {
+                self.owed_notifications.push(id);
+            }
+            return;
+        }
         if !self.started_background.contains(&id) {
             self.started_background.push(id);
         }
@@ -661,7 +672,7 @@ impl Status {
     pub fn set_background_tasks(&mut self, ids: &[String]) {
         if self.activity == Activity::Background || self.pending.is_some() || self.saved.is_some() {
             self.waiting_tasks = ids.to_vec();
-        } else if self.activity == Activity::Working {
+        } else if matches!(self.activity, Activity::Working | Activity::NeedsYou(_)) {
             for id in ids {
                 if !self.started_background.contains(id) {
                     self.started_background.push(id.clone());
@@ -851,7 +862,7 @@ impl Status {
     fn rest(&mut self, now: Millis) {
         match self.activity {
             Activity::Unknown => self.enter(Activity::Idle, now),
-            Activity::Working if self.pending.is_some() => self.wait_or_finish(now),
+            Activity::Working | Activity::NeedsYou(_) if self.pending.is_some() => self.wait_or_finish(now),
             Activity::Working | Activity::NeedsYou(_) => {
                 if !self.started_background.is_empty() {
                     let ids = std::mem::take(&mut self.started_background);
@@ -1441,6 +1452,11 @@ impl Status {
                     self.background_ended(Some(id));
                     if tracked && !self.owed_notifications.iter().any(|known| known == id) {
                         self.owed_notifications.push(id.to_owned());
+                    } else if !tracked && !id.is_empty() && !self.ended_subagents.iter().any(|known| known == id) {
+                        self.ended_subagents.push(id.to_owned());
+                        if self.ended_subagents.len() > MAX_ASKED {
+                            self.ended_subagents.remove(0);
+                        }
                     }
                     if self.background_done {
                         self.background_done_at.get_or_insert(now);
@@ -3912,6 +3928,60 @@ mod tests {
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
         assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_open_question_when_child_stops_with_running_shell_then_escape_waits_with_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(PERMISSION, &call("", "q1", ""), Source::Hook, 2);
+
+        // When
+        status.set_background_tasks(&["a1".into(), "sh".into()]);
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 3);
+        let kept = status.started_background.clone();
+        status.apply_call(Signal::Working, &call("", "q1", ""), Source::Hook, 4);
+        status.interrupt(5);
+        status.settle(5 + SETTLE, true);
+        status.settle(5 + 2 * SETTLE, true);
+
+        // Then
+        assert_eq!(kept, ["sh"]);
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_program_question_on_background_wait_when_it_rests_then_it_returns_to_wait() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn), (2, Source::Hook, DONE_BUT_BUSY)]);
+        status.set_background_tasks(&["bg".into()]);
+        status.apply_call(PERMISSION, &call("", "", ""), Source::Program, 2 + YIELD);
+
+        // When
+        status.apply(Signal::Resting, Source::Program, 2 + YIELD + 1);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+    }
+
+    #[test]
+    fn given_child_stop_before_its_launch_when_started_later_then_it_is_owed_not_running() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 2);
+
+        // When
+        status.note_background_started(Some("a1"));
+        status.interrupt(3);
+        status.settle(3 + SETTLE, true);
+        status.settle(3 + 2 * SETTLE, true);
+
+        // Then
+        assert!(status.started_background.is_empty());
+        assert_eq!(status.owed_notifications, ["a1"]);
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert!(!status.might_have_background());
     }
 
     #[test]
