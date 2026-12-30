@@ -275,6 +275,7 @@ mod tests {
             in_front: false,
             title_applied_at: 0,
             folders: Vec::new(),
+            title_seen: false,
             ended_at: None,
             cut_off: false,
             limited: None,

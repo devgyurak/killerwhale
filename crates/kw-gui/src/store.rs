@@ -971,7 +971,14 @@ impl Store {
             }
         }
         let names: Vec<&str> = folders.iter().map(String::as_str).collect();
-        let summary = kw_core::agent::summary_with(agent.kind, &session.title, &names)?;
+        let summary = kw_core::agent::summary_with(agent.kind, &session.title, &names).or_else(|| {
+            if agent.title_seen {
+                let plain = kw_core::agent::plain_title(&session.title);
+                (!plain.is_empty()).then_some(plain)
+            } else {
+                None
+            }
+        })?;
         let program = session.command.first().and_then(|program| program.rsplit('/').next());
         let is_place = names.iter().any(|name| kw_core::agent::folder_matches(&summary, name));
         let is_program = program.is_some_and(|program| program.eq_ignore_ascii_case(&summary));

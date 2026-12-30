@@ -316,7 +316,12 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     {
         return true;
     }
-    if lower.starts_with('-') || lower.starts_with('~') || lower.starts_with('/') || lower.starts_with('\\') {
+    if lower.starts_with('-')
+        || lower.starts_with('~')
+        || lower.starts_with('/')
+        || lower.starts_with('\\')
+        || text.starts_with('%')
+    {
         return true;
     }
     let mut words = text.split_whitespace();
@@ -810,6 +815,18 @@ mod tests {
     fn given_exec_script_with_arguments_when_checking_shell_like_then_it_counts_as_shell() {
         // Given
         let title = "exec ./start-codex.sh --fast";
+
+        // When
+        let shell = looks_like_shell_title(AgentKind::Codex, title);
+
+        // Then
+        assert!(shell);
+    }
+
+    #[test]
+    fn given_percent_job_title_when_checking_shell_like_then_it_counts_as_shell() {
+        // Given
+        let title = "%1";
 
         // When
         let shell = looks_like_shell_title(AgentKind::Codex, title);

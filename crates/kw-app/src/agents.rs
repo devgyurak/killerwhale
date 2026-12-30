@@ -667,6 +667,7 @@ impl Table {
             if let Some(entry) = marked_title(agent, &place.title) {
                 self.marked_titles.insert(place.session.clone(), entry);
             }
+            agent.title_seen = known_content && !title_has_own_mark(agent.kind, &place.title);
         }
         if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
             let belongs = match (at_front, &for_agent) {
@@ -719,7 +720,7 @@ impl Table {
                         &held.title,
                     );
                     now >= start.saturating_add(OWN_TITLE_DELAY)
-                        && held.title_at >= start.saturating_add(OWN_TITLE_DELAY)
+                        && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
                         && !title_has_own_mark(agent.kind, &held.title)
                         && !looks_like_shell_title(agent.kind, &held.title)
                         && matched
@@ -748,6 +749,11 @@ impl Table {
                 {
                     changed |= agent.status.apply(signal, Source::Title, now);
                 }
+                let known_same = self
+                    .marked_titles
+                    .get(&session)
+                    .is_some_and(|(owner, text)| *owner == id && text == held.title.trim());
+                agent.title_seen = known_same && !title_has_own_mark(agent.kind, &held.title);
                 agent.title_applied_at = held.title_at;
             }
         }
@@ -861,6 +867,7 @@ fn record(agent: &Agent) -> Option<Change> {
             title_owner: false,
             in_front: false,
             title_applied_at: 0,
+            title_seen: false,
             ..agent.clone()
         },
     )
@@ -1477,6 +1484,7 @@ impl Agents {
             in_front: false,
             title_applied_at: 0,
             folders: Vec::new(),
+            title_seen: false,
             ended_at: None,
             cut_off: false,
             limited: None,
@@ -2131,7 +2139,6 @@ impl Agents {
             }
         }
         let known_marked = table.marked_titles.get(session).cloned();
-        let front_since = table.front_since.clone();
         let claim = TitleClaim { title, title_at, front, fresh: true };
         let (chosen, _) = self.choose_title_owner(&mut table, session, &claim, processes);
         let mut applied = chosen.is_some();
@@ -2148,9 +2155,7 @@ impl Agents {
                     let live = agent
                         .pid
                         .is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
-                    let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
-                    title_at >= start.saturating_add(OWN_TITLE_DELAY)
-                        && !title_has_own_mark(agent.kind, title)
+                    !title_has_own_mark(agent.kind, title)
                         && !looks_like_shell_title(agent.kind, title)
                         && live
                         && title_front_matches(
@@ -2216,12 +2221,16 @@ impl Agents {
         }
         if let Some(id) = applied_id {
             let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            let known_same = known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim());
             if marked {
                 if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
                     table.marked_titles.insert(session.clone(), entry);
                 }
-            } else if !known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim()) {
+            } else if !known_same {
                 table.marked_titles.remove(session);
+            }
+            if let Some(agent) = table.records.get_mut(&id) {
+                agent.title_seen = !marked && known_same;
             }
         } else if !held {
             table.marked_titles.remove(session);
@@ -2366,12 +2375,16 @@ impl Agents {
         }
         if let Some(id) = applied_id {
             let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            let known_same = known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim());
             if marked {
                 if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
                     table.marked_titles.insert(session.clone(), entry);
                 }
-            } else if !known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim()) {
+            } else if !known_same {
                 table.marked_titles.remove(session);
+            }
+            if let Some(agent) = table.records.get_mut(&id) {
+                agent.title_seen = !marked && known_same;
             }
         }
         changed
