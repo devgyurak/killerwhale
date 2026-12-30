@@ -491,12 +491,19 @@ impl Overlay {
                 let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
                 lay_files(every(), findings)
             };
-            self.has_shared_files = built.iter().any(SharedFile::is_shared);
-            self.shared_workspaces = built
+            let capped = self.layers.iter().any(|(_, layer)| layer.set.as_ref().is_some_and(|set| set.left_out > 0));
+            let changed_layers = self.layers.iter().filter(|(_, layer)| layer.has_changes()).count();
+            self.has_shared_files = built.iter().any(SharedFile::is_shared) || capped && changed_layers > 1;
+            let mut shared_workspaces: HashSet<WorkspaceId> = built
                 .iter()
                 .filter(|file| file.is_shared())
                 .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
                 .collect();
+            if capped && changed_layers > 1 {
+                shared_workspaces
+                    .extend(self.layers.iter().filter(|(_, layer)| layer.has_changes()).map(|(id, _)| id.clone()));
+            }
+            self.shared_workspaces = shared_workspaces;
             self.shared_files = Some(Arc::new(built));
         }
         let files = if let Some(only) = self.isolated.clone() {

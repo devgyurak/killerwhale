@@ -165,6 +165,23 @@ fn given_staged_and_newer_content_when_comparing_then_each_comparison_has_its_ow
     assert_eq!(between, Versions { before: Content::Missing, after: text("one\n") });
 }
 
+#[test]
+fn given_staged_rename_with_a_new_edit_when_reading_one_file_then_it_keeps_its_original_path() {
+    // Given
+    let repo = repo();
+    let renamed = "packages/web/src/renamed.ts";
+    repo.write(FILE, "one\ntwo\nthree\nfour\nfive\n");
+    repo.commit_all("longer");
+    repo.git(&["mv", FILE, renamed]);
+    repo.write(renamed, "one\ntwo\nthree\nfour\nfive\nsix\n");
+
+    // When
+    let tree = repo.git.working_file(&repo.dir(), Path::new(renamed)).unwrap();
+
+    // Then
+    assert!(tree.files.iter().any(|file| file.original.as_deref() == Some(Path::new(FILE))), "{:?}", tree.files);
+}
+
 #[rstest]
 #[case::new_file("new.txt", Content::Missing, text("new\n"))]
 #[case::deleted_file(FILE, text("one\n"), Content::Missing)]

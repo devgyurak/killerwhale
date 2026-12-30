@@ -12,7 +12,7 @@ use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
     Area, Branch, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Digest, Discard, Distance, Exchange,
-    LineCount, Operation, Versions, WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
+    LineCount, Operation, Scope, Versions, WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
 };
 
 use crate::run::Invocation;
@@ -388,7 +388,12 @@ impl SystemGit {
 
 impl SystemGit {
     /// Without a parent everything is new.
-    fn changes_between(&self, dir: &Path, parent: Option<String>, commit: String) -> Result<ChangeSet, GitError> {
+    fn changes_between_files(
+        &self,
+        dir: &Path,
+        parent: Option<String>,
+        commit: String,
+    ) -> Result<(Comparison, Vec<ChangedFile>), GitError> {
         let list = |kind: &str| {
             let tree = ["-c", "core.quotePath=false", "diff-tree", "-z", "-r", "-M", "--no-commit-id", "--root", kind];
             let ends: Vec<_> = parent.iter().chain([&commit]).map(String::as_str).collect();
@@ -397,11 +402,51 @@ impl SystemGit {
         let counts = parse_line_counts(&list("--numstat")?);
         let files = parse_raw_diff(&list("--raw")?, &counts);
         let files = files.ok_or_else(|| failed("diff-tree", "its list cannot be read"))?;
-        Ok(ChangeSet::new(Comparison::Between(parent, commit), files))
+        Ok((Comparison::Between(parent, commit), files))
+    }
+
+    fn changes_between(&self, dir: &Path, parent: Option<String>, commit: String) -> Result<ChangeSet, GitError> {
+        let (comparison, files) = self.changes_between_files(dir, parent, commit)?;
+        Ok(ChangeSet::new(comparison, files))
+    }
+
+    fn changes_since_files(
+        &self,
+        worktree: &CanonicalPath,
+        base: &str,
+    ) -> Result<(Comparison, Vec<ChangedFile>), GitError> {
+        let dir = worktree.as_path();
+        let from = self.fork_point(worktree, base)?;
+        let counts = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
+        let raw = self.diff(dir, &["-z", "--raw", "--no-abbrev", "-M", &from])?;
+        let files = parse_raw_diff(&raw, &counts).ok_or_else(|| failed("diff", "its list cannot be read"))?;
+        let status = self.status_of_new(worktree)?;
+        let mut files: Vec<_> = files.into_iter().chain(status).collect();
+        self.count_new_lines(worktree, &mut files);
+        stamp_disk(worktree, files.iter_mut());
+        Ok((Comparison::Since(from), files))
     }
 }
 
 impl SourceControl for SystemGit {
+    fn working_file(&self, worktree: &CanonicalPath, path: &Path) -> Result<WorkingTree, GitError> {
+        let dir = worktree.as_path();
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
+        let status = self.parse(self.ok(Invocation::read(dir, &args))?)?;
+        let has = |side: fn(&kw_core::git::FileChange) -> Option<ChangeKind>| {
+            status.changes.iter().filter_map(side).any(|kind| kind != ChangeKind::Untracked)
+        };
+        let count = |wanted: bool, args: &[&str]| {
+            let output = if wanted { self.diff(dir, args).unwrap_or_default() } else { Vec::new() };
+            parse_line_counts(&output)
+        };
+        let counts = Counts {
+            changes: count(has(|change| change.unstaged), &["-z", "--numstat", "--no-renames"]),
+            staged: count(has(|change| change.staged), &["-z", "--numstat", "-M", "--cached"]),
+        };
+        Ok(WorkingTree::for_path(status, self.operation(dir)?, &counts, path))
+    }
+
     fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError> {
         let dir = worktree.as_path();
         let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
@@ -544,16 +589,30 @@ impl SourceControl for SystemGit {
     }
 
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
-        let dir = worktree.as_path();
-        let from = self.fork_point(worktree, base)?;
-        let counts = parse_line_counts(&self.diff(dir, &["-z", "--numstat", "-M", &from])?);
-        let raw = self.diff(dir, &["-z", "--raw", "--no-abbrev", "-M", &from])?;
-        let files = parse_raw_diff(&raw, &counts).ok_or_else(|| failed("diff", "its list cannot be read"))?;
-        let status = self.status_of_new(worktree)?;
-        let mut files: Vec<_> = files.into_iter().chain(status).collect();
-        self.count_new_lines(worktree, &mut files);
-        stamp_disk(worktree, files.iter_mut());
-        Ok(ChangeSet::new(Comparison::Since(from), files))
+        let (comparison, files) = self.changes_since_files(worktree, base)?;
+        Ok(ChangeSet::new(comparison, files))
+    }
+
+    fn change_at(&self, worktree: &CanonicalPath, scope: &Scope, path: &Path) -> Result<ChangeSet, GitError> {
+        let (comparison, files) = match scope {
+            Scope::Since(Some(base)) => self.changes_since_files(worktree, base)?,
+            Scope::Incoming(base) => {
+                let from = self.fork_point(worktree, base)?;
+                let to = self.existing_commit(worktree, base)?;
+                self.changes_between_files(worktree.as_path(), Some(from), to)?
+            }
+            Scope::Commit(id) => {
+                let commit = self.existing_commit(worktree, id)?;
+                let parent = self.commit_of(worktree.as_path(), &format!("{commit}^"))?;
+                self.changes_between_files(worktree.as_path(), parent, commit)?
+            }
+            Scope::Since(None) | Scope::Uncommitted => {
+                return Err(GitError::Refused("the scope needs a resolved base".into()));
+            }
+        };
+        let files =
+            files.into_iter().filter(|file| file.path == path || file.original.as_deref() == Some(path)).collect();
+        Ok(ChangeSet { comparison, files, left_out: 0, rest: 0 })
     }
 
     fn changes_in(&self, worktree: &CanonicalPath, commit: &str) -> Result<ChangeSet, GitError> {

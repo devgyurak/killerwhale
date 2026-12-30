@@ -500,6 +500,109 @@ fn truncated_hidden_conflict(request: &Request) -> Option<Result<Reply, Failure>
     }
 }
 
+/// The hidden list is capped before `z.txt` and the conflict leaves some files unnamed.
+fn truncated_unnamed_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str| {
+        json!({
+            "path": path, "area": "changes", "kind": "modified", "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            let files: Vec<String> = (0..50).map(|at| format!("other{at}.txt")).collect();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_3", "conflict": {"files": files, "count": 51}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md")],
+                "ws_2" => vec![file("z.txt")],
+                "ws_3" => (0..1001).map(|at| file(&format!("src/d{at:04}.txt"))).collect(),
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
+/// The hidden capped list omits `z.txt` and conflicts for `ws_3` could not be checked.
+fn capped_blind_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: String| {
+        json!({
+            "path": path, "area": "changes", "kind": "modified", "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes.clear();
+            found.blind = serde_json::from_value(json!([{"workspace": "ws_3", "why": "git took too long"}])).unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files: Vec<_> = match workspace.as_str() {
+                "ws_1" => vec![file("README.md".to_owned())],
+                "ws_2" => vec![file("z.txt".to_owned())],
+                "ws_3" => {
+                    let mut files: Vec<_> = (0..1000).map(|at| file(format!("src/d{at:04}.txt"))).collect();
+                    files.push(file("z.txt".to_owned()));
+                    files
+                }
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
+/// The hidden list is capped before `z.txt`, which the named conflict still attributes to it.
+fn capped_overlap_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: String| {
+        json!({
+            "path": path, "area": "changes", "kind": "modified", "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_3", "conflict": {"files": ["z.txt"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files: Vec<_> = match workspace.as_str() {
+                "ws_1" => vec![file("README.md".to_owned())],
+                "ws_2" => vec![file("z.txt".to_owned())],
+                "ws_3" => {
+                    let mut files: Vec<_> = (0..1000).map(|at| file(format!("src/d{at:04}.txt"))).collect();
+                    files.push(file("z.txt".to_owned()));
+                    files
+                }
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -805,6 +908,50 @@ fn given_isolated_worktree_when_hidden_list_omits_conflicting_file_then_its_row_
 
     // Then
     assert_eq!(listed(&desk), ["z.txt: ws_2 (conflict)", "a.txt: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_capped_hidden_list_when_it_could_overlap_then_conflicts_are_looked_for_and_shown() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), capped_overlap_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert!(desk.daemon.count(|request| matches!(request, Request::FindConflicts { .. })) > 0);
+    assert_eq!(listed(&desk), ["z.txt: ws_2 (conflict)"]);
+}
+
+#[test]
+fn given_hidden_list_omits_row_when_conflict_is_unnamed_then_the_row_is_unknown() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), truncated_unnamed_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["z.txt: ws_2 (unknown)"]);
+}
+
+#[test]
+fn given_capped_hidden_list_when_conflicts_cannot_be_checked_then_the_blind_note_is_shown() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), capped_blind_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+    let why = gaps(&desk);
+
+    // Then
+    assert!(why.contains(&"Nobody knows whether checkout conflicts: git took too long".to_owned()), "{why:?}");
 }
 
 #[test]

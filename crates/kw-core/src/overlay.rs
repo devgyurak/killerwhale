@@ -165,6 +165,8 @@ fn fit_with(
                 if !conflicts.contains(&pair) {
                     conflicts.push(pair);
                 }
+            } else if clash.conflict.count as usize > clash.conflict.files.len() {
+                is_unknown = true;
             }
         }
     }

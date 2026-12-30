@@ -230,6 +230,10 @@ fn later_branch(
         Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
             Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
         }
+        Request::Look { look: Look::ChangeAt { path, .. }, .. } => {
+            let files = vec![changed(&path.to_string_lossy())];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
         Request::Look { look: Look::Versions { .. }, .. } => {
             Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
         }
@@ -297,6 +301,52 @@ fn refresh_branch(
     }
 }
 
+fn plain_branch(request: &Request, report: &ClassReport, missing: bool) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::ChangeAt { path, .. }, .. } => {
+            let files = if missing { Vec::new() } else { vec![changed(&path.to_string_lossy())] };
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            let versions = if missing {
+                Versions { before: Content::Missing, after: Content::Missing }
+            } else {
+                Versions { before: text("total: Money"), after: text("lines: list") }
+            };
+            Some(Ok(Reply::Versions(Box::new(versions))))
+        }
+        _ => None,
+    }
+}
+
+fn capped_uncommitted(request: &Request, report: &ClassReport) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, .. } => {
+            let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![changed(FILE)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::ChangesAt { path }, .. } if path == Path::new(EARLY_FILE) => {
+            let tree =
+                WorkingTree { head: Some("a".repeat(40)), files: vec![changed(EARLY_FILE)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn blocking_branch(
     request: &Request,
     told: &Mutex<mpsc::Receiver<()>>,
@@ -340,6 +390,10 @@ fn is_later_file(request: &Request) -> bool {
 
 fn is_early_file(request: &Request) -> bool {
     matches!(request, Request::Look { look: Look::Versions { path, .. }, .. } if path == Path::new(EARLY_FILE))
+}
+
+fn is_early_change(request: &Request) -> bool {
+    matches!(request, Request::Look { look: Look::ChangeAt { path, .. }, .. } if path == Path::new(EARLY_FILE))
 }
 
 fn versions(desk: &Desk, wanted: &str) -> usize {
@@ -629,6 +683,80 @@ fn given_member_beyond_file_list_when_clicked_then_its_lines_are_requested_direc
     // Then
     assert!(versions(&desk, EARLY_FILE) > 0);
     assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
+fn given_uncommitted_member_beyond_file_list_when_clicked_then_path_lookup_opens_it() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| capped_uncommitted(request, &own));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the earlier file", is_early_file);
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, EARLY_FILE) > 0);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
+fn given_stale_class_destination_when_clicked_then_the_diagram_stays_with_an_error() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| plain_branch(request, &own, true));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the check", is_early_change);
+    desk.settle();
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
+fn given_pinned_file_when_the_list_refreshes_then_its_lines_are_read_again() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| plain_branch(request, &own, false));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the direct file", is_early_file);
+    desk.settle();
+    let before = versions(&desk, EARLY_FILE);
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(FILE.into(), Some(1), false, cx));
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, EARLY_FILE) > before);
 }
 
 #[test]

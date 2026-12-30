@@ -25,7 +25,7 @@ use kw_core::pull_request::PullRequest;
 use kw_core::removal::{Known, Working};
 use kw_core::session::GridSize;
 use kw_core::source_control::{
-    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Scope, Versions, WorkingTree,
 };
 use kw_core::transcript::Record;
 use zeroize::Zeroizing;
@@ -193,6 +193,14 @@ pub trait Git: Send + Sync {
 /// Work with the changes of one working tree. Paths are relative to its root and always meant literally.
 pub trait SourceControl: Send + Sync {
     fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError>;
+    /// The changes of one path, without the cap of the whole working tree.
+    fn working_file(&self, _: &CanonicalPath, _: &Path) -> Result<WorkingTree, GitError> {
+        Err(GitError::Refused("single file changes are not supported".into()))
+    }
+    /// What one scope changed at one path, without the cap of the whole list.
+    fn change_at(&self, _: &CanonicalPath, _: &Scope, _: &Path) -> Result<ChangeSet, GitError> {
+        Err(GitError::Refused("single path changes are not supported".into()))
+    }
     /// Both versions of a file. `original` is its name in the first one, if that was another.
     fn versions(
         &self,

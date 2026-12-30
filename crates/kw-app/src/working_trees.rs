@@ -135,6 +135,14 @@ impl WorkingTrees {
     ) -> Result<Reply, Failure> {
         Ok(match look {
             Look::Changes => Reply::WorkingTree(Box::new(self.git.working_tree(worktree)?)),
+            Look::ChangesAt { path } => Reply::WorkingTree(Box::new(self.git.working_file(worktree, &path)?)),
+            Look::ChangeAt { scope, path } => {
+                let scope = match scope {
+                    Scope::Since(None) => Scope::Since(Some(base()?)),
+                    scope => scope,
+                };
+                Reply::ChangeSet(Box::new(self.git.change_at(worktree, &scope, &path)?))
+            }
             Look::Versions { path, original, comparison } => {
                 Reply::Versions(Box::new(self.git.versions(worktree, &path, original.as_deref(), &comparison)?))
             }

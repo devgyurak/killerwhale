@@ -92,14 +92,14 @@ pub struct Review {
     conflicts: usize,
     /// The tree the list belongs to.
     tree: Option<Arc<WorkingTree>>,
-    /// The comparison of the last list, for opening files beyond its cap.
-    comparison: Option<Comparison>,
     /// Files opened beyond the list, kept while the review is open.
     extra: Vec<(ChangedFile, Comparison)>,
     /// A selected destination could not be opened.
     open_error: Option<String>,
     /// A queued member destination should switch to lines once it resolves.
     awaited_lines: bool,
+    /// Changes whenever a newer destination supersedes an asynchronous lookup.
+    navigation: u64,
     /// None is all.
     only: Option<(BTreeSet<PathBuf>, PathBuf)>,
     is_listing: bool,
@@ -214,10 +214,10 @@ impl Review {
             left_out: 0,
             conflicts: 0,
             tree: None,
-            comparison: None,
             extra: Vec::new(),
             open_error: None,
             awaited_lines: false,
+            navigation: 0,
             only: None,
             is_listing: false,
             is_outdated: false,
@@ -256,7 +256,7 @@ impl Review {
                 let files = own.map(|file| (file.clone(), comparison(file.area))).collect();
                 self.conflicts = tree.of(Area::Conflicts).count();
                 self.left_out = tree.left_out;
-                self.receive(files, None, cx);
+                self.receive(files, cx);
             }
             // The first tree arrives together with the list that `new` asked for.
             Scope::Since(_) if !is_first => self.ask_files(cx),
@@ -283,7 +283,7 @@ impl Review {
                     let set = *set;
                     review.left_out = set.left_out;
                     let files = set.files.into_iter().map(|file| (file, set.comparison.clone())).collect();
-                    review.receive(files, Some(set.comparison), cx);
+                    review.receive(files, cx);
                 }
                 Ok(_) => {}
                 Err(failure) => {
@@ -312,14 +312,8 @@ impl Review {
         .detach();
     }
 
-    fn receive(
-        &mut self,
-        files: Vec<(ChangedFile, Comparison)>,
-        comparison: Option<Comparison>,
-        cx: &mut Context<Self>,
-    ) {
+    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
-        self.comparison = comparison;
         let is_first = !std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
         if let Some((only, first)) = &self.only {
@@ -338,14 +332,24 @@ impl Review {
         self.keep_place(|sheet| {
             sheet.update(files);
         });
+        let pinned: Vec<Key> = self.extra.iter().map(|(file, _)| (file.area, file.path.clone())).collect();
+        for key in pinned {
+            if let Some(section) = self.sheet.find(&key)
+                && !matches!(self.sheet.sections()[section].load, Load::Waiting | Load::Loading)
+            {
+                self.splice(|sheet| {
+                    sheet.change(section, |section| {
+                        section.load = Load::Waiting;
+                        section.is_stale = false;
+                    })
+                });
+            }
+        }
         if let Some(goal) = self.goal.take() {
             self.place_file(goal, cx);
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
-            let mut is_shown = self.show_place(&path, line, is_gone, cx);
-            if !is_shown && self.pin_path(&path, is_gone, cx) {
-                is_shown = self.show_place(&path, line, is_gone, cx);
-            }
+            let is_shown = self.show_place(&path, line, is_gone, cx);
             if is_shown {
                 self.open_error = None;
                 if std::mem::take(&mut self.awaited_lines) {
@@ -353,6 +357,8 @@ impl Review {
                 }
             } else if self.is_outdated || self.scope == Scope::Uncommitted {
                 self.awaited = Some((path, line, is_gone));
+            } else {
+                self.resolve_change(path, line, is_gone, cx);
             }
         }
         cx.notify();
@@ -384,6 +390,7 @@ impl Review {
         self.wanted = None;
         self.goal = None;
         self.awaited_lines = false;
+        self.navigation = self.navigation.wrapping_add(1);
     }
 
     /// Goes to a file, now or when it is listed, without changing the display mode again.
@@ -426,28 +433,32 @@ impl Review {
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
         self.clear_destination();
         self.open_error = None;
-        let mut is_shown = self.show_place(&path, line, is_gone, cx);
-        if !is_shown && self.pin_path(&path, is_gone, cx) {
-            is_shown = self.show_place(&path, line, is_gone, cx);
-        }
-        if is_shown || !self.is_listed || self.scope == Scope::Uncommitted {
+        let is_shown = self.show_place(&path, line, is_gone, cx);
+        if is_shown {
             self.show_lines(cx);
+        } else if !self.is_listed || self.scope == Scope::Uncommitted {
+            self.show_lines(cx);
+            if self.scope == Scope::Uncommitted {
+                self.resolve_uncommitted(path.clone(), line, is_gone, cx);
+            }
+        } else {
+            self.resolve_change(path.clone(), line, is_gone, cx);
         }
         // Nobody asks for the list of what is not committed, because it comes by itself.
-        self.awaited = (!is_shown || self.scope != Scope::Uncommitted).then_some((path, line, is_gone));
+        self.awaited = (is_shown && self.scope != Scope::Uncommitted
+            || !is_shown && (!self.is_listed || self.scope == Scope::Uncommitted))
+            .then_some((path, line, is_gone));
         // This list may be older than what was seen, and so may be the lines of the file.
         if self.is_listed {
             self.ask_files(cx);
         }
+        cx.notify();
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
         self.clear_destination();
         self.open_error = None;
-        let mut is_shown = self.show_place(path, Some(line), is_gone, cx);
-        if !is_shown && self.pin_path(path, is_gone, cx) {
-            is_shown = self.show_place(path, Some(line), is_gone, cx);
-        }
+        let is_shown = self.show_place(path, Some(line), is_gone, cx);
         if is_shown {
             self.show_lines(cx);
         } else if !self.is_listed {
@@ -457,33 +468,106 @@ impl Review {
             self.open_error = Some(t!("The file could not be read").to_owned());
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
             self.awaited_lines = true;
+            self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();
         } else {
-            self.open_error = Some(t!("The file could not be read").to_owned());
+            self.resolve_change(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();
         }
     }
 
-    fn pin_path(&mut self, path: &Path, is_gone: bool, cx: &mut Context<Self>) -> bool {
-        let Some(comparison) = self.comparison.clone() else { return false };
-        let key = (Area::Changes, path.to_path_buf());
-        if self.sheet.find(&key).is_none() {
-            let file = ChangedFile {
-                path: path.to_path_buf(),
-                original: None,
-                area: Area::Changes,
-                kind: if is_gone { ChangeKind::Deleted } else { ChangeKind::Modified },
-                conflict: None,
-                submodule: None,
-                lines: None,
-                stamp: 0,
-                on_disk: 0,
-            };
-            self.extra.push((file.clone(), comparison.clone()));
-            self.sheet.add(file, comparison);
-            self.list.reset(self.sheet.len());
-            cx.notify();
+    fn resolve_change(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        let token = self.navigation;
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let look = Look::ChangeAt { scope, path: path.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else { return };
+            let _ = review.update(cx, |review, cx| {
+                if review.navigation != token {
+                    return;
+                }
+                let Ok(Reply::ChangeSet(set)) = reply else {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    cx.notify();
+                    return;
+                };
+                let file = set
+                    .files
+                    .into_iter()
+                    .filter(|file| file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    .min_by_key(|file| file.area == Area::Staged);
+                let Some(file) = file else {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    cx.notify();
+                    return;
+                };
+                if review.add_pinned(file, set.comparison, cx) && review.show_place(&path, line, is_gone, cx) {
+                    review.open_error = None;
+                    review.awaited = None;
+                    review.awaited_lines = false;
+                    review.show_lines(cx);
+                } else {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn resolve_uncommitted(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        let token = self.navigation;
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let look = Look::ChangesAt { path: path.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else { return };
+            let _ = review.update(cx, |review, cx| {
+                if review.navigation != token {
+                    return;
+                }
+                let Ok(Reply::WorkingTree(tree)) = reply else { return };
+                let files: Vec<_> = tree
+                    .files
+                    .into_iter()
+                    .filter(|file| file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    .collect();
+                if files.is_empty() {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    cx.notify();
+                    return;
+                }
+                let mut added = true;
+                for file in files {
+                    let comparison = if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                    added &= review.add_pinned(file, comparison, cx);
+                }
+                if added && review.show_place(&path, line, is_gone, cx) {
+                    review.open_error = None;
+                    review.awaited = None;
+                    review.awaited_lines = false;
+                    review.show_lines(cx);
+                } else {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn add_pinned(&mut self, file: ChangedFile, comparison: Comparison, cx: &mut Context<Self>) -> bool {
+        let key = (file.area, file.path.clone());
+        if self.sheet.find(&key).is_some() {
+            return true;
         }
+        self.extra.push((file.clone(), comparison.clone()));
+        if !self.sheet.add(file, comparison) {
+            return false;
+        }
+        self.list.reset(self.sheet.len());
+        cx.notify();
         true
     }
 
