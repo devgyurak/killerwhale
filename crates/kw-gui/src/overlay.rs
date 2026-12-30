@@ -96,6 +96,8 @@ pub struct Overlay {
     files: Vec<SharedFile>,
     /// Whether any worktrees have changed the same file, even if hidden by isolation.
     has_shared_files: bool,
+    /// The worktrees that share a changed file with another one, including hidden ones.
+    shared_workspaces: HashSet<WorkspaceId>,
     /// What the files and the picture were put together with, besides the changes.
     arranged_for: Option<Names>,
     most: usize,
@@ -151,6 +153,7 @@ impl Overlay {
             rests: 0,
             files: Vec::new(),
             has_shared_files: false,
+            shared_workspaces: HashSet::new(),
             arranged_for: None,
             most: MOST_SHOWN,
             drawing: Drawing::default(),
@@ -219,6 +222,7 @@ impl Overlay {
         self.isolated = None;
         self.files.clear();
         self.has_shared_files = false;
+        self.shared_workspaces.clear();
         self.opened.clear();
         (self.drawing, self.left_out, self.most) = (Drawing::default(), 0, MOST_SHOWN);
     }
@@ -392,9 +396,11 @@ impl Overlay {
                 findings.forget(id);
             }
         }
-        if self.isolated.as_ref() == Some(id)
-            && !self.layers.iter().find(|(own, _)| own == id).is_some_and(|(_, layer)| layer.has_changes())
-        {
+        let is_empty = self
+            .layers
+            .iter()
+            .any(|(own, layer)| own == id && layer.set.as_ref().is_some_and(|set| set.files.is_empty()));
+        if self.isolated.as_ref() == Some(id) && is_empty {
             self.isolated = None;
         }
         self.arrange(cx);
@@ -428,6 +434,11 @@ impl Overlay {
         let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
         let all_files = lay_files(every(), findings);
         let has_shared_files = all_files.iter().any(SharedFile::is_shared);
+        let shared_workspaces = all_files
+            .iter()
+            .filter(|file| file.is_shared())
+            .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
+            .collect();
         let files = if self.isolated.is_some() {
             all_files
                 .into_iter()
@@ -452,7 +463,7 @@ impl Overlay {
         };
         let drawing = Drawing::new(cards, &all.relations.iter().map(line).collect::<Vec<_>>());
         (self.files, self.drawing, self.left_out) = (files, drawing, left_out);
-        self.has_shared_files = has_shared_files;
+        (self.has_shared_files, self.shared_workspaces) = (has_shared_files, shared_workspaces);
         self.arranged_for = Some(self.names(cx));
         cx.notify();
     }
@@ -531,8 +542,7 @@ impl Overlay {
                 (None, _) => {}
             }
             let blind = self.findings.as_ref().and_then(|findings| findings.blind_to(id));
-            let has_shared = |file: &SharedFile| file.is_shared() && file.by.iter().any(|share| share.workspace == *id);
-            if let Some(why) = blind.filter(|_| layer.error.is_none() && self.files.iter().any(has_shared)) {
+            if let Some(why) = blind.filter(|_| layer.error.is_none() && self.shared_workspaces.contains(id)) {
                 notes.push(t!("Nobody knows whether {name} conflicts: {why}", name = name, why = why));
             }
             if let Some(why) = layer.classes_error.as_ref().filter(|_| self.shows_classes) {

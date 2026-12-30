@@ -349,27 +349,36 @@ function showNews() {
 }
 
 function showWorktrees(project: string) {
-  const isShown = (share: HTMLElement) => project === "shop" && isChanged(share.dataset.share!, share.dataset.path!);
+  const hasShop = project === "shop";
+  const isShown = (share: HTMLElement) => hasShop && isChanged(share.dataset.share!, share.dataset.path!);
   const shares = all("[data-share]");
-  for (const share of shares) share.hidden = !isShown(share) || (isolatedLayer !== null && share.dataset.share !== isolatedLayer);
+  const changed = shares.filter(isShown);
+  if (isolatedLayer !== null && !changed.some((share) => share.dataset.share === isolatedLayer)) isolatedLayer = null;
+  for (const share of shares) share.hidden = !changed.includes(share) || (isolatedLayer !== null && share.dataset.share !== isolatedLayer);
   for (const group of all("[data-shared]")) {
-    const seen = [...group.querySelectorAll<HTMLElement>("[data-share]")].filter((share) => !share.hidden).length;
+    const own = [...group.querySelectorAll<HTMLElement>("[data-share]")];
+    const changedHere = own.filter(isShown).length;
+    const seen = own.filter((share) => !share.hidden).length;
     group.hidden = !seen;
-    group.querySelector("[data-both]")?.toggleAttribute("hidden", seen < 2);
+    group.querySelector("[data-both]")?.toggleAttribute("hidden", changedHere < 2);
   }
   for (const layer of all("[data-layer]")) {
-    const count = shares.filter((share) => share.dataset.share === layer.dataset.layer && isShown(share)).length;
+    const count = changed.filter((share) => share.dataset.share === layer.dataset.layer).length;
     layer.hidden = !count;
     layer.querySelector("small")!.textContent = String(count);
     layer.setAttribute("aria-pressed", String(isolatedLayer === null || isolatedLayer === layer.dataset.layer));
   }
   for (const sheet of all("[data-worktree-sheet]")) sheet.hidden = (sheet.dataset.worktreeSheet === "classes") !== showsClasses;
-  const hasShop = project === "shop";
-  one("[data-all-diagram]").hidden = !hasShop;
-  one("[data-all-empty]").hidden = hasShop;
-  for (const row of all("[data-all-by]")) row.hidden = isolatedLayer !== null && row.dataset.allBy !== isolatedLayer;
+  const rows = all("[data-all-by]");
+  const classTrees = [...new Set(rows.map((row) => row.dataset.allBy!).filter((tree) => hasShop && isChanged(tree, LOGIN_FILE)))];
+  one("[data-all-diagram]").hidden = classTrees.length === 0;
+  one("[data-all-empty]").hidden = !hasShop || classTrees.length > 0;
+  for (const row of rows) {
+    const tree = row.dataset.allBy!;
+    row.hidden = !classTrees.includes(tree) || (isolatedLayer !== null && tree !== isolatedLayer);
+  }
   const allBy = one("[data-all-names]");
-  allBy.textContent = isolatedLayer ? nameOf(isolatedLayer) : "fix-login · checkout";
+  allBy.textContent = isolatedLayer ? nameOf(isolatedLayer) : classTrees.map(nameOf).join(" · ");
   one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
   one("[data-unshared]").textContent = shares.some(isShown) ? "All changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
@@ -502,6 +511,7 @@ function front(tab: string) {
 }
 /** Only this looks at what has happened there during an absence. Another tab of the same worktree does not. */
 function openTree(tree: string, tab = trees[tree].front) {
+  if (projectOf(tree) !== projectOf(chosen)) isolatedLayer = null;
   chosen = tree;
   seeWorktree();
   front(tab);
@@ -517,6 +527,7 @@ function closeTab(tab: string) {
   const tree = trees[chosen];
   const at = tree.tabs.indexOf(tab);
   tree.tabs.splice(at, 1);
+  if (tab === "changes") reviewPreview.delete(chosen);
   if (tree.front === tab) tree.front = tree.tabs[Math.max(0, at - 1)];
   front(tree.front);
 }

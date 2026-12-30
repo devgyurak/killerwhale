@@ -386,6 +386,7 @@ impl Review {
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
+        self.show_lines(cx);
         self.show_place(path, Some(line), is_gone, cx);
     }
 
@@ -396,7 +397,6 @@ impl Review {
         // What is not staged is newer.
         let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return false };
         let key = (file.area, file.path.clone());
-        self.show_lines(cx);
         self.show(key.clone(), cx);
         self.wanted = Some((key, line, is_gone));
         self.show_wanted();

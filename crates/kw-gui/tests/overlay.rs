@@ -5,7 +5,7 @@
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::MouseButton;
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
@@ -218,6 +218,31 @@ fn looks(desk: &Desk) -> usize {
     desk.daemon.count(|request| matches!(request, Request::Look { look: Look::Since { .. }, .. }))
 }
 
+fn delayed_checkout_list(request: &Request, told: &Mutex<mpsc::Receiver<()>>) -> Option<Result<Reply, Failure>> {
+    if matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3") {
+        told.lock().unwrap().recv().unwrap();
+    }
+    answer(request, 1)
+}
+
+fn fail_once_after_base_change(
+    request: &Request,
+    base: &AtomicBool,
+    failed: &AtomicBool,
+) -> Option<Result<Reply, Failure>> {
+    if matches!(request, Request::DefaultBranch { .. }) {
+        let base = if base.load(Ordering::SeqCst) { "refs/remotes/origin/master" } else { BASE };
+        return Some(Ok(Reply::DefaultBranch(base.to_owned())));
+    }
+    if base.load(Ordering::SeqCst)
+        && matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2")
+        && !failed.swap(true, Ordering::SeqCst)
+    {
+        return Some(Err(Failure::new(FailureKind::Unavailable, "the disk cannot be read")));
+    }
+    answer(request, 1)
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -317,6 +342,63 @@ fn given_a_worktree_of_the_list_when_clicking_it_then_its_lines_are_shown_there(
     shot(&mut desk.cx, desk.window.into(), "overlay-opened");
     assert_eq!((desk.selected(), desk.tabs().contains(&"review".to_owned())), ("ws_3".to_owned(), true));
     desk.asked("the lines", is_order_of_checkout);
+}
+
+#[test]
+fn given_classes_first_when_choosing_classes_before_a_delayed_file_list_then_it_stays_in_classes() {
+    // Given
+    let mut settings = Settings::default();
+    settings.review.shows_classes = true;
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, crowd()), |request| answer(request, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    desk.answers(move |request| delayed_checkout_list(request, &told));
+
+    // When
+    desk.click(MouseButton::Left, MEMBER.0, MEMBER.1);
+    let preview = desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx));
+    desk.does(kw_gui::review::ToggleClasses);
+    let chosen_classes = desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx));
+    tell.send(()).unwrap();
+    settle(&mut desk);
+
+    // Then
+    assert!(!preview);
+    assert!(chosen_classes);
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
+fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() {
+    // Given
+    let base = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
+    let own_base = base.clone();
+    let own_failed = failed.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| {
+        fail_once_after_base_change(request, &own_base, &own_failed)
+    });
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+    let alone = listed(&desk);
+    base.store(true, Ordering::SeqCst);
+
+    // When
+    desk.pass(130_000);
+    settle(&mut desk);
+    let after_failure = listed(&desk);
+    desk.pass(130_000);
+    settle(&mut desk);
+    let after_recovery = listed(&desk);
+
+    // Then
+    assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_2")), "{alone:?}");
+    assert!(after_failure.iter().all(|line| line.contains("ws_2")), "{after_failure:?}");
+    assert_eq!(after_recovery, alone);
 }
 
 /// `check_out()` of the class picture.
@@ -426,6 +508,23 @@ fn blind_at_first(request: &Request, tries: &AtomicU32, blind: u32) -> Option<Re
         }
         _ => answer(request, 1),
     }
+}
+
+#[test]
+fn given_isolated_worktree_when_another_is_blind_to_conflicts_then_the_note_is_kept() {
+    // Given
+    let tries = Arc::new(AtomicU32::new(0));
+    let own = tries.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| blind_at_first(request, &own, u32::MAX));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+    let why = gaps(&desk);
+
+    // Then
+    assert!(why.contains(&"Nobody knows whether checkout conflicts: git took too long".to_owned()), "{why:?}");
 }
 
 #[test]
