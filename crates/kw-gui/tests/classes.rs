@@ -591,7 +591,7 @@ fn given_unreadable_settings_when_using_the_class_diagram_command_then_the_diagr
 }
 
 #[test]
-fn given_lines_preview_when_choosing_classes_with_unreadable_settings_then_it_stays_lines() {
+fn given_lines_preview_when_choosing_classes_with_unreadable_settings_then_it_switches_locally() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
     let settings = Settings { review, ..Settings::default() };
@@ -613,11 +613,13 @@ fn given_lines_preview_when_choosing_classes_with_unreadable_settings_then_it_st
 
     // Then
     assert!(!before);
-    assert!(!view.read_with(&desk.cx, |view, _| view.shows_classes()));
+    assert!(view.read_with(&desk.cx, |view, _| view.shows_classes()));
+    let why = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert!(why.as_deref().is_some_and(|why| why.contains("cannot be read")), "{why:?}");
 }
 
 #[test]
-fn given_local_diagram_when_choosing_lines_with_unreadable_settings_then_it_stays_classes() {
+fn given_local_diagram_when_choosing_lines_with_unreadable_settings_then_it_switches_locally() {
     // Given
     let mut value = chosen(Settings::default(), busy());
     value["settings"]["is_readable"] = json!(false);
@@ -633,7 +635,7 @@ fn given_local_diagram_when_choosing_lines_with_unreadable_settings_then_it_stay
     desk.cx.run_until_parked();
 
     // Then
-    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 
@@ -1027,7 +1029,7 @@ fn given_pending_file_when_a_member_is_chosen_then_the_reply_does_not_jump_back(
 }
 
 #[test]
-fn given_uncommitted_review_when_an_older_snapshot_arrives_then_a_member_jump_is_kept() {
+fn given_uncommitted_review_when_a_member_lookup_fails_then_the_pending_jump_is_cleared() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
     let settings = Settings { review, ..Settings::default() };
@@ -1049,15 +1051,14 @@ fn given_uncommitted_review_when_an_older_snapshot_arrives_then_a_member_jump_is
         ..WorkingTree::default()
     });
     view.update(&mut desk.cx, |view, cx| view.follow(&new, cx));
-    desk.asked("the later file", is_later_file);
     desk.settle();
 
     // Then
-    assert!(versions(&desk, LATER_FILE) > 0);
+    assert_eq!(versions(&desk, LATER_FILE), 0);
 }
 
 #[test]
-fn given_unreadable_settings_when_choosing_classes_in_a_review_then_it_stays_lines() {
+fn given_unreadable_settings_when_choosing_classes_in_a_review_then_it_switches_locally() {
     // Given
     let mut value = chosen(Settings::default(), busy());
     value["settings"]["is_readable"] = json!(false);
@@ -1076,7 +1077,9 @@ fn given_unreadable_settings_when_choosing_classes_in_a_review_then_it_stays_lin
 
     // Then
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
-    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    let why = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string));
+    assert!(why.as_deref().is_some_and(|why| why.contains("cannot be read")), "{why:?}");
 }
 
 #[test]

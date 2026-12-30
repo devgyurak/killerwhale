@@ -723,7 +723,7 @@ fn given_unreadable_settings_when_clicking_the_chosen_switch_then_no_error_is_ra
 }
 
 #[test]
-fn given_settings_that_cannot_be_read_when_choosing_files_in_all_changes_then_it_stays_classes() {
+fn given_settings_that_cannot_be_read_when_choosing_files_in_all_changes_then_it_switches_locally() {
     // Given
     let mut settings = Settings::default();
     settings.review.shows_classes = true;
@@ -738,8 +738,10 @@ fn given_settings_that_cannot_be_read_when_choosing_files_in_all_changes_then_it
 
     // Then
     let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
-    assert!(overlay.read_with(&desk.cx, |all, _| all.shows_classes()));
+    assert!(!overlay.read_with(&desk.cx, |all, _| all.shows_classes()));
     assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+    let why = trouble(&desk);
+    assert!(why.as_deref().is_some_and(|why| why.contains("cannot be read")), "{why:?}");
 }
 
 #[test]
@@ -1341,7 +1343,7 @@ fn until_empty(request: &Request, empty: &AtomicBool) -> Option<Result<Reply, Fa
 }
 
 #[test]
-fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_it_stays_files() {
+fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_it_switches_locally() {
     // Given
     let mut value = chosen(Settings::default(), crowd());
     value["settings"]["is_readable"] = json!(false);
@@ -1356,8 +1358,9 @@ fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_
     settle(&mut desk);
 
     // Then
-    assert!(drawn(&desk).is_empty());
-    assert_eq!(trouble(&desk), before);
+    assert!(!drawn(&desk).is_empty());
+    assert_ne!(trouble(&desk), before);
+    assert!(trouble(&desk).is_some_and(|why| why.contains("cannot be read")));
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 

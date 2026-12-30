@@ -183,7 +183,8 @@ fn fit_with(
             let unverified = |workspace: &WorkspaceId| {
                 !findings.looked_at.contains(workspace) || findings.blind_to(workspace).is_some()
             };
-            let hidden = capped.iter().any(|workspace| !by.iter().any(|share| &share.workspace == *workspace));
+            let alone = by.iter().all(|share| share.workspace == by[0].workspace);
+            let hidden = alone && capped.iter().any(|workspace| !by.iter().any(|share| &share.workspace == *workspace));
             if hidden
                 || capped.iter().any(|workspace| unverified(workspace))
                 || by.iter().any(|share| unverified(&share.workspace))
@@ -262,10 +263,15 @@ fn grouped<'a>(
 }
 
 fn sort_files(files: &mut [SharedFile]) {
-    let rank = |file: &SharedFile| match file.fit {
-        Fit::Conflicts(_) => 0,
-        Fit::Fits | Fit::Unknown => 1,
-        Fit::Alone => 2,
+    let rank = |file: &SharedFile| {
+        let owners: HashSet<&WorkspaceId> = file.by.iter().map(|share| &share.workspace).collect();
+        if matches!(file.fit, Fit::Conflicts(_)) {
+            0
+        } else if owners.len() > 1 {
+            1
+        } else {
+            2
+        }
     };
     files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| by_number(&a.path, &b.path)));
 }
@@ -329,8 +335,10 @@ pub fn lay_files_with_caps<'a>(
                 Some(findings) => {
                     let is_unverified =
                         |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
+                    let alone = by.iter().all(|share| share.workspace == by[0].workspace);
                     capped.iter().any(|id| {
-                        workspaces.contains(id) && (!by.iter().any(|share| &share.workspace == id) || is_unverified(id))
+                        workspaces.contains(id)
+                            && (is_unverified(id) || alone && !by.iter().any(|share| &share.workspace == id))
                     }) || by.iter().any(|share| is_unverified(&share.workspace))
                 }
             };
@@ -824,6 +832,30 @@ mod tests {
 
         // Then
         assert_eq!(files.iter().map(|file| &file.fit).collect::<Vec<_>>(), [&Fit::Alone, &Fit::Alone]);
+    }
+
+    #[test]
+    fn given_verified_capped_peer_when_another_row_is_shared_then_it_stays_fits_and_comes_first() {
+        // Given
+        let login = [file("a.rs", None), file("z.rs", None)];
+        let cart = [file("b.rs", None), file("z.rs", None)];
+        let docs = [file("d.rs", None)];
+        let mut findings = findings(&["other.rs"], 1, &[]);
+        findings.clashes.clear();
+        findings.looked_at.push(id("docs"));
+        let capped: HashSet<_> = [id("docs")].into_iter().collect();
+
+        // When
+        let files = lay_files_with_caps(
+            [(&id("login"), &login[..]), (&id("cart"), &cart[..]), (&id("docs"), &docs[..])],
+            Some(&findings),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(files[0].path, Path::new("z.rs"));
+        assert_eq!(files[0].fit, Fit::Fits);
+        assert_eq!(told(&files)[1..], [("a.rs", 1), ("b.rs", 1), ("d.rs", 1)]);
     }
 
     #[test]

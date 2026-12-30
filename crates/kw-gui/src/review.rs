@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -32,6 +33,7 @@ use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::{self, Palette, dp};
 use crate::tool::{toggle, tool};
+use crate::trees::pause;
 
 pub const CONTEXT: &str = "Review";
 const LINE: f32 = 19.0;
@@ -269,7 +271,7 @@ impl Review {
 
     /// A working-tree poll finished without a new snapshot.
     pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
-        if self.in_view && !self.extra.is_empty() {
+        if self.in_view && !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             self.refresh_pinned(cx);
         }
     }
@@ -418,6 +420,8 @@ impl Review {
             return;
         }
         self.refresh_in_flight = true;
+        self.refresh_again = false;
+        let started = Instant::now();
         self.refresh_id = self.refresh_id.wrapping_add(1);
         let token = self.refresh_id;
         let mut paths: Vec<PathBuf> = Vec::new();
@@ -526,7 +530,18 @@ impl Review {
                 }
                 let again = std::mem::take(&mut review.refresh_again);
                 if again && !review.extra.is_empty() && review.in_view {
-                    review.refresh_pinned(cx);
+                    let wait = pause(started.elapsed(), true);
+                    review.refresh_in_flight = true;
+                    cx.spawn(async move |review, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = review.update(cx, |review, cx| {
+                            review.refresh_in_flight = false;
+                            if review.in_view && !review.extra.is_empty() {
+                                review.refresh_pinned(cx);
+                            }
+                        });
+                    })
+                    .detach();
                 }
                 cx.notify();
             });
@@ -670,7 +685,6 @@ impl Review {
             self.show_lines(cx);
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
         } else if self.scope == Scope::Uncommitted {
-            self.open_error = Some(t!("The file could not be read").to_owned());
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
             self.awaited_lines = true;
             self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
@@ -764,6 +778,8 @@ impl Review {
                     }
                     review.open_error = Some(t!("The file could not be read").to_owned());
                     review.preview_lines = review.preview_before;
+                    review.awaited = None;
+                    review.awaited_lines = false;
                     cx.notify();
                 });
                 return;
@@ -777,12 +793,16 @@ impl Review {
                     Err(failure) => {
                         review.open_error = Some(failure.message);
                         review.preview_lines = review.preview_before;
+                        review.awaited = None;
+                        review.awaited_lines = false;
                         cx.notify();
                         return;
                     }
                     Ok(_) => {
                         review.open_error = Some(t!("the daemon gave another answer").to_owned());
                         review.preview_lines = review.preview_before;
+                        review.awaited = None;
+                        review.awaited_lines = false;
                         cx.notify();
                         return;
                     }
@@ -818,6 +838,8 @@ impl Review {
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
                     review.preview_lines = review.preview_before;
+                    review.awaited = None;
+                    review.awaited_lines = false;
                 }
                 cx.notify();
             });
@@ -1004,10 +1026,23 @@ impl Review {
             }
             return;
         }
+        self.clear_destination();
         if !self.store.read(cx).may_change_settings() {
+            let before = self.shows_classes();
+            self.awaited_lines = false;
+            if shows {
+                self.preview_lines = false;
+                self.local_classes = !self.style.shows_classes;
+            } else {
+                self.local_classes = false;
+                self.preview_lines = self.style.shows_classes;
+            }
+            self.store.update(cx, |store, cx| store.change_settings(|_| {}, cx));
+            if before != self.shows_classes() {
+                cx.notify();
+            }
             return;
         }
-        self.clear_destination();
         if self.store.read(cx).settings.review.shows_classes != shows {
             self.store.update(cx, |store, cx| {
                 store.change_settings(|settings| settings.review.shows_classes = shows, cx);
