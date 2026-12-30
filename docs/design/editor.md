@@ -120,7 +120,7 @@ In short:
 
 ### Notes
 
-- A review opens with the lines or the class diagram according to "Show changes as a class diagram first"; going to a file or a member shows its lines in that review without changing the setting.
+- A review opens with the lines or the class diagram according to "Show changes as a class diagram first"; going to a file or a member shows its lines in that review without changing the setting, and changing Wrap, Side by side, or Whitespace there keeps both those lines and the setting, while an explicit switch changes the setting.
 - Notes about lines are written below them: with a click or a drag on the line numbers, or for the change the user stepped to. They belong to the version in the working tree, so commits take none, and neither does a staged version with newer changes.
 - All notes of a worktree go to one of its agents, or to a new one, as text in Orca's form. <!-- sync: crates/kw-core/src/notes.rs::describe --> They are gone once the agent has them, and stay when it refused.
 - A note that is still being written is kept when its view is closed or the application quits.

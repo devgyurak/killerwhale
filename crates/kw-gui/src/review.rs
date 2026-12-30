@@ -60,6 +60,8 @@ pub struct Review {
     pub sheet: Sheet,
     list: ListState,
     style: ReviewStyle,
+    /// A file or member was opened, so this view shows lines while the saved preference stays as it is.
+    preview_lines: bool,
     font: Font,
     /// Files whose versions are on their way.
     loading: HashSet<Key>,
@@ -182,6 +184,7 @@ impl Review {
             sheet,
             list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
             style,
+            preview_lines: false,
             font,
             loading: HashSet::new(),
             sideways: Sideways::default(),
@@ -225,7 +228,9 @@ impl Review {
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             match &self.classes {
-                Some((view, _)) if self.style.shows_classes => view.update(cx, ClassView::refresh),
+                Some((view, _)) if self.style.shows_classes && !self.preview_lines => {
+                    view.update(cx, ClassView::refresh)
+                }
                 _ => self.classes = None,
             }
         }
@@ -328,17 +333,16 @@ impl Review {
         }
     }
 
-    /// Goes to a file, now or when it is listed.
-    /// Shows the lines of one file without changing the setting for how changes open.
-    fn show_lines(&mut self, cx: &mut Context<Self>) {
-        if self.style.shows_classes {
-            self.style.shows_classes = false;
+    /// Shows lines in this view while the setting for how changes open stays as it is.
+    pub(crate) fn show_lines(&mut self, cx: &mut Context<Self>) {
+        if self.style.shows_classes && !self.preview_lines {
+            self.preview_lines = true;
             cx.notify();
         }
     }
 
+    /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
-        self.show_lines(cx);
         match self.sheet.find(&file) {
             Some(section) => {
                 if self.sheet.sections()[section].is_folded {
@@ -524,12 +528,29 @@ impl Review {
     }
 
     pub fn shows_classes(&self) -> bool {
-        self.style.shows_classes
+        self.style.shows_classes && !self.preview_lines
+    }
+
+    /// A switch or the command for classes, which changes the saved preference.
+    pub(crate) fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+        let before = self.style;
+        let was_preview = self.preview_lines;
+        self.preview_lines = false;
+        self.style.shows_classes = shows;
+        if self.style != before {
+            cx.emit(ReviewSignal::Styled(self.style));
+        }
+        if self.style != before || was_preview {
+            cx.notify();
+        }
     }
 
     pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {
         let before = self.style;
         change(&mut self.style);
+        if self.style.shows_classes != before.shows_classes {
+            self.preview_lines = false;
+        }
         if self.style.is_split != before.is_split {
             let is_split = self.style.is_split;
             self.keep_place(|sheet| sheet.split(is_split));
@@ -823,11 +844,11 @@ impl Review {
         };
         let lines = LineCount { added: sum(|lines| lines.added), removed: sum(|lines| lines.removed) };
         let toggle = |id, label, is_on| toggle(id, label, is_on, palette);
-        let ReviewStyle { is_split, wraps, shows_whitespace, shows_classes } = self.style;
+        let shows_classes = self.shows_classes();
+        let ReviewStyle { is_split, wraps, shows_whitespace, .. } = self.style;
         let is_part = self.only.is_some();
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);
-        let switch =
-            |shows: bool| cx.listener(move |review, _, _, cx| review.style(|style| style.shows_classes = shows, cx));
+        let switch = |shows: bool| cx.listener(move |review, _, _, cx| review.choose_classes(shows, cx));
         let bar = div()
             .flex()
             .flex_none()
@@ -894,7 +915,7 @@ impl Render for Review {
         let centered = |text: String| {
             div().flex_1().flex().items_center().justify_center().text_color(palette.dim).child(text).into_any_element()
         };
-        let classes = self.style.shows_classes.then(|| self.class_view(cx));
+        let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
         let content = match (&self.error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
@@ -957,7 +978,8 @@ impl Render for Review {
                 review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
             }))
             .on_action(cx.listener(|review, _: &ToggleClasses, _, cx| {
-                review.style(|style| style.shows_classes = !style.shows_classes, cx);
+                let shows = !review.shows_classes();
+                review.choose_classes(shows, cx);
             }))
             .size_full()
             .flex()

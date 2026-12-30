@@ -126,6 +126,8 @@ const MOST_STARTED = 2;
 
 let chosen = "shop/fix-login";
 let showsClasses = false;
+/** Worktrees whose open review was jumped to a file and shows lines until a switch is used. */
+const reviewPreview = new Set<string>();
 let watch = "tell";
 let zoom = 100;
 /** Whether the agents know that they are in each other's way. */
@@ -378,16 +380,21 @@ function showChanges() {
   for (const entry of all("[data-entry-of]")) entry.hidden = !files.some((file) => file.dataset.of === entry.dataset.entryOf && file.dataset.file === entry.dataset.entryFile);
   const sum = (key: string) => files.reduce((total, file) => total + Number(file.dataset[key]), 0);
   const classes = files.some((file) => file.dataset.file === LOGIN_FILE) ? 1 : 0;
+  const reviewShowsClasses = showsClasses && !reviewPreview.has(chosen);
   one("[data-sum]").replaceChildren(
-    ...(showsClasses
+    ...(reviewShowsClasses
       ? [classes === 1 ? "1 class changed" : "0 classes changed"]
       : [files.length === 1 ? "1 file" : `${files.length} files`, ...(files.length ? [make("ins", "", `+${sum("added")}`), make("del", "", `−${sum("removed")}`)] : [])]),
   );
-  for (const button of all("[data-shows]")) button.setAttribute("aria-pressed", String((button.dataset.shows === "classes") === showsClasses));
-  for (const sheet of all("[data-sheet]")) sheet.hidden = (sheet.dataset.sheet === "classes") !== showsClasses;
-  one(".lines-only").hidden = showsClasses;
-  one(".classes-only").hidden = !showsClasses;
-  one("[data-zoombar]").hidden = !showsClasses;
+  for (const button of all("[data-shows]")) {
+    const inReview = button.closest('[data-pane="changes"]') !== null;
+    const shown = inReview ? reviewShowsClasses : showsClasses;
+    button.setAttribute("aria-pressed", String((button.dataset.shows === "classes") === shown));
+  }
+  for (const sheet of all("[data-sheet]")) sheet.hidden = (sheet.dataset.sheet === "classes") !== reviewShowsClasses;
+  one(".lines-only").hidden = reviewShowsClasses;
+  one(".classes-only").hidden = !reviewShowsClasses;
+  one("[data-zoombar]").hidden = !reviewShowsClasses;
   one('[data-empty="lines"]').hidden = files.length > 0;
   one('[data-empty="classes"]').hidden = classes > 0;
   one("[data-diagram]").hidden = classes === 0;
@@ -399,7 +406,7 @@ function showChanges() {
 
   const here = notes.filter((note) => note.row.closest<HTMLElement>("[data-file]")!.dataset.of === chosen);
   const [agent] = own(chosen);
-  one("[data-shelf]").hidden = showsClasses || !here.length || !agent;
+  one("[data-shelf]").hidden = reviewShowsClasses || !here.length || !agent;
   if (!here.length || !agent) return;
   one("[data-count]").textContent = here.length === 1 ? "1 note" : `${here.length} notes`;
   one("[data-send]").textContent = `Send to ${label(agent)} · ${agent.title}`;
@@ -600,7 +607,7 @@ for (const button of all("[data-goes]")) button.addEventListener("click", () => 
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
-    if (button.dataset.entryFile) showsClasses = false;
+    if (button.dataset.entryFile) reviewPreview.add(chosen);
     front(view);
     if (button.dataset.entryFile) showFile(button.dataset.entryFile);
   });
@@ -621,8 +628,8 @@ for (const layer of all("[data-layer]")) {
 }
 for (const share of all("[data-share]")) {
   share.addEventListener("click", () => {
-    showsClasses = false;
     openTree(share.dataset.share!, "changes");
+    reviewPreview.add(chosen);
     showFile(share.dataset.path!);
     focusTab();
   });
@@ -680,7 +687,13 @@ for (const button of all("[data-answer]")) {
 const heading = (file: HTMLElement) => file.querySelector<HTMLElement>("[data-foldfile]")!;
 for (const button of all("[data-shows]")) {
   button.addEventListener("click", () => {
-    showsClasses = button.dataset.shows === "classes";
+    const shows = button.dataset.shows === "classes";
+    const inReview = button.closest('[data-pane="changes"]') !== null;
+    if (inReview) reviewPreview.delete(chosen);
+    if (shows !== showsClasses) {
+      showsClasses = shows;
+      reviewPreview.clear();
+    }
     show();
   });
 }

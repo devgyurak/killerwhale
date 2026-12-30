@@ -266,6 +266,21 @@ fn given_diagram_when_clicking_a_member_then_its_lines_are_shown_and_the_setting
 }
 
 #[test]
+fn given_classes_first_when_switching_to_lines_then_the_setting_becomes_false() {
+    // Given
+    let mut desk = window(report());
+    assert!(shows_classes(&desk));
+
+    // When
+    desk.does(kw_gui::review::ToggleClasses);
+    desk.settle();
+
+    // Then
+    assert!(!shows_classes(&desk));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
 fn given_diagram_when_asking_for_the_links_of_a_class_then_its_neighbours_are_added() {
     // Given
     let mut desk = window(report());

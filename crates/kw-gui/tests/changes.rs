@@ -151,9 +151,13 @@ fn given_classes_first_when_clicking_a_file_in_the_changes_panel_then_its_lines_
     // When
     click(&mut desk, 150.0, 100.0);
     desk.settle();
+    desk.does(kw_gui::review::ToggleWrap);
+    desk.settle();
 
     // Then
-    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+    let settings = desk.store.read_with(&desk.cx, |store, _| store.settings.review);
+    assert!(settings.shows_classes);
+    assert!(settings.wraps);
     assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
 }
 

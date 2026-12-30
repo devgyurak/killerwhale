@@ -18,7 +18,7 @@ In short:
 ## Several terminals side by side
 
 - The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
-- A tab for the whole project is named "Agents", "All changes", or "Merges"; a tab of changes is named by its scope.
+- A tab for the whole project is named "Agents", "All changes", or "Merge order"; a tab of changes is named by its scope.
 - A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
 
 ## Tabs that were closed
