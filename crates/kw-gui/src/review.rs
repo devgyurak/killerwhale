@@ -671,6 +671,7 @@ impl Review {
     /// Shows lines in this view while the setting for how changes open stays as it is.
     pub(crate) fn show_lines(&mut self, cx: &mut Context<Self>) {
         if self.shows_classes() {
+            self.preview_before = false;
             self.preview_lines = true;
             cx.notify();
         }

@@ -111,7 +111,7 @@ In short:
 
 ### Changes
 
-- Changes stand in the same panel, and in a view that compares all of them in one list. git is asked only for the selected workspace and only while one of the two is visible: every two seconds, every fifteen when the window is in the background, and less often where git is slow. <!-- sync: crates/kw-gui/src/trees.rs::pause -->
+- Changes stand in the same panel, and in a view that compares all of them in one list. git is asked only for the selected workspace, and for the worktrees of an open conflict comparison while Merge order is visible, and only while one of the views is visible: every two seconds, every fifteen when the window is in the background, and less often where git is slow. <!-- sync: crates/kw-gui/src/trees.rs::pause -->
 - A file is compared when somebody scrolls to it, on another thread, and again when its stamp changes.
 - The stamp comes from the blob ids and from the size and times of the file on disk, so nothing is read for it. <!-- sync: crates/kw-core/src/source_control.rs::stamp -->
 - A look that failed is said and never shown as a tree without changes.

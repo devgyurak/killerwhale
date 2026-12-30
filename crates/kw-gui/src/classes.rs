@@ -61,6 +61,8 @@ pub struct ClassView {
     finder: Option<Finder>,
     ground: Ground,
     is_asking: bool,
+    /// A newer fixed file set supersedes an answer still on its way.
+    generation: u64,
     /// Something changed after the question.
     is_outdated: bool,
     error: Option<String>,
@@ -148,6 +150,7 @@ impl ClassView {
             finder: None,
             ground,
             is_asking: false,
+            generation: 0,
             is_outdated: false,
             error: None,
         };
@@ -177,6 +180,7 @@ impl ClassView {
     /// A conflict comparison's fixed file set gained another name.
     pub fn set_only(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
         self.only = Some(paths);
+        self.generation = self.generation.wrapping_add(1);
         self.refresh(cx);
     }
 
@@ -188,11 +192,19 @@ impl ClassView {
             return;
         }
         let asked = Instant::now();
+        let generation = self.generation;
         let query = match &self.only {
             Some(paths) => ClassQuery::ChangesIn { scope: self.scope.clone(), paths: paths.iter().cloned().collect() },
             None => ClassQuery::Changes(self.scope.clone()),
         };
         self.ask(query, cx, move |view, answer, cx| {
+            if view.generation != generation {
+                view.is_asking = false;
+                view.is_outdated = false;
+                view.refresh(cx);
+                cx.notify();
+                return;
+            }
             match answer {
                 Ok(ClassAnswer::Report(report)) => {
                     view.error = None;

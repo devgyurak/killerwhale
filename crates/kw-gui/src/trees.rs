@@ -1,4 +1,4 @@
-//! What is not committed in the workspace the user looks at. Nobody asks git about the others.
+//! What is not committed in the workspace the user looks at and in worktrees of an open conflict comparison while Merge order is visible.
 
 use std::collections::HashMap;
 use std::sync::Arc;
