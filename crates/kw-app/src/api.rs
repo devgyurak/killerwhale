@@ -157,11 +157,22 @@ pub enum Look {
         #[serde(with = "any_path")]
         path: PathBuf,
     },
+    /// What is not committed for several paths in one scan.
+    ChangesAtMany {
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     /// What one scope changed at one path, also when the full list is capped.
     ChangeAt {
         scope: Scope,
         #[serde(with = "any_path")]
         path: PathBuf,
+    },
+    /// What one scope changed at several paths in one comparison.
+    ChangeAtMany {
+        scope: Scope,
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
     },
     /// A file before and after.
     Versions {

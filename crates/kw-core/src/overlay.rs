@@ -269,6 +269,15 @@ pub fn lay_files<'a>(
     layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
     findings: Option<&Findings>,
 ) -> Vec<SharedFile> {
+    lay_files_with_caps(layers, findings, &HashSet::new())
+}
+
+/// Files with knowledge of which worktrees had capped lists, so omitted clashes can be kept as unknown.
+pub fn lay_files_with_caps<'a>(
+    layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
+    findings: Option<&Findings>,
+    capped: &HashSet<WorkspaceId>,
+) -> Vec<SharedFile> {
     let layers: Vec<_> = layers.into_iter().collect();
     let workspaces: HashSet<&WorkspaceId> = layers.iter().map(|(id, _)| *id).collect();
     let clashes = Clashes::new(findings);
@@ -301,7 +310,7 @@ pub fn lay_files<'a>(
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else if clash.conflict.count as usize > clash.conflict.files.len() {
+                } else if capped.contains(other) || clash.conflict.count as usize > clash.conflict.files.len() {
                     unknown = true;
                 }
             }

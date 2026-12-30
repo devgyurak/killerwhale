@@ -193,13 +193,21 @@ pub trait Git: Send + Sync {
 /// Work with the changes of one working tree. Paths are relative to its root and always meant literally.
 pub trait SourceControl: Send + Sync {
     fn working_tree(&self, worktree: &CanonicalPath) -> Result<WorkingTree, GitError>;
-    /// The changes of one path, without the cap of the whole working tree.
-    fn working_file(&self, _: &CanonicalPath, _: &Path) -> Result<WorkingTree, GitError> {
+    /// The changes of some paths, without the cap of the whole working tree.
+    fn working_files(&self, _: &CanonicalPath, _: &[PathBuf]) -> Result<WorkingTree, GitError> {
         Err(GitError::Refused("single file changes are not supported".into()))
     }
-    /// What one scope changed at one path, without the cap of the whole list.
-    fn change_at(&self, _: &CanonicalPath, _: &Scope, _: &Path) -> Result<ChangeSet, GitError> {
+    /// The changes of one path, without the cap of the whole working tree.
+    fn working_file(&self, worktree: &CanonicalPath, path: &Path) -> Result<WorkingTree, GitError> {
+        self.working_files(worktree, &[path.to_path_buf()])
+    }
+    /// What one scope changed at some paths, without the cap of the whole list.
+    fn changes_at_many(&self, _: &CanonicalPath, _: &Scope, _: &[PathBuf]) -> Result<ChangeSet, GitError> {
         Err(GitError::Refused("single path changes are not supported".into()))
+    }
+    /// What one scope changed at one path, without the cap of the whole list.
+    fn change_at(&self, worktree: &CanonicalPath, scope: &Scope, path: &Path) -> Result<ChangeSet, GitError> {
+        self.changes_at_many(worktree, scope, &[path.to_path_buf()])
     }
     /// Both versions of a file. `original` is its name in the first one, if that was another.
     fn versions(

@@ -429,7 +429,7 @@ impl SystemGit {
 }
 
 impl SourceControl for SystemGit {
-    fn working_file(&self, worktree: &CanonicalPath, path: &Path) -> Result<WorkingTree, GitError> {
+    fn working_files(&self, worktree: &CanonicalPath, paths: &[PathBuf]) -> Result<WorkingTree, GitError> {
         let dir = worktree.as_path();
         let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
         let status = self.parse(self.ok(Invocation::read(dir, &args))?)?;
@@ -444,7 +444,7 @@ impl SourceControl for SystemGit {
             changes: count(has(|change| change.unstaged), &["-z", "--numstat", "--no-renames"]),
             staged: count(has(|change| change.staged), &["-z", "--numstat", "-M", "--cached"]),
         };
-        let mut tree = WorkingTree::for_path(status, self.operation(dir)?, &counts, path);
+        let mut tree = WorkingTree::for_paths(status, self.operation(dir)?, &counts, paths);
         self.count_new_lines(worktree, &mut tree.files);
         stamp_disk(worktree, tree.files.iter_mut().filter(|file| file.area != Area::Staged));
         Ok(tree)
@@ -596,7 +596,12 @@ impl SourceControl for SystemGit {
         Ok(ChangeSet::new(comparison, files))
     }
 
-    fn change_at(&self, worktree: &CanonicalPath, scope: &Scope, path: &Path) -> Result<ChangeSet, GitError> {
+    fn changes_at_many(
+        &self,
+        worktree: &CanonicalPath,
+        scope: &Scope,
+        paths: &[PathBuf],
+    ) -> Result<ChangeSet, GitError> {
         let (comparison, files) = match scope {
             Scope::Since(Some(base)) => self.changes_since_files(worktree, base)?,
             Scope::Incoming(base) => {
@@ -613,8 +618,12 @@ impl SourceControl for SystemGit {
                 return Err(GitError::Refused("the scope needs a resolved base".into()));
             }
         };
-        let files =
-            files.into_iter().filter(|file| file.path == path || file.original.as_deref() == Some(path)).collect();
+        let files = files
+            .into_iter()
+            .filter(|file| {
+                paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
+            })
+            .collect();
         Ok(ChangeSet { comparison, files, left_out: 0, rest: 0 })
     }
 

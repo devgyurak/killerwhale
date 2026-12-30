@@ -103,6 +103,9 @@ impl Trees {
         if is_new || known.error != error {
             known.error = error;
             cx.notify();
+        } else if known.tree.is_some() {
+            // A pinned path beyond a cap may have changed while the capped snapshot stayed equal.
+            cx.notify();
         }
     }
 

@@ -245,6 +245,9 @@ impl Review {
     /// The working tree is like this now.
     pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
         if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
+            if !self.extra.is_empty() {
+                self.refresh_pinned(cx);
+            }
             return;
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
@@ -374,76 +377,80 @@ impl Review {
                 paths.push(file.path.clone());
             }
         }
-        for path in paths {
-            let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
-            let look = if scope == Scope::Uncommitted {
-                Look::ChangesAt { path: path.clone() }
-            } else {
-                Look::ChangeAt { scope, path: path.clone() }
-            };
-            let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
-            cx.spawn(async move |review, cx| {
-                let Ok(reply) = reply.recv().await else { return };
-                let _ = review.update(cx, |review, cx| {
-                    if review.refresh_id != token {
-                        return;
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let look = if scope == Scope::Uncommitted {
+            Look::ChangesAtMany { paths: paths.clone() }
+        } else {
+            Look::ChangeAtMany { scope, paths: paths.clone() }
+        };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else { return };
+            let _ = review.update(cx, |review, cx| {
+                if review.refresh_id != token {
+                    return;
+                }
+                let matches = |file: &ChangedFile| {
+                    paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
+                };
+                let replacements: Vec<(ChangedFile, Comparison)> = match reply {
+                    Ok(Reply::WorkingTree(tree)) => tree
+                        .files
+                        .into_iter()
+                        .filter(|file| file.area != Area::Conflicts && matches(file))
+                        .map(|file| {
+                            let comparison =
+                                if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                            (file, comparison)
+                        })
+                        .collect(),
+                    Ok(Reply::ChangeSet(set)) => set
+                        .files
+                        .into_iter()
+                        .filter(|file| file.area != Area::Conflicts && matches(file))
+                        .map(|file| (file, set.comparison.clone()))
+                        .collect(),
+                    _ => return,
+                };
+                let old = review.extra.clone();
+                let changed_keys: Vec<Key> = replacements
+                    .iter()
+                    .filter(|(file, comparison)| {
+                        !old.iter().any(|(old_file, old_comparison)| {
+                            old_file.area == file.area
+                                && old_file.path == file.path
+                                && old_file == file
+                                && old_comparison == comparison
+                        })
+                    })
+                    .map(|(file, _)| (file.area, file.path.clone()))
+                    .collect();
+                review.extra.retain(|(file, _)| !matches(file));
+                review.extra.extend(replacements);
+                let mut files = review.listed.clone();
+                for (file, comparison) in &review.extra {
+                    let key = (file.area, file.path.clone());
+                    if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                        files.push((file.clone(), comparison.clone()));
                     }
-                    let replacements: Vec<(ChangedFile, Comparison)> = match reply {
-                        Ok(Reply::WorkingTree(tree)) => tree
-                            .files
-                            .into_iter()
-                            .filter(|file| file.path == path || file.original.as_deref() == Some(path.as_path()))
-                            .map(|file| {
-                                let comparison =
-                                    if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
-                                (file, comparison)
-                            })
-                            .collect(),
-                        Ok(Reply::ChangeSet(set)) => set
-                            .files
-                            .into_iter()
-                            .filter(|file| file.path == path || file.original.as_deref() == Some(path.as_path()))
-                            .map(|file| (file, set.comparison.clone()))
-                            .collect(),
-                        _ => return,
-                    };
-                    review
-                        .extra
-                        .retain(|(file, _)| file.path != path && file.original.as_deref() != Some(path.as_path()));
-                    review.extra.extend(replacements);
-                    let mut files = review.listed.clone();
-                    for (file, comparison) in &review.extra {
-                        let key = (file.area, file.path.clone());
-                        if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
-                            files.push((file.clone(), comparison.clone()));
-                        }
-                    }
-                    review.keep_place(|sheet| {
-                        sheet.update(files);
-                    });
-                    let keys: Vec<Key> = review
-                        .extra
-                        .iter()
-                        .filter(|(file, _)| file.path == path || file.original.as_deref() == Some(path.as_path()))
-                        .map(|(file, _)| (file.area, file.path.clone()))
-                        .collect();
-                    for key in keys {
-                        if let Some(section) = review.sheet.find(&key)
-                            && !matches!(review.sheet.sections()[section].load, Load::Waiting | Load::Loading)
-                        {
-                            review.splice(|sheet| {
-                                sheet.change(section, |section| {
-                                    section.load = Load::Waiting;
-                                    section.is_stale = false;
-                                })
-                            });
-                        }
-                    }
-                    cx.notify();
+                }
+                review.keep_place(|sheet| {
+                    sheet.update(files);
                 });
-            })
-            .detach();
-        }
+                for key in changed_keys {
+                    if let Some(section) = review.sheet.find(&key)
+                        && !matches!(
+                            review.sheet.sections()[section].load,
+                            Load::Waiting | Load::Loading | Load::OnDemand(_) | Load::Failed(_)
+                        )
+                    {
+                        review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Changes the list without moving what the user looks at, or the line they have stepped to.
@@ -543,6 +550,17 @@ impl Review {
         self.open_error = None;
         let is_shown = self.show_place(path, Some(line), is_gone, cx);
         if is_shown {
+            let staged_only = self.scope == Scope::Uncommitted
+                && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+                && !self
+                    .sheet
+                    .sections()
+                    .iter()
+                    .any(|section| section.file.area == Area::Changes && section.file.path == path);
+            if staged_only {
+                self.awaited_lines = true;
+                self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
+            }
             self.show_lines(cx);
         } else if !self.is_listed {
             self.show_lines(cx);
@@ -580,7 +598,10 @@ impl Review {
                 let file = set
                     .files
                     .into_iter()
-                    .filter(|file| file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    .filter(|file| {
+                        file.area != Area::Conflicts
+                            && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    })
                     .min_by_key(|file| file.area == Area::Staged);
                 let Some(file) = file else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
@@ -619,7 +640,10 @@ impl Review {
                 let files: Vec<_> = tree
                     .files
                     .into_iter()
-                    .filter(|file| file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    .filter(|file| {
+                        file.area != Area::Conflicts
+                            && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    })
                     .collect();
                 if files.is_empty() {
                     review.open_error = Some(t!("The file could not be read").to_owned());
@@ -649,6 +673,9 @@ impl Review {
     }
 
     fn add_pinned(&mut self, file: ChangedFile, comparison: Comparison, cx: &mut Context<Self>) -> bool {
+        if file.area == Area::Conflicts {
+            return false;
+        }
         let key = (file.area, file.path.clone());
         if self.sheet.find(&key).is_some() {
             return true;

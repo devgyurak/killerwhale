@@ -968,6 +968,7 @@ fn given_capped_hidden_rename_when_the_conflict_names_it_then_the_row_is_unknown
     let mut desk = desk_with(selected("ws_2"), crowd(), capped_rename_conflict);
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
+    assert!(listed(&desk).contains(&"x: ws_2 (unknown)".to_owned()));
 
     // When
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);

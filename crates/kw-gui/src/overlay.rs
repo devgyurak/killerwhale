@@ -17,7 +17,8 @@ use kw_core::classes::{Change, ClassAnswer, ClassQuery, ClassReport, MOST_CLASSE
 use kw_core::git::ChangeKind;
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::overlay::{
-    FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files, lay_files_isolated,
+    FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files_isolated,
+    lay_files_with_caps,
 };
 use kw_core::path::FileName;
 use kw_core::radar::Findings;
@@ -486,12 +487,17 @@ impl Overlay {
     /// Puts together what is known of the worktrees that are not taken out.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let findings = self.findings.as_ref();
+        let capped_ids: HashSet<WorkspaceId> = self
+            .layers
+            .iter()
+            .filter_map(|(id, layer)| layer.set.as_ref().filter(|set| set.left_out > 0).map(|_| id.clone()))
+            .collect();
         if self.shared_files.is_none() {
             let built = {
                 let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
-                lay_files(every(), findings)
+                lay_files_with_caps(every(), findings, &capped_ids)
             };
-            let capped = self.layers.iter().any(|(_, layer)| layer.set.as_ref().is_some_and(|set| set.left_out > 0));
+            let capped = !capped_ids.is_empty();
             let changed_layers = self.layers.iter().filter(|(_, layer)| layer.has_changes()).count();
             self.has_shared_files = built.iter().any(SharedFile::is_shared) || capped && changed_layers > 1;
             let mut shared_workspaces: HashSet<WorkspaceId> = built
@@ -513,12 +519,7 @@ impl Overlay {
                 let rows = {
                     let every =
                         || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
-                    let capped: HashSet<WorkspaceId> = self
-                        .layers
-                        .iter()
-                        .filter_map(|(id, layer)| layer.set.as_ref().filter(|set| set.left_out > 0).map(|_| id.clone()))
-                        .collect();
-                    lay_files_isolated(every(), findings, &only, &capped)
+                    lay_files_isolated(every(), findings, &only, &capped_ids)
                 };
                 let rows = Arc::new(rows);
                 self.isolated_files.insert(only, Arc::clone(&rows));

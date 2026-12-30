@@ -351,9 +351,16 @@ impl WorkingTree {
 
     /// The staged and unstaged entries of one path, keeping rename sources and without the list cap.
     pub fn for_path(status: Status, operation: Option<Operation>, counts: &Counts, path: &Path) -> Self {
+        Self::for_paths(status, operation, counts, &[path.to_path_buf()])
+    }
+
+    /// The staged and unstaged entries of several paths, keeping rename sources and without the list cap.
+    pub fn for_paths(status: Status, operation: Option<Operation>, counts: &Counts, paths: &[PathBuf]) -> Self {
         let Status { head, branch, upstream, ahead, behind, changes } = status;
         let mut files: Vec<_> = changes.into_iter().flat_map(|change| listed(change, counts)).collect();
-        files.retain(|file| file.path == path || file.original.as_deref() == Some(path));
+        files.retain(|file| {
+            paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
+        });
         files.sort_by(|a, b| a.area.cmp(&b.area).then_with(|| by_number(&a.path, &b.path)));
         Self { head, branch, upstream, ahead, behind, operation, files, left_out: 0 }
     }

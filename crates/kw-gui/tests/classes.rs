@@ -314,6 +314,21 @@ fn plain_branch(request: &Request, report: &ClassReport, missing: bool) -> Optio
             let files = if missing { Vec::new() } else { vec![changed(&path.to_string_lossy())] };
             Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
         }
+        Request::Look { look: Look::ChangeAtMany { paths, .. }, .. } => {
+            let files = if missing {
+                Vec::new()
+            } else {
+                paths
+                    .iter()
+                    .map(|path| {
+                        let mut file = changed(&path.to_string_lossy());
+                        file.stamp = 2;
+                        file
+                    })
+                    .collect()
+            };
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
         Request::Look { look: Look::Versions { .. }, .. } => {
             let versions = if missing {
                 Versions { before: Content::Missing, after: Content::Missing }
@@ -406,6 +421,20 @@ fn staged_then_unstaged(
                 file.area = Area::Staged;
             }
             let tree = WorkingTree { head: Some("a".repeat(40)), files: vec![file], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::ChangesAtMany { paths }, .. } => {
+            let files: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    let mut file = changed(&path.to_string_lossy());
+                    if staged.load(Ordering::SeqCst) {
+                        file.area = Area::Staged;
+                    }
+                    file
+                })
+                .collect();
+            let tree = WorkingTree { head: Some("a".repeat(40)), files, ..WorkingTree::default() };
             Some(Ok(Reply::WorkingTree(Box::new(tree))))
         }
         Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
