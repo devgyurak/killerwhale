@@ -1,4 +1,4 @@
-//! Rules and state transitions of killerwhale. Never calls time, randomness, files or processes itself.
+//! Rules and state transitions of Seiren. Never calls time, randomness, files or processes itself.
 
 // First, because the others use its macros.
 #[macro_use]

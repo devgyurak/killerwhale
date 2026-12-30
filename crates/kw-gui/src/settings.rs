@@ -78,7 +78,7 @@ impl Part {
             Self::Notifications => Some(t!(
                 "Sent while the window is closed or in the background. What is off here is still in the sidebar and the status bar."
             )),
-            Self::Network => Some(t!("What killerwhale asks for on the internet by itself.")),
+            Self::Network => Some(t!("What Seiren asks for on the internet by itself.")),
             _ => None,
         }
     }
@@ -150,7 +150,7 @@ const LINES: &[Line] = lines! {
         |settings| COMEBACKS.iter().position(|choice| *choice == settings.agents.goes_on),
         |settings, nth| settings.agents.goes_on = COMEBACKS.get(nth).copied().flatten(),
     );
-    Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as killerwhale runs." => Control::Choice(
+    Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as Seiren runs." => Control::Choice(
         &["Never", "With agents", "Always"],
         |settings| AWAKE.iter().position(|mode| *mode == settings.agents.awake),
         |settings, nth| settings.agents.awake = AWAKE.get(nth).copied().unwrap_or_default(),
@@ -170,7 +170,7 @@ const LINES: &[Line] = lines! {
     Notifications "notifications.failed": "An agent has failed", "" => switch!(notifications.failed);
     Notifications "notifications.decision": "A run needs a decision", "" => switch!(notifications.decision);
     Network "editor.web_pictures": "Load pictures from the web in Markdown", "Whoever has them there learns that you look at them." => switch!(edit.web_pictures);
-    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you." => switch!(window.new_versions);
+    Network "window.new_versions": "Tell about new versions of Seiren", "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you." => switch!(window.new_versions);
 };
 
 impl Line {
@@ -231,7 +231,7 @@ const BACKUP: [&str; 2] = [
 ];
 const OF_BACKUP: &str = later!("restore password encryption sync");
 
-/// What can be looked for: as it is shown, and in English, as it stands in what others write about killerwhale.
+/// What can be looked for: as it is shown, and in English, as it stands in what others write about Seiren.
 fn in_all_languages(texts: &[&'static str]) -> String {
     texts.iter().flat_map(|own| [text(own), " ", own, " "]).collect::<String>().to_lowercase()
 }

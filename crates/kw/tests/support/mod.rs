@@ -37,11 +37,11 @@ pub fn isolated(command: &mut Command, home: &Path) {
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", home)
         .env("SHELL", "/bin/sh")
-        .env("KILLERWHALE_HOME", home.join("kw"))
+        .env("SEIREN_HOME", home.join("kw"))
         // The computer of whoever runs the tests may fall asleep.
-        .env("KILLERWHALE_AWAKE_WITH", "cat")
+        .env("SEIREN_AWAKE_WITH", "cat")
         // Nor may anything of them be in the keychain of that person.
-        .env("KILLERWHALE_KEYCHAIN", "none")
+        .env("SEIREN_KEYCHAIN", "none")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null");
 }

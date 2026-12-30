@@ -25,11 +25,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: gh release download --pattern '*-linux-x86_64.tar.gz' --dir built
+      - id: last
+        run: gh release download --pattern 'seiren-*-linux-x86_64.tar.gz' --dir built || scripts/is_before_seiren.sh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - run: scripts/try_arch.sh built/*.tar.gz
+        if: steps.last.outputs.before != 'yes'
 
   homebrew:
     strategy:
@@ -46,8 +48,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: gh release download --pattern '*-macos-${{ matrix.machine }}.dmg' --dir built
+      - id: last
+        run: gh release download --pattern 'seiren-*-macos-${{ matrix.machine }}.dmg' --dir built || scripts/is_before_seiren.sh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - run: scripts/try_homebrew.sh built/*.dmg
+        if: steps.last.outputs.before != 'yes'

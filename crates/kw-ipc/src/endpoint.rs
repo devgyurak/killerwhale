@@ -52,7 +52,7 @@ pub enum InUse {
 }
 
 impl Endpoint {
-    /// `home` is the data folder of killerwhale.
+    /// `home` is the data folder of Seiren.
     pub fn new(home: impl Into<PathBuf>) -> Self {
         Self { home: home.into() }
     }

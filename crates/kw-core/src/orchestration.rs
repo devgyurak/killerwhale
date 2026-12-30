@@ -143,7 +143,7 @@ pub enum Address {
     Agent(SessionId),
     /// The person at the computer.
     User,
-    /// killerwhale itself.
+    /// Seiren itself.
     System,
 }
 
@@ -154,7 +154,7 @@ impl std::fmt::Display for Address {
             Self::Worker(id) => id.fmt(f),
             Self::Agent(id) => write!(f, "agent in {id}"),
             Self::User => f.write_str("user"),
-            Self::System => f.write_str("killerwhale"),
+            Self::System => f.write_str("Seiren"),
         }
     }
 }

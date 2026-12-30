@@ -9,7 +9,7 @@ license.workspace = true
 layer = "bin"
 
 [[bin]]
-name = "killerwhale"
+name = "seiren"
 path = "src/main.rs"
 
 [lib]

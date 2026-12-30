@@ -1,4 +1,4 @@
-//! Versions of killerwhale that have been released, and which of them a user should hear about.
+//! Versions of Seiren that have been released, and which of them a user should hear about.
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ pub fn is_after(version: &str, own: &str) -> bool {
     versions.is_some_and(|(version, own)| version.cmp_precedence(&own).is_gt())
 }
 
-/// What has put killerwhale on this computer, and brings its next version.
+/// What has put Seiren on this computer, and brings its next version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Homebrew,
@@ -92,11 +92,11 @@ impl Source {
 
     pub const fn command(self) -> &'static str {
         match self {
-            Self::Homebrew => "brew upgrade --cask killerwhale",
-            Self::Apt => "sudo apt update && sudo apt install killerwhale",
-            Self::Dnf => "sudo dnf upgrade --refresh killerwhale",
-            Self::Zypper => "sudo zypper update killerwhale",
-            Self::Aur => "yay -S killerwhale-bin",
+            Self::Homebrew => "brew upgrade --cask seiren",
+            Self::Apt => "sudo apt update && sudo apt install seiren",
+            Self::Dnf => "sudo dnf upgrade --refresh seiren",
+            Self::Zypper => "sudo zypper update seiren",
+            Self::Aur => "yay -S seiren-bin",
         }
     }
 }

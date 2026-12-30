@@ -52,7 +52,7 @@ pub trait Ids: Send + Sync {
 pub enum StoreError {
     #[error("cannot open or read the store: {0}")]
     Unavailable(String),
-    #[error("data was written by a newer killerwhale (version {found}, supported {supported})")]
+    #[error("data was written by a newer Seiren (version {found}, supported {supported})")]
     TooNew { found: u32, supported: u32 },
 }
 

@@ -219,7 +219,7 @@ pub fn tidings(news: &News, other: &str) -> String {
         count => format!("{count} files of this worktree would conflict"),
     };
     format!(
-        "[killerwhale] {files} with the work in the worktree \"{name}\". `sr conflicts` shows which. This is only for you to \
+        "[Seiren] {files} with the work in the worktree \"{name}\". `sr conflicts` shows which. This is only for you to \
          know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it."
     )
 }
@@ -526,7 +526,7 @@ mod tests {
 
         // Then
         assert!(line.starts_with(
-            "[killerwhale] 2 files of this worktree would conflict with the work in the worktree \"fix2Jrm -rf\"."
+            "[Seiren] 2 files of this worktree would conflict with the work in the worktree \"fix2Jrm -rf\"."
         ));
         assert!(!line.contains(char::is_control));
     }

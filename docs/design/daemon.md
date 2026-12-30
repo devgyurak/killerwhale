@@ -8,7 +8,7 @@ In short:
 
 ## One per data folder
 
-- The folder is `KILLERWHALE_HOME`, or `~/.seiren`. <!-- sync: crates/kw-ipc/src/folder.rs::DataFolder -->
+- The folder is `SEIREN_HOME`, or `~/.seiren`. `KILLERWHALE_HOME`, the name of before 0.2.0, counts when the first is not set. Two that name different folders are refused. <!-- sync: crates/kw-ipc/src/folder.rs::DataFolder -->
 - A file lock decides which daemon owns it, and only its holder replaces the socket.
 - The kernel releases the lock however the daemon ends.
 
@@ -28,7 +28,7 @@ The key of automatic backups is found under the old name until another one is ke
 
 There is no way back to a version before 0.2.0: it says that the link is not its own folder, and changes nothing.
 
-A step that fails is written to `daemon.log` and tried again at the next start, and the daemon starts all the same. A `~/.seiren` without our data does not hide the old folder. An empty one is in nobody's way. When something else is in it, also when that is only a `settings.toml`, the old folder stays in use and `daemon.log` says so. Without an old folder, one with something in it that is not from us belongs to another program: every command and the window say so, and nothing is written there. It is ours with one of the notes, when `daemon.lock` names a process, or when it has only what `sr hooks`, a window, or a daemon on a full disk leave, or the settings that the user has put there. This goes by the names, so a folder of another program with nothing but one of these names is taken for ours. <!-- sync: crates/kw-ipc/src/folder.rs::is_foreign --> A link in place of the folder is refused as well, and one that `KILLERWHALE_HOME` names is never moved.
+A step that fails is written to `daemon.log` and tried again at the next start, and the daemon starts all the same. A `~/.seiren` without our data does not hide the old folder. An empty one is in nobody's way. When something else is in it, also when that is only a `settings.toml`, the old folder stays in use and `daemon.log` says so. Without an old folder, one with something in it that is not from us belongs to another program: every command and the window say so, and nothing is written there. It is ours with one of the notes, when `daemon.lock` names a process, or when it has only what `sr hooks`, a window, or a daemon on a full disk leave, or the settings that the user has put there. This goes by the names, so a folder of another program with nothing but one of these names is taken for ours. <!-- sync: crates/kw-ipc/src/folder.rs::is_foreign --> A link in place of the folder is refused as well, and one that `SEIREN_HOME` names is never moved.
 
 ## Start
 
@@ -72,12 +72,12 @@ Changes to workspaces happen one at a time; readers see the state as of the last
 - An agent waiting for background work counts as working for this.
 - `sr awake off|agents|always`, the right end of the status bar, and `stay_awake` in `[agents]` of `settings.toml` change that. An agent whose last report is more than two hours old stops keeping the computer awake even if its state still says it works, waits for background work or has background doubt, unless an unchanged title still shows work. One that worked when it was heard last counts for two more hours, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
 - The daemon runs `caffeinate` on macOS and `systemd-inhibit` on Linux, which end with it however it ends, and tries again later, less and less often, when they fail. <!-- sync: crates/kw-host/src/power.rs::SystemPower --> It says that the computer is kept awake only once that program was still there at a second look, since a refused one ends at once.
-- `KILLERWHALE_AWAKE_WITH` names another program that does it.
+- `SEIREN_AWAKE_WITH` names another program that does it.
 - The screen may turn off.
 - On Linux a closed lid does not put it to sleep either.
 - A Mac still sleeps then, which only a setting of the whole system could prevent.
 
-A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, and inside a workspace `KILLERWHALE_WORKSPACE`, `KILLERWHALE_WORKSPACE_PATH`, and `KILLERWHALE_PORT`.
+A terminal gets `SEIREN_SESSION`, `SEIREN_CLI`, `SEIREN_HOME`, and inside a workspace `SEIREN_WORKSPACE`, `SEIREN_WORKSPACE_PATH`, and `SEIREN_PORT`. During 0.2.x it gets each of them, except the folder, with `KILLERWHALE_` as well. The folder is left out, because somebody who sets the old name in a terminal means another one, and that has to be noticed.
 
 ## Terminals
 

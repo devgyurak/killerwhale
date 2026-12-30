@@ -154,9 +154,12 @@ pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[S
 }
 
 /// What the daemon calls itself in the list of processes.
-pub const DAEMON: &str = "killerwhale-daemon";
+pub const DAEMON: &str = "seiren-daemon";
+/// The daemon and the window before 0.2.0. Both may go on after an update.
+const OLD_DAEMON: &str = "killerwhale-daemon";
+const OLD_WINDOW: &str = "killerwhale";
 
-/// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, also
+/// Does it work for Seiren, and lose nothing when its folder goes away? That is git when the daemon asks it, also
 /// through `sr` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
 /// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
 pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
@@ -174,8 +177,8 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
     let mut is_asked = true;
     for arguments in line {
         match program(arguments).trim_matches(['(', ')']) {
-            "killerwhale" => return true,
-            DAEMON => return is_asked && !has_terminal,
+            "seiren" | OLD_WINDOW => return true,
+            DAEMON | OLD_DAEMON => return is_asked && !has_terminal,
             name => {
                 is_asked &= name == "git"
                     || is_ours(arguments)
@@ -429,25 +432,27 @@ mod tests {
     }
 
     #[rstest]
-    #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
-    #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
-    #[case::reader_of_classes("git rev-parse HEAD < /opt/sr read-classes < killerwhale-daemon", false, true)]
-    #[case::git_that_is_ending("(git) < killerwhale-daemon", false, true)]
-    #[case::git_of_macos("/a/xcodebuild -license check < /usr/bin/git status < killerwhale-daemon", false, true)]
-    #[case::git_of_macos_that_is_ending("(xcodebuild) < /usr/bin/git status < killerwhale-daemon", false, true)]
-    #[case::reader_of_classes_that_is_ending("(sr) < killerwhale-daemon", false, true)]
-    #[case::reader_of_an_older_version_that_is_ending("(kw) < killerwhale-daemon", false, true)]
-    #[case::program_of_a_hook_that_begins("(node) < git commit < killerwhale-daemon", false, false)]
-    #[case::hook_that_is_ending("git gc < (sh) < git commit < killerwhale-daemon", false, false)]
-    #[case::script_in_front_of_git("git status < /bin/sh /home/a/bin/git status < killerwhale-daemon", false, true)]
-    #[case::script_in_the_folder_of_git("sh .git/hooks/post-merge < git merge < killerwhale-daemon", false, false)]
-    #[case::build_of_a_hook("xcodebuild build < git commit < killerwhale-daemon", false, false)]
-    #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < killerwhale-daemon", false, false)]
-    #[case::git_of_a_hook("git diff < sh pre-commit < git commit < killerwhale-daemon", false, false)]
-    #[case::git_in_a_terminal("git rebase < killerwhale-daemon", true, false)]
+    #[case::git_of_the_daemon("/usr/bin/git status < seiren-daemon daemon run < launchd", false, true)]
+    #[case::git_of_an_older_daemon("git status < killerwhale-daemon daemon run < launchd", false, true)]
+    #[case::git_that_asks_git("git status < git status < seiren-daemon", false, true)]
+    #[case::reader_of_classes("git rev-parse HEAD < /opt/sr read-classes < seiren-daemon", false, true)]
+    #[case::git_that_is_ending("(git) < seiren-daemon", false, true)]
+    #[case::git_of_macos("/a/xcodebuild -license check < /usr/bin/git status < seiren-daemon", false, true)]
+    #[case::git_of_macos_that_is_ending("(xcodebuild) < /usr/bin/git status < seiren-daemon", false, true)]
+    #[case::reader_of_classes_that_is_ending("(sr) < seiren-daemon", false, true)]
+    #[case::reader_of_an_older_version_that_is_ending("(kw) < seiren-daemon", false, true)]
+    #[case::program_of_a_hook_that_begins("(node) < git commit < seiren-daemon", false, false)]
+    #[case::hook_that_is_ending("git gc < (sh) < git commit < seiren-daemon", false, false)]
+    #[case::script_in_front_of_git("git status < /bin/sh /home/a/bin/git status < seiren-daemon", false, true)]
+    #[case::script_in_the_folder_of_git("sh .git/hooks/post-merge < git merge < seiren-daemon", false, false)]
+    #[case::build_of_a_hook("xcodebuild build < git commit < seiren-daemon", false, false)]
+    #[case::hook_of_a_commit("node lint.js < sh pre-commit < git commit < seiren-daemon", false, false)]
+    #[case::git_of_a_hook("git diff < sh pre-commit < git commit < seiren-daemon", false, false)]
+    #[case::git_in_a_terminal("git rebase < seiren-daemon", true, false)]
     #[case::git_of_somebody_else("git gc < launchd", false, false)]
-    #[case::language_server("cargo check < rust-analyzer < /Applications/a/killerwhale < -zsh", true, true)]
-    #[case::terminal_of_a_daemon_the_window_has_started("claude < killerwhale-daemon < killerwhale", true, false)]
+    #[case::language_server("cargo check < rust-analyzer < /Applications/a/seiren < -zsh", true, true)]
+    #[case::language_server_of_an_older_window("rust-analyzer < /Applications/a/killerwhale < -zsh", true, true)]
+    #[case::terminal_of_a_daemon_the_window_has_started("claude < seiren-daemon < seiren", true, false)]
     #[case::nothing_of_ours("node server.js < -zsh < login", true, false)]
     fn given_program_and_what_started_it_when_its_folder_goes_away_then_only_our_helpers_do_not_care(
         #[case] line: &str,

@@ -27,7 +27,7 @@ pub enum Code {
     ScreenshotFailed,
     AccessibilityError,
     WaitTimeout,
-    /// Something of killerwhale itself is in the way.
+    /// Something of Seiren itself is in the way.
     NotReady,
 }
 

@@ -34,7 +34,7 @@ The work for a version is collected on its own branch, `release/v<version>`. Fro
    git fetch origin && git tag v0.2.0 origin/main && git push origin v0.2.0
    ```
 
-The workflow `release` then runs all tests, builds, signs, publishes the release on GitHub, and puts the site online at [killerwhale.devgyurak.com](https://killerwhale.devgyurak.com).
+The workflow `release` then runs all tests, builds, signs, publishes the release on GitHub, and puts the site online at [seiren.dev](https://seiren.dev). `killerwhale.devgyurak.com` has to lead to the same Worker, because installations of before 0.2.0 look for new versions there; the job `site` fails when one of the two does not show the version.
 
 - The tag has to be the version, on a commit of `main` that `git log --first-parent main` shows. That is the merge, not the commits that came with it.
 - One like `v0.2.0-rc.1` is published as a version to try, and leaves the site as it is.
@@ -96,15 +96,15 @@ Make it once, in a folder of its own, then move the file to where only the maint
 (
   umask 077
   export GNUPGHOME=$(mktemp -d)
-  gpg --batch --passphrase '' --quick-generate-key "killerwhale packages" rsa4096 sign never
-  gpg --armor --export-secret-keys > ~/killerwhale-packages.asc
-  gh secret set PACKAGES_KEY < ~/killerwhale-packages.asc
+  gpg --batch --passphrase '' --quick-generate-key "Seiren packages" rsa4096 sign never
+  gpg --armor --export-secret-keys > ~/seiren-packages.asc
+  gh secret set PACKAGES_KEY < ~/seiren-packages.asc
   gpgconf --kill gpg-agent
   rm -r "$GNUPGHOME"
 )
 ```
 
-When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `killerwhale.sources` again or trusts the new key, so say so in the release.
+When it is lost, or somebody else has it, make a new one. From then on apt and zypper refuse updates until the user fetches `seiren.sources` again or trusts the new key, so say so in the release.
 
 `README.md` and the site name our tap for Homebrew, so there is no release without this either, except for versions to try:
 
@@ -115,11 +115,11 @@ When it is lost, or somebody else has it, make a new one. From then on apt and z
 Make the repository first:
 
 ```bash
-gh repo create homebrew-tap --public --add-readme --description "killerwhale for Homebrew"
+gh repo create homebrew-tap --public --add-readme --description "Seiren for Homebrew"
 (
   umask 077
   work=$(mktemp -d)
-  ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/homebrew"
+  ssh-keygen -q -t ed25519 -N '' -C "release of Seiren" -f "$work/homebrew"
   gh repo deploy-key add "$work/homebrew.pub" --repo devgyurak/homebrew-tap --title release --allow-write
   gh secret set HOMEBREW_KEY < "$work/homebrew"
   rm -r "$work"
@@ -128,14 +128,14 @@ gh repo create homebrew-tap --public --add-readme --description "killerwhale for
 
 Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes on. The AUR has closed its registration more than once in 2026 because of malicious packages, so there is no account yet. When there is one:
 
-1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `killerwhale-bin` by then, take another name wherever `git grep killerwhale-bin` finds it. Such a change counts from the next release on: see step 3.
+1. Use an account that has only this package, because the AUR has no keys for a single one. When somebody else has `seiren-bin` by then, take another name wherever `git grep seiren-bin` finds it. Such a change counts from the next release on: see step 3.
 2. Make the key, and set what it prints in the account, under My Account, SSH Public Key:
 
    ```bash
    (
      umask 077
      work=$(mktemp -d)
-     ssh-keygen -q -t ed25519 -N '' -C "release of killerwhale" -f "$work/aur"
+     ssh-keygen -q -t ed25519 -N '' -C "release of Seiren" -f "$work/aur"
      gh secret set AUR_KEY < "$work/aur"
      cat "$work/aur.pub"
      rm -r "$work"
@@ -143,7 +143,7 @@ Without `AUR_KEY` a release leaves out the AUR and says so. Everything else goes
    ```
 
 3. The job `listings` of the next release makes the package with its first push. It writes only when GitHub marks its own release as Latest at that moment, so publish one version at a time, and do not expect it from a version to try or a fix for an older one. To take the name at once, run this job of the release that is Latest now again, which GitHub allows for 30 days. That takes only the name this release was made with, because the job runs with the files of its tag. Another name needs a new release that becomes Latest.
-4. Only then name `yay -S killerwhale-bin` in `README.md`, in place of the note that we have none, and set `IN_THE_AUR` in `crates/kw-gui/src/versions.rs`, with which the window names it, too. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
+4. Only then name `yay -S seiren-bin` in `README.md`, in place of the note that we have none, and set `IN_THE_AUR` in `crates/kw-gui/src/versions.rs`, with which the window names it, too. Before that, somebody else could take the name, and we would send people to their package. In the same change, let `version` in `release.yml` ask for `AUR_KEY` again, and take out what leaves the AUR out. Otherwise a lost key would leave an old version there without an error.
 
 Without these the release is published, but the site stays as it was:
 
@@ -152,6 +152,6 @@ Without these the release is published, but the site stays as it was:
 | `CLOUDFLARE_API_TOKEN` | A token of Cloudflare made with the template "Edit Cloudflare Workers", for this account only |
 | `CLOUDFLARE_ACCOUNT_ID` | The ID of that account |
 
-The Worker is the one named in `site/wrangler.jsonc`. Its domain is set in the dashboard of Cloudflare, under Domains & Routes of the Worker.
+The Worker is the one named in `site/wrangler.jsonc`. Its domains, `seiren.dev` and `killerwhale.devgyurak.com`, are set in the dashboard of Cloudflare, under Domains & Routes of the Worker.
 
 Whoever may push a branch can use these secrets, with a workflow they put there. That is only the maintainer. Before others get write access, move the secrets to an environment of the repository that takes only tags named `v*`, and limit with a rule who may make those.

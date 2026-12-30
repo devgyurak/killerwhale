@@ -311,7 +311,7 @@ fn drop_wrappers(host: &dyn Processes, processes: &HashMap<u32, &Process>, chain
 }
 
 /// Looks from a process up through its parents. `leaders` are the first processes of our terminals: what is above them is
-/// whoever started killerwhale, which may be an agent too.
+/// whoever started Seiren, which may be an agent too.
 fn family(host: &dyn Processes, processes: &HashMap<u32, &Process>, leaders: &HashSet<u32>, pid: u32) -> Family {
     let mut chain = Vec::new();
     let mut next = processes.get(&pid);

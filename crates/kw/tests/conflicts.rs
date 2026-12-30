@@ -10,7 +10,7 @@ use support::World;
 
 /// Works for as long as it runs, and shows what is typed.
 const AGENT: &str = r#"#!/bin/sh
-printf '{"hook_event_name":"UserPromptSubmit","session_id":"talk-1","prompt":"p"}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+printf '{"hook_event_name":"UserPromptSubmit","session_id":"talk-1","prompt":"p"}' | "$SEIREN_CLI" hook claude >/dev/null
 echo ready
 while read -r line; do echo "heard $line"; done
 "#;
@@ -167,7 +167,7 @@ fn given_agents_that_work_when_their_worktrees_conflict_then_those_two_are_told_
     let [one, two, three] = work_in(&world, ["one", "two", "three"]);
 
     // Then
-    world.until_shown(&one, "heard [killerwhale] 1 file of this worktree would conflict");
+    world.until_shown(&one, "heard [Seiren] 1 file of this worktree would conflict");
     world.until_shown(&two, "would conflict with the work in the worktree \"one\"");
     let texts = [&one, &three].map(|terminal| world.kw("", &["terminal", "read", terminal]));
     assert!(!texts[0].contains("main.ts"), "{}", texts[0]);

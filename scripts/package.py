@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Builds killerwhale and puts what a user needs in one place.
+"""Builds Seiren and puts what a user needs in one place.
 
-macOS: killerwhale.app with the window, `sr`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local, and
+macOS: Seiren.app with the window, `sr`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local, and
 with --formats also packages for apt, dnf, and zypper. Nothing is installed.
 
 For others the app needs a certificate of Apple and its approval (.github/workflows/release.yml):
@@ -31,9 +31,13 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "assets/logo/app"
 # They look for each other in their own folder.
-PROGRAMS = ("killerwhale", "sr", "kw-computer")
-# The name of `sr` before 0.2.0, which hooks and scripts of users still have. It goes with 0.3.0.
-OLD_NAME, NEW_NAME = "kw", "sr"
+PROGRAMS = ("seiren", "sr", "kw-computer")
+# Names of before 0.2.0, which hooks, scripts, and menus of users still have. They are links, and go with 0.3.0.
+OLD_COMMAND = {"kw": "sr"}
+# An app of macOS has its name in its folder. Elsewhere, an archive that is unpacked over an older one replaces its window.
+OLD_NAMES = {**OLD_COMMAND, "killerwhale": "seiren"}
+# How the packages were called. Later versions still have to replace them.
+OLD_PACKAGE = "killerwhale"
 TEXTS = ("LICENSE", "NOTICE.md")
 # Of what the terminal library of Ghostty brings along. No list of cargo has it.
 MORE_LICENSES = ROOT / "assets/licenses"
@@ -59,7 +63,8 @@ ASKED = {
     "SpeechRecognition": "speech recognition",
 }
 LICENSE_FILE = re.compile(r"(licen[sc]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
-HOMEPAGE = "https://killerwhale.devgyurak.com"
+HOMEPAGE = "https://seiren.dev"
+MAINTAINER = "devgyurak <devgyurak@users.noreply.github.com>"
 SUMMARY = "Work with coding agents in worktrees and terminals"
 FORMATS = ("tar.gz", "deb", "rpm")
 # How Debian calls what others call x86_64 and aarch64.
@@ -81,13 +86,13 @@ DEBIAN_NEEDS = (
 INSTALLED = ROOT / "assets/linux/installed.sh"
 DESKTOP = """[Desktop Entry]
 Type=Application
-Name=killerwhale
+Name=Seiren
 Comment=Work with coding agents in worktrees and terminals
-Exec=killerwhale
-Icon=killerwhale
+Exec=seiren
+Icon=seiren
 Terminal=false
 Categories=Development;
-StartupWMClass=killerwhale
+StartupWMClass=seiren
 """
 
 
@@ -104,7 +109,7 @@ def build() -> None:
     """Messages of a program name the file they come from. Its folder on this computer is nobody's business."""
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     # The last one that fits counts.
-    folders = {Path.home(): "home", cargo: "cargo", ROOT: "killerwhale"}
+    folders = {Path.home(): "home", cargo: "cargo", ROOT: "seiren"}
     own = os.environ.get("RUSTFLAGS", "").split()
     flags = [*own, *(f"--remap-path-prefix={folder}={name}" for folder, name in folders.items())]
     # Libraries in C put it into the messages of their assertions.
@@ -179,13 +184,13 @@ def licenses(platform: str) -> str:
         texts.setdefault(file.read_text().strip(), []).append(file.stem)
     parts = [f"{', '.join(dict.fromkeys(names))}\n\n{text}" for text, names in texts.items()]
     line = f"\n\n{'=' * 80}\n\n"
-    return "Libraries of others in killerwhale\n\n" + "\n".join(lines) + line + line.join(parts) + "\n"
+    return "Libraries of others in Seiren\n\n" + "\n".join(lines) + line + line.join(parts) + "\n"
 
 
-def made_name(identity: str, format: str = "tar.gz", named: str | None = None) -> str:
+def made_name(identity: str, format: str = "tar.gz", named: str | None = None, package: str = "seiren") -> str:
     if sys.platform != "darwin":
-        return f"killerwhale-{named or version()}-linux-{platform.machine()}.{format}"
-    return "killerwhale.app" if identity == NOBODY else f"killerwhale-{version()}-macos-{platform.machine()}.dmg"
+        return f"{package}-{named or version()}-linux-{platform.machine()}.{format}"
+    return "Seiren.app" if identity == NOBODY else f"seiren-{version()}-macos-{platform.machine()}.dmg"
 
 
 def sign(target: Path, identity: str, *options: str | Path) -> None:
@@ -201,23 +206,24 @@ def for_everybody(folder: Path) -> None:
 
 
 def app(built: Path, work: Path, identity: str) -> Path:
-    bundle = work / "killerwhale.app"
+    bundle = work / "Seiren.app"
     programs, resources = bundle / "Contents/MacOS", bundle / "Contents/Resources"
     programs.mkdir(parents=True)
     resources.mkdir()
     for name in PROGRAMS:
         shutil.copy2(built / name, programs / name)
-    (programs / OLD_NAME).symlink_to(NEW_NAME)
-    shutil.copy2(ICONS / "killerwhale.icns", resources / "killerwhale.icns")
+    for old, new in OLD_COMMAND.items():
+        (programs / old).symlink_to(new)
+    shutil.copy2(ICONS / "seiren.icns", resources / "seiren.icns")
     for name in TEXTS:
         shutil.copy2(ROOT / name, resources / name)
     (resources / "THIRD-PARTY.txt").write_text(licenses(host()))
     info = {
         "CFBundleIdentifier": IDENTITY,
-        "CFBundleName": "killerwhale",
-        "CFBundleDisplayName": "killerwhale",
-        "CFBundleExecutable": "killerwhale",
-        "CFBundleIconFile": "killerwhale",
+        "CFBundleName": "Seiren",
+        "CFBundleDisplayName": "Seiren",
+        "CFBundleExecutable": "seiren",
+        "CFBundleIconFile": "seiren",
         "CFBundlePackageType": "APPL",
         "CFBundleInfoDictionaryVersion": "6.0",
         # Numbers only, also for 1.0.0-rc.1.
@@ -264,7 +270,7 @@ def notarize(file: Path) -> None:
 def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
     """The app next to the folder it belongs into. Both have the approval in them, so that they open without a network."""
     if is_notarized:
-        packed = work / "killerwhale.zip"
+        packed = work / "seiren.zip"
         run("ditto", "-c", "-k", "--keepParent", bundle, packed)
         notarize(packed)
         run("xcrun", "stapler", "staple", bundle)
@@ -277,7 +283,7 @@ def image(bundle: Path, work: Path, identity: str, is_notarized: bool) -> Path:
     bundle.rename(shown / bundle.name)
     (shown / "Applications").symlink_to("/Applications")
     made = work / made_name(identity)
-    run("hdiutil", "create", "-quiet", "-volname", "killerwhale", "-srcfolder", shown, "-format", "UDZO", made)
+    run("hdiutil", "create", "-quiet", "-volname", "Seiren", "-srcfolder", shown, "-format", "UDZO", made)
     sign(made, identity)
     if is_notarized:
         notarize(made)
@@ -290,12 +296,12 @@ def placed(built: Path, work: Path) -> dict[str, Path]:
     """What every package for Linux has, by its place below ~/.local, /usr/local, or /usr."""
     files = {
         **{f"bin/{program}": built / program for program in PROGRAMS},
-        "share/icons/hicolor/scalable/apps/killerwhale.svg": ICONS / "app-icon.svg",
-        **{f"share/doc/killerwhale/{name}": ROOT / name for name in TEXTS},
+        "share/icons/hicolor/scalable/apps/seiren.svg": ICONS / "app-icon.svg",
+        **{f"share/doc/seiren/{name}": ROOT / name for name in TEXTS},
     }
     for place, text in {
-        "share/doc/killerwhale/THIRD-PARTY.txt": licenses(host()),
-        "share/applications/killerwhale.desktop": DESKTOP,
+        "share/doc/seiren/THIRD-PARTY.txt": licenses(host()),
+        "share/applications/seiren.desktop": DESKTOP,
     }.items():
         files[place] = work / Path(place).name
         files[place].write_text(text)
@@ -320,9 +326,10 @@ def archive(files: dict[str, Path], work: Path) -> Path:
     with tarfile.open(made, "w:gz") as tar:
         for place, source in files.items():
             tar.add(source.resolve(), arcname=place, filter=of_nobody)
-        link = tarfile.TarInfo(f"bin/{OLD_NAME}")
-        link.type, link.linkname = tarfile.SYMTYPE, NEW_NAME
-        tar.addfile(of_nobody(link))
+        for old, new in OLD_NAMES.items():
+            link = tarfile.TarInfo(f"bin/{old}")
+            link.type, link.linkname = tarfile.SYMTYPE, new
+            tar.addfile(of_nobody(link))
     return made
 
 
@@ -336,7 +343,8 @@ def as_installed(files: dict[str, Path], root: Path) -> None:
         path = root / "usr" / place
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, path)
-    (root / "usr/bin" / OLD_NAME).symlink_to(NEW_NAME)
+    for old, new in OLD_NAMES.items():
+        (root / "usr/bin" / old).symlink_to(new)
     for path in (root, *root.rglob("*")):
         path.chmod(0o755 if path.is_dir() else rights(str(path.relative_to(root / "usr"))))
 
@@ -347,23 +355,53 @@ def deb(files: dict[str, Path], work: Path, named: str) -> Path:
     as_installed(files, root)
     size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file() and not path.is_symlink())
     fields = {
-        "Package": "killerwhale",
+        "Package": "seiren",
         "Version": ordered(named),
         "Architecture": DEBIAN_COMPUTERS[platform.machine()],
-        "Maintainer": "devgyurak <devgyurak@users.noreply.github.com>",
+        "Maintainer": MAINTAINER,
         "Installed-Size": str(size // 1024),
         "Depends": ", ".join(DEBIAN_NEEDS),
+        # The packages under the old name had the same files. The one below, which has none, may stay.
+        "Breaks": f"{OLD_PACKAGE} (<< {ordered(named)})",
+        "Replaces": f"{OLD_PACKAGE} (<< {ordered(named)})",
         "Section": "devel",
         "Priority": "optional",
         "Homepage": HOMEPAGE,
         "Description": SUMMARY,
     }
-    about = root / "DEBIAN"
-    about.mkdir(mode=0o755)
-    (about / "control").write_text("".join(f"{name}: {value}\n" for name, value in fields.items()))
+    about = described(root, fields)
     shutil.copyfile(INSTALLED, about / "postinst")
     (about / "postinst").chmod(0o755)
     made = work / made_name(NOBODY, "deb", named)
+    run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, made)
+    return made
+
+
+def described(root: Path, fields: dict[str, str]) -> Path:
+    about = root / "DEBIAN"
+    about.mkdir(mode=0o755)
+    (about / "control").write_text("".join(f"{name}: {value}\n" for name, value in fields.items()))
+    return about
+
+
+def bridge(work: Path, named: str) -> Path:
+    """apt looks for new versions of a package under its name only. So the old one goes on without files, and brings the
+    new one along. In this section, apt remembers that the user has asked for the new one, too."""
+    root = work / "bridge"
+    root.mkdir(mode=0o755)
+    fields = {
+        "Package": OLD_PACKAGE,
+        "Version": ordered(named),
+        "Architecture": DEBIAN_COMPUTERS[platform.machine()],
+        "Maintainer": MAINTAINER,
+        "Depends": f"seiren (>= {ordered(named)})",
+        "Section": "oldlibs",
+        "Priority": "optional",
+        "Homepage": HOMEPAGE,
+        "Description": "Brings Seiren, the new name of killerwhale, and can be removed",
+    }
+    described(root, fields)
+    made = work / made_name(NOBODY, "deb", named, OLD_PACKAGE)
     run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, made)
     return made
 
@@ -372,18 +410,21 @@ def rpm(files: dict[str, Path], work: Path, named: str) -> Path:
     """For dnf and zypper. Which libraries it needs is found out from the programs, with names that all of them know."""
     root = work / "rpm"
     as_installed(files, root / "files")
-    owned = "\n".join(f'"/usr/{place}"' for place in (*files, f"bin/{OLD_NAME}"))
+    owned = "\n".join(f'"/usr/{place}"' for place in (*files, *(f"bin/{old}" for old in OLD_NAMES)))
     # Programs stay as they were built, without the links that rpm adds for debuggers.
     spec = f"""%global debug_package %{{nil}}
 %global __os_install_post %{{nil}}
 %global _build_id_links none
 %global _binary_payload w9.xzdio
-Name: killerwhale
+Name: seiren
 Version: {ordered(named)}
 Release: 1
 Summary: {SUMMARY}
 License: MIT
 URL: {HOMEPAGE}
+# With both, dnf and zypper replace the package that had the old name.
+Provides: {OLD_PACKAGE} = {ordered(named)}
+Obsoletes: {OLD_PACKAGE} < {ordered(named)}
 Requires: libvulkan.so.1()(64bit)
 Requires: fontconfig
 Requires: git-core
@@ -402,17 +443,20 @@ cp -a "{root / 'files'}/." "%{{buildroot}}/"
 %defattr(-,root,root,-)
 {owned}
 """
-    (root / "killerwhale.spec").write_text(spec)
-    run("rpmbuild", "-bb", "--define", f"_topdir {root / 'made'}", root / "killerwhale.spec")
+    (root / "seiren.spec").write_text(spec)
+    run("rpmbuild", "-bb", "--define", f"_topdir {root / 'made'}", root / "seiren.spec")
     [built] = (root / "made/RPMS").rglob("*.rpm")
     return built.rename(work / made_name(NOBODY, "rpm", named))
 
 
 def for_linux(built: Path, work: Path, formats: list[str], named: str) -> list[Path]:
     files = placed(built, work)
-    make = {"tar.gz": lambda: archive(files, work), "deb": lambda: deb(files, work, named)}
-    make["rpm"] = lambda: rpm(files, work, named)
-    return [make[format]() for format in formats]
+    make = {
+        "tar.gz": lambda: [archive(files, work)],
+        "deb": lambda: [deb(files, work, named), bridge(work, named)],
+        "rpm": lambda: [rpm(files, work, named)],
+    }
+    return [made for format in formats for made in make[format]()]
 
 
 def main() -> int:
@@ -437,6 +481,8 @@ def main() -> int:
     formats = options.formats if sys.platform != "darwin" else ["app"]
     named = options.named or version()
     targets = [out / made_name(options.identity, format, named) for format in formats]
+    if sys.platform != "darwin" and "deb" in formats:
+        targets.insert(formats.index("deb") + 1, out / made_name(NOBODY, "deb", named, OLD_PACKAGE))
     for target in targets:
         if target.exists():
             # It may be running or not be ours.

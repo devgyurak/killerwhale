@@ -51,9 +51,9 @@ use crate::classes::ClassProcess;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Another program that keeps the computer awake while it runs, for tests.
-const AWAKE_WITH: &str = "KILLERWHALE_AWAKE_WITH";
+const AWAKE_WITH: &str = "SEIREN_AWAKE_WITH";
 /// Another keychain than the one of the user, for tests: a file on macOS, or `none`.
-const KEYCHAIN: &str = "KILLERWHALE_KEYCHAIN";
+const KEYCHAIN: &str = "SEIREN_KEYCHAIN";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -74,7 +74,7 @@ const END_TIMEOUT: Duration = Duration::from_secs(5);
 /// For a worktree that is being archived. Stopping in between loses nothing, but leaves folders to clean up.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// `KILLERWHALE_HOME`, or `~/.seiren`, which is `~/.killerwhale` until it could be moved.
+/// `SEIREN_HOME`, or `~/.seiren`, which is `~/.killerwhale` until it could be moved.
 pub fn home() -> Result<PathBuf, String> {
     Ok(DataFolder::of_user()?.now())
 }
@@ -85,10 +85,14 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     // Before anybody else writes into it.
     let hook_word = Word::open(store.clone(), kw_agents::were_added(home))?;
     let (files, changes) = (Arc::new(SystemFiles), Arc::new(Changes::default()));
+    // Hooks and agents call this program by path: the shell may not have it on its PATH.
+    let cli = std::env::current_exe()?.to_string_lossy().into_owned();
     let env = vec![
-        ("KILLERWHALE_HOME".into(), home.to_string_lossy().into_owned()),
-        // Hooks and agents call this program by path: the shell may not have it on its PATH.
-        ("KILLERWHALE_CLI".into(), std::env::current_exe()?.to_string_lossy().into_owned()),
+        ("SEIREN_HOME".into(), home.to_string_lossy().into_owned()),
+        ("SEIREN_CLI".into(), cli.clone()),
+        // For scripts of the user. It goes with 0.3.0. The old name of the folder is not told: somebody who sets it in a
+        // terminal means another folder, and that has to be noticed.
+        ("KILLERWHALE_CLI".into(), cli),
     ];
     let ports = SessionPorts {
         store: store.clone(),
@@ -350,7 +354,7 @@ pub fn start(data: &DataFolder, caller: &Caller) -> Result<Client, Box<dyn Error
             is_basic(name) || is_for_git(name) || name == AWAKE_WITH || name == KEYCHAIN
         }))
         .envs(missing_language().map(|language| ("LANG", language)))
-        .env("KILLERWHALE_HOME", endpoint.home())
+        .env("SEIREN_HOME", endpoint.home())
         // Staying in the caller's folder would keep it from being removed.
         .current_dir("/")
         .stdin(Stdio::null())

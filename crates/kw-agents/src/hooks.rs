@@ -95,7 +95,7 @@ pub(crate) const EVENTS: &[(&[AgentKind], &str, Option<&str>)] = &[
 pub enum HookError {
     #[error("{0} is not in the expected form, so it was not changed: {1}")]
     Unreadable(PathBuf, String),
-    #[error("{0} was not written by killerwhale, so it was not changed")]
+    #[error("{0} was not written by Seiren, so it was not changed")]
     Foreign(PathBuf),
     #[error("{0} was changed by another program just now; try again")]
     Changed(PathBuf),
@@ -127,7 +127,7 @@ pub(crate) fn is_ours(command: &str) -> bool {
     command.starts_with(MARKER)
 }
 
-/// Does nothing when killerwhale was moved or removed. `exec` makes the agent the parent of `sr`.
+/// Does nothing when Seiren was moved or removed. `exec` makes the agent the parent of `sr`.
 pub(crate) fn hook_command(kind: AgentKind, cli: &Path) -> String {
     let cli = shell_quoted(cli);
     format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook {}; fi; cat >/dev/null", kind.id())
@@ -215,7 +215,7 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// A short name for a path, the same in every version of killerwhale (FNV-1a).
+/// A short name for a path, the same in every version of Seiren (FNV-1a).
 fn short_name(path: &Path) -> String {
     let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
     format!("{:016x}", path.as_os_str().as_bytes().iter().fold(0xcbf2_9ce4_8422_2325, step))
@@ -374,7 +374,7 @@ impl Hooks {
         AgentKind::Opencode,
     ];
 
-    /// For the folders the user has set, or the usual ones. `data` is the folder of killerwhale.
+    /// For the folders the user has set, or the usual ones. `data` is the folder of Seiren.
     pub fn of(variable: impl Fn(&str) -> Option<OsString>, home: &Path, cli: &Path, data: &Path) -> Self {
         let own = |name: &str, usual: PathBuf| {
             variable(name).filter(|folder| !folder.is_empty()).map_or(usual, PathBuf::from)

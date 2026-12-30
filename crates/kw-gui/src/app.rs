@@ -71,7 +71,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     // Tests start without a screen, whatever the language of their computer is.
     crate::words::of_system(&if is_shown { kw_host::wanted_languages() } else { Vec::new() }, cx);
     crate::syntax::prepare();
-    cx.set_app_identity("dev.killerwhale", "killerwhale");
+    cx.set_app_identity("dev.killerwhale", "Seiren");
     shortcuts::install(cx);
     // Only for when there is no window. The window asks first whether anything would be lost.
     // Later, because nothing can be done with a window that is just being asked.

@@ -153,7 +153,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 
 ### Subfolder recognition
 
-Orca fails to recognize an agent started in a subfolder of a git repository (such as `packages/app` in a monorepo) (user report, 2026-12-22). killerwhale must not have this problem. Which Orca code causes it has not been confirmed yet. Start by reproducing it when porting this path.
+Orca fails to recognize an agent started in a subfolder of a git repository (such as `packages/app` in a monorepo) (user report, 2026-12-22). Seiren must not have this problem. Which Orca code causes it has not been confirmed yet. Start by reproducing it when porting this path.
 
 | Situation | Result |
 | --- | --- |

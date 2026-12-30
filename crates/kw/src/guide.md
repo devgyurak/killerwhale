@@ -1,6 +1,6 @@
-# Working with other agents in killerwhale
+# Working with other agents in Seiren
 
-`sr` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`. For a text of several lines,
+`sr` is `"$SEIREN_CLI"` inside a Seiren terminal. Every command takes `--json`. For a text of several lines,
 pass `-` and write it to standard input.
 
 ## Coordinate
@@ -33,7 +33,7 @@ The user answers outside of the terminals of the run; do not answer for them.
 
 - *unconfirmed*: nothing shows that the worker took its task. Look at its terminal.
 - *rests*: it ended its turn without a report. Send it a message.
-- *cut off*: killerwhale was restarted. `sr terminal restart <terminal>` continues the conversation, then send it a
+- *cut off*: Seiren was restarted. `sr terminal restart <terminal>` continues the conversation, then send it a
   message.
 - `sr worker stop <worker>` ends its terminal, `sr worker abandon <worker>` leaves the agent alone. Both free the task.
 - `sr worker start <task> --retry …` tries a failed task again.

@@ -1,3 +1,3 @@
 # The site has the lists for apt, dnf, and zypper. The packages are those of the release (scripts/repositories.py).
-/apt/pool/:version/:file https://github.com/devgyurak/killerwhale/releases/download/v:version/:file 302
-/rpm/pool/:version/:file https://github.com/devgyurak/killerwhale/releases/download/v:version/:file 302
+/apt/pool/:version/:file https://github.com/devgyurak/seiren/releases/download/v:version/:file 302
+/rpm/pool/:version/:file https://github.com/devgyurak/seiren/releases/download/v:version/:file 302

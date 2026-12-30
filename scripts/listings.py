@@ -2,16 +2,17 @@
 """Writes what the AUR and our Homebrew tap have to know about a version: where its packages are, and their checksums.
 
 listings.py aur|homebrew --version 0.2.0 --sums <SHA256SUMS of the release> --out <folder> makes PKGBUILD and .SRCINFO, or
-Casks/killerwhale.rb. Neither builds anything. Both take the packages of the release on GitHub.
+Casks/seiren.rb with cask_renames.json. Neither builds anything. Both take the packages of the release on GitHub.
 """
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
-RELEASES = "https://github.com/devgyurak/killerwhale/releases/download"
-HOMEPAGE = "https://killerwhale.devgyurak.com/"
+RELEASES = "https://github.com/devgyurak/seiren/releases/download"
+HOMEPAGE = "https://seiren.dev/"
 SUMMARY = "Work with coding agents in worktrees and terminals"
 # Only of versions that are for everybody.
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -31,19 +32,19 @@ ARCH_COMPUTERS = ("x86_64", "aarch64")
 
 
 def archive(version: str, computer: str) -> str:
-    return f"killerwhale-{version}-linux-{computer}.tar.gz"
+    return f"seiren-{version}-linux-{computer}.tar.gz"
 
 
 def pkgbuild(version: str, sums: dict[str, str]) -> str:
     sources = "".join(
-        f'source_{computer}=("{RELEASES}/v$pkgver/killerwhale-$pkgver-linux-{computer}.tar.gz")\n'
+        f'source_{computer}=("{RELEASES}/v$pkgver/seiren-$pkgver-linux-{computer}.tar.gz")\n'
         f"sha256sums_{computer}=('{sums[archive(version, computer)]}')\n"
         for computer in ARCH_COMPUTERS
     )
     needs = "\n".join(f"  {name}" for name in ARCH_NEEDS)
     return f"""# Maintainer: devgyurak <devgyurak@users.noreply.github.com>
-# Written by the release of killerwhale: scripts/listings.py in its repository.
-pkgname=killerwhale-bin
+# Written by the release of Seiren: scripts/listings.py in its repository.
+pkgname=seiren-bin
 pkgver={version}
 pkgrel=1
 pkgdesc="{SUMMARY}"
@@ -53,15 +54,15 @@ license=(MIT)
 depends=(
 {needs}
 )
-provides=(killerwhale)
-conflicts=(killerwhale)
+provides=(seiren)
+conflicts=(seiren killerwhale)
 # They are as they were built.
 options=(!strip !debug)
 {sources}
 package() {{
   install -d "$pkgdir/usr"
   cp -r bin share "$pkgdir/usr/"
-  install -Dm644 share/doc/killerwhale/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 share/doc/seiren/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }}
 """
 
@@ -71,12 +72,12 @@ def srcinfo(version: str, sums: dict[str, str]) -> str:
     fields = [("pkgdesc", SUMMARY), ("pkgver", version), ("pkgrel", "1"), ("url", HOMEPAGE)]
     fields += [("arch", computer) for computer in ARCH_COMPUTERS] + [("license", "MIT")]
     fields += [("depends", name) for name in ARCH_NEEDS]
-    fields += [("provides", "killerwhale"), ("conflicts", "killerwhale"), ("options", "!strip"), ("options", "!debug")]
+    fields += [("provides", "seiren"), ("conflicts", "seiren"), ("conflicts", "killerwhale"), ("options", "!strip"), ("options", "!debug")]
     for computer in ARCH_COMPUTERS:
         name = archive(version, computer)
         fields += [(f"source_{computer}", f"{RELEASES}/v{version}/{name}"), (f"sha256sums_{computer}", sums[name])]
     lines = "".join(f"\t{name} = {value}\n" for name, value in fields)
-    return f"pkgbase = killerwhale-bin\n{lines}\npkgname = killerwhale-bin\n"
+    return f"pkgbase = seiren-bin\n{lines}\npkgname = seiren-bin\n"
 
 
 # What we keep, except the worktrees, the locks and the socket.
@@ -105,25 +106,25 @@ ZAP = "\n".join(f'    "{folder}/{name}",' for folder in FOLDERS for name in DATA
 
 
 def cask(version: str, sums: dict[str, str], releases: str) -> str:
-    arm, intel = (sums[f"killerwhale-{version}-macos-{computer}.dmg"] for computer in ("arm64", "x86_64"))
-    return f"""# Written by the release of killerwhale: scripts/listings.py in its repository.
-cask "killerwhale" do
+    arm, intel = (sums[f"seiren-{version}-macos-{computer}.dmg"] for computer in ("arm64", "x86_64"))
+    return f"""# Written by the release of Seiren: scripts/listings.py in its repository.
+cask "seiren" do
   arch arm: "arm64", intel: "x86_64"
 
   version "{version}"
   sha256 arm:   "{arm}",
          intel: "{intel}"
 
-  url "{releases}/v#{{version}}/killerwhale-#{{version}}-macos-#{{arch}}.dmg"
-  name "killerwhale"
+  url "{releases}/v#{{version}}/seiren-#{{version}}-macos-#{{arch}}.dmg"
+  name "Seiren"
   desc "{SUMMARY}"
   homepage "{HOMEPAGE}"
 
   depends_on macos: :sequoia
 
-  app "killerwhale.app"
-  binary "#{{appdir}}/killerwhale.app/Contents/MacOS/sr"
-  binary "#{{appdir}}/killerwhale.app/Contents/MacOS/kw"
+  app "Seiren.app"
+  binary "#{{appdir}}/Seiren.app/Contents/MacOS/sr"
+  binary "#{{appdir}}/Seiren.app/Contents/MacOS/kw"
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap trash: [
@@ -131,7 +132,7 @@ cask "killerwhale" do
   ]
 
   caveats <<~EOS
-    Terminals and agents go on after an update, and after killerwhale is removed.
+    Terminals and agents go on after an update, and after Seiren is removed.
     To end them, run `sr daemon stop --force` before that.
     Your worktrees are in ~/.seiren/worktrees and stay there in any case.
   EOS
@@ -155,7 +156,9 @@ def main() -> int:
         if options.place == "aur":
             files = {"PKGBUILD": pkgbuild(options.version, sums), ".SRCINFO": srcinfo(options.version, sums)}
         else:
-            files = {"Casks/killerwhale.rb": cask(options.version, sums, options.releases)}
+            files = {"Casks/seiren.rb": cask(options.version, sums, options.releases)}
+            # Whoever has installed it before 0.2.0 gets the new one with the next `brew upgrade`.
+            files["cask_renames.json"] = json.dumps({"killerwhale": "seiren"}, indent=2) + "\n"
     except KeyError as missing:
         parser.error(f"there is no checksum for {missing}")
     for place, text in files.items():

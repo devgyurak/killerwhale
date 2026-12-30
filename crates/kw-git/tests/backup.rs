@@ -112,8 +112,8 @@ fn given_backup_when_looking_at_the_commit_then_it_tells_nothing_about_the_user(
 
     // Then
     let told = place.on_server(&["log", "--format=%an|%ae|%cn|%ce|%B", "killerwhale/settings"]);
-    let expected = "killerwhale|backup@killerwhale.invalid|killerwhale|backup@killerwhale.invalid|\
-                    Back up the settings of killerwhale [skip ci]";
+    let expected = "Seiren|backup@seiren.invalid|Seiren|backup@seiren.invalid|\
+                    Back up the settings of Seiren [skip ci]";
     assert_eq!(told, expected);
 }
 

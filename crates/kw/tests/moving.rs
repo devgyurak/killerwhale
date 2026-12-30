@@ -1,4 +1,4 @@
-//! The data folder of killerwhale becomes that of Seiren, with the real program and daemons in a temporary home.
+//! The data folder of Seiren becomes that of Seiren, with the real program and daemons in a temporary home.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 
@@ -25,7 +25,7 @@ printf '%s\n' "$@" >> "$HOME/claude.txt"
 project="$HOME/.claude/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
 mkdir -p "$project"
 echo '{"type":"user","message":{"content":"mend it"}}' > "$project/talk-1.jsonl"
-printf '{"hook_event_name":"Stop","session_id":"talk-1"}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+printf '{"hook_event_name":"Stop","session_id":"talk-1"}' | "$SEIREN_CLI" hook claude >/dev/null
 echo "waits in $(pwd -P)"
 read -r line
 "#;
@@ -49,12 +49,12 @@ impl Home {
         let world = World::new();
         let mut guard = Command::new("/bin/sh");
         isolated(&mut guard, &world.path(""));
-        guard.env_remove("KILLERWHALE_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).process_group(0);
+        guard.env_remove("SEIREN_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).process_group(0);
         let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let home = Self { world, guard };
         // An older version knows only this folder.
         let mut start = home.command("", &["daemon", "start"]);
-        assert!(start.env("KILLERWHALE_HOME", home.world.path("").join(OLD)).output().unwrap().status.success());
+        assert!(start.env("SEIREN_HOME", home.world.path("").join(OLD)).output().unwrap().status.success());
         home.kw("app", &["project", "add"]);
         home.kw("app", &["worktree", "create", "fix"]);
         let web = format!("{}/packages/web", home.tree());
@@ -66,7 +66,7 @@ impl Home {
 
     fn command(&self, dir: &str, args: &[&str]) -> Command {
         let mut command = self.world.command(&self.world.path(dir), args);
-        command.env_remove("KILLERWHALE_HOME");
+        command.env_remove("SEIREN_HOME");
         command
     }
 
@@ -304,9 +304,9 @@ fn given_repository_on_a_disk_that_is_away_when_the_folder_moves_then_git_is_tol
     home.assert_whole();
 }
 
-/// Runs without `KILLERWHALE_HOME`, as the user does.
+/// Runs without `SEIREN_HOME`, as the user does.
 fn usual(world: &World, args: &[&str]) -> std::process::Output {
-    world.command(&world.path(""), args).env_remove("KILLERWHALE_HOME").output().unwrap()
+    world.command(&world.path(""), args).env_remove("SEIREN_HOME").output().unwrap()
 }
 
 #[rstest]

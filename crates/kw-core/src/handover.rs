@@ -98,7 +98,7 @@ pub fn brief_of_screen(from: AgentKind, screen: &str, more: Option<&str>) -> Str
 fn introduced(from: AgentKind, how: &str, body: &str, more: Option<&str>) -> String {
     let from = from.label();
     let mut text = format!(
-        "[killerwhale] You take over from {from} in the middle of its work, in the same folder. {how} The files are as \
+        "[Seiren] You take over from {from} in the middle of its work, in the same folder. {how} The files are as \
          it left them: look at their state first, for example with git status and git diff. Then go on with what was \
          asked last. When that is done already, say so and wait.\n\n{body}"
     );
@@ -161,7 +161,7 @@ mod tests {
             "### User\n\nbuild a shop\n\n### Claude Code\n\nIt is built\n\n### User\n\nnow the basket\n\n### Claude \
              Code\n\nI read the basket\n\n### Claude Code\n\nThe tests fail\n\n\n## What the user adds now\n\nBe quick\n"
         );
-        assert!(brief.starts_with("[killerwhale] You take over from Claude Code"));
+        assert!(brief.starts_with("[Seiren] You take over from Claude Code"));
     }
 
     #[test]

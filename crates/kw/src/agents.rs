@@ -125,7 +125,7 @@ pub enum AgentCommand {
 pub enum HooksCommand {
     /// Show where hooks are installed.
     Status { agent: Option<Kind> },
-    /// Let agents you start yourself report to killerwhale, too. Adds entries to the settings of the agents.
+    /// Let agents you start yourself report to Seiren, too. Adds entries to the settings of the agents.
     Install {
         /// Defaults to every installed agent.
         agent: Option<Kind>,
@@ -217,7 +217,7 @@ impl Awaited {
 }
 
 const ABOUT_HOOKS: &str = "\
-killerwhale adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
+Seiren adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
 Everything else in these files stays. `sr hooks status` shows them, and `sr hooks off` leaves them off.
 ";
 

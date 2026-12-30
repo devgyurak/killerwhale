@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/seiren/svg/horizontal-reversed.svg" />
-    <img src="assets/logo/seiren/svg/horizontal.svg" alt="Seiren" width="300" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/horizontal-reversed.svg" />
+    <img src="assets/logo/svg/horizontal.svg" alt="Seiren" width="300" />
   </picture>
 </h1>
 
@@ -39,9 +39,9 @@
 **You conduct. They perform. Seiren listens.** It is a development environment for working with several coding agents at once: you decide what to make, the agents work, and Seiren tells you when they need you. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer. It is built with coding agents itself: [these checks](docs/agentic-workflow.md) guard its changes.
 
 > [!NOTE]
-> Seiren is the new name of killerwhale. The packages, the app, and the command `kw` still have the old one, and so has the folder `~/.killerwhale`. Type the commands below as they are.
+> Seiren was called killerwhale before version 0.2.0. [What the update changes](#coming-from-killerwhale).
 >
-> It is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/killerwhale/issues).
+> It is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/seiren/issues).
 
 ## While you're away
 
@@ -65,7 +65,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ### Download
 
-[The latest release](https://github.com/devgyurak/killerwhale/releases/latest) has packages for these systems. They still have the old name of Seiren, killerwhale:
+[The latest release](https://github.com/devgyurak/seiren/releases/latest) has packages for these systems:
 
 | System | At least | Packages |
 | --- | --- | --- |
@@ -83,22 +83,22 @@ You have to agree to a check for each project, because it runs the code of the r
   Debian and Ubuntu:
 
   ```bash
-  sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources https://killerwhale.devgyurak.com/apt/killerwhale.sources
-  sudo apt update && sudo apt install killerwhale
+  sudo wget -qO /etc/apt/sources.list.d/seiren.sources https://seiren.dev/apt/seiren.sources
+  sudo apt update && sudo apt install seiren
   ```
 
   Fedora:
 
   ```bash
-  sudo curl -fsSLo /etc/yum.repos.d/killerwhale.repo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo dnf install killerwhale
+  sudo curl -fsSLo /etc/yum.repos.d/seiren.repo https://seiren.dev/rpm/seiren.repo
+  sudo dnf install seiren
   ```
 
   openSUSE:
 
   ```bash
-  sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo zypper install killerwhale
+  sudo zypper addrepo https://seiren.dev/rpm/seiren.repo
+  sudo zypper install seiren
   ```
 
   Terminals and agents that run go on during an update, and after Seiren is removed. Your projects and settings stay in `~/.seiren`.
@@ -106,10 +106,10 @@ You have to agree to a check for each project, because it runs the code of the r
   On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The command expects one archive in the folder; with several, write the name of the one you want. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
 
   ```bash
-  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
+  mkdir -p ~/.local && tar -xzf seiren-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
-  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
+  Start it with `~/.local/bin/seiren`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
 
   On Arch Linux, install what it needs first, with the Vulkan driver of your graphics card. For the menu, also add `~/.local/bin` to your `PATH` where your desktop reads it, for example in `~/.bash_profile`:
 
@@ -122,6 +122,15 @@ You have to agree to a check for each project, because it runs the code of the r
   Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
 You also need git 2.34 or later (2.38 to see conflicts before the merge) and at least one coding agent.
+
+### Coming from killerwhale
+
+Update as always with Homebrew, apt, dnf, or zypper: that brings Seiren in place of killerwhale. From the disk image, quit killerwhale, drag Seiren into Applications, and delete `killerwhale.app`. An archive is unpacked over the old one.
+
+- Terminals and agents that run go on. On macOS, agents of the old version stop reporting what they do until you let the window start the daemon again.
+- Your projects, settings, and worktrees move from `~/.killerwhale` to `~/.seiren` the first time Seiren starts while nothing of the old version runs. A link stays in the old place.
+- The command is `sr` now. `kw` still works until version 0.3.0, and so do the variables that begin with `KILLERWHALE_`. New ones begin with `SEIREN_`.
+- Backups of your settings can be restored as before.
 
 ### Build it yourself
 
@@ -136,13 +145,13 @@ sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconf
 Then build the package:
 
 ```bash
-git clone https://github.com/devgyurak/killerwhale.git
-cd killerwhale
+git clone https://github.com/devgyurak/seiren.git
+cd seiren
 scripts/setup_zig.sh          # once: fetches Zig, which builds the terminal library
 python3 scripts/package.py    # prints where the package is
 ```
 
-- **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
+- **macOS**: move `target/package/Seiren.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
 - **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. It needs Vulkan, `libxkbcommon-x11`, and `fontconfig`.
 
 ### First start
@@ -324,7 +333,7 @@ Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`sr` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/sr`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
+`sr` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `Seiren.app/Contents/MacOS/sr`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
 
 ```bash
 sr project add .                          # the repository that contains this folder
@@ -363,7 +372,7 @@ The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change
 
 ## Your data
 
-Everything is on your computer, in `~/.seiren` or in the folder that `KILLERWHALE_HOME` names. Seiren never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
+Everything is on your computer, in `~/.seiren` or in the folder that `SEIREN_HOME` names. Seiren never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
 By itself, Seiren uses the network for four things, and for a fifth one when you turn it on:
 

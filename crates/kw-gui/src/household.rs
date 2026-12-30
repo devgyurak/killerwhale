@@ -241,11 +241,11 @@ fn open(errand: Errand, last: Option<WindowPlace>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(640.0), px(400.0))),
-        app_id: Some("killerwhale".to_owned()),
+        app_id: Some("seiren".to_owned()),
         focus: is_shown,
         show: is_shown,
         titlebar: Some(TitlebarOptions {
-            title: Some("killerwhale".into()),
+            title: Some("Seiren".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(10.0))),
         }),
@@ -274,7 +274,7 @@ fn open(errand: Errand, last: Option<WindowPlace>, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         if let Err(error) = opened.await {
-            eprintln!("killerwhale: cannot open a window: {error}");
+            eprintln!("seiren: cannot open a window: {error}");
             cx.update(|cx| cx.quit());
         }
     })

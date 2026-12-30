@@ -769,7 +769,7 @@ impl Board {
                 (_, true) => {
                     self.change_worker(&worker.id, |worker| worker.state = WorkerState::CutOff);
                     let body = format!(
-                        "killerwhale was restarted while worker {} worked. Restart its terminal to go on, or abandon it.",
+                        "Seiren was restarted while worker {} worked. Restart its terminal to go on, or abandon it.",
                         worker.id
                     );
                     self.alert(self.boss(&worker), body, now)?;

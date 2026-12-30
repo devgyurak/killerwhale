@@ -165,7 +165,7 @@ impl Shell {
         let palette = Palette::get(cx);
         let name = kind.label();
         let why = t!(
-            "Without hooks, {name} does not tell killerwhale when it works, needs you, or is done, so what you see here is only a guess.",
+            "Without hooks, {name} does not tell Seiren when it works, needs you, or is done, so what you see here is only a guess.",
             name = name
         );
         let what = self.reports.of(kind).map(|hooks| {
@@ -205,7 +205,7 @@ impl Shell {
         let is_waiting = self.store.read(cx).state.hook_word == HookWord::Waits;
         let (text, no, yes) = match (is_waiting, names.as_slice()) {
             (true, _) => (
-                t!("killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. Everything else in these files stays.").to_owned(),
+                t!("Seiren adds hooks to the settings of your agents, so that they can tell when they need you or are done. Everything else in these files stays.").to_owned(),
                 t!("Leave them off"),
                 t!("Add them"),
             ),
@@ -213,7 +213,7 @@ impl Shell {
             (false, []) => return None,
             (false, names) => (
                 t!(
-                    "killerwhale has added hooks to the settings of {agents}, so that they can tell when they need you or are done. Everything else in these files stays.",
+                    "Seiren has added hooks to the settings of {agents}, so that they can tell when they need you or are done. Everything else in these files stays.",
                     agents = listed(names)
                 ),
                 t!("Take them out"),
@@ -274,7 +274,7 @@ impl Shell {
     pub(crate) fn hooks_note(&self, kind: Option<AgentKind>, cx: &Context<Self>) -> Option<Div> {
         let is_automatic = self.store.read(cx).state.adds_hooks;
         let about = t!(
-            "killerwhale adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out."
+            "Seiren adds hooks to the settings of your agents, so that they can tell when they need you or are done. \u{201c}Hooks of agents\u{201d} in the palette takes them out."
         );
         let note = div().flex().flex_col().gap(dp(4.0)).text_size(theme::SMALL).text_color(Palette::get(cx).dim);
         is_automatic.then(|| note.child(about).children(kind.and_then(trust)))
@@ -314,7 +314,7 @@ impl Shell {
             let is_there = hooks.state == Ok(HookState::Installed);
             let state = match &hooks.state {
                 Ok(HookState::Installed) => t!("Reports what it does"),
-                Ok(HookState::Outdated) => t!("From another version of killerwhale"),
+                Ok(HookState::Outdated) => t!("From another version of Seiren"),
                 Ok(HookState::Missing) if kind.reports_by_itself() => t!("Reports when it was started here"),
                 Ok(HookState::Missing) => t!("Does not report yet"),
                 Err(_) => t!("Cannot be read"),
@@ -366,11 +366,11 @@ impl Shell {
         let is_automatic = store.settings.agents.adds_hooks;
         let (label, about) = match (is_automatic, store.state.adds_hooks) {
             (true, true) => {
-                (t!("Turn off"), t!("killerwhale adds them to installed agents by itself. What you remove stays out."))
+                (t!("Turn off"), t!("Seiren adds them to installed agents by itself. What you remove stays out."))
             }
             // The settings cannot be read, for example, or this is not the usual data folder.
-            (true, false) => (t!("Turn off"), t!("killerwhale adds them by itself, but cannot at the moment.")),
-            (false, _) => (t!("Turn on"), t!("killerwhale adds none by itself. Those that are there stay.")),
+            (true, false) => (t!("Turn off"), t!("Seiren adds them by itself, but cannot at the moment.")),
+            (false, _) => (t!("Turn on"), t!("Seiren adds none by itself. Those that are there stay.")),
         };
         let automatic =
             self.button("automatic-hooks", label, false, cx).on_click(cx.listener(move |shell, _, _, cx| {
@@ -388,7 +388,7 @@ impl Shell {
             .child(automatic);
         Self::sheet(t!("Hooks of agents"))
             .child(div().text_color(palette.dim).child(
-                t!("Through hooks in their own settings, agents tell killerwhale when they work, need you, or are done. Everything else in these files stays."),
+                t!("Through hooks in their own settings, agents tell Seiren when they work, need you, or are done. Everything else in these files stays."),
             ))
             .children(remark.map(|text| div().text_color(palette.faint).child(text)))
             .child(div().id("hooks-list").flex().flex_col().max_h(high).overflow_y_scroll().children(rows))

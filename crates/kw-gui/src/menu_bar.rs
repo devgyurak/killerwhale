@@ -130,7 +130,7 @@ impl Icon {
             }
         }
         self.menu.addItem(&NSMenuItem::separatorItem(self.thread));
-        for (text, errand) in [(t!("Open killerwhale"), Errand::Show), (t!("Quit killerwhale"), Errand::Quit)] {
+        for (text, errand) in [(t!("Open Seiren"), Errand::Show), (t!("Quit Seiren"), Errand::Quit)] {
             choice(text, errand);
         }
     }

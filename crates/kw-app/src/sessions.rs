@@ -379,12 +379,17 @@ impl Sessions {
         // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
         self.ports.store.commit(&[record(session)?]).map_err(stored)?;
         let mut env = self.env.clone();
-        env.push(("KILLERWHALE_SESSION".into(), session.id.to_string()));
+        let mut tell = |name: &str, value: String| {
+            env.push((format!("SEIREN_{name}"), value.clone()));
+            // Scripts of the user, and hooks and agents of versions before 0.2.0, know this one. It goes with 0.3.0.
+            env.push((format!("KILLERWHALE_{name}"), value));
+        };
+        tell("SESSION", session.id.to_string());
         if let Some(workspace) = workspace {
-            env.push(("KILLERWHALE_WORKSPACE".into(), workspace.id.to_string()));
-            env.push(("KILLERWHALE_WORKSPACE_PATH".into(), workspace.path.as_path().to_string_lossy().into_owned()));
+            tell("WORKSPACE", workspace.id.to_string());
+            tell("WORKSPACE_PATH", workspace.path.as_path().to_string_lossy().into_owned());
             if let Some(port) = workspace.port_base {
-                env.push(("KILLERWHALE_PORT".into(), port.to_string()));
+                tell("PORT", port.to_string());
             }
         }
         let spec = TerminalSpec {

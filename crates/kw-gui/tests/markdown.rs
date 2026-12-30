@@ -93,7 +93,7 @@ impl Shop {
         } else {
             desk_with(ui, serde_json::from_str(&state).unwrap(), answer)
         };
-        desk.cx.update(|cx| cx.set_global(Painter(env!("CARGO_BIN_EXE_killerwhale").into())));
+        desk.cx.update(|cx| cx.set_global(Painter(env!("CARGO_BIN_EXE_seiren").into())));
         desk.opened("se_1");
         Self { desk, dir }
     }

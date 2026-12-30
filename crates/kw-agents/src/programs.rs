@@ -72,7 +72,7 @@ impl Theirs {
 pub struct Programs {
     /// The `sr` program.
     pub cli: PathBuf,
-    /// Data folder of killerwhale.
+    /// Data folder of Seiren.
     pub home: PathBuf,
     pub shell: LoginShell,
     /// What the user has set for their terminals, once somebody had to ask.

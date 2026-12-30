@@ -429,7 +429,7 @@ impl Engine {
         found.max_by_key(|w| (w.present, w.path.as_path().components().count()))
     }
 
-    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that. When
+    /// Same, but also right for a worktree that was created outside Seiren since the last look. Agents do that. When
     /// git fails, the last known one has to do.
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
@@ -500,13 +500,13 @@ impl Engine {
         self.owner_of(dir)
     }
 
-    /// Nobody can end programs outside killerwhale without knowing which ones they are.
+    /// Nobody can end programs outside Seiren without knowing which ones they are.
     fn with_outsiders(&self, workspace: &WorkspaceId, failure: Failure) -> Failure {
         if !failure.blockers.contains(&Blocker::OutsidePrograms) {
             return failure;
         }
         let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w)).unwrap_or_default();
-        let message = "programs outside killerwhale run in this worktree, end them first";
+        let message = "programs outside Seiren run in this worktree, end them first";
         Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
 
@@ -1067,7 +1067,7 @@ impl Engine {
                             return Err(Failure::new(FailureKind::Conflict, message));
                         }
                         unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
-                            let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                            let message = "nothing was removed: programs outside Seiren, or terminals that do not end, \
                                            still run in this worktree";
                             Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                         })?;
@@ -1297,7 +1297,7 @@ impl Engine {
             }
             Request::UseRun { run } => {
                 let session = caller.session.as_ref().ok_or_else(|| {
-                    Failure::new(FailureKind::Invalid, "only a terminal of killerwhale can coordinate a run")
+                    Failure::new(FailureKind::Invalid, "only a terminal of Seiren can coordinate a run")
                 })?;
                 self.teams.change(|board, _| board.use_run(&run, session))?;
                 Reply::Run(self.teams.board().run(&run)?.clone())

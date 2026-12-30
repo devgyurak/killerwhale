@@ -344,7 +344,7 @@ pub(super) fn paste(pid: u32, text: &str) -> Result<(), Refusal> {
         behavior == NSPasteboardAccessBehavior::AlwaysDeny
     };
     if is_denied {
-        return Err(refuse("macOS does not let killerwhale read the clipboard, so its content would be lost"));
+        return Err(refuse("macOS does not let Seiren read the clipboard, so its content would be lost"));
     }
     let before = copy_of(&board);
     let ours = NSPasteboardItem::new();

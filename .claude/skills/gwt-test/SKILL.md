@@ -1,6 +1,6 @@
 ---
 name: gwt-test
-description: How to write killerwhale's Rust tests in Given-When-Then form, with examples. Covers pure logic, temporary git repositories, PTYs, and async tests. Use when writing or fixing tests, or when lint_tests.py reports a violation.
+description: How to write Seiren's Rust tests in Given-When-Then form, with examples. Covers pure logic, temporary git repositories, PTYs, and async tests. Use when writing or fixing tests, or when lint_tests.py reports a violation.
 ---
 
 # GWT tests

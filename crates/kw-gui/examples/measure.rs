@@ -185,7 +185,7 @@ fn main() {
     repository(&folder);
     // Lines like those of a build, 64 MiB.
     let line =
-        "\u{1b}[32m   Compiling\u{1b}[0m killerwhale v0.1.0 (/code/killerwhale/crates/kw-gui) with some more text\r\n";
+        "\u{1b}[32m   Compiling\u{1b}[0m seiren v0.1.0 (/code/killerwhale/crates/kw-gui) with some more text\r\n";
     std::fs::write(folder.join("big.txt"), line.repeat(64 * 1024 * 1024 / line.len())).unwrap();
 
     let started = Instant::now();
@@ -250,6 +250,6 @@ fn main() {
     bench.ask(Request::CloseSession { session: quiet, force: true });
     let _ = Command::new(&bench.daemon.program)
         .args(["daemon", "stop", "--force"])
-        .env("KILLERWHALE_HOME", folder.join("kw"))
+        .env("SEIREN_HOME", folder.join("kw"))
         .status();
 }

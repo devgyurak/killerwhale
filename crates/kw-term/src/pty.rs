@@ -46,7 +46,7 @@ fn command(spec: &TerminalSpec) -> Command {
         .current_dir(&spec.cwd)
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .env("TERM_PROGRAM", "killerwhale")
+        .env("TERM_PROGRAM", "seiren")
         .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
         .envs(spec.env.iter().map(|(k, v)| (k, v)));
     command

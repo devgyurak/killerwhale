@@ -165,7 +165,7 @@ fn introduction(launch: &Launch) -> Value {
     let texts = json!(["markdown", "plaintext"]);
     json!({
         "processId": std::process::id(),
-        "clientInfo": {"name": "killerwhale"},
+        "clientInfo": {"name": "seiren"},
         "rootUri": uri_of(&launch.root),
         "rootPath": launch.root.to_string_lossy(),
         "workspaceFolders": folders(launch),

@@ -84,16 +84,19 @@ fn given_newer_version_when_the_window_starts_then_it_is_told_until_it_is_dismis
 
 /// Each has its own way to the next version.
 #[rstest]
-#[case::disk_image("Applications/killerwhale.app/Contents/MacOS/killerwhale", &[], None)]
-#[case::brew("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], Some(Source::Homebrew))]
-#[case::brew_on_intel("Applications/killerwhale.app/Contents/MacOS/killerwhale", &["usr/local/Caskroom/killerwhale"], Some(Source::Homebrew))]
-#[case::built_beside_that_of_brew("work/target/release/killerwhale", &["opt/homebrew/Caskroom/killerwhale"], None)]
-#[case::apt("usr/bin/killerwhale", &["etc/apt/sources.list.d/killerwhale.sources"], Some(Source::Apt))]
-#[case::package_without_a_repository("usr/bin/killerwhale", &["var/lib/dpkg/info/killerwhale.list"], None)]
-#[case::unpacked_beside_that_of_apt("home/me/.local/bin/killerwhale", &["etc/apt/sources.list.d/killerwhale.sources"], None)]
-#[case::dnf_with_pacman_beside_it("usr/bin/killerwhale", &["etc/yum.repos.d/killerwhale.repo", "var/lib/pacman/local"], Some(Source::Dnf))]
-#[case::zypper("usr/bin/killerwhale", &["etc/zypp/repos.d/killerwhale.repo"], Some(Source::Zypper))]
-#[case::arch("usr/bin/killerwhale", &["var/lib/pacman/local/killerwhale-bin-0.1.1-1"], Some(Source::Aur))]
+#[case::disk_image("Applications/Seiren.app/Contents/MacOS/seiren", &[], None)]
+#[case::brew("Applications/Seiren.app/Contents/MacOS/seiren", &["opt/homebrew/Caskroom/seiren"], Some(Source::Homebrew))]
+#[case::brew_on_intel("Applications/Seiren.app/Contents/MacOS/seiren", &["usr/local/Caskroom/seiren"], Some(Source::Homebrew))]
+#[case::built_beside_that_of_brew("work/target/release/seiren", &["opt/homebrew/Caskroom/seiren"], None)]
+#[case::apt("usr/bin/seiren", &["etc/apt/sources.list.d/seiren.sources"], Some(Source::Apt))]
+#[case::apt_since_the_old_name("usr/bin/seiren", &["etc/apt/sources.list.d/killerwhale.sources"], Some(Source::Apt))]
+#[case::dnf_since_the_old_name("usr/bin/seiren", &["etc/yum.repos.d/killerwhale.repo"], Some(Source::Dnf))]
+#[case::zypper_since_the_old_name("usr/bin/seiren", &["etc/zypp/repos.d/killerwhale.repo"], Some(Source::Zypper))]
+#[case::package_without_a_repository("usr/bin/seiren", &["var/lib/dpkg/info/seiren.list"], None)]
+#[case::unpacked_beside_that_of_apt("home/me/.local/bin/seiren", &["etc/apt/sources.list.d/seiren.sources"], None)]
+#[case::dnf_with_pacman_beside_it("usr/bin/seiren", &["etc/yum.repos.d/seiren.repo", "var/lib/pacman/local"], Some(Source::Dnf))]
+#[case::zypper("usr/bin/seiren", &["etc/zypp/repos.d/seiren.repo"], Some(Source::Zypper))]
+#[case::arch("usr/bin/seiren", &["var/lib/pacman/local/seiren-bin-0.1.1-1"], Some(Source::Aur))]
 fn given_place_of_the_program_when_asking_what_updates_it_then_only_its_own_package_manager_is_named(
     #[case] program: &str,
     #[case] there: &[&str],

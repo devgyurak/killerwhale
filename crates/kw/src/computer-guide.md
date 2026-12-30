@@ -1,6 +1,6 @@
 # Operating applications with `sr computer`
 
-`sr` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`. Use this only when a window has
+`sr` is `"$SEIREN_CLI"` inside a Seiren terminal. Every command takes `--json`. Use this only when a window has
 to be operated: a shell, git, an HTTP request, or the command of an application is faster and surer.
 
 ## Limits
@@ -68,7 +68,7 @@ wait for the user to agree. The same goes for `launch-app --activate` and `--all
 - Linux: elements work in the background, also under Wayland. Keys, pointer, and paste need X11 and the window in front,
   except `Return` for a field with the focus, which is confirmed in the background as well. Screenshots need X11.
 - `paste-text` is refused when the clipboard holds more than text on Linux, because only text can be put back. macOS may
-  ask the user whether killerwhale may read the clipboard.
+  ask the user whether Seiren may read the clipboard.
 
 ## Screenshots
 

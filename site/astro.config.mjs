@@ -2,7 +2,7 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 
-const site = process.env.SITE_URL ?? "https://killerwhale.devgyurak.com";
+const site = process.env.SITE_URL ?? "https://seiren.dev";
 
 export default defineConfig({
   site,
@@ -16,8 +16,8 @@ export default defineConfig({
       title: "Seiren",
       favicon: "/repo/web/favicon.svg",
       logo: {
-        light: "../assets/logo/seiren/svg/horizontal.svg",
-        dark: "../assets/logo/seiren/svg/horizontal-reversed.svg",
+        light: "../assets/logo/svg/horizontal.svg",
+        dark: "../assets/logo/svg/horizontal-reversed.svg",
         replacesTitle: true,
       },
       description: "Many voices. One harmony. A development environment for several coding agents at once.",
@@ -31,7 +31,7 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
         { tag: "meta", attrs: { property: "og:image:alt", content: "Many voices. One harmony." } },
       ],
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/devgyurak/killerwhale" }],
+      social: [{ icon: "github", label: "GitHub", href: "https://github.com/devgyurak/seiren" }],
       sidebar: [
         { label: "Use it", items: ["docs/get-started", "docs/agents", "docs/command-line", "docs/shortcuts", "docs/teamwork", "docs/your-data"] },
         { label: "How it is built", items: ["docs/architecture", "docs/orca-parity"] },

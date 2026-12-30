@@ -1,5 +1,6 @@
 // Where a release puts the site: a Worker of Cloudflare that only serves the files of `npm run build`.
-// Its domain, killerwhale.devgyurak.com, is set in the dashboard of Cloudflare.
+// Its domains, seiren.dev and the one of before 0.2.0, killerwhale.devgyurak.com, are set in the dashboard of Cloudflare.
+// With another name it would be a new Worker without them.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "killerwhale",

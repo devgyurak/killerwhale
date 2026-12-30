@@ -207,7 +207,9 @@ impl Daemon {
         let failed =
             |why: String| Failure::new(FailureKind::Unavailable, t!("cannot start the daemon: {why}", why = why));
         let mut command = Command::new(&self.program);
-        command.arg("daemon").args(what).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
+        command.arg("daemon").args(what).env("SEIREN_HOME", self.endpoint.home()).stdin(Stdio::null());
+        // What the window was started with is in there already. Two names for two folders would be refused.
+        command.env_remove("KILLERWHALE_HOME");
         let output = command.output().map_err(|e| failed(format!("{}: {e}", self.program.display())))?;
         let why = String::from_utf8_lossy(&output.stderr);
         if output.status.success() { Ok(()) } else { Err(failed(why.trim().to_owned())) }
@@ -280,7 +282,7 @@ impl Backend for Daemon {
         let version = answer.split_whitespace().next_back().unwrap_or(t!("unknown"));
         if version != VERSION {
             let why = t!(
-                "`sr` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",
+                "`sr` is version {version} by now, and this window is {window}. Quit Seiren and open it again first",
                 version = version,
                 window = VERSION
             );

@@ -107,7 +107,7 @@ impl PasswordVault {
 impl Vault for PasswordVault {
     fn weakness(&self, password: &Secret) -> Option<String> {
         let looked_at = password.expose().char_indices().nth(LOOKED_AT).map_or(password.expose().len(), |(at, _)| at);
-        let told = zxcvbn::zxcvbn(&password.expose()[..looked_at], &["killerwhale", "settings", "backup"]);
+        let told = zxcvbn::zxcvbn(&password.expose()[..looked_at], &["seiren", "killerwhale", "settings", "backup"]);
         if u8::from(told.score()) >= STRONG {
             return None;
         }

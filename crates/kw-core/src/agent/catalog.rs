@@ -315,7 +315,7 @@ pub struct LaunchOptions {
     pub model: Option<String>,
     /// Conversation to continue.
     pub resume: Option<String>,
-    /// Arguments killerwhale adds, such as the ones that make it report its status.
+    /// Arguments Seiren adds, such as the ones that make it report its status.
     pub extra: Vec<String>,
 }
 

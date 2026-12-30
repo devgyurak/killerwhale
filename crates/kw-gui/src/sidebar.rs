@@ -148,7 +148,7 @@ impl Shell {
         }
         let mut homeless = store.homeless().peekable();
         if homeless.peek().is_some() {
-            let about = t!("These agents run in terminals of killerwhale, in folders of no project.");
+            let about = t!("These agents run in terminals of Seiren, in folders of no project.");
             let head = div().id("no-project").mx(MARGIN).px(MARGIN).pt(ABOVE_PROJECT).pb(dp(3.0));
             let head = head.tooltip(move |window, cx| Tooltip::new(about).build(window, cx));
             rows.push(head.child(t!("No project")).into_any_element());

@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/seiren/svg/horizontal-reversed.svg" />
-    <img src="assets/logo/seiren/svg/horizontal.svg" alt="Seiren" width="300" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/horizontal-reversed.svg" />
+    <img src="assets/logo/svg/horizontal.svg" alt="Seiren" width="300" />
   </picture>
 </h1>
 
@@ -39,9 +39,9 @@
 **당신이 지휘하고, 에이전트가 연주하고, Seiren이 귀 기울입니다.** 여러 코딩 에이전트와 동시에 일하기 위한 개발 환경입니다. 무엇을 만들지 정하면 에이전트가 일하고, 당신이 필요한 순간은 Seiren이 알려 줍니다. Rust로 작성했고, 터미널은 [Ghostty](https://ghostty.org)의 라이브러리를 바탕으로 합니다. [Orca](https://github.com/stablyai/orca)의 기능을 따르지만 별개의 프로그램이며, 한 컴퓨터에서 둘을 함께 실행할 수 있습니다. Seiren도 코딩 에이전트로 만들고 있으며, 변경할 때마다 [이런 검사](docs/agentic-workflow.md)를 거칩니다.
 
 > [!NOTE]
-> Seiren은 killerwhale의 새 이름입니다. 설치 파일과 앱 이름, `kw` 명령, `~/.killerwhale` 폴더는 아직 이전 이름 그대로입니다. 아래 명령은 적힌 대로 입력하세요.
+> Seiren은 0.2.0 전까지 killerwhale이라는 이름이었습니다. [업데이트하면 달라지는 점](#killerwhale을-쓰고-있었다면)을 확인하세요.
 >
-> 아직 초기 단계이며 개발이 진행 중입니다. 제대로 동작하지 않는 것이 있으면 [이슈를 남겨 주세요](https://github.com/devgyurak/killerwhale/issues). 한국어로 쓰셔도 됩니다.
+> 아직 초기 단계이며 개발이 진행 중입니다. 제대로 동작하지 않는 것이 있으면 [이슈를 남겨 주세요](https://github.com/devgyurak/seiren/issues). 한국어로 쓰셔도 됩니다.
 
 이 문서는 [영어 README](README.md)를 번역한 것입니다. 둘의 내용이 다르면 영어 문서가 맞습니다. 여기서 링크하는 `docs/`의 문서는 영어로만 제공합니다.
 
@@ -67,7 +67,7 @@
 
 ### 내려받기
 
-[최신 릴리스](https://github.com/devgyurak/killerwhale/releases/latest)에 다음 시스템용 패키지가 있습니다. 패키지 이름은 아직 이전 이름인 killerwhale입니다.
+[최신 릴리스](https://github.com/devgyurak/seiren/releases/latest)에 다음 시스템용 패키지가 있습니다.
 
 | 시스템 | 최소 버전 | 패키지 |
 | --- | --- | --- |
@@ -85,22 +85,22 @@
   Debian과 Ubuntu:
 
   ```bash
-  sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources https://killerwhale.devgyurak.com/apt/killerwhale.sources
-  sudo apt update && sudo apt install killerwhale
+  sudo wget -qO /etc/apt/sources.list.d/seiren.sources https://seiren.dev/apt/seiren.sources
+  sudo apt update && sudo apt install seiren
   ```
 
   Fedora:
 
   ```bash
-  sudo curl -fsSLo /etc/yum.repos.d/killerwhale.repo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo dnf install killerwhale
+  sudo curl -fsSLo /etc/yum.repos.d/seiren.repo https://seiren.dev/rpm/seiren.repo
+  sudo dnf install seiren
   ```
 
   openSUSE:
 
   ```bash
-  sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo zypper install killerwhale
+  sudo zypper addrepo https://seiren.dev/rpm/seiren.repo
+  sudo zypper install seiren
   ```
 
   실행 중인 터미널과 에이전트는 업데이트하는 동안에도, Seiren을 제거한 뒤에도 계속 돌아갑니다. 프로젝트와 설정은 `~/.seiren`에 그대로 남습니다.
@@ -108,10 +108,10 @@
   Arch Linux 같은 다른 시스템을 쓰거나 관리자 권한이 없다면 압축 파일을 `~/.local`에 푸세요. 아래 명령은 폴더에 압축 파일이 하나만 있다고 가정합니다. 여러 개라면 원하는 파일의 이름을 적으세요. 창을 띄우려면 Vulkan, `libxkbcommon-x11`, `fontconfig`가 필요합니다.
 
   ```bash
-  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
+  mkdir -p ~/.local && tar -xzf seiren-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
-  `~/.local/bin/killerwhale`로 실행합니다. `~/.local/bin`이 `PATH`에 있으면 다시 로그인한 뒤부터 데스크톱 메뉴에도 나타납니다. Debian과 Ubuntu에서는 `PATH`가 자동으로 설정됩니다.
+  `~/.local/bin/seiren`로 실행합니다. `~/.local/bin`이 `PATH`에 있으면 다시 로그인한 뒤부터 데스크톱 메뉴에도 나타납니다. Debian과 Ubuntu에서는 `PATH`가 자동으로 설정됩니다.
 
   Arch Linux에서는 필요한 패키지를 먼저 설치하고, 그래픽 카드에 맞는 Vulkan 드라이버도 함께 설치하세요. 메뉴에 나타나게 하려면 데스크톱이 읽는 파일(예: `~/.bash_profile`)에서 `~/.local/bin`을 `PATH`에 추가하세요.
 
@@ -124,6 +124,15 @@
   그래픽 카드가 없는 환경에서는 Debian 12의 드라이버(Mesa 22.3)로는 창이 검게만 나왔고, Debian 13의 드라이버(Mesa 25.0)로는 제대로 동작했습니다.
 
 git 2.34 이상과 코딩 에이전트도 하나 이상 필요합니다. 머지하기 전에 충돌을 보려면 git 2.38 이상이 필요합니다.
+
+### killerwhale을 쓰고 있었다면
+
+Homebrew, apt, dnf, zypper로 설치했다면 평소처럼 업데이트하세요. killerwhale 대신 Seiren이 설치됩니다. 디스크 이미지로 설치했다면 killerwhale을 종료하고 Seiren을 응용 프로그램 폴더로 옮긴 뒤 `killerwhale.app`을 지우세요. 압축 파일은 이전 버전 위에 그대로 풀면 됩니다.
+
+- 실행 중인 터미널과 에이전트는 계속 돌아갑니다. 다만 macOS에서는 창의 안내에 따라 데몬을 다시 시작할 때까지 이전 버전에서 실행한 에이전트의 상태가 갱신되지 않습니다.
+- 프로젝트, 설정, 워크트리는 이전 버전이 하나도 실행되고 있지 않을 때 Seiren을 처음 시작하면 `~/.killerwhale`에서 `~/.seiren`으로 옮겨집니다. 이전 위치에는 링크가 남습니다.
+- 명령은 이제 `sr`입니다. `kw`와 `KILLERWHALE_`로 시작하는 환경 변수도 0.3.0 전까지는 쓸 수 있습니다. 새 변수는 `SEIREN_`으로 시작합니다.
+- 설정 백업은 전과 똑같이 복원할 수 있습니다.
 
 ### 직접 빌드하기
 
@@ -138,13 +147,13 @@ sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconf
 그런 다음 패키지를 빌드합니다.
 
 ```bash
-git clone https://github.com/devgyurak/killerwhale.git
-cd killerwhale
+git clone https://github.com/devgyurak/seiren.git
+cd seiren
 scripts/setup_zig.sh          # 한 번만: 터미널 라이브러리를 빌드하는 Zig를 내려받습니다
 python3 scripts/package.py    # 패키지가 있는 위치를 출력합니다
 ```
 
-- **macOS**: `target/package/killerwhale.app`을 응용 프로그램 폴더로 옮겨 실행하세요. 빌드한 컴퓨터용으로만 서명되므로 다른 컴퓨터에서는 macOS가 실행을 막습니다.
+- **macOS**: `target/package/Seiren.app`을 응용 프로그램 폴더로 옮겨 실행하세요. 빌드한 컴퓨터용으로만 서명되므로 다른 컴퓨터에서는 macOS가 실행을 막습니다.
 - **Linux**: `tar -xzf <archive> -C ~/.local`로 압축을 푸세요. Vulkan, `libxkbcommon-x11`, `fontconfig`가 필요합니다.
 
 ### 처음 실행할 때
@@ -326,7 +335,7 @@ Codex는 `/hooks`에서 훅을 신뢰한다고 승인해야 실행합니다.
 
 ## 명령줄
 
-`sr`는 창과 똑같은 프로젝트, 워크트리, 터미널, 에이전트를 다룹니다. 에이전트도 `sr`를 씁니다. macOS에서는 앱 안의 `killerwhale.app/Contents/MacOS/sr`에 있습니다. Linux에서는 `/usr/bin`에 있고, 압축 파일을 풀어 설치했다면 `~/.local/bin`에 있습니다.
+`sr`는 창과 똑같은 프로젝트, 워크트리, 터미널, 에이전트를 다룹니다. 에이전트도 `sr`를 씁니다. macOS에서는 앱 안의 `Seiren.app/Contents/MacOS/sr`에 있습니다. Linux에서는 `/usr/bin`에 있고, 압축 파일을 풀어 설치했다면 `~/.local/bin`에 있습니다.
 
 ```bash
 sr project add .                          # 이 폴더가 들어 있는 저장소를 추가합니다
@@ -365,7 +374,7 @@ sr worktree rm fix-login                  # 실행 중인 것이 없으면 보�
 
 ## 내 데이터
 
-모든 데이터는 내 컴퓨터의 `~/.seiren` 또는 `KILLERWHALE_HOME`으로 지정한 폴더에 있습니다. Seiren은 에이전트의 토큰을 읽거나 보내지 않으며, 터미널 출력이나 프롬프트를 로그에 남기지 않습니다.
+모든 데이터는 내 컴퓨터의 `~/.seiren` 또는 `SEIREN_HOME`으로 지정한 폴더에 있습니다. Seiren은 에이전트의 토큰을 읽거나 보내지 않으며, 터미널 출력이나 프롬프트를 로그에 남기지 않습니다.
 
 Seiren이 스스로 네트워크를 쓰는 경우는 네 가지이고, 직접 켜면 하나가 더 있습니다.
 

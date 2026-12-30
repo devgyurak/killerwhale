@@ -1,5 +1,6 @@
 //! Which folder has all data. It had another name before 0.2.0.
 
+use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -71,16 +72,35 @@ pub struct DataFolder {
     given: Option<PathBuf>,
 }
 
+/// The folder that somebody has chosen, under the new or the old name of the variable. Two that differ are refused: with the
+/// wrong one a script that only tries something would work on the data of the user.
+fn given(new: Option<OsString>, old: Option<OsString>) -> Result<Option<PathBuf>, String> {
+    let place = |given: Option<OsString>| {
+        given.filter(|given| !given.is_empty()).map(std::path::absolute).transpose().map_err(|e| e.to_string())
+    };
+    let (new, old) = (place(new)?, place(old)?);
+    if let (Some(new), Some(old)) = (&new, &old) {
+        // The old place may be a link to the new one.
+        let real = |place: &Path| std::fs::canonicalize(place).unwrap_or_else(|_| place.to_path_buf());
+        if real(new) != real(old) {
+            let (new, old) = (new.display(), old.display());
+            return Err(format!(
+                "SEIREN_HOME names {new} and KILLERWHALE_HOME, its old name, {old}; set only one of them"
+            ));
+        }
+    }
+    Ok(new.or(old))
+}
+
 impl DataFolder {
     /// `home` is that of the user.
     pub fn new(home: impl Into<PathBuf>, given: Option<PathBuf>) -> Self {
         Self { home: home.into(), given }
     }
 
-    /// What `KILLERWHALE_HOME` names, or the one in the home of the user.
+    /// What `SEIREN_HOME` names, or the one in the home of the user. `KILLERWHALE_HOME` was its name before 0.2.0.
     pub fn of_user() -> Result<Self, String> {
-        let given = std::env::var_os("KILLERWHALE_HOME").filter(|given| !given.is_empty());
-        let given = given.map(std::path::absolute).transpose().map_err(|e| e.to_string())?;
+        let given = given(std::env::var_os("SEIREN_HOME"), std::env::var_os("KILLERWHALE_HOME"))?;
         match std::env::home_dir().filter(|home| home.is_absolute()) {
             Some(home) => Ok(Self::new(home, given)),
             None if given.is_some() => Ok(Self::new("/", given)),
@@ -325,6 +345,53 @@ mod tests {
 
         // Then
         assert_eq!((data.now(), data.is_due()), (home.path().join(used), is_due));
+    }
+
+    #[rstest]
+    #[case::nobody_has(None, None, None)]
+    #[case::new_name(Some("/a"), None, Some("/a"))]
+    #[case::old_name(None, Some("/b"), Some("/b"))]
+    #[case::empty_new_name(Some(""), Some("/b"), Some("/b"))]
+    #[case::both_with_the_same(Some("/a"), Some("/a"), Some("/a"))]
+    fn given_names_of_the_variable_when_reading_the_folder_then_the_one_that_is_set_counts(
+        #[case] new: Option<&str>,
+        #[case] old: Option<&str>,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let (new, old) = (new.map(OsString::from), old.map(OsString::from));
+
+        // When
+        let place = given(new, old);
+
+        // Then
+        assert_eq!(place, Ok(expected.map(PathBuf::from)));
+    }
+
+    #[test]
+    fn given_old_name_with_the_link_to_the_moved_folder_when_reading_it_then_both_mean_the_same() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        let (new, old) = (home.path().join(".seiren"), home.path().join(".killerwhale"));
+        std::os::unix::fs::symlink(".seiren", &old).unwrap();
+
+        // When
+        let place = given(Some(new.clone().into()), Some(old.into()));
+
+        // Then
+        assert_eq!(place, Ok(Some(new)));
+    }
+
+    #[test]
+    fn given_two_names_for_two_folders_when_reading_them_then_neither_is_taken() {
+        // Given
+        let (new, old) = ("/real", "/only-to-try");
+
+        // When
+        let refused = given(Some(new.into()), Some(old.into())).unwrap_err();
+
+        // Then
+        assert!(refused.contains("set only one of them"), "{refused}");
     }
 
     #[test]

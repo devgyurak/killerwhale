@@ -31,7 +31,7 @@ fn written(keys: &[Key]) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 fn wrong() -> String {
-    "what the keychain has is no key of killerwhale".to_owned()
+    "what the keychain has is no key of Seiren".to_owned()
 }
 
 fn read(bytes: &[u8]) -> Result<Vec<Key>, String> {

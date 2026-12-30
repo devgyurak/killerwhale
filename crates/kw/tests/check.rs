@@ -17,7 +17,7 @@ const PREPARE: &str =
     "test -f packages/web/main.ts && { test -e seen || test ! -e packages/web/new.ts; } && touch seen";
 /// Works until somebody types a line, and has finished then.
 const AGENT: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 echo ready
 read -r line
@@ -176,7 +176,7 @@ fn given_project_that_is_checked_by_itself_when_an_agent_has_finished_then_its_w
 fn given_agent_in_a_terminal_when_it_wants_to_change_how_the_project_is_checked_then_it_is_refused() {
     // Given
     let world = world(&[]);
-    let tries = "#!/bin/sh\n\"$KILLERWHALE_CLI\" check set 'true' 2>&1; echo tried; read -r line\n";
+    let tries = "#!/bin/sh\n\"$SEIREN_CLI\" check set 'true' 2>&1; echo tried; read -r line\n";
     world.tool("claude", tries);
 
     // When

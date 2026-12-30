@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -11,12 +12,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SUMS = {
-    "killerwhale-0.2.0-linux-x86_64.tar.gz": "a" * 64,
-    "killerwhale-0.2.0-linux-aarch64.tar.gz": "b" * 64,
-    "killerwhale-0.2.0-macos-arm64.dmg": "c" * 64,
-    "killerwhale-0.2.0-macos-x86_64.dmg": "d" * 64,
+    "seiren-0.2.0-linux-x86_64.tar.gz": "a" * 64,
+    "seiren-0.2.0-linux-aarch64.tar.gz": "b" * 64,
+    "seiren-0.2.0-macos-arm64.dmg": "c" * 64,
+    "seiren-0.2.0-macos-x86_64.dmg": "d" * 64,
 }
-RELEASE = "https://github.com/devgyurak/killerwhale/releases/download/v0.2.0"
+RELEASE = "https://github.com/devgyurak/seiren/releases/download/v0.2.0"
 
 
 class ListingsTest(unittest.TestCase):
@@ -54,7 +55,7 @@ class ListingsTest(unittest.TestCase):
         # Then
         self.assertEqual(done.stderr, "")
         about = (self.out / ".SRCINFO").read_text()
-        place = f"{RELEASE}/killerwhale-0.2.0-linux"
+        place = f"{RELEASE}/seiren-0.2.0-linux"
         self.assertIn(f"\tsource_x86_64 = {place}-x86_64.tar.gz\n\tsha256sums_x86_64 = {'a' * 64}\n", about)
         self.assertIn(f"\tsource_aarch64 = {place}-aarch64.tar.gz\n\tsha256sums_aarch64 = {'b' * 64}\n", about)
         self.assertIn(f"sha256sums_x86_64=('{'a' * 64}')\n", (self.out / "PKGBUILD").read_text())
@@ -65,8 +66,28 @@ class ListingsTest(unittest.TestCase):
 
         # Then
         self.assertEqual(done.stderr, "")
-        cask = (self.out / "Casks/killerwhale.rb").read_text()
+        cask = (self.out / "Casks/seiren.rb").read_text()
         self.assertIn(f'sha256 arm:   "{"c" * 64}",\n         intel: "{"d" * 64}"\n', cask)
+
+    def test_given_a_tap_with_the_old_name_when_publishing_then_the_cask_has_only_the_new_one(self) -> None:
+        # Given
+        listing, before = self.folder / "listing.git", self.folder / "before"
+        command = ["git", "init", "-q", "--bare", "--initial-branch=main", listing]
+        subprocess.run(command, env=self.without_settings(), check=True)
+        self.make("homebrew")
+        new, self.out = self.out, before
+        (before / "Casks").mkdir(parents=True)
+        (before / "Casks/killerwhale.rb").write_text('cask "killerwhale"')
+        old = self.publish("killerwhale 0.1.2")
+        self.out = new
+
+        # When
+        done = self.publish("seiren 0.2.0")
+
+        # Then
+        self.assertEqual((old.returncode, done.returncode), (0, 0), done.stderr)
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", "main"), "Casks/seiren.rb\ncask_renames.json\n")
+        self.assertEqual(json.loads(self.git("show", "main:cask_renames.json")), {"killerwhale": "seiren"})
 
     def test_given_a_version_to_try_when_listing_it_then_nothing_is_made(self) -> None:
         # When
@@ -78,11 +99,11 @@ class ListingsTest(unittest.TestCase):
 
     def test_given_a_package_without_a_checksum_when_listing_then_nothing_is_made(self) -> None:
         # When
-        done = self.make("homebrew", sums={"killerwhale-0.2.0-macos-arm64.dmg": "c" * 64})
+        done = self.make("homebrew", sums={"seiren-0.2.0-macos-arm64.dmg": "c" * 64})
 
         # Then
         self.assertEqual(done.returncode, 2)
-        self.assertIn("there is no checksum for 'killerwhale-0.2.0-macos-x86_64.dmg'", done.stderr)
+        self.assertIn("there is no checksum for 'seiren-0.2.0-macos-x86_64.dmg'", done.stderr)
         self.assertFalse(self.out.exists())
 
     def test_given_a_listing_that_was_published_when_publishing_again_then_only_what_is_new_is_added(self) -> None:
@@ -91,18 +112,18 @@ class ListingsTest(unittest.TestCase):
         command = ["git", "init", "-q", "--bare", "--initial-branch=another", listing]
         subprocess.run(command, env=self.without_settings(), check=True)
         self.make("homebrew")
-        first = self.publish("killerwhale 0.2.0")
+        first = self.publish("seiren 0.2.0")
 
         # When
-        same = self.publish("killerwhale 0.2.0")
+        same = self.publish("seiren 0.2.0")
         self.make("homebrew", "0.2.1", {name.replace("0.2.0", "0.2.1"): number for name, number in SUMS.items()})
-        second = self.publish("killerwhale 0.2.1")
+        second = self.publish("seiren 0.2.1")
 
         # Then
         self.assertEqual((first.returncode, same.returncode, second.returncode), (0, 0, 0), first.stderr + second.stderr)
         self.assertEqual(same.stdout, "There is nothing new in it.\n")
-        self.assertEqual(self.git("log", "--format=%s", "main"), "killerwhale 0.2.1\nkillerwhale 0.2.0\n")
-        self.assertEqual(self.git("ls-tree", "-r", "--name-only", "main"), "Casks/killerwhale.rb\n")
+        self.assertEqual(self.git("log", "--format=%s", "main"), "seiren 0.2.1\nseiren 0.2.0\n")
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", "main"), "Casks/seiren.rb\ncask_renames.json\n")
 
 
 if __name__ == "__main__":

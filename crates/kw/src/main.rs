@@ -1,4 +1,4 @@
-//! `sr`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
+//! `sr`: controls Seiren from a shell, a script or an agent. Also contains the daemon.
 
 mod agents;
 mod attach;
@@ -411,7 +411,9 @@ struct App {
 }
 
 fn caller() -> Caller {
-    let session = std::env::var("KILLERWHALE_SESSION").ok().filter(|id| !id.is_empty()).map(SessionId::new);
+    // The second one is all that a terminal of a daemon before 0.2.0 has.
+    let told = ["SEIREN_SESSION", "KILLERWHALE_SESSION"].into_iter().filter_map(|name| std::env::var(name).ok());
+    let session = told.into_iter().find(|id| !id.is_empty()).map(SessionId::new);
     Caller { session, cwd: std::env::current_dir().ok() }
 }
 
@@ -869,7 +871,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let data = DataFolder::of_user()?;
     if data.is_foreign() {
         let place = data.now().display().to_string();
-        let help = "set KILLERWHALE_HOME to a folder that killerwhale can use";
+        let help = "set SEIREN_HOME to a folder that Seiren can use";
         return Err(format!("{place} belongs to another program; {help}").into());
     }
     let endpoint = Endpoint::new(data.now());

@@ -19,7 +19,7 @@ import { download, releases, version } from "../release";
 
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
-const GITHUB = "https://github.com/devgyurak/killerwhale";
+const GITHUB = "https://github.com/devgyurak/seiren";
 const [REWIND, NEWS, WORKTREES] = [[1038, 782], [1760, 740], [1240, 928]];
 // A little larger than in the window, whose pictures have two pixels for each of its own.
 const room = ([width]: number[]) => `width: min(100%, ${Math.round((width / 2) * 1.1)}px)`;
@@ -30,7 +30,7 @@ const keeps = [["login", "claude", "Fix the login redirect", "working"], ["check
 const also = [1, 2, 3, 4, 5, 6, 7, 8].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
   { id: "macos", label: "macOS", files: [["arm", "macos-arm64.dmg", t.getApple], ["x86", "macos-x86_64.dmg", t.getIntel]], which: t.macosWhich, code: null, last: t.macosLast },
-  { id: "linux", label: "Linux", files: [["x86", "linux-x86_64.deb", t.getX86], ["arm", "linux-aarch64.deb", t.getArm]], which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
+  { id: "linux", label: "Linux", files: [["x86", "linux-x86_64.deb", t.getX86], ["arm", "linux-aarch64.deb", t.getArm]], which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/seiren.sources \\\n  https://seiren.dev/apt/seiren.sources\nsudo apt update && sudo apt install seiren", last: t.linuxLast },
 ];
 ---
 <!doctype html>

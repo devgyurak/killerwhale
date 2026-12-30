@@ -4,13 +4,24 @@ What was decided while building, without asking first. Each one works today and 
 
 A new entry gets one row: what was chosen, and the reason, in at most three sentences.
 
+## The name
+
+killerwhale became Seiren with 0.2.0.
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Name of the command | User decision: `sr` from 0.2.0 on, before that `kw`. `kw` stays as a link to it during 0.2.x, because hooks in the settings of agents and scripts of users call it, and goes with 0.3.0. The crates keep `kw` in their names, which nobody sees |
+| Variables | `SEIREN_…`. Terminals get those with `KILLERWHALE_…` as well during 0.2.x, because scripts of users have them, such as the one with the port. `KILLERWHALE_HOME` still counts where `SEIREN_HOME` is not set. When both name different folders, nothing runs: with the wrong one, a script that only tries something would work on the data of the user |
+| Packages | Homebrew gets a renamed cask, apt an empty package `killerwhale` that brings `seiren`, and dnf and zypper one that replaces the old one. So an update as always is enough. The archive has a link `killerwhale` to the window, because it is unpacked over the older one, which would stay there otherwise |
+| Hooks | The entries in the settings of agents keep their mark `killerwhale-hook`, and our files there their names. An older version that runs again would not know new ones, and add its own beside them, so that every event would be told twice |
+| What nobody sees | Refs of the archive, the mark and the format of backups, their branch, the entry in the keychain, the folder of a socket with a long path, the metadata of crates, and the tools of this repository keep the old name. With another one, older archives and backups would not be found |
+
 ## Terminals and daemon
 
 | Decision | What it is now, and why |
 | --- | --- |
 | Terminal library | Only `libghostty-vt`, the public C API for terminal state. Drawing and input are ours. The full `ghostty.h` is internal to the Ghostty macOS app and changes without notice |
 | Rust binding for libghostty | `libghostty-rs` pinned to a git commit, because its published release cannot build the library from source. Move to a release when one can |
-| Name of the command | User decision: `sr` from 0.2.0 on, before that `kw`. `kw` stays as a link to it during 0.2.x, because hooks in the settings of agents and scripts of users call it, and goes with 0.3.0. The crates keep `kw` in their names, which nobody sees |
 | Data folder | `~/.seiren` on both systems, like the agents' own folders. One place to look at, back up, or delete |
 | Moving the old data folder | All of `~/.killerwhale` moves, also its worktrees, as the user chose, and only while no daemon and no window uses it. A link takes the old place in the same step, because programs that run, submodules and build folders still name it, and without it `git worktree prune` could drop worktrees in the middle of the move |
 | Conversations of moved worktrees | Claude Code finds a conversation by its id only from the folder it was held in. From another one it gets the path of the file, with which it goes on under the same id, and the newest file of an id is read |
@@ -35,7 +46,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Commits of a worktree without a branch | Permanent deletion puts them on a new branch, `detached-<name>-<commit>`, as Orca does. When that fails nothing is deleted; Orca deletes and shows the command that recovers them. Commits the user has reset away before are only in the reflog of the worktree and go with it, as with `git worktree remove` and in Orca. git may delete them at its next cleanup |
 | Branch of a deleted worktree | Deleted with it when it is merged, as Orca does, and kept otherwise |
 | Private files in an archive | `.env` and other ignored files stay on disk next to the old place, and are never written into git |
-| `--lose running` | Ends the terminals of the worktree. Programs outside of killerwhale are never ended, and block the removal |
+| `--lose running` | Ends the terminals of the worktree. Programs outside of Seiren are never ended, and block the removal |
 | Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
 | Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
 | Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
@@ -46,7 +57,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `sr` command they read, and can say no there. An agent that runs `sr` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
+| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when Seiren moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `sr` command they read, and can say no there. An agent that runs `sr` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Limits of agents that do not run | Asked only when the user asks. Grok and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Agents that run as `cursor-agent` | They are shown as Grok, so that none of them is overlooked, also the older program of Cursor, which was another one. We start, resume, and ask them only as `grok`, so somebody who has only `cursor-agent` sees no limits and cannot start one from the window |
@@ -161,7 +172,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Identity of the app | `dev.killerwhale`. Notifications and permissions of the system are tied to it, so it should not change after the first release |
+| Identity of the app | `dev.killerwhale`, also since the app is called Seiren. Notifications and permissions of the system are tied to it, so every user would be asked for all of them again |
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
 | Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. An app that updates itself can follow |
 | Packages for apt, dnf, and zypper | From a repository of our own, so that they are there on the day of a release. Those of the systems themselves take packages only slowly, and build them without a network |
@@ -170,8 +181,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | AUR and Homebrew | A package that takes the finished archive, and a cask in a tap of our own. Building from source would need Zig and the source of Ghostty on every computer, and the list of Homebrew itself takes only projects that are known well enough. `--zap` leaves the worktrees, because work in them may be nowhere else |
 | No AUR in 0.1.1 | Its registration was closed because of malicious packages, and we have no account, so a release leaves the AUR out until there is a key. Its code and tests stay. `README.md` does not name a package that somebody else could put there first, and neither does the window, which only links to the release |
 | Korean documents | `README.md` and `CONTRIBUTING.md` are translated as `*.ko.md` next to them, and English stays the source. The pages in `docs/` stay English, because they are for those who work on the code and change with it, so a second copy would soon be wrong |
-| License | MIT, in the name of "The killerwhale authors" |
-| Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
+| License | MIT, in the name of "The Seiren authors" |
+| Where the site runs | A Worker of Cloudflare that only serves files. The domains are there already, and it needs no program of ours. It is still named `killerwhale`: with another name it would be a new Worker, and the domains would have to move in the middle of a release |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
 | Name on the site and in `README.md` | Seiren, on a branch of its own that is not merged yet. A release puts the site online, so merging it shows the new name while the program still has the old one. The logo, three waves that roll on as one line, is decided, and always black and white. Nobody has checked yet whether the name is free to use |
 | Colors of the site | Those of the program: black, white, and the warm grays between them. Orange is the only accent, and still only means that an agent needs the user. In the wave at the top it is the one voice that waits |
@@ -183,7 +194,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Decision | What it is now, and why |
 | --- | --- |
 | Another password | It counts from the next backup on, and older ones in the branch stay readable with the old one. Taking them away needs a forced push, which could lose the backup of another computer. The dialog says so |
-| Message of the commit | Always "Back up the settings of killerwhale [skip ci]", from "killerwhale" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
+| Message of the commit | Always "Back up the settings of Seiren [skip ci]", from "Seiren" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
 | Who made a backup and when | Inside of what is encrypted. The time of the commit can still be seen, because git needs one |
 | Weak passwords | Refused below three of four points of `zxcvbn`, instead of asking for capitals and digits, which people satisfy with passwords that are easy to guess |
 | Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |

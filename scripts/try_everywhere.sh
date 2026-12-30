@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tries the packages for Linux in each of the systems they are for, and in two that are too old. Needs Docker:
 #   try_everywhere.sh <folder that repositories.py has made> <folder with older packages> [image]...
+# The older ones are called seiren, or killerwhale as before 0.2.0. With both, each is updated in a container of its own.
 # What happens in each of them: try_packages.sh.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,7 +25,8 @@ trap 'exit 1' HUP INT TERM
 cp -R "$made/lists/." "$work"
 for package in "$made"/packages/*; do
 	case $package in *.deb) kind=apt ;; *) kind=rpm ;; esac
-	version=${package##*/killerwhale-}
+	version=${package##*/}
+	version=${version#*-}
 	mkdir -p "$work/$kind/pool/${version%-linux-*}"
 	cp "$package" "$work/$kind/pool/${version%-linux-*}/"
 done
@@ -35,13 +37,17 @@ docker run -d --rm --name "$name-server" --network "$name" -v "$work:/served:ro"
 failed=
 for image; do
 	case $image in debian:11 | almalinux:9) expected=refused ;; *) expected=works ;; esac
-	if docker run --rm --name "$name" --network "$name" -v "$here:/scripts:ro" -v "$older:/older:ro" "$image" \
-		sh /scripts/try_packages.sh "http://$name-server:8000" /older "$expected" > "$work/log" 2>&1; then
-		echo "ok      $image ($expected)"
-	else
-		echo "FAILED  $image ($expected)"
-		tail -40 "$work/log"
-		failed=yes
-	fi
+	for from in seiren killerwhale; do
+		# Nothing in the folder has that name.
+		ls "$older/$from"-* > /dev/null 2>&1 || continue
+		if docker run --rm --name "$name" --network "$name" -v "$here:/scripts:ro" -v "$older:/older:ro" "$image" \
+			sh /scripts/try_packages.sh "http://$name-server:8000" /older "$expected" "$from" > "$work/log" 2>&1; then
+			echo "ok      $image ($expected, from $from)"
+		else
+			echo "FAILED  $image ($expected, from $from)"
+			tail -40 "$work/log"
+			failed=yes
+		fi
+	done
 done
 [ -z "$failed" ]

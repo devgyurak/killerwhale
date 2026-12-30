@@ -88,7 +88,7 @@ impl Board {
         Ok(id)
     }
 
-    /// From killerwhale to whoever started a worker. A run without a coordinator still shows it.
+    /// From Seiren to whoever started a worker. A run without a coordinator still shows it.
     pub(super) fn alert(&mut self, to: Address, body: String, now: Now<'_>) -> Result<(), BoardError> {
         self.send(Letter { from: Address::System, to, kind: MailKind::Alert, body, reply_to: None }, now).map(drop)
     }

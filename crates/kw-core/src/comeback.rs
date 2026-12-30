@@ -16,7 +16,7 @@ const SOON: Millis = 6 * 60 * 60 * 1000;
 /// How long it stays awake for one that should have gone on, but asks something or has a draft on its line.
 const LATE: Millis = 10 * 60 * 1000;
 /// Said to an agent whose limit is over. It begins like every line that comes from us.
-pub const GO_ON: &str = "[killerwhale] The usage limit has been reset. Continue with what you were doing.";
+pub const GO_ON: &str = "[Seiren] The usage limit has been reset. Continue with what you were doing.";
 
 /// An agent that goes on by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

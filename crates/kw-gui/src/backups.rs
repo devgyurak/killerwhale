@@ -169,7 +169,7 @@ impl Shell {
             shell.ask_readers(TYPED, cx);
             cx.notify();
         });
-        let password = Self::hidden_field(later!("Opens the backups. killerwhale does not keep it"), window, cx);
+        let password = Self::hidden_field(later!("Opens the backups. Seiren does not keep it"), window, cx);
         let again = Self::hidden_field(later!("The same password"), window, cx);
         let first = if view.repository.is_some() { &password } else { &repository };
         first.input.update(cx, |input, cx| input.focus(window, cx));

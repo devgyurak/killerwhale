@@ -63,7 +63,7 @@ A digest has what the list of worktrees shows: lines since the branch left its b
 
 ## Pull requests
 
-- Pull requests are read and made with the user's own `gh`, found on the `PATH` of their login shell. <!-- sync: crates/kw-git/src/github.rs::GitHub --> It has their account, so killerwhale never sees a token.
+- Pull requests are read and made with the user's own `gh`, found on the `PATH` of their login shell. <!-- sync: crates/kw-git/src/github.rs::GitHub --> It has their account, so Seiren never sees a token.
 - Only projects on GitHub are asked about, only branches that were pushed, and a request of somebody else's fork with a branch of the same name does not count. <!-- sync: crates/kw-core/src/pull_request.rs::choose -->
 - After GitHub has said that it was asked too often, nothing is asked for five minutes. <!-- sync: crates/kw-git/src/github.rs::REST -->
 - What cannot be read is an error and never shown as "there is none".

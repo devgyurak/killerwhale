@@ -12,7 +12,7 @@ const WEB: &str = "kw/worktrees/app/fix/packages/web";
 const CLAUDE: &str = r#"#!/bin/sh
 # The daemon asks it for its limits, too.
 case "$*" in *--settings*) ;; *) exit 1 ;; esac
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 notes="$HOME/.claude/projects/web/talk-1.jsonl"
 spend() {
   printf '{"type":"assistant","timestamp":"%s","message":{"id":"%s","model":"claude-opus-5-6","usage":{"output_tokens":%s}}}\n' \

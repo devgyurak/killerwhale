@@ -23,7 +23,7 @@ const SIGNED_OUT: &str = "signed out";
 pub(crate) fn limits(shell: &LoginShell, now: Millis) -> Result<Limits, String> {
     let mut command = shell.script(SCRIPT, FISH_SCRIPT, &["codex", "app-server"]);
     let mut talk = Talk::open(&mut command, TIMEOUT, rpc::line)?;
-    let client = json!({"name": "killerwhale", "title": "killerwhale", "version": env!("CARGO_PKG_VERSION")});
+    let client = json!({"name": "seiren", "title": "Seiren", "version": env!("CARGO_PKG_VERSION")});
     // Fails when the shell has ended already, and then its answer tells why.
     let _ = talk.write(&format!("{}\n", json!({"id": 1, "method": "initialize", "params": {"clientInfo": client}})));
     if talk.answer(1)? == SIGNED_OUT {

@@ -32,7 +32,7 @@ class PackageTest(unittest.TestCase):
 
     def test_given_programs_when_packing_for_linux_then_only_files_of_nobody_are_in_it(self) -> None:
         # Given
-        for name in ("killerwhale", "sr", "kw-computer"):
+        for name in ("seiren", "sr", "kw-computer"):
             (self.folder / name).write_text(name)
         work = self.folder / "work"
         work.mkdir()
@@ -46,21 +46,22 @@ class PackageTest(unittest.TestCase):
             members = {one.name: (one.isfile(), one.uid, one.gid, one.uname, one.gname, one.mode) for one in tar}
         program, other = (True, 0, 0, "", "", 0o755), (True, 0, 0, "", "", 0o644)
         expected = {
-            "bin/killerwhale": program,
+            "bin/seiren": program,
             "bin/kw": (False, 0, 0, "", "", 0o755),
+            "bin/killerwhale": (False, 0, 0, "", "", 0o755),
             "bin/sr": program,
             "bin/kw-computer": program,
-            "share/applications/killerwhale.desktop": other,
-            "share/doc/killerwhale/LICENSE": other,
-            "share/doc/killerwhale/NOTICE.md": other,
-            "share/doc/killerwhale/THIRD-PARTY.txt": other,
-            "share/icons/hicolor/scalable/apps/killerwhale.svg": other,
+            "share/applications/seiren.desktop": other,
+            "share/doc/seiren/LICENSE": other,
+            "share/doc/seiren/NOTICE.md": other,
+            "share/doc/seiren/THIRD-PARTY.txt": other,
+            "share/icons/hicolor/scalable/apps/seiren.svg": other,
         }
         self.assertEqual(members, expected)
 
     def test_given_files_kept_from_others_when_making_the_app_then_everybody_can_open_it(self) -> None:
         # Given
-        for name in ("killerwhale", "sr", "kw-computer"):
+        for name in ("seiren", "sr", "kw-computer"):
             (self.folder / name).write_text(name)
         work = self.folder / "work"
         work.mkdir()
@@ -82,15 +83,15 @@ class PackageTest(unittest.TestCase):
 
         # Then
         modes = {str(path.relative_to(work)): oct(path.stat().st_mode & 0o777) for path in (made, *made.rglob("*"))}
-        contents = "killerwhale.app/Contents"
+        contents = "Seiren.app/Contents"
         expected = {
-            "killerwhale.app": "0o755",
+            "Seiren.app": "0o755",
             contents: "0o755",
             f"{contents}/Info.plist": "0o644",
             f"{contents}/_CodeSignature": "0o755",
             f"{contents}/_CodeSignature/CodeResources": "0o644",
             f"{contents}/MacOS": "0o755",
-            f"{contents}/MacOS/killerwhale": "0o755",
+            f"{contents}/MacOS/seiren": "0o755",
             f"{contents}/MacOS/kw": "0o755",
             f"{contents}/MacOS/sr": "0o755",
             f"{contents}/MacOS/kw-computer": "0o755",
@@ -98,7 +99,7 @@ class PackageTest(unittest.TestCase):
             f"{contents}/Resources/LICENSE": "0o644",
             f"{contents}/Resources/NOTICE.md": "0o644",
             f"{contents}/Resources/THIRD-PARTY.txt": "0o644",
-            f"{contents}/Resources/killerwhale.icns": "0o644",
+            f"{contents}/Resources/seiren.icns": "0o644",
         }
         self.assertEqual(modes, expected)
 
@@ -124,6 +125,31 @@ class PackageTest(unittest.TestCase):
 
         # Then
         self.assertEqual(named, ["1.0.0~rc.1", "1.0.0~rc.2", "1.0.0"])
+
+    def test_given_a_version_when_making_packages_for_apt_then_the_old_name_brings_the_new_one(self) -> None:
+        # Given
+        for name in ("seiren", "sr", "kw-computer"):
+            (self.folder / name).write_text(name)
+        work = self.folder / "work"
+        work.mkdir()
+
+        # When
+        with (
+            patch.object(package, "licenses", return_value="texts"),
+            patch.object(package, "host", return_value="x"),
+            patch.object(package, "run"),
+            patch.object(package.sys, "platform", "linux"),
+            patch.object(package.platform, "machine", return_value="x86_64"),
+        ):
+            made = package.for_linux(self.folder, work, ["deb"], "0.2.0")
+
+        # Then
+        self.assertEqual([one.name for one in made], [f"{name}-0.2.0-linux-x86_64.deb" for name in ("seiren", "killerwhale")])
+        new, old = ((work / folder / "DEBIAN/control").read_text() for folder in ("deb", "bridge"))
+        self.assertIn("Package: seiren\n", new)
+        self.assertIn("Breaks: killerwhale (<< 0.2.0)\nReplaces: killerwhale (<< 0.2.0)\n", new)
+        self.assertIn("Package: killerwhale\n", old)
+        self.assertIn("Depends: seiren (>= 0.2.0)\nSection: oldlibs\n", old)
 
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given

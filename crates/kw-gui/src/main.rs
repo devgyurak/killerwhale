@@ -10,7 +10,7 @@ impl log::Log for Drawing {
 
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            eprintln!("killerwhale: {}: {}", record.target(), record.args());
+            eprintln!("seiren: {}: {}", record.target(), record.args());
         }
     }
 
@@ -20,7 +20,7 @@ impl log::Log for Drawing {
 fn main() -> ExitCode {
     // Whoever asks for this does not want a window.
     if std::env::args_os().nth(1).is_some_and(|word| word == "--version") {
-        println!("killerwhale {}", env!("CARGO_PKG_VERSION"));
+        println!("seiren {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if std::env::args_os().nth(1).is_some_and(|word| word == kw_gui::drawings::ARGUMENT) {
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     match kw_gui::app::run(true, |_| {}) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("killerwhale: {why}");
+            eprintln!("seiren: {why}");
             ExitCode::FAILURE
         }
     }

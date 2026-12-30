@@ -345,7 +345,7 @@ impl App {
             ([kept, ..], _) => *kept,
         };
         if !kept.is_readable {
-            return Err("a newer killerwhale has made this backup; update first".into());
+            return Err("a newer Seiren has made this backup; update first".into());
         }
         if !kept.is_different() {
             return self.show(&json!({"restored": null}), || "the settings are like that already".to_owned());

@@ -1560,7 +1560,7 @@ impl Shell {
                 AwakeMode::Always,
             ),
             AwakeMode::Always => {
-                (t!("Always awake"), t!("The computer does not fall asleep while killerwhale runs."), AwakeMode::Off)
+                (t!("Always awake"), t!("The computer does not fall asleep while Seiren runs."), AwakeMode::Off)
             }
         };
         let lid = if cfg!(target_os = "macos") { t!("Closing the lid still lets it sleep.") } else { "" };

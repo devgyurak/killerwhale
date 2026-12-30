@@ -1,6 +1,6 @@
 # Architecture
 
-killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `sr` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
+Seiren is a daemon that owns terminals and data, and clients that talk to it: the `sr` command and the window, `seiren`. Closing a client never ends an agent. The daemon is the only writer of stored data.
 
 ```text
  window                    sr command      agents, through hooks and sr
@@ -70,7 +70,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-vault` | adapter | Encrypts the settings with a password, and keeps the key of automatic backups in the keychain of the system |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
 | `kw` | bin | The `sr` command and the daemon in one program, and `kw-computer`, the helper for computer use |
-| `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
+| `kw-gui` | bin | The window, `seiren`: projects and agents beside the terminals they run in. `seiren --draw` draws one SVG file without a window |
 
 ## Site
 
@@ -79,12 +79,12 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - `npm run sync` in `site/` copies its documentation from `README.md`, `docs/`, and `crates/kw/src/guide.md`, so every page has one source. Do not edit the copies: git ignores them. `dev`, `build`, and `check` run it first.
 - `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too. It stops at pictures and links it cannot take along.
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
-- The site and `README.md` call the product Seiren, while the program, its packages, `kw`, and the pages in `docs/` still say `killerwhale`. Both say so beside the download. `npm run sync` puts the new name into the pages that it copies from there, except in code and addresses. The demos show the new name as well, also in the message about a conflict, which the program still begins with the old one. Commands, addresses, and folders keep the old name everywhere, because only that works. The one exception is the command for Homebrew, which names the cask `seiren`: `scripts/listings.py` still writes `killerwhale`, and has to write the new one before a release puts this site online.
+- The product was called killerwhale before 0.2.0. What still has that name, and why, is in the [decisions](decisions.md#the-name).
 - The buttons for the download lead straight to the packages of the version in `Cargo.toml` (`site/src/release.ts`). The names of the files stand in `Landing.astro`, and the release puts the site online only when all of them are there. Older versions are on the page of the releases on GitHub.
-- The logo on the site is the one in `assets/logo/seiren`, black and white. `Logo.astro` and the documentation read it from there, and `npm run sync` copies the icons for browsers, so there is no second drawing to change.
+- The logo on the site is the one in `assets/logo`, black and white. `Logo.astro` and the documentation read it from there, and `npm run sync` copies the icons for browsers, so there is no second drawing to change.
 - The board of issues (`Board.astro`, #112) and the preview of what agents publish (`Preview.astro`, #48) are not in the program. Each is marked as planned on the page. Take the mark away only when the feature is in a release.
 - The waves are drawn by `site/src/scripts/voices.ts`. They only accompany the text, stand still with reduced motion, and make no sound. The scripts of the page share one document, so a new `data-` name must not be one that `window.ts` looks for.
-- The address of the site is `https://killerwhale.devgyurak.com`. All links begin at the root of the domain, so it cannot live in a folder of another site.
+- The address of the site is `https://seiren.dev`. `killerwhale.devgyurak.com`, the one of before 0.2.0, shows the same, because apt, dnf, and zypper of older installations look for new versions there. All links begin at the root of the domain, so it cannot live in a folder of another site.
 - The site is dark until the reader chooses otherwise. The landing page and the documentation keep that choice in one place.
 - The film in `README.md` and on the site is the window itself with a made-up project, drawn without a screen. `cargo run -p kw-gui --example film -- <folder>` draws its pictures, and `node scripts/film.mjs <folder>` in `site/` makes `film.mp4`, `film.webm` for browsers without H.264, `film.webp` for GitHub, and `film.jpg` from them. It needs ffmpeg, `img2webp`, and `playwright-core` with its Chromium, which is no dependency of the site (the script says how to install both). Make it anew when the window looks different.
 - The four files of the film belong together, and `assets/readme/.film.json` has the checksum of each. When `film.mjs` is interrupted while it puts them in place, or only some of them are taken back from git, `npm run sync` says so and stops. The next run of `film.mjs` puts it right. Runs that end at the same time leave the film of one of them.
@@ -93,7 +93,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - `agents`, `classes`, `editor`, `pull-request`, and `review` are cut from what tests of `kw-gui` leave with `KW_GUI_SHOTS` and `KW_GUI_DARK`: `graph`, `classes`, `problems`, `pull-request`, and `note`.
 - A shared link shows `site/public/share.png`, or `share-ko.png` for the Korean page. Both are pictures of `site/scripts/share.html` in a browser window of 1200 × 630, the second with `#ko`. The page draws its waves by itself, with one in orange as at the top of the landing page. Take them again when the logo, the colors or the first line of the landing page, or the picture of the merge order changes.
 - The stop gate does not build the site. Run `npm test`, `npm run check`, and `npm run build` in `site/` after changing it. The build fails when a link of the site to itself leads nowhere, also after a heading of `README.md` got another name. CI does all three.
-- A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `killerwhale.devgyurak.com`. Nothing else does by itself, so the site always describes a version that people can download. The way by hand in [Releasing](releasing.md) is only for when that job fails.
+- A release puts the site online, as built by its CI: the Worker of Cloudflare in `site/wrangler.jsonc` serves the files at `seiren.dev`. Nothing else does by itself, so the site always describes a version that people can download. The way by hand in [Releasing](releasing.md) is only for when that job fails.
 
 ## Workspace settings
 

@@ -1,4 +1,4 @@
-//! New versions of killerwhale, and a daemon that is still an old one.
+//! New versions of Seiren, and a daemon that is still an old one.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::web;
 /// This one, and that of the `sr` beside it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const RELEASES: &str = "https://api.github.com/repos/devgyurak/killerwhale/releases";
+const RELEASES: &str = "https://api.github.com/repos/devgyurak/seiren/releases";
 const PAGE: &str = "?per_page=30";
 /// Enough pages that a stable release behind many prereleases is still found, without following a loop forever.
 const MOST_PAGES: usize = 20;
@@ -270,7 +270,7 @@ pub fn check_text(check: &Check, now: Millis) -> String {
     match check {
         Check::Asking => t!("Asking GitHub\u{2026}").to_owned(),
         Check::Found(version) => t!("Version {version} is out", version = version).to_owned(),
-        Check::Newest => t!("This is the newest version of killerwhale.").to_owned(),
+        Check::Newest => t!("This is the newest version of Seiren.").to_owned(),
         Check::Unavailable => t!("GitHub did not answer.").to_owned(),
         Check::Daemon => t!("The daemon does not answer").to_owned(),
         Check::Limited { until } => t!(
@@ -300,14 +300,18 @@ impl Global for Installed {}
 /// for a package without our repository. `root` is `/`.
 pub fn source(program: &Path, root: &Path) -> Option<Source> {
     let has = |path: &str| root.join(path).exists();
-    if program.starts_with(root.join("Applications/killerwhale.app")) {
-        let is_from_brew = has("opt/homebrew/Caskroom/killerwhale") || has("usr/local/Caskroom/killerwhale");
+    if program.starts_with(root.join("Applications/Seiren.app")) {
+        let is_from_brew = has("opt/homebrew/Caskroom/seiren") || has("usr/local/Caskroom/seiren");
         return is_from_brew.then_some(Source::Homebrew);
     }
     if program.parent()? != root.join("usr/bin") {
         return None;
     }
     let repositories = [
+        ("etc/apt/sources.list.d/seiren.sources", Source::Apt),
+        ("etc/zypp/repos.d/seiren.repo", Source::Zypper),
+        ("etc/yum.repos.d/seiren.repo", Source::Dnf),
+        // Whoever has installed it before 0.2.0 still has the list under the old name, and it brings the same packages.
         ("etc/apt/sources.list.d/killerwhale.sources", Source::Apt),
         ("etc/zypp/repos.d/killerwhale.repo", Source::Zypper),
         ("etc/yum.repos.d/killerwhale.repo", Source::Dnf),
@@ -316,7 +320,7 @@ pub fn source(program: &Path, root: &Path) -> Option<Source> {
     known.or_else(|| {
         // Without such a folder there is no pacman.
         let packages = std::fs::read_dir(root.join("var/lib/pacman/local")).ok()?;
-        let is_ours = |name: std::ffi::OsString| name.to_string_lossy().starts_with("killerwhale-bin-");
+        let is_ours = |name: std::ffi::OsString| name.to_string_lossy().starts_with("seiren-bin-");
         packages.flatten().any(|package| is_ours(package.file_name())).then_some(Source::Aur)
     })
 }
@@ -339,7 +343,7 @@ pub(crate) fn installed() -> Installed {
 }
 
 pub(crate) fn page(version: &str) -> String {
-    format!("https://github.com/devgyurak/killerwhale/releases/tag/v{version}")
+    format!("https://github.com/devgyurak/seiren/releases/tag/v{version}")
 }
 
 impl Store {
@@ -708,7 +712,7 @@ impl Shell {
         if is_after(&version, VERSION) {
             // Another start of this daemon would change nothing.
             let text = t!(
-                "The daemon with your terminals is version {version}, and this window is still {window}. Quit killerwhale and open it again to have the new one. Your terminals go on.",
+                "The daemon with your terminals is version {version}, and this window is still {window}. Quit Seiren and open it again to have the new one. Your terminals go on.",
                 version = version,
                 window = VERSION
             );
@@ -821,7 +825,7 @@ mod tests {
     #[case::brew(
         Some(Source::Homebrew),
         "Version 0.2.0 is out. Update with brew",
-        "brew upgrade --cask killerwhale. A click opens the page of the release"
+        "brew upgrade --cask seiren. A click opens the page of the release"
     )]
     #[case::arch_without_our_package_in_the_aur(
         Some(Source::Aur),

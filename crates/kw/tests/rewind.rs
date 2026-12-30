@@ -9,7 +9,7 @@ use support::World;
 const WEB: &str = "kw/worktrees/app/fix/packages/web";
 /// Each line that is typed is a turn, which writes it to a file.
 const AGENT: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell SessionStart
 echo ready
 while read -r line; do
@@ -17,7 +17,7 @@ while read -r line; do
   echo "begun $line"
   if [ "$line" = "background" ]; then
     echo "$line" > main.ts
-    printf '{"hook_event_name":"Stop","session_id":"talk-1","background_tasks":[{"id":"bg","status":"running"}]}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+    printf '{"hook_event_name":"Stop","session_id":"talk-1","background_tasks":[{"id":"bg","status":"running"}]}' | "$SEIREN_CLI" hook claude >/dev/null
     echo "waiting $line"
     continue
   fi
@@ -188,7 +188,7 @@ fn given_agent_when_it_wants_to_go_back_then_only_the_user_can() {
     // Given
     let desk = Desk::new();
     desk.turn("theirs");
-    let tries = "#!/bin/sh\n\"$KILLERWHALE_CLI\" rewind 1 2>&1; echo tried; read -r line\n";
+    let tries = "#!/bin/sh\n\"$SEIREN_CLI\" rewind 1 2>&1; echo tried; read -r line\n";
     desk.world.tool("claude", tries);
 
     // When

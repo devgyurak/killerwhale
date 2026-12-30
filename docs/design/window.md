@@ -89,12 +89,12 @@ What the user has chosen is in `~/.seiren/settings.toml`: the [language](languag
 
 ### First questions
 
-- Who opens the window for the first time is welcomed with the logo and a sentence about what killerwhale is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
+- Who opens the window for the first time is welcomed with the logo and a sentence about what Seiren is. <!-- sync: crates/kw-gui/src/welcome.rs::Welcome -->
 - Who has no project yet is asked which agent they use most, how terminals look, and for the first project. Below the agents they read that hooks are added to them, and can leave them off: [agents.md](agents.md#hooks-in-the-window). <!-- sync: crates/kw-gui/src/welcome.rs::welcome_new_user -->
 - After the first project they are asked whether its tests run whenever an agent is done: [conflicts.md](conflicts.md#consent). A folder without git is not asked about.
 - Every answer counts at once, and who closes the window in between is asked the rest the next time.
 - New worktrees and the first project then start with that agent, or with a terminal. <!-- sync: crates/kw-core/src/ui.rs::StartsWith -->
-- "Set up killerwhale" in the list of commands asks again.
+- "Set up Seiren" in the list of commands asks again.
 
 ### Tour
 
@@ -187,7 +187,7 @@ What the user has chosen is in `~/.seiren/settings.toml`: the [language](languag
 
 - Notifications of the system tell about agents in our terminals that ask, failed, or are done, and about questions of a run, but only while the window is in the background or closed, and what waits has lasted two seconds; a done notice is withheld while background doubt remains. <!-- sync: crates/kw-gui/src/news.rs::SETTLES -->
 - They come with the sound of the system, also when the application is in front without its window. macOS plays its own; on Linux we name one, and the desktop decides whether it plays it. <!-- sync: crates/kw-gui/src/notifier.rs::install -->
-- There is no choice of sounds. Whoever wants none turns it off for killerwhale in the settings of the system.
+- There is no choice of sounds. Whoever wants none turns it off for Seiren in the settings of the system.
 - A worker that is done is no news, because its coordinator hears of it. They name the agent and the workspace and never contain a prompt or output, and on macOS they go away when nothing waits there any more; on Linux we cannot take one back, and the desktop puts it away in its own time. macOS shows them only for an app in a bundle.
 - The connection to the daemon tells them and not the window, so nothing is told twice when the window comes back. A click opens the window again when it is closed. <!-- sync: crates/kw-gui/src/news.rs::tell_news -->
 - An agent that waits for a permission and for an answer at once is told once for each, also when only one of the two kinds is on. The sidebar shows the permission. <!-- sync: crates/kw-core/src/agent/status.rs::needs -->
@@ -204,20 +204,20 @@ One line tells what has happened while the user was away: [While you were away](
 
 ### New versions
 
-- The window asks GitHub for the releases of killerwhale, through all of its pages. At a start, a few hours since the last answer are enough; while it runs, it asks once a day. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
+- The window asks GitHub for the releases of Seiren, through all of its pages. At a start, a few hours since the last answer are enough; while it runs, it asks once a day. <!-- sync: crates/kw-core/src/release.rs::Versions --> The question says nothing about the user, and nothing is downloaded.
 - Versions that are not for everybody are only told to who runs such a one. <!-- sync: crates/kw-core/src/release.rs::newest -->
 - Without an answer nothing is shown. While it runs, it is tried again after an hour, then after twice as long each time, up to a day. A start soon after a failed try waits until a few hours after that try. <!-- sync: crates/kw-gui/src/versions.rs::follow_versions -->
 - When GitHub reaches its limit of requests, it says when it can be tried again, and nobody asks before then, for at most an hour, so a clock that was wrong does not hold it back for longer. <!-- sync: crates/kw-gui/src/versions.rs::rate_limit_until --> The deadline is also kept in `release-limit` in the data folder, so a daemon of an older version that forgets the new fields does not lose it.
 - The command "Look for a new version now", and "Check for a new version" beside the switch in the settings as its own row, ask whenever the user wants, also with `new_versions = false` and for a version dismissed before. They always tell the newest version, that this one is the newest, that GitHub did not answer, or when the limit of requests allows another try. A request already underway answers them, too, a check within a minute reuses a successful last answer, and a newer automatic answer or the end of a limit takes the old result away. A check asked before the stored look arrives waits for it. <!-- sync: crates/kw-gui/src/versions.rs::check_versions_now -->
-- Where a package manager has put killerwhale here, the notice names it, and its command when the pointer is on it. <!-- sync: crates/kw-gui/src/versions.rs::source --> The AUR is not named as long as our package is not there. <!-- sync: crates/kw-gui/src/versions.rs::IN_THE_AUR -->
-- `new_versions = false`, or the command "Tell about new versions of killerwhale", turns the question off by itself.
+- Where a package manager has put Seiren here, the notice names it, and its command when the pointer is on it. <!-- sync: crates/kw-gui/src/versions.rs::source --> The AUR is not named as long as our package is not there. <!-- sync: crates/kw-gui/src/versions.rs::IN_THE_AUR -->
+- `new_versions = false`, or the command "Tell about new versions of Seiren", turns the question off by itself.
 - Nobody is asked automatically while the settings cannot be read, while something in them does not count, which could be this switch, or while the daemon is of another version: one before 0.1.1 does not know the switch. A check asked by hand still asks GitHub, but needs the stored look to know a limit; while it is not loaded, it waits for it and then says that the daemon does not answer when it cannot load. <!-- sync: crates/kw-gui/src/versions.rs::may_ask -->
 
 ### A daemon of another version
 
 - The daemon goes on after an update, because it has the terminals. When its version is not that of the window, or it cannot tell, a line above the terminals says so. <!-- sync: crates/kw-gui/src/versions.rs::other_daemon -->
-- "Later" hides the line until killerwhale starts again.
-- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open killerwhale again. A `sr` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
+- "Later" hides the line until Seiren starts again.
+- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open Seiren again. A `sr` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
 - "Restart it…" opens a dialog that names what runs in the terminals, at most eight of them. <!-- sync: crates/kw-gui/src/versions.rs::MOST_NAMED=8 --> When the daemon does not answer, it says that nobody can tell. Enter alone does not restart it.
 - When a terminal or an agent begins or ends while the dialog is open, the choice is taken back, and the user has to choose again. <!-- sync: crates/kw-gui/src/versions.rs::follow_ends -->
 - Only a daemon in which the dialog has shown something running, or could not tell, is made to end it. Otherwise the daemon looks itself, and refuses when something has begun meanwhile. <!-- sync: crates/kw-gui/src/versions.rs::renew_daemon -->
@@ -229,10 +229,10 @@ An icon at the right of the menu bar tells about the agents without the window. 
 
 - It is the logo in the color of the menu bar, followed by one mark of the window and how many there are: who needs the user, else who works, else who failed, else who is done. With none of them it is only the logo. <!-- sync: crates/kw-gui/src/menu_bar.rs::show -->
 - Its menu lists the agents below the numbers of the status bar, which are counted at the same place in the code. Choosing one brings the window to it. At most ten of a kind are listed. <!-- sync: crates/kw-gui/src/glance.rs::MOST_ROWS=10 -->
-- While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit killerwhale" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
+- While there is an icon, closing the window does not end the application. The icon, the Dock, and a notification bring the window back where it was. "Quit Seiren" ends the application, and the agents still go on in the daemon. <!-- sync: crates/kw-gui/src/household.rs::run_errand -->
 - `menu_bar = false`, or the command "Show the agents in the menu bar of macOS", takes it away. Then closing the window ends the application, as on Linux, and so does taking the icon away while the window is closed. <!-- sync: crates/kw-gui/src/household.rs::stays -->
 - There is no icon before the daemon has told once what the user has chosen. One from before 0.1.1 does not know the setting, so the icon stays then. The command says that the daemon has to be restarted, and for the entry in the file that daemon only says that it does not know it. <!-- sync: crates/kw-gui/src/store.rs::send_settings -->
-- Text the daemon has not taken yet stays in the application when the window closes. Only "Quit killerwhale" asks whether it may be lost, and opens the window for that. The end of the session, or "Quit" in the Dock, does not wait for an answer: the daemon gets one more chance to take it. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
+- Text the daemon has not taken yet stays in the application when the window closes. Only "Quit Seiren" asks whether it may be lost, and opens the window for that. The end of the session, or "Quit" in the Dock, does not wait for an answer: the daemon gets one more chance to take it. <!-- sync: crates/kw-gui/src/store.rs::would_lose -->
 - It is drawn only when something in it has changed, and never comes to the front by itself.
 
 ## Dialogs
@@ -269,7 +269,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 
 ### Errors of the libraries that draw
 
-- Errors of the libraries that draw go to the standard error of `killerwhale`.
+- Errors of the libraries that draw go to the standard error of `seiren`.
 - A window that stays black would tell nothing otherwise.
 
 ## Working on the window

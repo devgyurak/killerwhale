@@ -637,7 +637,7 @@ fn given_settings_that_could_not_be_written_when_adding_hooks_again_then_they_ar
     assert!(failed.is_err() && added, "{failed:?}");
 }
 
-/// What somebody does to a file with our entries before killerwhale moves.
+/// What somebody does to a file with our entries before Seiren moves.
 #[rstest]
 #[case::nothing(|_: &mut Value| {}, true)]
 #[case::other_settings(|all: &mut Value| all["model"] = "haiku".into(), true)]

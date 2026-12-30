@@ -12,7 +12,7 @@ const WEB: &str = "app/packages/web";
 const CLAUDE: &str = r#"#!/bin/sh
 # The daemon asks it for its limits, too.
 case "$*" in *--settings*) ;; *) exit 1 ;; esac
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 printf '%s\n' "$@" >> "$HOME/claude.txt"
 project="$HOME/.claude/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
 mkdir -p "$project"

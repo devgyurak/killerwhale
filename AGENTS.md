@@ -1,6 +1,6 @@
-# AGENTS.md — killerwhale
+# AGENTS.md — Seiren
 
-killerwhale is an ADE (Agentic Development Environment) that ports the core features of [Orca](https://github.com/stablyai/orca) (TypeScript/Electron, MIT) to Rust and supports the Ghostty terminal as a development environment. This file is the canonical instruction file read by Claude Code, Codex, Grok, and Pi.
+Seiren is an ADE (Agentic Development Environment) that ports the core features of [Orca](https://github.com/stablyai/orca) (TypeScript/Electron, MIT) to Rust and supports the Ghostty terminal as a development environment. This file is the canonical instruction file read by Claude Code, Codex, Grok, and Pi.
 
 ## Read first
 
@@ -35,7 +35,7 @@ scripts/agentic/cross_review.sh codex|claude|grok|pi # adversarial review in a s
 3. **Layers**: core ← app ← adapter ← bin. core is pure Rust with no I/O.
 4. **Agents started in a subfolder must be recognized.** An agent started in any folder inside a git repository or worktree must be attributed to that workspace. This is Orca's monorepo bug, and the only behavior intentionally made different from Orca. Requirements: `docs/orca-parity.md#subfolder-recognition`.
 5. **All other ported behavior matches Orca.** Confirm the behavior from the code and tests at the pinned commit, then implement it idiomatically in Rust. If you made something different or added a feature Orca does not have, record it with the reason in `docs/orca-parity.md`.
-6. **Stay completely separate from Orca.** Do not read or modify Orca's settings, data, sockets, environment variables, or hook entries. Names, paths, ports, and environment variables are unique to killerwhale. Running both apps together must have no effect on either.
+6. **Stay completely separate from Orca.** Do not read or modify Orca's settings, data, sockets, environment variables, or hook entries. Names, paths, ports, and environment variables are unique to Seiren. Running both apps together must have no effect on either.
 7. **`unsafe` only at FFI and system call boundaries**, with the justification written as `// SAFETY:`.
 8. **Doc sync**: when you change code, fix the docs that `docs/doc-map.toml` points to in the same change. Use `doc_sync.py ack` only when there is nothing to change.
 9. **Secrets**: do not read or print `.env`, keys, or agent credentials (`~/.codex/auth.json` and the like). Do not log terminal output or prompt bodies.

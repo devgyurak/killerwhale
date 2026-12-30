@@ -50,7 +50,7 @@ impl Step {
     fn about(self) -> &'static str {
         match self {
             Self::Agent => {
-                t!("killerwhale works with every agent that runs in a terminal. New worktrees start with this one.")
+                t!("Seiren works with every agent that runs in a terminal. New worktrees start with this one.")
             }
             Self::Look => t!("Terminals look as in your Ghostty, unless you choose something else here."),
             Self::Project => {
@@ -60,7 +60,7 @@ impl Step {
             }
             Self::Tests => {
                 t!(
-                    "killerwhale can run the tests whenever an agent is done, and shows whether they pass. Nothing runs before you say so."
+                    "Seiren can run the tests whenever an agent is done, and shows whether they pass. Nothing runs before you say so."
                 )
             }
         }
@@ -506,8 +506,7 @@ impl Shell {
     fn greeting(&self, open: &Welcome, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);
         let logo = if palette.is_dark { LOGO_REVERSED } else { LOGO };
-        let title =
-            div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(t!("Welcome to killerwhale"));
+        let title = div().text_size(dp(26.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(t!("Welcome to Seiren"));
         let about =
             t!("Give several agents their work and step away. Back again, see what changed and what needs you first.");
         let about = div().max_w(dp(420.0)).text_center().text_color(palette.dim).child(about);
@@ -528,7 +527,7 @@ impl Shell {
                 .on_click(cx.listener(|shell, _, window, cx| shell.accept_welcome(window, cx)))
         };
         if open.is_leaving {
-            let text = t!("Skip the setup? \u{201c}Set up killerwhale\u{201d} in the palette brings it back.");
+            let text = t!("Skip the setup? \u{201c}Set up Seiren\u{201d} in the palette brings it back.");
             return row
                 .child(div().flex_1().min_w_0().text_color(palette.dim).child(text))
                 .child(later("skip", t!("Skip")))

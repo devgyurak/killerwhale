@@ -23,7 +23,7 @@ pub enum ClientError {
     )]
     OtherVersion(String),
     #[error(
-        "the running daemon was started by another version of killerwhale, which does not know this ({0}); restart it with `sr daemon restart` when nothing runs in the terminals"
+        "the running daemon was started by another version of Seiren, which does not know this ({0}); restart it with `sr daemon restart` when nothing runs in the terminals"
     )]
     Unknown(String),
     #[error("lost the connection to the daemon: {0}")]

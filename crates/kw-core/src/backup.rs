@@ -117,7 +117,7 @@ impl Kept {
 
     pub fn summary(&self) -> String {
         match self.changes.len() {
-            _ if !self.is_readable => t!("from a newer killerwhale").to_owned(),
+            _ if !self.is_readable => t!("from a newer Seiren").to_owned(),
             0 if self.differs_elsewhere => t!("differs only in remarks or entries that are not known here").to_owned(),
             0 => t!("as it is now").to_owned(),
             count if self.differs_elsewhere => tn!(
@@ -209,7 +209,7 @@ impl Readers {
             }
             Self::Company => t!("Everybody in the company can read this repository."),
             Self::Invited => t!("It is private: only those with access to it can read it."),
-            Self::Unknown => t!("killerwhale cannot tell who else can read this repository."),
+            Self::Unknown => t!("Seiren cannot tell who else can read this repository."),
         }
     }
 }

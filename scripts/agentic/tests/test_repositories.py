@@ -23,7 +23,7 @@ class RepositoriesTest(unittest.TestCase):
 
     def make(self, names: tuple[str, ...], *more: str) -> subprocess.CompletedProcess:
         for name in names:
-            (self.folder / "built" / f"killerwhale-{name}").touch()
+            (self.folder / "built" / f"seiren-{name}").touch()
         command = [sys.executable, ROOT / "scripts/repositories.py", "--packages", self.folder / "built"]
         environment = {name: value for name, value in os.environ.items() if name != "PACKAGES_KEY"}
         command += ["--out", self.folder / "out", *more]
@@ -47,6 +47,15 @@ class RepositoriesTest(unittest.TestCase):
         self.assertIn("There have to be a .deb and a .rpm of one version for both kinds of computers", done.stderr)
         self.assertFalse((self.folder / "out").exists())
 
+    def test_given_no_package_with_the_old_name_when_making_the_lists_then_nothing_is_made(self) -> None:
+        # When
+        done = self.make(FOUR, "--throwaway-key")
+
+        # Then
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("the .deb under the old name", done.stderr)
+        self.assertFalse((self.folder / "out").exists())
+
     def test_given_packages_of_two_versions_when_making_the_lists_then_nothing_is_made(self) -> None:
         # When
         done = self.make((*FOUR[:3], "0.1.0-linux-aarch64.rpm"), "--throwaway-key")
@@ -59,7 +68,7 @@ class RepositoriesTest(unittest.TestCase):
         # Given
         lines = (ROOT / "site/public/_redirects").read_text().splitlines()
         rules = [line.split() for line in lines if not line.startswith("#")]
-        asked = "/apt/pool/0.2.0/killerwhale-0.2.0-linux-x86_64.deb"
+        asked = "/apt/pool/0.2.0/seiren-0.2.0-linux-x86_64.deb"
 
         # When
         [(source, target, code)] = [rule for rule in rules if rule[0].startswith("/apt/")]
@@ -67,8 +76,8 @@ class RepositoriesTest(unittest.TestCase):
         led = re.sub(r":(version|file)", lambda name: found[name[1]], target)
 
         # Then
-        release = "https://github.com/devgyurak/killerwhale/releases/download"
-        self.assertEqual((led, code), (f"{release}/v0.2.0/killerwhale-0.2.0-linux-x86_64.deb", "302"))
+        release = "https://github.com/devgyurak/seiren/releases/download"
+        self.assertEqual((led, code), (f"{release}/v0.2.0/seiren-0.2.0-linux-x86_64.deb", "302"))
 
 
 if __name__ == "__main__":
