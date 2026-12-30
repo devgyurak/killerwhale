@@ -15,6 +15,7 @@ import Radar from "./Radar.astro";
 import Subfolder from "./Subfolder.astro";
 import Voices from "./Voices.astro";
 import Window from "./Window.astro";
+import { download, releases, version } from "../release";
 
 interface Props { lang: string; other: { href: string; label: string }; t: Record<string, string> }
 const { lang, other, t } = Astro.props;
@@ -28,8 +29,8 @@ const agents = [["claude", "Claude Code"], ["codex", "Codex"], ["grok", "Grok"],
 const keeps = [["login", "claude", "Fix the login redirect", "working"], ["checkout", "codex", "Port the checkout", "needs"], ["notes", "claude", "Sort the notes", "done"]];
 const also = [1, 2, 3, 4, 5, 6, 7, 8].map((at) => [t[`also${at}`], t[`also${at}Text`]]);
 const systems = [
-  { id: "macos", label: "macOS", which: t.macosWhich, code: null, last: t.macosLast },
-  { id: "linux", label: "Linux", which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
+  { id: "macos", label: "macOS", files: [["arm", "macos-arm64.dmg", t.getApple], ["x86", "macos-x86_64.dmg", t.getIntel]], which: t.macosWhich, code: null, last: t.macosLast },
+  { id: "linux", label: "Linux", files: [["x86", "linux-x86_64.deb", t.getX86], ["arm", "linux-aarch64.deb", t.getArm]], which: t.linuxWhich, code: "sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources \\\n  https://killerwhale.devgyurak.com/apt/killerwhale.sources\nsudo apt update && sudo apt install killerwhale", last: t.linuxLast },
 ];
 ---
 <!doctype html>
@@ -213,7 +214,8 @@ const systems = [
           </div>
           {systems.map((system, at) => (
             <div data-for-system={system.id} hidden={at !== 0}>
-              <p class="get"><a class="button" href={`${GITHUB}/releases/latest`}>{t.download}</a><span>{system.which}</span></p>
+              <p class="get">{system.files.map(([computer, end, label], first) => <a class:list={["button", { quiet: first !== 0 }]} data-computer={computer} href={download(end)}>{label}</a>)}</p>
+              <p class="which">{t.version} {version}. {system.which} <a href={releases}>{t.older}</a></p>
               {system.code && (
                 <>
                   <p class="step">{t.unpack}</p>
@@ -292,6 +294,12 @@ const systems = [
       };
       for (const button of systems) button.addEventListener("click", () => pick(button.dataset.system!));
       if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) pick("linux");
+      // Only some browsers tell the kind of processor, and all others say Intel on every Mac. So both files are always there.
+      type Told = { getHighEntropyValues?(names: string[]): Promise<{ architecture?: string }> };
+      (navigator as { userAgentData?: Told }).userAgentData?.getHighEntropyValues?.(["architecture"]).then(({ architecture }) => {
+        if (architecture !== "arm" && architecture !== "x86") return;
+        for (const link of document.querySelectorAll<HTMLElement>("[data-computer]")) link.classList.toggle("quiet", link.dataset.computer !== architecture);
+      }, () => {});
       for (const button of document.querySelectorAll<HTMLElement>("[data-copy]")) {
         const label = button.textContent;
         button.addEventListener("click", async () => {
