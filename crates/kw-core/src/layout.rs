@@ -12,7 +12,7 @@ use crate::source_control::Scope;
 
 /// Shares of a split add up to roughly this. Integers, so that a layout is the same after it was stored.
 const WHOLE: u32 = 1000;
-/// Smallest share a part keeps while its border is dragged, in thousandths of what it has together with the other side.
+/// Smallest share a part keeps while its border is dragged.
 const LEAST: u32 = 80;
 /// More than that in a stored layout is a mistake.
 const MOST_TABS: usize = 1000;
@@ -503,8 +503,10 @@ impl Layout {
         let both = before.share + after.share;
         let least = border.shares.map(|share| {
             let at_first = share * whole / border.whole;
-            (LEAST * both / WHOLE).min(at_first).max(1)
+            (LEAST * whole / WHOLE).min(at_first).max(1)
         });
+        // Unless both have become smaller meanwhile.
+        let least = if least[0] + least[1] > both { [both / 2; 2] } else { least };
         let place = (i64::from(to_mille) * i64::from(whole) + i64::from(WHOLE / 2)) / i64::from(WHOLE);
         let wanted = u32::try_from((place - i64::from(start)).max(0)).unwrap_or(u32::MAX);
         before.share = wanted.clamp(least[0], both - least[1]);
@@ -897,7 +899,7 @@ mod tests {
         });
 
         // Then
-        assert_eq!((before, shares(&layout)), (vec![500, 250, 125, 62, 62], vec![500, 250, 125, 115, 9]));
+        assert_eq!((before, shares(&layout)), (vec![500, 250, 125, 62, 62], vec![500, 250, 125, 62, 62]));
     }
 
     #[test]

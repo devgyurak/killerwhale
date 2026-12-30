@@ -1742,10 +1742,11 @@ fn given_held_border_when_another_workspace_was_shown_in_between_then_letting_go
         desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new(*id), cx));
         desk.cx.run_until_parked();
     });
+    let is_dragged = desk.cx.update(|cx| cx.has_active_drag());
     desk.lets_go((900.0, 400.0));
 
     // Then
-    assert_eq!(shares(&desk), [600, 400]);
+    assert_eq!((is_dragged, shares(&desk)), (false, vec![600, 400]));
 }
 
 /// The window still shows the layout from before.

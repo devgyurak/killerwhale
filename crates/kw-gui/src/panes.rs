@@ -110,9 +110,12 @@ pub fn title(session: &Session) -> String {
 impl Shell {
     /// Everything right of the sidebar.
     pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self.store.read(cx).ui.selected.clone();
+        let is_over = |held: &mut HeldBorder| !cx.has_active_drag() || shown.as_ref() != Some(&held.workspace);
+        if self.held_border.take_if(is_over).is_some() {
+            cx.stop_active_drag(window);
+        }
         let store = self.store.read(cx);
-        let is_elsewhere = |held: &mut HeldBorder| store.ui.selected.as_ref() != Some(&held.workspace);
-        self.held_border.take_if(|held| !cx.has_active_drag() || is_elsewhere(held));
         if store.selected().is_none() {
             return self.welcome(cx);
         }
