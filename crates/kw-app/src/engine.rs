@@ -314,6 +314,7 @@ impl Engine {
             (!owner.as_ref().is_some_and(has_moved)).then(|| owner.map(|w| w.id))
         };
         self.sessions.assign(started, current);
+        self.sessions.agents().remember_workspaces(&view.workspaces);
         // A worktree inside of the one we know. Its `.git` is a file, while that of a repository is a folder.
         let may_be_other = |dir: &Path| {
             let around = CanonicalPath::new(dir).ok().and_then(|dir| project::owner(&dir, &view.workspaces));

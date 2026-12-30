@@ -59,6 +59,9 @@ pub struct Agent {
     /// The title timestamp last applied to this agent. Never stored.
     #[serde(default)]
     pub title_applied_at: Millis,
+    /// Folder names from its folder up to the workspace root, for reading state-like title segments. Never stored.
+    #[serde(skip)]
+    pub folders: Vec<String>,
     /// Set when the program is gone. The record stays while its terminal does, so it can be resumed.
     pub ended_at: Option<Millis>,
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.

@@ -868,18 +868,15 @@ impl Store {
     }
 
     fn outside_paths(&self) -> Vec<PathBuf> {
-        let workspaces: Vec<PathBuf> =
-            self.state.workspaces.iter().map(|workspace| workspace.path.as_path().to_path_buf()).collect();
         let mut paths = HashSet::new();
         for session in &self.state.sessions {
-            for path in [&session.cwd, &session.start_dir] {
-                if !workspaces.iter().any(|root| path.starts_with(root)) {
-                    paths.insert(path.clone());
-                }
+            if session.workspace.is_none() {
+                paths.insert(session.cwd.clone());
+                paths.insert(session.start_dir.clone());
             }
         }
         for agent in &self.state.agents {
-            if !workspaces.iter().any(|root| agent.cwd.starts_with(root)) {
+            if agent.workspace.is_none() {
                 paths.insert(agent.cwd.clone());
             }
         }
@@ -947,13 +944,9 @@ impl Store {
             .and_then(|id| self.state.workspaces.iter().find(|workspace| workspace.id == *id));
         let mut folders = Vec::new();
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
-            let limit = self
-                .state
-                .workspaces
-                .iter()
+            let limit = workspace
                 .map(|workspace| workspace.path.as_path())
                 .filter(|root| path.starts_with(root))
-                .max_by_key(|root| root.components().count())
                 .or_else(|| self.repo_roots.get(path).and_then(|(root, _)| root.as_deref()));
             let mut current = Some(path);
             while let Some(folder) = current {

@@ -17,7 +17,7 @@ use kw_core::agent::{
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
-use kw_core::project::Millis;
+use kw_core::project::{Millis, Workspace};
 use kw_core::removal::Known;
 use kw_core::session::is_shell;
 use serde::Serialize;
@@ -91,17 +91,17 @@ fn program_name(argument: &str) -> &str {
 
 fn is_relay(arguments: &[String]) -> bool {
     let Some(first) = arguments.first() else { return false };
-    let name = program_name(first);
-    if matches!(name, "script" | "asciinema" | "unbuffer") {
+    let name = program_name(first).to_ascii_lowercase();
+    if matches!(name.as_str(), "script" | "asciinema" | "unbuffer") {
         return true;
     }
-    let interpreter = matches!(
-        name,
-        "sh" | "bash" | "zsh" | "python" | "python3" | "perl" | "ruby" | "node" | "tclsh" | "wish" | "expect"
-    );
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let interpreter =
+        matches!(base, "sh" | "bash" | "zsh" | "python" | "perl" | "ruby" | "node" | "tclsh" | "wish" | "expect");
     interpreter
         && arguments.iter().skip(1).find(|argument| !argument.starts_with('-')).is_some_and(|argument| {
-            argument.starts_with('/') && matches!(program_name(argument), "script" | "asciinema" | "unbuffer")
+            argument.starts_with('/')
+                && matches!(program_name(argument).to_ascii_lowercase().as_str(), "script" | "asciinema" | "unbuffer")
         })
 }
 
@@ -324,13 +324,39 @@ struct Lookup<'a> {
     relays: HashMap<u32, Place>,
 }
 
-fn agent_folders(agent: &Agent) -> Vec<&str> {
-    agent.cwd.ancestors().filter_map(|path| path.file_name()?.to_str()).collect()
+fn folder_names(workspaces: &HashMap<WorkspaceId, PathBuf>, agent: &Agent) -> Vec<String> {
+    let path = agent.cwd.as_path();
+    if let Some(root) = agent.workspace.as_ref().and_then(|id| workspaces.get(id))
+        && path.starts_with(root)
+    {
+        let mut names = Vec::new();
+        for ancestor in path.ancestors() {
+            if let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) {
+                names.push(name.to_owned());
+            }
+            if ancestor == root.as_path() {
+                break;
+            }
+        }
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    path.ancestors().filter_map(|path| Some(path.file_name()?.to_str()?.to_owned())).collect()
+}
+
+fn agent_folders(agent: &Agent) -> Vec<String> {
+    if agent.folders.is_empty() {
+        agent.cwd.ancestors().filter_map(|path| Some(path.file_name()?.to_str()?.to_owned())).collect()
+    } else {
+        agent.folders.clone()
+    }
 }
 
 fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
     let folders = agent_folders(agent);
-    read_title_in_folders(agent.kind, title, &folders)
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    read_title_in_folders(agent.kind, title, &names)
 }
 
 fn marked_title(agent: &Agent, title: &str) -> Option<(AgentId, String)> {
@@ -338,7 +364,8 @@ fn marked_title(agent: &Agent, title: &str) -> Option<(AgentId, String)> {
         return None;
     }
     let folders = agent_folders(agent);
-    let text = summary_with(agent.kind, title, &folders).unwrap_or_else(|| title.trim().to_owned());
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let text = summary_with(agent.kind, title, &names).unwrap_or_else(|| title.trim().to_owned());
     Some((agent.id.clone(), text))
 }
 
@@ -499,6 +526,8 @@ struct Table {
     proxied: HashSet<AgentId>,
     /// The agent and stripped text of the last marked title per session, to keep a resting title with the same name.
     marked_titles: HashMap<SessionId, (AgentId, String)>,
+    /// Workspace roots, for folder names up to the workspace.
+    workspaces: HashMap<WorkspaceId, PathBuf>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
     /// Status a program sent before its agent was found, with its group, time and possible sender.
@@ -1444,6 +1473,7 @@ impl Agents {
             title_owner: false,
             in_front: false,
             title_applied_at: 0,
+            folders: Vec::new(),
             ended_at: None,
             cut_off: false,
             limited: None,
@@ -1462,6 +1492,7 @@ impl Agents {
             Some(workspace) => agent.workspace = workspace,
             None => drop(table.unplaced.insert(agent.id.clone(), 0)),
         }
+        agent.folders = folder_names(&table.workspaces, &agent);
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
         let group = self.ports.processes.group_of(process.pid);
@@ -1827,6 +1858,17 @@ impl Agents {
 
     /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell. `may_be_other`: could
     /// the folder belong to a worktree that nobody has told us about? That matters as long as git has not answered.
+    /// Remembers where workspaces are, so status reading stops folder names at the workspace root.
+    pub fn remember_workspaces(&self, workspaces: &[Workspace]) {
+        let mut table = self.table();
+        table.workspaces =
+            workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.path.as_path().to_path_buf())).collect();
+        let Table { records, workspaces: roots, .. } = &mut *table;
+        for agent in records.values_mut() {
+            agent.folders = folder_names(roots, agent);
+        }
+    }
+
     pub fn assign(
         &self,
         owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
@@ -1836,7 +1878,7 @@ impl Agents {
         let mut table = self.table();
         table.assigned += 1;
         let mut changes = Vec::new();
-        let Table { records, unplaced, itself, strays, .. } = &mut *table;
+        let Table { records, unplaced, itself, strays, workspaces, .. } = &mut *table;
         for agent in records.values_mut() {
             // Its folder was moved, or a folder above it, and only the process knows where to.
             if agent.is_alive()
@@ -1860,6 +1902,7 @@ impl Agents {
                 agent.workspace = workspace;
                 changes.extend(record(agent));
             }
+            agent.folders = folder_names(workspaces, agent);
         }
         let changed = !changes.is_empty();
         self.save(changes);
@@ -2204,10 +2247,28 @@ impl Agents {
                     && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
             })
         };
-        if !marked {
-            return false;
+        if marked {
+            self.titled_at(session, title, Some(front), leader, now, title_at);
+            return true;
         }
-        self.titled_at(session, title, Some(front), leader, now, title_at);
+        let mut table = self.table();
+        let owner = table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .filter(|agent| {
+                !title_has_own_mark(agent.kind, title)
+                    && !looks_like_shell_title(agent.kind, title)
+                    && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
+            })
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        let Some(owner) = owner else { return false };
+        *table.title_versions.entry(session.clone()).or_default() += 1;
+        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            agent.title_owner = false;
+        }
+        table.held_titles.insert(session.clone(), HeldTitle { title: title.to_owned(), title_at, front, owner });
         true
     }
 

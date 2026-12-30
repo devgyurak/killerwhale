@@ -1955,6 +1955,8 @@ fn given_agent_in_another_app_terminal_when_looking_then_it_is_not_attached_to_o
 
 #[rstest]
 #[case::interpreter_relay("expect /usr/bin/unbuffer claude")]
+#[case::versioned_interpreter_relay("tclsh8.6 /usr/bin/unbuffer claude")]
+#[case::python_version_relay("python3.12 /usr/bin/asciinema rec")]
 #[case::leader_relay("script -q /dev/null claude")]
 fn given_agent_under_an_interpreter_or_leader_relay_when_looking_then_it_is_attached(#[case] command: &str) {
     // Given

@@ -218,19 +218,12 @@ fn codex_state_in(title: &str, folders: &[&str]) -> Option<CodexState> {
     }
     let segments: Vec<_> = title.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
     let is_folder = |segment: &&str| folders.iter().any(|folder| folder_matches(segment, folder));
-    let remaining: Vec<_> = segments.iter().copied().filter(|segment| !is_folder(segment)).collect();
-    let states: Vec<_> = remaining.iter().filter_map(|segment| codex_state_of(segment)).collect();
-    if !states.is_empty() {
-        if states.contains(&CodexState::Permission) {
-            return Some(CodexState::Permission);
-        }
-        return states.first().copied();
-    }
-    if !remaining.is_empty() {
-        return None;
-    }
-    // Every segment matches a folder name; a state word still wins when no other text is left.
-    let states: Vec<_> = segments.iter().filter_map(|segment| codex_state_of(segment)).collect();
+    let non_state_folder = segments.iter().any(|segment| is_folder(segment) && codex_state_of(segment).is_none());
+    let states: Vec<_> = if non_state_folder {
+        segments.iter().filter_map(|segment| codex_state_of(segment)).collect()
+    } else {
+        segments.iter().filter(|segment| !is_folder(segment)).filter_map(|segment| codex_state_of(segment)).collect()
+    };
     if states.contains(&CodexState::Permission) {
         return Some(CodexState::Permission);
     }
@@ -520,7 +513,7 @@ pub fn plain_title(title: &str) -> String {
 }
 
 fn is_activity(c: char) -> bool {
-    is_spinner(c) || matches!(c, '✳' | '✦' | '⏲' | '◇' | '✋' | '▲' | '✓' | '⏳' | '⚠' | '▣' | '\u{fe0f}')
+    is_spinner(c) || matches!(c, '\u{2800}' | '✳' | '✦' | '⏲' | '◇' | '✋' | '▲' | '✓' | '⏳' | '⚠' | '▣' | '\u{fe0f}')
 }
 
 fn without_activity(title: &str) -> String {
@@ -788,7 +781,7 @@ fn is_unusable(kind: AgentKind, lower: &str, original: &str, marked: bool) -> bo
     if path_start && (!marked || !lower.contains(char::is_whitespace)) {
         return true;
     }
-    !lower.contains(char::is_whitespace) && lower.is_ascii() && (lower.contains('/') || lower.contains('\\'))
+    !marked && !lower.contains(char::is_whitespace) && lower.is_ascii() && (lower.contains('/') || lower.contains('\\'))
 }
 
 #[cfg(test)]
@@ -819,6 +812,42 @@ mod tests {
 
         // Then
         assert!(shell);
+    }
+
+    #[test]
+    fn given_state_thread_and_folder_when_reading_codex_title_then_state_is_kept() {
+        // Given
+        let folders = ["app", "working"];
+
+        // When
+        let state = read_title_in_folders(AgentKind::Codex, "Working | Fix login | app", &folders);
+
+        // Then
+        assert_eq!(state, Some(Signal::Working));
+    }
+
+    #[test]
+    fn given_marked_title_with_slash_when_reading_summary_then_it_is_kept() {
+        // Given
+        let title = "✳ feat/login";
+
+        // When
+        let found = summary(AgentKind::Claude, title);
+
+        // Then
+        assert_eq!(found.as_deref(), Some("feat/login"));
+    }
+
+    #[test]
+    fn given_blank_braille_mark_when_reading_summary_then_it_is_stripped() {
+        // Given
+        let title = "\u{2800} Fix login";
+
+        // When
+        let found = summary(AgentKind::Claude, title);
+
+        // Then
+        assert_eq!(found.as_deref(), Some("Fix login"));
     }
 
     #[test]
