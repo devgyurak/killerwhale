@@ -1694,6 +1694,21 @@ fn given_border_that_was_only_clicked_when_dragging_the_edge_of_the_sidebar_then
     assert_eq!((sidebar, shares(&desk)), (Some(320), vec![500, 500]));
 }
 
+#[test]
+fn given_pressed_border_when_the_mouse_moves_without_a_button_then_it_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-hovered");
+    desk.drags_between_two_pictures((727.0, 400.0), &[]);
+
+    // When
+    [(816.0, 400.0), (900.0, 400.0)].iter().for_each(|place| desk.hovers_at(*place));
+
+    // Then
+    assert_eq!(shares(&desk), [500, 500]);
+}
+
 #[rstest]
 #[case::the_mouse_moves_first(&[(900.0, 400.0)])]
 #[case::the_next_is_a_click(&[])]

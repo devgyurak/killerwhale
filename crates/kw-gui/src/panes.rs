@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DispatchPhase, DragMoveEvent, Empty, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_component::menu::ContextMenuExt;
@@ -256,15 +256,22 @@ impl Shell {
         let shell = cx.entity();
         let watch = move |bounds, (), window: &mut Window, _: &mut App| {
             split.bounds.set(bounds);
-            let again = shell.clone();
-            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+            let (hover, again) = (shell.clone(), shell.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                // It has let go without having moved, and nobody has told.
+                if phase == DispatchPhase::Capture && event.pressed_button != Some(MouseButton::Left) {
+                    hover.update(cx, |shell, _| shell.pressed_border = None);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 // Nobody has told that it let go before.
-                if phase == DispatchPhase::Capture && again.update(cx, |shell, _| shell.held_border.take()).is_some() {
+                let is_new = phase == DispatchPhase::Capture && event.button == MouseButton::Left;
+                if is_new && again.update(cx, |shell, _| shell.held_border.take()).is_some() {
                     cx.stop_active_drag(window);
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                     shell.update(cx, |shell, cx| {
                         shell.move_border(&split, event.position, cx);
                         shell.held_border.take_if(|held| held.border.is_in(&split.path));

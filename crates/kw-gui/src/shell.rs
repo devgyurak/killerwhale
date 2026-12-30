@@ -419,8 +419,11 @@ impl Shell {
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
                 // Another application may be told that the button is let go of.
-                if !is_active && shell.held_border.take().is_some() {
-                    cx.stop_active_drag(window);
+                if !is_active {
+                    shell.pressed_border = None;
+                    if shell.held_border.take().is_some() {
+                        cx.stop_active_drag(window);
+                    }
                 }
                 shell.store.update(cx, |store, cx| {
                     store.watch(is_active, cx);
