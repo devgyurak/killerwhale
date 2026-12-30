@@ -251,8 +251,7 @@ pub struct Shell {
     pub(crate) ghostty: Settings,
     pub(crate) places: Rc<Places>,
     pub(crate) agents_ground: Ground,
-    /// Between terminals: the one the mouse was pressed on last, and the one it drags.
-    pub(crate) pressed_border: Option<HeldBorder>,
+    /// Between terminals.
     pub(crate) held_border: Option<HeldBorder>,
     /// What was changed when `settings` were made.
     pub(crate) look: TerminalLook,
@@ -403,7 +402,11 @@ impl Shell {
             cx.subscribe_in(&finder, window, |shell, _, FinderSignal::Open { path, goal }, window, cx| {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
-            cx.observe_in(&store, window, |shell, _, window, cx| {
+            cx.observe_in(&store, window, |shell, store, window, cx| {
+                let selected = store.read(cx).ui.selected.as_ref();
+                if shell.held_border.as_ref().is_some_and(|held| selected != Some(&held.workspace)) {
+                    shell.let_go_of_border(cx);
+                }
                 shell.follow_ends(cx);
                 shell.follow(window, cx);
             }),
@@ -420,10 +423,7 @@ impl Shell {
                 let is_active = window.is_window_active();
                 // Another application may be told that the button is let go of.
                 if !is_active {
-                    shell.pressed_border = None;
-                    if shell.held_border.take().is_some() {
-                        cx.stop_active_drag(window);
-                    }
+                    shell.let_go_of_border(cx);
                 }
                 shell.store.update(cx, |store, cx| {
                     store.watch(is_active, cx);
@@ -494,7 +494,6 @@ impl Shell {
             ghostty: settings,
             places: Rc::default(),
             agents_ground: Ground::default(),
-            pressed_border: None,
             held_border: None,
             look: TerminalLook::default(),
             is_welcomed: false,

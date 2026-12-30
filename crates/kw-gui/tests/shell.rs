@@ -16,7 +16,7 @@ use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Axis, Content, Edge, Node, Tab};
+use kw_core::layout::{Axis, Content, Edge, Layout, Node, Tab};
 use kw_core::notes::Note;
 use kw_core::order::Place;
 use kw_core::path::FileName;
@@ -1616,12 +1616,19 @@ fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is
     assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
 }
 
-/// How the first split shares its room.
+fn shares_of(layout: &Layout) -> Vec<u32> {
+    let Node::Split { parts, .. } = &layout.root else { return Vec::new() };
+    parts.iter().map(|part| part.share).collect()
+}
+
+/// How the first split shares its room, as it is kept.
 fn shares(desk: &Desk) -> Vec<u32> {
-    desk.store.read_with(&desk.cx, |store, _| {
-        let Node::Split { parts, .. } = &store.layout().unwrap().root else { return Vec::new() };
-        parts.iter().map(|part| part.share).collect()
-    })
+    desk.store.read_with(&desk.cx, |store, _| shares_of(store.layout().unwrap()))
+}
+
+/// As the window shows it.
+fn shown_shares(desk: &Desk) -> Vec<u32> {
+    desk.shell().read_with(&desk.cx, |shell, cx| shares_of(&shell.shown_layout(cx).unwrap()))
 }
 
 /// The border is at 727 at first, in a split from 280 to 1174.
@@ -1629,7 +1636,7 @@ fn shares(desk: &Desk) -> Vec<u32> {
 #[case::several_moves(727.0, &[750.0, 780.0, 800.0, 816.0], 850.0, [600, 400], [638, 362])]
 #[case::held_beside_it_and_back(725.0, &[750.0, 816.0, 725.0], 725.0, [500, 500], [500, 500])]
 #[case::one_move(727.0, &[816.0], 850.0, [600, 400], [638, 362])]
-fn given_two_terminals_when_dragging_their_border_faster_than_the_window_draws_then_it_follows_the_mouse(
+fn given_two_terminals_when_dragging_their_border_faster_than_the_window_draws_then_it_follows_and_is_kept_at_the_end(
     #[case] from: f32,
     #[case] moves: &[f32],
     #[case] to: f32,
@@ -1644,11 +1651,46 @@ fn given_two_terminals_when_dragging_their_border_faster_than_the_window_draws_t
     // When
     let moves: Vec<_> = moves.iter().map(|x| (*x, 400.0)).collect();
     desk.drags_between_two_pictures((from, 400.0), &moves);
-    let while_held = shares(&desk);
+    let while_held = (shown_shares(&desk), shares(&desk));
     desk.lets_go((to, 400.0));
 
     // Then
-    assert_eq!((while_held, shares(&desk)), (held.to_vec(), expected.to_vec()));
+    assert_eq!(while_held, (held.to_vec(), vec![500, 500]));
+    assert_eq!((shown_shares(&desk), shares(&desk)), (expected.to_vec(), expected.to_vec()));
+}
+
+/// The second split is within the left part of the first one.
+#[test]
+fn given_split_within_a_split_when_dragging_the_border_of_the_inner_one_then_only_that_moves() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-inner");
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_layout(
+            |layout| {
+                let first = layout.groups()[0].id;
+                layout.focus = first;
+                layout.split(Edge::Down, Content::Agents);
+            },
+            cx,
+        );
+    });
+    desk.settle();
+    let middle = desk.shell().read_with(&desk.cx, |shell, cx| shares_of(&shell.shown_layout(cx).unwrap()));
+
+    // When
+    desk.drags_between_two_pictures((500.0, 364.0), &[(500.0, 400.0), (900.0, 430.0)]);
+    desk.lets_go((900.0, 430.0));
+    shot(&mut desk.cx, desk.window.into(), "drag-border-column");
+
+    // Then
+    let inner = desk.store.read_with(&desk.cx, |store, _| {
+        let Node::Split { parts, .. } = &store.layout().unwrap().root else { return Vec::new() };
+        let Node::Split { parts, .. } = &parts[0].node else { return Vec::new() };
+        parts.iter().map(|part| part.share).collect()
+    });
+    assert_eq!((middle, shares(&desk), inner), (vec![500, 500], vec![500, 500], vec![600, 400]));
 }
 
 #[test]
@@ -1710,7 +1752,7 @@ fn given_pressed_border_when_the_mouse_moves_without_a_button_then_it_stays() {
 }
 
 #[test]
-fn given_pressed_border_when_nobody_tells_that_it_was_let_go_of_then_dragging_elsewhere_leaves_it() {
+fn given_pressed_border_when_nobody_tells_that_it_was_let_go_of_then_the_next_drag_is_what_it_seems() {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
@@ -1718,11 +1760,12 @@ fn given_pressed_border_when_nobody_tells_that_it_was_let_go_of_then_dragging_el
     desk.drags_between_two_pictures((727.0, 400.0), &[]);
 
     // When
-    desk.drags_between_two_pictures((900.0, 400.0), &[(950.0, 400.0), (1000.0, 400.0)]);
-    desk.lets_go((1000.0, 400.0));
+    desk.drags_between_two_pictures((280.0, 400.0), &[(290.0, 400.0), (320.0, 400.0)]);
+    desk.lets_go((320.0, 400.0));
 
     // Then
-    assert_eq!(shares(&desk), [500, 500]);
+    let sidebar = desk.store.read_with(&desk.cx, |store, _| store.ui.sidebar_width);
+    assert_eq!((sidebar, shares(&desk)), (Some(320), vec![500, 500]));
 }
 
 #[rstest]
@@ -1758,11 +1801,10 @@ fn given_held_border_when_another_workspace_was_shown_in_between_then_letting_go
         desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new(*id), cx));
         desk.cx.run_until_parked();
     });
-    let is_dragged = desk.cx.update(|cx| cx.has_active_drag());
     desk.lets_go((900.0, 400.0));
 
     // Then
-    assert_eq!((is_dragged, shares(&desk)), (false, vec![600, 400]));
+    assert_eq!(shares(&desk), [600, 400]);
 }
 
 /// The window still shows the layout from before.

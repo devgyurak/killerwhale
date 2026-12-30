@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DispatchPhase, DragMoveEvent, Empty, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, DragMoveEvent,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
@@ -15,7 +15,7 @@ use kw_app::api::{FailureKind, Request};
 use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::{SessionId, WorkspaceId};
-use kw_core::layout::{Axis, Border, Content, Edge, Group, GroupId, Layout, Node, Tab, TabId};
+use kw_core::layout::{Axis, Border, Content, Edge, Group, GroupId, Layout, Node, Part, Tab, TabId};
 use kw_core::session::Session;
 
 use crate::assets::{BELL, CLOSE, PLUS, SPLIT_DOWN, SPLIT_RIGHT, icon, icon_of};
@@ -29,15 +29,18 @@ use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 use crate::tour::Stop;
 
-/// What is dragged along with the mouse while it holds a border. Which one is in [`HeldBorder`].
-struct BorderDrag;
-
-/// A border that the mouse was pressed on.
+/// A border that the mouse holds. The window shows where it is, and the layout gets that when it is over.
+///
+/// It is no drag of gpui: that would begin with the next move when nobody has told that the mouse let go.
 pub(crate) struct HeldBorder {
-    workspace: WorkspaceId,
+    pub(crate) workspace: WorkspaceId,
     border: Border,
     /// How far from the border it was pressed.
     grip: Pixels,
+    /// The place where it was pressed, and the room of the split at that time.
+    pressed: (Pixels, (Pixels, Pixels)),
+    /// In thousandths of the split. None while it is where it was.
+    to: Option<i32>,
 }
 
 /// A split as the window has drawn it.
@@ -110,16 +113,10 @@ pub fn title(session: &Session) -> String {
 impl Shell {
     /// Everything right of the sidebar.
     pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.store.read(cx).ui.selected.clone();
-        let is_over = |held: &mut HeldBorder| !cx.has_active_drag() || shown.as_ref() != Some(&held.workspace);
-        if self.held_border.take_if(is_over).is_some() {
-            cx.stop_active_drag(window);
-        }
-        let store = self.store.read(cx);
-        if store.selected().is_none() {
+        if self.store.read(cx).selected().is_none() {
             return self.welcome(cx);
         }
-        let layout = store.layout().cloned().unwrap_or_default();
+        let layout = self.shown_layout(cx).unwrap_or_default();
         let is_empty = layout.tabs().next().is_none();
         if is_empty {
             return self.no_tabs(cx);
@@ -166,6 +163,17 @@ impl Shell {
         )
     }
 
+    /// The layout of the selected workspace, with the border that is held where the mouse has it.
+    pub fn shown_layout(&self, cx: &App) -> Option<Layout> {
+        let store = self.store.read(cx);
+        let mut layout = store.layout().cloned()?;
+        let held = self.held_border.as_ref().filter(|held| store.ui.selected.as_ref() == Some(&held.workspace));
+        if let Some((held, to)) = held.and_then(|held| Some((held, held.to?))) {
+            layout.drag(&held.border, to);
+        }
+        Some(layout)
+    }
+
     fn no_tabs(&self, cx: &Context<Self>) -> AnyElement {
         let terminal = self.button("empty-terminal", t!("New terminal"), false, cx);
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
@@ -205,33 +213,6 @@ impl Shell {
             let inner = [path, &[at]].concat();
             let content = self.node(&part.node, &inner, focus, beside, window, cx);
             let share = relative(shares[at] / whole);
-            let border = (at + 1 < parts.len()).then(|| {
-                let handle = div().id(SharedString::from(format!("border-{path:?}-{at}"))).absolute();
-                let handle = if is_row {
-                    handle.top_0().right(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize()
-                } else {
-                    handle.left_0().bottom(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
-                };
-                // Or a scrollbar below it would be taken as well.
-                let border = Border::new(path, parts, at).zip(split.workspace.clone());
-                let (own, end) = (split.clone(), split.ends[at]);
-                let pressed = cx.listener(move |shell, event: &MouseDownEvent, _, _| {
-                    let (from, size) = own.room();
-                    let grip = own.along(event.position) - from - size * end;
-                    let held = border.clone().map(|(border, workspace)| HeldBorder { workspace, border, grip });
-                    shell.pressed_border = held;
-                });
-                let handle = handle.occlude().on_mouse_down(MouseButton::Left, pressed);
-                // Whoever only clicks on it may drag something else next.
-                let (shell, own) = (cx.entity(), split.clone());
-                handle.on_drag(BorderDrag, move |_, _, window, cx| {
-                    shell.update(cx, |shell, cx| {
-                        shell.held_border = shell.pressed_border.take();
-                        shell.move_border(&own, window.mouse_position(), cx);
-                    });
-                    cx.new(|_| Empty)
-                })
-            });
             children.push(
                 div()
                     .relative()
@@ -241,74 +222,114 @@ impl Shell {
                         let part = part.border_color(palette.line);
                         if is_row { part.border_r_1() } else { part.border_b_1() }
                     })
-                    .child(content)
-                    .children(border),
+                    .child(content),
             );
         }
-        let own = split.clone();
-        let moved = cx.listener(move |shell, event: &DragMoveEvent<BorderDrag>, window, cx| {
-            if event.event.pressed_button == Some(MouseButton::Left) {
-                shell.move_border(&own, event.event.position, cx);
-            } else {
-                // Nobody has told that the button was let go of.
-                shell.held_border = None;
-                cx.stop_active_drag(window);
-            }
-        });
-        // The mouse may be anywhere when it lets go, and may have moved once more before.
-        let shell = cx.entity();
-        let watch = move |bounds, (), window: &mut Window, _: &mut App| {
-            split.bounds.set(bounds);
-            let (hover, again) = (shell.clone(), shell.clone());
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                // It has let go without having moved, and nobody has told.
-                if phase == DispatchPhase::Capture && event.pressed_button != Some(MouseButton::Left) {
-                    hover.update(cx, |shell, _| shell.pressed_border = None);
-                }
+        // Above all parts, or what is in the next one would be held as well.
+        let borders: Vec<_> = (0..parts.len() - 1).map(|at| self.border(&split, parts, at, cx)).collect();
+        let watch = canvas(|_, _, _| (), Self::watch_border(split, cx)).absolute().size_full();
+        let whole = div().relative().flex().size_full();
+        let whole = if is_row { whole } else { whole.flex_col() };
+        whole.children(children).children(borders).child(watch).into_any_element()
+    }
+
+    /// What the mouse can take hold of between part `at` and the next one.
+    fn border(&self, split: &Rc<DrawnSplit>, parts: &[Part], at: usize, cx: &Context<Self>) -> AnyElement {
+        let (own, end) = (split.clone(), split.ends[at]);
+        let border = Border::new(&split.path, parts, at).zip(split.workspace.clone());
+        let pressed = cx.listener(move |shell, event: &MouseDownEvent, _, _| {
+            let (place, room) = (own.along(event.position), own.room());
+            let grip = place - room.0 - room.1 * end;
+            let held = border.clone();
+            shell.held_border = held.map(|(border, workspace)| HeldBorder {
+                workspace,
+                border,
+                grip,
+                pressed: (place, room),
+                to: None,
             });
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+        });
+        let handle = div().id(SharedString::from(format!("border-{:?}-{at}", split.path))).absolute();
+        let handle = if split.is_row {
+            handle.top_0().left(relative(end)).ml(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize()
+        } else {
+            handle.left_0().top(relative(end)).mt(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
+        };
+        // Or a scrollbar below it would be taken as well.
+        handle.occlude().on_mouse_down(MouseButton::Left, pressed).into_any_element()
+    }
+
+    /// Follows the mouse wherever it is in the window while it holds a border of this split.
+    fn watch_border(
+        split: Rc<DrawnSplit>,
+        cx: &Context<Self>,
+    ) -> impl FnOnce(Bounds<Pixels>, (), &mut Window, &mut App) + 'static {
+        let shell = cx.entity();
+        move |bounds, (), window, cx| {
+            split.bounds.set(bounds);
+            if shell.read(cx).holds_border_of(&split) {
+                let style = if split.is_row { CursorStyle::ResizeColumn } else { CursorStyle::ResizeRow };
+                window.set_window_cursor_style(style);
+            }
+            let (own, holder) = (split.clone(), shell.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || !holder.read(cx).holds_border_of(&own) {
                     return;
                 }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    holder.update(cx, |shell, cx| shell.move_border(&own, event.position, cx));
+                    // It is nothing to what lies below the mouse.
+                    cx.stop_propagation();
+                } else {
+                    // Nobody has told that it let go.
+                    holder.update(cx, |shell, cx| shell.let_go_of_border(cx));
+                }
+            });
+            let holder = shell.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                 // Nobody has told that it let go before. A border below the mouse is told about this press later.
-                let held = again.update(cx, |shell, _| {
-                    shell.pressed_border = None;
-                    shell.held_border.take()
-                });
-                if held.is_some() {
-                    cx.stop_active_drag(window);
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    holder.update(cx, |shell, cx| shell.let_go_of_border(cx));
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                let is_it = phase == DispatchPhase::Capture && event.button == MouseButton::Left;
+                if is_it && shell.read(cx).holds_border_of(&split) {
                     shell.update(cx, |shell, cx| {
+                        // It may have moved once more before.
                         shell.move_border(&split, event.position, cx);
-                        shell.held_border.take_if(|held| held.border.is_in(&split.path));
+                        shell.let_go_of_border(cx);
                     });
                 }
             });
-        };
-        let watch = canvas(|_, _, _| (), watch).absolute().size_full();
-        let whole = div().relative().flex().size_full().on_drag_move(moved);
-        (if is_row { whole } else { whole.flex_col() }).children(children).child(watch).into_any_element()
+        }
     }
 
-    /// Moves the border that is held to the mouse, if it belongs to this split.
+    fn holds_border_of(&self, split: &DrawnSplit) -> bool {
+        self.held_border
+            .as_ref()
+            .is_some_and(|held| split.workspace.as_ref() == Some(&held.workspace) && held.border.is_in(&split.path))
+    }
+
     fn move_border(&mut self, split: &DrawnSplit, mouse: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(held) = self.held_border.as_ref().filter(|held| held.border.is_in(&split.path)) else { return };
-        let (from, size) = split.room();
+        let Some(held) = &mut self.held_border else { return };
+        let (place, room) = (split.along(mouse), split.room());
         #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
-        let to = ((split.along(mouse) - held.grip - from) / size * 1000.0).round() as i32;
-        let store = self.store.read(cx);
-        let layout = store.layout().filter(|_| store.ui.selected.as_ref() == Some(&held.workspace));
-        let mut next = layout.cloned();
-        if !next.as_mut().is_some_and(|next| next.drag(&held.border, to)) {
-            self.held_border = None;
-            return;
+        let to = ((place - held.grip - room.0) / room.1 * 1000.0).round() as i32;
+        let to = (held.pressed != (place, room)).then_some(to);
+        // The system repeats where the mouse is.
+        if held.to != to {
+            held.to = to;
+            cx.notify();
         }
-        // The system repeats where the mouse is, and all of the window follows the layout.
-        if let Some(next) = next.filter(|next| Some(next) != layout) {
-            self.store.update(cx, |store, cx| store.change_layout(|layout| *layout = next, cx));
+    }
+
+    /// Keeps the border where the window shows it.
+    pub(crate) fn let_go_of_border(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = self.held_border.take() else { return };
+        cx.notify();
+        if let Some(to) = held.to {
+            self.store.update(cx, |store, cx| store.move_border(&held.workspace, &held.border, to, cx));
         }
     }
 

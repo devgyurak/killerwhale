@@ -19,7 +19,7 @@ In short:
 
 - The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
 - A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
-- The border between two follows the mouse, as far from it as when it was taken hold of, up to where the mouse lets go. It does so however often the mouse tells its place before the window draws again, and leaves each side some room. When one of its sides changes meanwhile, or another workspace is shown, it stays where it is. <!-- sync: crates/kw-gui/src/panes.rs::move_border -->
+- The border between two follows the mouse, as far from it as when it was taken hold of, up to where the mouse lets go. It does so however often the mouse tells its place before the window draws again, and leaves each side some room. Until then only the window knows where it is; the layout gets that once, at the end. The end is also when another workspace or application comes to the front, and when the next move or press shows that the button is no longer held. When one of its sides changes meanwhile, it goes back. <!-- sync: crates/kw-gui/src/panes.rs::let_go_of_border -->
 
 ## Tabs that were closed
 
