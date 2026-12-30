@@ -179,10 +179,15 @@ fn fit_with(
         && !capped.is_empty()
     {
         if let Some(findings) = clashes.findings {
-            for workspace in capped {
-                if !findings.looked_at.contains(*workspace) || findings.blind_to(workspace).is_some() {
-                    is_unknown = true;
-                }
+            let unverified = |workspace: &WorkspaceId| {
+                !findings.looked_at.contains(workspace) || findings.blind_to(workspace).is_some()
+            };
+            let hidden = capped.iter().any(|workspace| !by.iter().any(|share| &share.workspace == *workspace));
+            if hidden
+                || capped.iter().any(|workspace| unverified(workspace))
+                || by.iter().any(|share| unverified(&share.workspace))
+            {
+                is_unknown = true;
             }
         } else {
             is_unknown = true;
@@ -318,9 +323,13 @@ pub fn lay_files_with_caps<'a>(
         if workspaces.len() > 1 && !capped.is_empty() {
             let unverified = match clashes.findings {
                 None => true,
-                Some(findings) => capped.iter().any(|id| {
-                    workspaces.contains(id) && (!findings.looked_at.contains(id) || findings.blind_to(id).is_some())
-                }),
+                Some(findings) => {
+                    let is_unverified =
+                        |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
+                    capped.iter().any(|id| {
+                        workspaces.contains(id) && (!by.iter().any(|share| &share.workspace == id) || is_unverified(id))
+                    }) || by.iter().any(|share| is_unverified(&share.workspace))
+                }
             };
             if unverified {
                 unknown = true;
@@ -760,6 +769,67 @@ mod tests {
 
         // Then
         assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_capped_peer_when_the_visible_worktree_could_not_be_checked_then_full_overlap_is_unknown() {
+        // Given
+        let login = [file("z.rs", None)];
+        let empty: [ChangedFile; 0] = [];
+        let mut findings = findings(&["other.rs"], 1, &["login"]);
+        findings.clashes.clear();
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let files =
+            lay_files_with_caps([(&id("login"), &login[..]), (&id("cart"), &empty[..])], Some(&findings), &capped);
+
+        // Then
+        assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_capped_peer_when_the_visible_worktree_could_not_be_checked_then_isolated_overlap_is_unknown() {
+        // Given
+        let login = [file("z.rs", None)];
+        let empty: [ChangedFile; 0] = [];
+        let mut findings = findings(&["other.rs"], 1, &["login"]);
+        findings.clashes.clear();
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let files = lay_files_isolated(
+            [(&id("login"), &login[..]), (&id("cart"), &empty[..])],
+            Some(&findings),
+            &id("login"),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_verified_capped_peer_when_only_one_share_is_listed_then_both_overlaps_are_unknown() {
+        // Given
+        let login = [file("z.rs", None)];
+        let empty: [ChangedFile; 0] = [];
+        let mut findings = findings(&["other.rs"], 1, &[]);
+        findings.clashes.clear();
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let full =
+            lay_files_with_caps([(&id("login"), &login[..]), (&id("cart"), &empty[..])], Some(&findings), &capped);
+        let isolated = lay_files_isolated(
+            [(&id("login"), &login[..]), (&id("cart"), &empty[..])],
+            Some(&findings),
+            &id("login"),
+            &capped,
+        );
+
+        // Then
+        assert_eq!((full[0].fit.clone(), isolated[0].fit.clone()), (Fit::Unknown, Fit::Unknown));
     }
 
     #[test]

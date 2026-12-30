@@ -182,6 +182,36 @@ fn given_staged_rename_with_a_new_edit_when_reading_one_file_then_it_keeps_its_o
     assert!(tree.files.iter().any(|file| file.original.as_deref() == Some(Path::new(FILE))), "{:?}", tree.files);
 }
 
+#[test]
+fn given_staged_rename_with_an_unstaged_edit_when_looking_up_its_old_path_then_both_entries_stay() {
+    // Given
+    let repo = repo();
+    let renamed = "packages/web/src/renamed.ts";
+    repo.write(FILE, "one\ntwo\nthree\nfour\nfive\n");
+    repo.commit_all("longer");
+    repo.git(&["mv", FILE, renamed]);
+    repo.write(renamed, "one\ntwo\nthree\nfour\nfive\nsix\n");
+
+    // When
+    let tree = repo.git.working_file(&repo.dir(), Path::new(FILE)).unwrap();
+
+    // Then
+    assert!(
+        tree.files.iter().any(|file| {
+            file.area == Area::Staged
+                && file.path == Path::new(renamed)
+                && file.original.as_deref() == Some(Path::new(FILE))
+        }),
+        "{:?}",
+        tree.files
+    );
+    assert!(
+        tree.files.iter().any(|file| file.area == Area::Changes && file.path == Path::new(renamed)),
+        "{:?}",
+        tree.files
+    );
+}
+
 #[rstest]
 #[case::new_file("new.txt", Content::Missing, text("new\n"))]
 #[case::deleted_file(FILE, text("one\n"), Content::Missing)]

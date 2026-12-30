@@ -350,6 +350,51 @@ impl ClassChanges {
         self.namesakes.extend(missing);
     }
 
+    /// Keeps only the classes changed in these files and the neighbours their changed relations name.
+    pub fn keep_paths(&mut self, paths: &BTreeSet<PathBuf>) {
+        let touches = |class: &ClassChange| {
+            let places = |places: &[Place]| places.iter().any(|place| paths.contains(&place.path));
+            places(&class.class.places)
+                || class
+                    .origin
+                    .as_ref()
+                    .and_then(|origin| origin.place.as_ref())
+                    .is_some_and(|place| places(std::slice::from_ref(place)))
+                || class.members.iter().any(|member| {
+                    places(&member.member.places) || member.before.as_ref().is_some_and(|before| places(&before.places))
+                })
+        };
+        let changed: HashSet<String> = self
+            .classes
+            .iter()
+            .filter(|class| {
+                touches(class)
+                    && (class.change != Change::Same
+                        || self.relations.iter().any(|relation| {
+                            relation.change != Change::Same && relation.relation.from == class.class.id
+                        }))
+            })
+            .map(|class| class.class.id.clone())
+            .collect();
+        self.relations
+            .retain(|relation| changed.contains(&relation.relation.from) || changed.contains(&relation.relation.to));
+        let shown: HashSet<&str> = self
+            .relations
+            .iter()
+            .flat_map(|relation| [relation.relation.from.as_str(), relation.relation.to.as_str()])
+            .collect();
+        self.classes.retain(|class| {
+            if class.change == Change::Same {
+                changed.contains(&class.class.id)
+                    || shown.contains(class.class.id.as_str()) && class.class.kind != ClassKind::File
+            } else {
+                changed.contains(&class.class.id)
+            }
+        });
+        self.unresolved.retain(|unresolved| changed.contains(&unresolved.class));
+        self.namesakes.retain(|namesake| paths.contains(&namesake.path));
+    }
+
     /// Drops what is too much, neighbours first, and tells how many classes that were.
     pub fn limit(&mut self, most: usize) -> u32 {
         let all = self.classes.len();
@@ -937,6 +982,54 @@ mod tests {
         assert_eq!(seen(&changes), [("Shop", Change::Same), ("b/Order", Change::Changed)]);
         assert_eq!(changes.classes[1].moved_from.as_deref(), Some("a"));
         assert_eq!(changes.relations[0].change, Change::Same);
+    }
+
+    #[test]
+    fn given_changes_in_several_files_when_keeping_one_file_then_its_classes_and_neighbours_stay() {
+        // Given
+        let at = |id: &str, file: &str, text: u64| {
+            let places = vec![Place { path: file.into(), first: 1, last: 3 }];
+            Class { id: id.into(), places, ..class(id, vec![member("m", "int", text)]) }
+        };
+        let old = map(
+            vec![at("A", "a.rs", 1), at("B", "b.rs", 1), at("C", "c.rs", 1)],
+            vec![relation("A", RelationKind::Holds, "C"), relation("B", RelationKind::Holds, "C")],
+        );
+        let new = map(
+            vec![at("A", "a.rs", 2), at("B", "b.rs", 2), at("C", "c.rs", 1)],
+            vec![relation("A", RelationKind::Holds, "C"), relation("B", RelationKind::Holds, "C")],
+        );
+        let mut changes = compare(&old, &new);
+
+        // When
+        changes.keep_paths(&BTreeSet::from([PathBuf::from("a.rs")]));
+
+        // Then
+        assert_eq!(seen(&changes), [("A", Change::Changed), ("C", Change::Same)]);
+        assert_eq!(changes.relations.len(), 1);
+        assert_eq!(changes.relations[0].relation.from, "A");
+    }
+
+    #[test]
+    fn given_relation_changed_in_one_file_when_keeping_that_file_then_its_source_and_neighbour_stay() {
+        // Given
+        let at = |id: &str, file: &str| {
+            let places = vec![Place { path: file.into(), first: 1, last: 3 }];
+            Class { id: id.into(), places, ..class(id, vec![member("m", "int", 1)]) }
+        };
+        let old = map(vec![at("A", "a.rs"), at("B", "b.rs"), at("C", "c.rs")], vec![]);
+        let new = map(
+            vec![at("A", "a.rs"), at("B", "b.rs"), at("C", "c.rs")],
+            vec![relation("A", RelationKind::Extends, "C"), relation("A", RelationKind::Holds, "B")],
+        );
+        let mut changes = compare(&old, &new);
+
+        // When
+        changes.keep_paths(&BTreeSet::from([PathBuf::from("a.rs")]));
+
+        // Then
+        assert_eq!(seen(&changes), [("A", Change::Same), ("B", Change::Same), ("C", Change::Same)]);
+        assert_eq!(changes.relations.len(), 2);
     }
 
     #[test]

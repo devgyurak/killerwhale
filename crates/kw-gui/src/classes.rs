@@ -47,6 +47,8 @@ struct Finder {
 pub struct ClassView {
     workspace: WorkspaceId,
     scope: Scope,
+    /// Only changes in these files, such as the conflict comparison's fixed file set.
+    only: Option<BTreeSet<PathBuf>>,
     backend: Shared,
     report: Option<ClassReport>,
     /// Classes somebody picked, to see what is next to them.
@@ -124,10 +126,18 @@ fn draw_up(changes: &ClassChanges, opened: &HashSet<String>) -> Drawing {
 }
 
 impl ClassView {
-    pub fn new(workspace: WorkspaceId, scope: Scope, backend: Shared, ground: Ground, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: WorkspaceId,
+        scope: Scope,
+        only: Option<BTreeSet<PathBuf>>,
+        backend: Shared,
+        ground: Ground,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self {
             workspace,
             scope,
+            only,
             backend,
             report: None,
             chosen: BTreeSet::new(),
@@ -174,7 +184,10 @@ impl ClassView {
         let asked = Instant::now();
         self.ask(ClassQuery::Changes(self.scope.clone()), cx, move |view, answer, cx| {
             match answer {
-                Ok(ClassAnswer::Report(report)) => {
+                Ok(ClassAnswer::Report(mut report)) => {
+                    if let Some(only) = &view.only {
+                        report.changes.keep_paths(only);
+                    }
                     view.error = None;
                     view.report = Some(*report);
                     view.arrange();

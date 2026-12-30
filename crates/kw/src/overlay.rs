@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use kw_app::api::{Look, Reply, Request, State};
 use kw_core::classes::{Change, ClassAnswer, ClassQuery, ClassReport, MOST_CLASSES};
 use kw_core::id::{ProjectId, WorkspaceId};
-use kw_core::overlay::{Fit, Share, SharedClass, SharedClasses, SharedFile, lay_classes, lay_files};
+use kw_core::overlay::{Fit, Share, SharedClass, SharedClasses, SharedFile, lay_classes, lay_files_with_caps};
 use kw_core::path::FileName;
 use kw_core::radar::Blind;
 use kw_core::source_control::{ChangeSet, Scope, short_ref};
@@ -136,7 +136,9 @@ impl App {
             _ => None,
         };
         let layers = sets.iter().map(|(id, set): &(_, ChangeSet)| (id, &set.files[..]));
-        let files = lay_files(layers, findings.as_ref());
+        let capped: std::collections::HashSet<_> =
+            sets.iter().filter(|(_, set)| set.left_out > 0).map(|(id, _)| id.clone()).collect();
+        let files = lay_files_with_caps(layers, findings.as_ref(), &capped);
         let left_out = sets.iter().map(|(_, set)| set.left_out).sum();
         let all = Files { base, files, left_out, blind };
         self.show(&all, || {

@@ -88,6 +88,8 @@ pub struct Review {
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
+    /// A pinned row could not be refreshed while the list was fine.
+    pinned_error: Option<String>,
     left_out: u32,
     conflicts: usize,
     /// The tree the list belongs to.
@@ -220,6 +222,7 @@ impl Review {
             _noted: noted,
             is_listed: false,
             error: None,
+            pinned_error: None,
             left_out: 0,
             conflicts: 0,
             tree: None,
@@ -424,7 +427,7 @@ impl Review {
                 let _ = review.update(cx, |review, cx| {
                     review.refresh_in_flight = false;
                     review.refresh_again = false;
-                    review.error = Some(t!("The file could not be read").to_owned());
+                    review.pinned_error = Some(t!("The file could not be read").to_owned());
                     cx.notify();
                 });
                 return;
@@ -456,12 +459,12 @@ impl Review {
                         .collect(),
                     _ => {
                         review.refresh_again = false;
-                        review.error = Some(t!("The file could not be read").to_owned());
+                        review.pinned_error = Some(t!("The file could not be read").to_owned());
                         cx.notify();
                         return;
                     }
                 };
-                review.error = None;
+                review.pinned_error = None;
                 let old = review.extra.clone();
                 let changed_keys: Vec<Key> = replacements
                     .iter()
@@ -536,6 +539,21 @@ impl Review {
         self.navigation = self.navigation.wrapping_add(1);
     }
 
+    /// Whether a file belongs to this view: a conflict comparison keeps only the files it opened with.
+    fn is_allowed_file(&self, file: &ChangedFile) -> bool {
+        let Some((only, _)) = &self.only else { return true };
+        only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
+    }
+
+    /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
+    fn is_allowed(&self, path: &Path) -> bool {
+        let Some((only, _)) = &self.only else { return true };
+        only.contains(path)
+            || self.listed.iter().chain(self.extra.iter()).any(|(file, _)| {
+                self.is_allowed_file(file) && (file.path == path || file.original.as_deref() == Some(path))
+            })
+    }
+
     /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
         self.clear_destination();
@@ -564,7 +582,8 @@ impl Review {
         }
         let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
         let ground = self.ground.clone();
-        let view = cx.new(|cx| ClassView::new(workspace, scope, backend, ground, cx));
+        let only = self.only.as_ref().map(|(only, _)| only.clone());
+        let view = cx.new(|cx| ClassView::new(workspace, scope, only, backend, ground, cx));
         let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
             review.show_line(path, *line, *is_gone, cx);
         });
@@ -574,6 +593,9 @@ impl Review {
 
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        if !self.is_allowed(&path) {
+            return;
+        }
         self.clear_destination();
         self.open_error = None;
         let is_shown = self.show_place(&path, line, is_gone, cx);
@@ -600,6 +622,9 @@ impl Review {
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
+        if !self.is_allowed(path) {
+            return;
+        }
         self.clear_destination();
         self.open_error = None;
         let is_shown = self.show_place(path, Some(line), is_gone, cx);
@@ -664,6 +689,7 @@ impl Review {
                     .into_iter()
                     .filter(|file| {
                         file.area != Area::Conflicts
+                            && review.is_allowed_file(file)
                             && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
                     })
                     .min_by_key(|file| file.area == Area::Staged);
@@ -721,6 +747,7 @@ impl Review {
                     .into_iter()
                     .filter(|file| {
                         file.area != Area::Conflicts
+                            && review.is_allowed_file(file)
                             && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
                     })
                     .collect();
@@ -752,7 +779,7 @@ impl Review {
     }
 
     fn add_pinned(&mut self, file: ChangedFile, comparison: Comparison, cx: &mut Context<Self>) -> bool {
-        if file.area == Area::Conflicts {
+        if file.area == Area::Conflicts || !self.is_allowed_file(&file) {
             return false;
         }
         let key = (file.area, file.path.clone());
@@ -1336,7 +1363,8 @@ impl Render for Review {
         };
         let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
-        let content = match (&self.error, self.is_listed) {
+        let error = self.error.as_ref().or(self.pinned_error.as_ref());
+        let content = match (error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
@@ -1369,6 +1397,9 @@ impl Render for Review {
         let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
         let stale = self.error.as_ref().filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let stale_pinned = self.pinned_error.as_ref().filter(|_| self.is_listed);
+        let stale_pinned =
+            stale_pinned.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
         let open_error = self.open_error.as_ref().map(|why| Self::strip(why.clone(), palette));
         let conflicts = (self.conflicts > 0).then(|| {
             let text = tn!(
@@ -1398,6 +1429,10 @@ impl Render for Review {
                 review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
             }))
             .on_action(cx.listener(|review, _: &ToggleClasses, _, cx| {
+                if review.only.is_some() {
+                    cx.propagate();
+                    return;
+                }
                 let shows = !review.shows_classes();
                 review.choose_classes(shows, cx);
             }))
@@ -1407,6 +1442,7 @@ impl Render for Review {
             .bg(palette.ground)
             .child(self.toolbar(cx))
             .children(stale)
+            .children(stale_pinned)
             .children(open_error)
             .children(conflicts)
             .children(left_out)
