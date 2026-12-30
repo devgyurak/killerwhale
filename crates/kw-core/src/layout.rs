@@ -95,7 +95,7 @@ pub enum Node {
     Split { axis: Axis, parts: Vec<Part> },
 }
 
-/// A border between two parts of a split that somebody has taken hold of. The layout may change meanwhile, so it knows
+/// A border between two parts of a split, as somebody has seen it. The layout may change before it is moved, so it knows
 /// what is on its sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Border {
@@ -107,6 +107,14 @@ pub struct Border {
 }
 
 impl Border {
+    /// The one after part `at` of the split with these parts, that `path` leads to.
+    pub fn new(path: &[usize], parts: &[Part], at: usize) -> Option<Self> {
+        let whole = parts.iter().map(|part| part.share).sum::<u32>().max(1);
+        let sides = sides(parts, at)?;
+        let least = [at, at + 1].map(|side| (parts[side].share * WHOLE / whole).min(LEAST));
+        Some(Self { path: path.to_vec(), at, sides, least })
+    }
+
     pub fn is_in(&self, path: &[usize]) -> bool {
         self.path == path
     }
@@ -221,14 +229,6 @@ impl Node {
     }
 
     /// The parts of the split that `path` leads to.
-    fn split(&self, path: &[usize]) -> Option<&[Part]> {
-        let Self::Split { parts, .. } = self else { return None };
-        match path {
-            [] => Some(parts),
-            [step, rest @ ..] => parts.get(*step)?.node.split(rest),
-        }
-    }
-
     fn split_mut(&mut self, path: &[usize]) -> Option<&mut [Part]> {
         let Self::Split { parts, .. } = self else { return None };
         match path {
@@ -491,15 +491,6 @@ impl Layout {
         self.focus = groups[step.from(at, groups.len())];
     }
 
-    /// Takes hold of the border after part `at` of the split that `path` leads to.
-    pub fn hold(&self, path: &[usize], at: usize) -> Option<Border> {
-        let parts = self.root.split(path)?;
-        let whole = parts.iter().map(|part| part.share).sum::<u32>().max(1);
-        let sides = sides(parts, at)?;
-        let least = [at, at + 1].map(|side| (parts[side].share * WHOLE / whole).min(LEAST));
-        Some(Border { path: path.to_vec(), at, sides, least })
-    }
-
     /// Puts a border that is held at this place, in thousandths of its split. A place and not a distance, because the
     /// mouse tells several before the window has drawn the first. False when that border is gone.
     pub fn drag(&mut self, border: &Border, to_mille: i32) -> bool {
@@ -616,6 +607,12 @@ mod tests {
 
     fn tab(layout: &Layout, name: &str) -> TabId {
         layout.find(&terminal(name)).unwrap()
+    }
+
+    /// Of the first split.
+    fn border(layout: &Layout, at: usize) -> Border {
+        let Node::Split { parts, .. } = &layout.root else { panic!("nothing is split") };
+        Border::new(&[], parts, at).unwrap()
     }
 
     fn shares(layout: &Layout) -> Vec<u32> {
@@ -826,7 +823,7 @@ mod tests {
         layout.split(Edge::Right, terminal("b"));
 
         // When
-        let border = layout.hold(&[], 0).unwrap();
+        let border = border(&layout, 0);
         layout.drag(&border, to);
 
         // Then
@@ -842,7 +839,7 @@ mod tests {
         layout.root.each_part(&mut |part| part.share = tiny.next().unwrap());
 
         // When
-        let border = layout.hold(&[], 0).unwrap();
+        let border = border(&layout, 0);
         layout.drag(&border, 333);
 
         // Then
@@ -858,7 +855,7 @@ mod tests {
         layout.split(Edge::Right, terminal("c"));
 
         // When
-        let border = layout.hold(&[], 1).unwrap();
+        let border = border(&layout, 1);
         layout.drag(&border, 600);
         layout.drag(&border, 600);
 
@@ -875,7 +872,7 @@ mod tests {
         layout.root.each_part(&mut |part| part.share = small.next().unwrap());
 
         // When
-        let border = layout.hold(&[], 0).unwrap();
+        let border = border(&layout, 0);
         layout.drag(&border, 960);
         let held = shares(&layout);
         layout.drag(&border, 700);
@@ -891,7 +888,7 @@ mod tests {
         let mut layout = layout(&["a"]);
         layout.split(Edge::Right, terminal("b"));
         layout.split(Edge::Right, terminal("c"));
-        let border = layout.hold(&[], 0).unwrap();
+        let border = border(&layout, 0);
 
         // When
         layout.follow(&[SessionId::new("b"), SessionId::new("c")]);

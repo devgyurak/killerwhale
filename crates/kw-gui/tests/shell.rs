@@ -16,7 +16,7 @@ use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
 use kw_core::evidence::CheckPlan;
 use kw_core::id::{ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Axis, Content, Node, Tab};
+use kw_core::layout::{Axis, Content, Edge, Node, Tab};
 use kw_core::notes::Note;
 use kw_core::order::Place;
 use kw_core::path::FileName;
@@ -1694,8 +1694,12 @@ fn given_border_that_was_only_clicked_when_dragging_the_edge_of_the_sidebar_then
     assert_eq!((sidebar, shares(&desk)), (Some(320), vec![500, 500]));
 }
 
-#[test]
-fn given_held_border_when_nobody_tells_that_the_button_was_let_go_of_then_it_stays_where_it_was() {
+#[rstest]
+#[case::the_mouse_moves_first(&[(900.0, 400.0)])]
+#[case::the_next_is_a_click(&[])]
+fn given_held_border_when_nobody_tells_that_the_button_was_let_go_of_then_it_stays_where_it_was(
+    #[case] places: &[(f32, f32)],
+) {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
@@ -1703,11 +1707,33 @@ fn given_held_border_when_nobody_tells_that_the_button_was_let_go_of_then_it_sta
     desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
 
     // When
-    desk.hovers_at((900.0, 400.0));
+    places.iter().for_each(|place| desk.hovers_at(*place));
     desk.click(MouseButton::Left, 1000.0, 400.0);
 
     // Then
     assert_eq!(shares(&desk), [600, 400]);
+}
+
+/// The window still shows the layout from before.
+#[test]
+fn given_border_that_is_gone_when_pressing_where_it_was_drawn_then_the_one_in_its_place_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-gone");
+    desk.store.update(&mut desk.cx, |store, _| {
+        let layout = store.ui.layouts.get_mut(&WorkspaceId::new("ws_2")).unwrap();
+        let first = layout.tabs().next().unwrap().id;
+        layout.split(Edge::Right, Content::Agents);
+        layout.close(first);
+    });
+
+    // When
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+    desk.lets_go((816.0, 400.0));
+
+    // Then
+    assert_eq!(shares(&desk), [250, 250]);
 }
 
 /// Its ground is lower than the row, but nothing may go past it.
