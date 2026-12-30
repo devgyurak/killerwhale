@@ -410,6 +410,7 @@
   "No agent was found on your PATH. Pick one to install later, or go on with a terminal.": "PATH에서 에이전트를 찾지 못했습니다. 나중에 설치할 에이전트를 고르거나 터미널로 계속하세요.",
   "No agent works in this project. Start one here, or in any terminal below its folder.": "이 프로젝트에서 일하는 에이전트가 없습니다. 여기서, 또는 프로젝트 폴더 아래 아무 터미널에서나 시작하세요.",
   "No agent works or waits": "일하거나 기다리는 에이전트 없음",
+  "No class changed in the conflicting files.": "충돌한 파일에서 변경된 클래스가 없습니다.",
   "No class changed. Pick one with “Find class” to see what is around it.": "변경된 클래스가 없습니다. “클래스 찾기”로 하나를 골라 주변을 살펴보세요.",
   "No class has changed since the worktrees left {base}.": "워크트리가 {base}에서 갈라진 뒤 변경된 클래스가 없습니다.",
   "No commit has this file. Deleting it cannot be undone.": "이 파일은 어느 커밋에도 없습니다. 삭제하면 되돌릴 수 없습니다.",

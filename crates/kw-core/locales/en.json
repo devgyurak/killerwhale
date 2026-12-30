@@ -418,6 +418,7 @@
   "No agent was found on your PATH. Pick one to install later, or go on with a terminal.": "No agent was found on your PATH. Pick one to install later, or go on with a terminal.",
   "No agent works in this project. Start one here, or in any terminal below its folder.": "No agent works in this project. Start one here, or in any terminal below its folder.",
   "No agent works or waits": "No agent works or waits",
+  "No class changed in the conflicting files.": "No class changed in the conflicting files.",
   "No class changed. Pick one with “Find class” to see what is around it.": "No class changed. Pick one with “Find class” to see what is around it.",
   "No class has changed since the worktrees left {base}.": "No class has changed since the worktrees left {base}.",
   "No commit has this file. Deleting it cannot be undone.": "No commit has this file. Deleting it cannot be undone.",
