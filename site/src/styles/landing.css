@@ -124,17 +124,19 @@ h3 { font-size: clamp(1.6rem, 2.7vw, 2.2rem); font-weight: 600; letter-spacing: 
 .head { align-items: end; } .head .text { margin: 0; }
 .turned { align-items: center; } .features .turned figcaption { order: 1; margin: 0; }
 /* The tab of the window without the list of agents: this much of it, in its own measures, from its upper left corner. */
-.picture { --wide: 892; --high: 453; position: relative; aspect-ratio: var(--wide) / var(--high); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
-.picture.is-part { --wide: 752; --high: 412; }
+.picture { --wide: 752; --high: 412; position: relative; aspect-ratio: var(--wide) / var(--high); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
 .picture img { width: calc(1180 / var(--wide) * 100%); max-width: none; height: auto; margin: calc(-35 / var(--wide) * 100%) 0 0 calc(-281 / var(--wide) * 100%); }
 .picture > div { position: absolute; inset: 0; overflow: hidden; } [data-pushed]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: 10px; }
+/* The changed lines alone, up to where the list of files begins. The diagram fills the same frame, and loses a little of its empty right edge. */
+.either { --wide: 573; --high: 437; } .either [data-shown="worktrees"] img { width: calc(584 / var(--wide) * 100%); margin: 0; }
 .either > div { transition: opacity 200ms, visibility 200ms; } .either > .is-away { opacity: 0; visibility: hidden; }
 
 /* Words, and beside them a part of the window at its own size. */
 .beside { align-items: center; row-gap: 32px; }
-.beside img { height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.beside img { display: block; height: auto; } .pushes img { border: 1px solid var(--line); border-radius: 10px; }
+.beside .reads { margin: 14px 0 0; font-size: 14px; line-height: 1.5; color: var(--faint); text-wrap: balance; }
 /* This one has an edge of its own. */
-.beside img { display: block; } .beside .bare img { border: 0; }
+.pushes.bare img { border: 0; }
 .film { padding-bottom: var(--space); scroll-margin-top: 40px; }
 
 .any { padding-block: calc(var(--space) - 60px) var(--space); } .any .find { margin-top: 32px; }
@@ -163,7 +165,7 @@ footer .logo svg { height: 38px; }
 @media (max-width: 1100px) { .names { display: grid; grid-template-columns: repeat(4, auto); } }
 @media (max-width: 1200px) {
   /* Beside the words the picture would be too small to read. */
-  .turned { grid-template-columns: minmax(0, 1fr); } .features .turned figcaption { order: 0; margin-bottom: 32px; } .picture.is-part { --wide: 892; --high: 453; }
+  .turned { grid-template-columns: minmax(0, 1fr); } .features .turned figcaption { order: 0; margin-bottom: 32px; } .turned .picture { --wide: 892; --high: 453; }
 }
 @media (max-width: 860px) {
   .five-seven, .seven-five { grid-template-columns: minmax(0, 1fr); }
@@ -171,9 +173,7 @@ footer .logo svg { height: 38px; }
   .hint { height: auto; min-height: 52px; padding-bottom: 10px; } .hint .demo { flex: 99 1 180px; }
   .hint { flex-wrap: wrap; gap: 10px 16px; }
   .head .text { margin-top: 14px; } .intro { padding-top: 0; }
-  .picture { --wide: 720; } .picture.is-part { --wide: 752; --high: 412; }
-  /* Its changed lines end here, where the list of files begins. */
-  [data-shown="review"] { --wide: 573; }
+  .turned .picture { --wide: 752; --high: 412; }
   /* Not there yet, so it takes no room from the words. */
   .depth { position: relative; gap: 16px; } .stage:not(.is-closed) [data-open] { position: absolute; right: 0; top: 0; }
   .hint [data-said]:not(:empty) { flex: 1; margin: 0; } .hint:has([data-said]:not(:empty)) .demo { display: none; }
@@ -183,7 +183,7 @@ footer .logo svg { height: 38px; }
   .tail { display: flex; flex-direction: column; justify-content: flex-end; } .tail .line { flex: none; }
 }
 /* Less of it, so that it can be read. The rest of the tab is there to be pushed into view. */
-@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
+@media (max-width: 640px) { .turned .picture, .either { --wide: 390; } .turned .picture { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
 @media (max-width: 860px) {
   /* Each line of the title keeps to one line. */
   h1 { font-size: min(3.4rem, (100vw - 32px) / 9.1); } :lang(ko) h1 { font-size: min(3rem, (100vw - 32px) / 10.1); }

@@ -132,20 +132,19 @@ const systems = [
           </div>
           <div class="beside five-seven">
             <div><Feature name={t.allName} commands={["kw changes --all", "kw classes --all"]} /><h3>{t.allTitle}</h3><p class="text">{t.allText}</p></div>
-            <div class="pushes" data-pushed={t.allAlt}><img src="/repo/shots/worktrees-dark.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" /></div>
+            <div>
+              <div class="pick" role="group" aria-label={t.views}>
+                <button data-show="worktrees" aria-pressed="true">{t.viewClasses}</button>
+                <button data-show="review" aria-pressed="false">{t.viewLines}</button>
+              </div>
+              <div class="picture either">
+                {[["worktrees", t.allAlt, ...WORKTREES], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
+                  <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}><img src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" /></div>
+                ))}
+              </div>
+              <p class="reads">{t.reads}</p>
+            </div>
           </div>
-          <figure>
-            <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h3>{t.linesTitle}</h3></div><p class="text">{t.linesText}</p></figcaption>
-            <div class="pick" role="group" aria-label={t.views}>
-              <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
-              <button data-show="review" aria-pressed="false">{t.viewLines}</button>
-            </div>
-            <div class="picture either">
-              {[["classes", t.classesAlt, 2360, 978], ["review", t.linesAlt, 2360, 1440]].map(([name, alt, w, h], at) => (
-                <div data-shown={name} data-pushed={String(alt)} class:list={{ "is-away": at !== 0 }}><img src={`/repo/shots/${name}-dark.png`} alt={String(alt)} width={w} height={h} loading="lazy" /></div>
-              ))}
-            </div>
-          </figure>
           <div class="beside five-seven">
             <div><Feature name={t.backName} commands={["kw rewind"]} /><h3>{t.backTitle}</h3><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
             <div class="pushes bare" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
@@ -168,7 +167,7 @@ const systems = [
           <Order t={t} />
           <figure class="turned seven-five">
             <figcaption><Feature name={t.realName} /><h3>{t.realTitle}</h3><p class="text">{t.realText}</p></figcaption>
-            <div class="picture is-part"><div data-pushed={t.mergesAlt}><img src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" /></div></div>
+            <div class="picture"><div data-pushed={t.mergesAlt}><img src="/repo/shots/merges-dark.png" alt={t.mergesAlt} width="2360" height="1440" loading="lazy" /></div></div>
           </figure>
         </div>
       </section>
