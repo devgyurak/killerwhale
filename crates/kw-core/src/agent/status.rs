@@ -1124,7 +1124,15 @@ impl Status {
                             self.continue_work(now);
                         }
                     } else {
+                        let lost_background = self.pending.is_some()
+                            || self.saved.is_some()
+                            || !self.started_background.is_empty()
+                            || !self.waiting_tasks.is_empty()
+                            || self.wait_has_grok_work();
                         self.enter(Activity::Unknown, now);
+                        if lost_background {
+                            self.note_background_doubt(true);
+                        }
                     }
                 }
             }
@@ -1223,15 +1231,41 @@ impl Status {
                         || !self.started_background.is_empty()
                         || !self.waiting_tasks.is_empty()
                         || self.wait_has_grok_work());
+                let mut tasks = self.waiting_tasks.clone();
+                for id in self
+                    .started_background
+                    .iter()
+                    .cloned()
+                    .chain(self.saved.as_ref().into_iter().flat_map(|saved| saved.tasks.iter().cloned()))
+                {
+                    if !tasks.contains(&id) {
+                        tasks.push(id);
+                    }
+                }
+                let mut shells = self.grok_shells.clone();
+                for id in self.saved.as_ref().into_iter().flat_map(|saved| saved.grok_shells.iter().cloned()) {
+                    if !shells.contains(&id) {
+                        shells.push(id);
+                    }
+                }
+                let subagents =
+                    self.waiting_on_subagents || self.saved.as_ref().is_some_and(|saved| saved.waiting_on_subagents);
+                let unknown_task = self.grok_unknown || self.saved.as_ref().is_some_and(|saved| saved.grok_unknown);
+                let identifiable = tasks.iter().any(|id| !id.is_empty()) || !shells.is_empty() || subagents;
+                let unknown = unknown_task || !identifiable;
                 self.requested.clear();
                 self.grok_shells.clear();
                 self.grok_unknown = false;
                 self.grok_finished.clear();
                 self.waiting_on_subagents = false;
-                if had_background {
-                    self.note_background_doubt(true);
-                }
                 self.enter(Activity::Idle, now);
+                if had_background {
+                    self.waiting_tasks = tasks;
+                    self.grok_shells = shells;
+                    self.waiting_on_subagents = subagents;
+                    self.grok_unknown = unknown_task;
+                    self.note_background_doubt(unknown);
+                }
             }
             Signal::OwnTurn => {
                 self.save_wait_for_new_turn();
@@ -1485,8 +1519,7 @@ impl Status {
                 self.pending = Some(outcome);
             } else if outcome == Outcome::Completed && self.unconfirmed {
                 let outcome = self.pending.unwrap_or(Outcome::Interrupted);
-                self.finish(outcome, false, now);
-                self.note_background_doubt(true);
+                self.finish_with_background_doubt(outcome, now);
             } else if outcome == Outcome::Completed
                 && self.background_done
                 && let Some(outcome) = self.pending
@@ -3959,6 +3992,40 @@ mod tests {
     }
 
     #[test]
+    fn given_done_with_tracked_task_when_session_starts_then_notification_still_clears_doubt() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("b1"));
+        status.apply(Signal::Unlisted { outcome: Outcome::Completed }, Source::Hook, 2);
+        status.settle(2 + SETTLE, true);
+
+        // When
+        status.apply(Signal::Started, Source::Hook, 10);
+        let ids = status.waiting_tasks.clone();
+        let ended = status.background_ended(Some("b1"));
+
+        // Then
+        assert_eq!(ids, ["b1"]);
+        assert!(ended);
+        assert!(!status.might_have_background());
+    }
+
+    #[test]
+    fn given_working_turn_with_tracked_work_when_report_is_withdrawn_then_doubt_stays() {
+        // Given
+        let mut status = Status::found(0);
+        status.note_background_started(Some("b1"));
+        status.apply(Signal::Working, Source::Program, 2);
+
+        // When
+        status.apply(Signal::Withdrawn, Source::Program, 3);
+
+        // Then
+        assert_eq!(status.activity, Activity::Unknown);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
     fn given_done_with_tracked_doubt_when_session_starts_then_a_turn_keeps_doubt() {
         // Given
         let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
@@ -3973,7 +4040,8 @@ mod tests {
 
         // Then
         assert!(status.might_have_background());
-        assert!(status.doubt_unknown);
+        assert_eq!(status.waiting_tasks, ["b1"]);
+        assert!(!status.doubt_unknown);
     }
 
     #[test]

@@ -735,7 +735,13 @@ fn notification_task(block: &str) -> Option<(String, bool)> {
 }
 
 fn notification_tasks(prompt: &str) -> Vec<String> {
-    let rest = prompt.trim_start();
+    let trimmed = prompt.trim_start();
+    let rest = if trimmed.starts_with("[SYSTEM NOTIFICATION - NOT USER INPUT]") {
+        let Some(at) = trimmed.find("<task-notification>") else { return Vec::new() };
+        &trimmed[at..]
+    } else {
+        trimmed
+    };
     if !rest.starts_with("<task-notification>") {
         return Vec::new();
     }
@@ -776,7 +782,7 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
                 let Some((id, ended)) = notification_task(block) else { continue };
                 let tail = &rest[end..];
                 let trimmed = tail.trim_start();
-                let suffix = if trimmed.is_empty() {
+                let suffix = if trimmed.is_empty() || !trimmed.starts_with('<') {
                     Some(Vec::new())
                 } else if trimmed.starts_with("<task-notification>") {
                     let next = end + tail.len() - trimmed.len();
@@ -1514,6 +1520,36 @@ mod tests {
 
         // Then
         assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_status_notification_with_trailing_text_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>\nNote: followed by text"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_system_notification_frame_before_blocks_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
     }
 
     #[test]

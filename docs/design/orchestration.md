@@ -41,7 +41,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 
 ## Silence proves nothing
 
-- A worker that shows no sign for a minute after its terminal opened becomes unconfirmed, and one that rests for 15 seconds without a report or a question is reported as stalled. Both keep their task. A worker waiting for background work counts as resting for mail and does not count as stalled; one whose turn ended with background doubt is neither proof that it works nor a stall, so the start timeout still applies to it.
+- A worker that shows no sign for a minute after its terminal opened becomes unconfirmed, and one that rests for 15 seconds without a report or a question is reported as stalled. Both keep their task. A worker waiting for background work counts as resting for mail and does not count as stalled, and a wait that began before the worker was hired is not proof that it took its task; one whose completed turn still has background doubt is neither proof that it works nor a stall, so the start timeout still applies to it, while a failed or interrupted worker can still be reported as stalled.
 - Only an agent that is really gone frees it.
 - After three workers in a row vanished the task has failed. <!-- sync: crates/kw-core/src/orchestration/board.rs::MAX_LOSSES=3 -->
 
