@@ -9,7 +9,7 @@ In short:
 ## Where it is
 
 - "All changes" in the title bar, as the title of its tab, and in the list of commands opens the tab. <!-- sync: crates/kw-gui/src/overlay.rs::Overlay --> It shows the project of the selected worktree.
-- The "Class diagram of the changes" command and its keys stay; they open the diagram of the selected worktree in its review.
+- The "Class diagram of the changes" command and its keys stay; they open the diagram of the selected worktree in its review, also when the settings cannot be read, without saving the preference then.
 - `kw changes --all` and `kw classes --all` tell the same in the terminal, for the project of the current folder.
 
 ## What counts

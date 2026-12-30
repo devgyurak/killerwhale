@@ -916,7 +916,7 @@ impl Shell {
     pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
-            view.update(cx, |view, cx| view.choose_classes(true, cx));
+            view.update(cx, |view, cx| view.show_classes_command(cx));
         }
     }
 

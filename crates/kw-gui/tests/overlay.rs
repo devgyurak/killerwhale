@@ -318,6 +318,39 @@ fn renamed_with_hidden_conflict(request: &Request) -> Option<Result<Reply, Failu
     }
 }
 
+/// The isolated worktree changes `x` and adds `y`; a hidden one renames `x` to `y` and another adds `y`.
+fn renamed_onto_other_file(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_5", "conflict": {"files": ["y"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![file("x", None, "modified"), file("y", None, "added")],
+                "ws_3" => vec![file("y", Some("x"), "renamed")],
+                "ws_5" => vec![file("y", None, "added")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -554,6 +587,20 @@ fn given_isolated_worktree_when_hidden_worktrees_conflict_then_its_renamed_file_
 
     // Then
     assert_eq!(listed(&desk), ["session.ts: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_a_hidden_conflict_names_another_file_then_only_that_file_conflicts() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_onto_other_file);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["y: ws_2 (conflict)", "x: ws_2 (fits)"]);
 }
 
 /// `check_out()` of the class picture.
@@ -936,11 +983,14 @@ fn given_isolated_worktree_removed_while_the_tab_is_hidden_when_it_returns_then_
     desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
     desk.cx.run_until_parked();
     desk.does(ShowAllWorktrees);
+    let reopened = listed(&desk);
     desk.pass(130_000);
     settle(&mut desk);
 
     // Then
     assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_3")), "{alone:?}");
+    assert!(reopened.iter().any(|line| line.contains("ws_2")), "{reopened:?}");
+    assert!(reopened.iter().all(|line| !line.contains("ws_3")), "{reopened:?}");
     let shown = listed(&desk);
     assert!(shown.iter().any(|line| line.contains("ws_2")), "{shown:?}");
     assert!(shown.iter().all(|line| !line.contains("ws_3")), "{shown:?}");

@@ -71,9 +71,17 @@ fn fit_with(name: &Path, by: &[FileShare], findings: Option<&Findings>, only: Op
             let is_known = |share: &FileShare| {
                 findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
             };
-            let names = [name, &one.path, &other.path];
             match findings.between(&one.workspace, Some(&other.workspace)).map(|clash| &clash.conflict) {
-                Some(conflict) if conflict.files.iter().any(|file| names.contains(&file.0.as_path())) => {
+                Some(conflict)
+                    if conflict.files.iter().any(|file| {
+                        let path = file.0.as_path();
+                        if only.is_some() {
+                            path == name || path == by[0].path.as_path()
+                        } else {
+                            path == name || path == one.path.as_path() || path == other.path.as_path()
+                        }
+                    }) =>
+                {
                     conflicts.push((one.workspace.clone(), other.workspace.clone()));
                 }
                 // Not all of its files are named.

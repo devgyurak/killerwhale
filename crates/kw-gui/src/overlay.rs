@@ -171,7 +171,23 @@ impl Overlay {
     pub fn show(&mut self, is_shown: bool, cx: &mut Context<Self>) {
         if self.is_shown != is_shown {
             self.is_shown = is_shown;
+            if is_shown {
+                self.keep_known(cx);
+            }
             self.wake(cx);
+        }
+    }
+
+    fn keep_known(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.store.read(cx).state.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+        let before = self.layers.len();
+        self.layers.retain(|(id, _)| ids.contains(id));
+        let isolated_gone = self.isolated.as_ref().is_some_and(|only| !ids.contains(only));
+        if isolated_gone {
+            self.isolated = None;
+        }
+        if self.layers.len() != before || isolated_gone {
+            self.arrange(cx);
         }
     }
 
@@ -535,7 +551,8 @@ impl Overlay {
     }
 
     fn go(&self, workspace: &WorkspaceId, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        if let Some(base) = self.base.clone() {
+        let exists = self.store.read(cx).state.workspaces.iter().any(|own| own.id == *workspace);
+        if exists && let Some(base) = self.base.clone() {
             cx.emit(OpenChange { workspace: workspace.clone(), base, path, line, is_gone });
         }
     }

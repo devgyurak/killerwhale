@@ -255,6 +255,24 @@ fn given_changes_line_by_line_when_using_the_class_diagram_command_then_the_diag
 }
 
 #[test]
+fn given_unreadable_settings_when_using_the_class_diagram_command_then_the_diagram_is_shown_locally() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk_with(selected("ws_2"), value, answering(report(), 1));
+    desk.opened("se_1");
+
+    // When
+    desk.press("cmd-alt-c", "ctrl-alt-c");
+    desk.settle();
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
 fn given_changed_classes_when_reviewing_class_by_class_then_a_diagram_is_drawn() {
     // Given
     let mut desk = window(report());

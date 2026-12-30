@@ -557,6 +557,23 @@ impl Review {
         }
     }
 
+    /// The command that opens the diagram keeps working when the settings cannot be saved.
+    pub(crate) fn show_classes_command(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            return;
+        }
+        if self.store.read(cx).may_change_settings() {
+            self.choose_classes(true, cx);
+            return;
+        }
+        let changed = !self.style.shows_classes || self.preview_lines;
+        self.preview_lines = false;
+        self.style.shows_classes = true;
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {
         let before = self.style;
         change(&mut self.style);

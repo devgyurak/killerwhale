@@ -107,7 +107,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 ### Title bar
 
 - What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, [all changes](overlay.md), and merges, which keep a usual width across fonts and are only signs in a narrow window below 918 points with the current labels, measured again for three; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
-- The top is for the whole project. The class diagram is not a view of its own there: its command and the switch inside "Changes" and "All changes" open it, so nothing at the top is marked as chosen by that switch. <!-- sync: crates/kw-gui/src/title_bar.rs::views -->
+- The top is for the whole project. The class diagram is not a view of its own there: its command and the switch inside "Changes" and "All changes" open it, so nothing at the top is marked as chosen by that switch. The command opens the diagram even when the settings cannot be read, and reopening "All changes" drops worktrees that have disappeared before they can be chosen. <!-- sync: crates/kw-gui/src/title_bar.rs::views -->
 - Opening a file from the changes panel shows its lines in that review without changing the saved class-first choice, so the next review starts with the setting.
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
