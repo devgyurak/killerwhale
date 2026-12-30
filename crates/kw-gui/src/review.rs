@@ -142,6 +142,8 @@ pub struct Review {
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
+    /// The latest working-tree look failed; the list may be out of date.
+    follow_error: Option<String>,
     /// A pinned row could not be refreshed while the list was fine.
     pinned_error: Option<String>,
     left_out: u32,
@@ -281,6 +283,7 @@ impl Review {
             _noted: noted,
             is_listed: false,
             error: None,
+            follow_error: None,
             pinned_error: None,
             left_out: 0,
             conflicts: 0,
@@ -347,6 +350,14 @@ impl Review {
         }
     }
 
+    /// A working-tree look failed and the list may be out of date.
+    pub fn follow_failed(&mut self, why: String, cx: &mut Context<Self>) {
+        if self.follow_error.as_deref() != Some(why.as_str()) {
+            self.follow_error = Some(why);
+            cx.notify();
+        }
+    }
+
     /// A working-tree poll finished without a new snapshot.
     pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
         if self.in_view && !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
@@ -356,6 +367,9 @@ impl Review {
 
     /// The working tree is like this now.
     pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
+        if self.follow_error.take().is_some() {
+            cx.notify();
+        }
         if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
             if !self.extra.is_empty() && self.in_view && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
                 self.refresh_pinned(cx);
@@ -1179,6 +1193,7 @@ impl Review {
             if self.shows_classes() == shows {
                 return;
             }
+            self.pending_target = false;
             self.clear_destination();
             let before = self.shows_classes();
             self.preview_lines = false;
@@ -1277,6 +1292,7 @@ impl Review {
         let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
         let next = if is_forward { self.sheet.next_change(Some(from)) } else { self.sheet.previous_change(from) };
         if let Some(at) = next {
+            self.pending_target = false;
             self.cursor = Some(at);
             // With some lines above it, which tell where it is.
             self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(4), offset_in_item: px(0.0) });
@@ -1284,7 +1300,8 @@ impl Review {
         }
     }
 
-    fn scroll_sideways(&self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.pending_target = false;
         let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
@@ -1622,7 +1639,7 @@ impl Render for Review {
         };
         let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
-        let error = self.error.as_ref().or(self.pinned_error.as_ref());
+        let error = self.error.as_ref().or(self.follow_error.as_ref()).or(self.pinned_error.as_ref());
         let content = match (error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
@@ -1654,7 +1671,7 @@ impl Render for Review {
             }
         };
         let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
-        let stale = self.error.as_ref().filter(|_| self.is_listed);
+        let stale = self.error.as_ref().or(self.follow_error.as_ref()).filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
         let stale_pinned = self.pinned_error.as_ref().filter(|_| self.is_listed);
         let stale_pinned =

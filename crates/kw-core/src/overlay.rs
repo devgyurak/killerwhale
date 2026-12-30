@@ -58,20 +58,25 @@ impl SharedFile {
 struct Clashes<'a> {
     findings: Option<&'a Findings>,
     pairs: HashMap<&'a str, HashMap<&'a str, &'a Clash>>,
+    named: HashMap<&'a Path, Vec<&'a Clash>>,
 }
 
 impl<'a> Clashes<'a> {
     fn new(findings: Option<&'a Findings>) -> Self {
         let mut pairs: HashMap<&'a str, HashMap<&'a str, &'a Clash>> = HashMap::new();
+        let mut named: HashMap<&'a Path, Vec<&'a Clash>> = HashMap::new();
         if let Some(findings) = findings {
             for clash in &findings.clashes {
                 if let Some(other) = clash.other.as_ref() {
                     pairs.entry(clash.one.as_str()).or_default().entry(other.as_str()).or_insert(clash);
                     pairs.entry(other.as_str()).or_default().entry(clash.one.as_str()).or_insert(clash);
                 }
+                for file in &clash.conflict.files {
+                    named.entry(file.0.as_path()).or_default().push(clash);
+                }
             }
         }
-        Self { findings, pairs }
+        Self { findings, pairs, named }
     }
 
     fn between(&self, one: &WorkspaceId, other: &WorkspaceId) -> Option<&'a Clash> {
@@ -386,18 +391,16 @@ pub fn lay_files_with_caps<'a>(
                 }
             }
         }
-        if let Some(findings) = clashes.findings {
-            for clash in &findings.clashes {
-                let Some(other) = clash.other.as_ref() else { continue };
-                if !workspaces.contains(&clash.one) || !workspaces.contains(other) {
-                    continue;
-                }
-                let named = clash
-                    .conflict
-                    .files
-                    .iter()
-                    .any(|file| file.0.as_path() == name || by.iter().any(|own| own.path == file.0));
-                if named {
+        if clashes.findings.is_some() {
+            let mut names: Vec<&Path> = vec![name];
+            names.extend(by.iter().map(|share| share.path.as_path()));
+            for file in names {
+                let Some(clashing) = clashes.named.get(file) else { continue };
+                for clash in clashing {
+                    let Some(other) = clash.other.as_ref() else { continue };
+                    if !workspaces.contains(&clash.one) || !workspaces.contains(other) {
+                        continue;
+                    }
                     let pair = (clash.one.clone(), other.clone());
                     let known = pairs
                         .iter()

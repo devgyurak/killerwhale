@@ -7,13 +7,19 @@ mod support;
 use gpui::MouseButton;
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::classes::ClassAnswer;
 use kw_core::classes::ClassQuery;
+use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
 use kw_core::radar::{MergeOrder, RadarMode};
+use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::source_control::{ChangeSet, Comparison, Content, Versions};
 use kw_gui::merges::conflicts;
+use kw_gui::shell::ReviewChanges;
 use rstest::rstest;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
 
@@ -341,4 +347,171 @@ fn given_prompt_the_user_has_begun_when_a_task_is_looked_at_and_dismissed_then_t
 
     // Then
     desk.asked("the agent", starts_with_mine);
+}
+
+fn changed_file(path: &str, original: Option<&str>) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        original: original.map(Into::into),
+        area: Area::Changes,
+        kind: if original.is_some() { ChangeKind::Renamed } else { ChangeKind::Modified },
+        conflict: None,
+        submodule: None,
+        lines: None,
+        stamp: 1,
+        on_disk: 0,
+    }
+}
+
+fn asks_second_side(request: &Request) -> bool {
+    matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2")
+}
+
+fn since_asked(desk: &Desk, wanted: &str) -> usize {
+    desk.daemon.count(|request| {
+        matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == wanted)
+    })
+}
+
+fn classes_asked(desk: &Desk) -> usize {
+    desk.daemon.count(|request| {
+        matches!(request, Request::Look { workspace, look: Look::Classes { .. } }
+            if matches!(workspace.as_str(), "ws_2" | "ws_3"))
+    })
+}
+
+fn class_answer() -> Reply {
+    Reply::Classes(ClassAnswer::Report(Box::default()))
+}
+
+fn renamed_on_second_side(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2" => {
+            let files = vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let files = vec![changed_file("packages/web/login.ts", None)];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_conflict_comparison_when_one_side_finds_a_rename_then_the_other_side_lists_again() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), renamed_on_second_side);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+
+    // Then
+    assert!(since_asked(&desk, "ws_3") >= 2);
+    desk.press("alt-c", "alt-c");
+    desk.settle();
+    assert!(asks_classes_in(&desk, "packages/web/session.ts"));
+}
+
+fn held_rename(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    held: &AtomicBool,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2" => {
+            if held.swap(false, Ordering::SeqCst) {
+                told.lock().unwrap().recv().unwrap();
+            }
+            let files = vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let files = vec![changed_file("packages/web/login.ts", None)];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_hidden_conflict_comparison_when_an_alias_arrives_then_nothing_is_asked_until_it_is_shown_again() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let held = AtomicBool::new(true);
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| held_rename(request, &told, &held));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.asked("the first side", asks_second_side);
+
+    // When
+    desk.does(ReviewChanges);
+    let before_lists: Vec<_> = ["ws_2", "ws_3"].iter().map(|workspace| since_asked(&desk, workspace)).collect();
+    let before_classes = classes_asked(&desk);
+    tell.send(()).unwrap();
+    desk.settle();
+    let hidden_lists: Vec<_> = ["ws_2", "ws_3"].iter().map(|workspace| since_asked(&desk, workspace)).collect();
+    let hidden_classes = classes_asked(&desk);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // Then
+    assert_eq!(hidden_lists, before_lists);
+    assert_eq!(hidden_classes, before_classes);
+    assert!(since_asked(&desk, "ws_3") > before_lists[1]);
+    desk.does(kw_gui::review::ToggleClasses);
+    desk.settle();
+    assert!(asks_classes_in(&desk, "packages/web/session.ts"));
+}
+
+fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Changes } if workspace.as_str() == "ws_3" => {
+            let is_changed = *changed.lock().unwrap();
+            let mut files = vec![changed_file("packages/web/login.ts", None)];
+            if is_changed {
+                files.push(changed_file("packages/web/session.ts", None));
+            }
+            let tree = WorkingTree { files, ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { workspace, look: Look::Changes } if workspace.as_str() == "ws_2" => {
+            let tree =
+                WorkingTree { files: vec![changed_file("packages/web/login.ts", None)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_conflict_comparison_when_the_other_worktree_changes_then_its_side_lists_again() {
+    // Given
+    let changed = Arc::new(Mutex::new(false));
+    let own = changed.clone();
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| changing_third(request, &own));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    let before_third = since_asked(&desk, "ws_3");
+    let before_selected = since_asked(&desk, "ws_2");
+
+    // When
+    *changed.lock().unwrap() = true;
+    desk.pass(2_200);
+
+    // Then
+    assert!(since_asked(&desk, "ws_3") > before_third);
+    assert_eq!(since_asked(&desk, "ws_2"), before_selected);
 }

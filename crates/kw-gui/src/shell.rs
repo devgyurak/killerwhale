@@ -895,9 +895,16 @@ impl Shell {
             let was = review.read(cx).is_in_view();
             review.update(cx, |view, cx| view.set_in_view(in_view, cx));
             if in_view && !was {
-                let tree = self.trees.read(cx).of(&workspace).and_then(|known| known.tree.clone());
+                let (tree, error) = self
+                    .trees
+                    .read(cx)
+                    .of(&workspace)
+                    .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
                 if let Some(tree) = tree {
                     review.update(cx, |view, cx| view.follow(&tree, cx));
+                }
+                if let Some(why) = error {
+                    review.update(cx, |view, cx| view.follow_failed(why, cx));
                 }
             }
         }
@@ -933,9 +940,16 @@ impl Shell {
             if !review.read(cx).is_in_view() {
                 continue;
             }
-            let tree = self.trees.read(cx).of(&workspace).and_then(|known| known.tree.clone());
+            let (tree, error) = self
+                .trees
+                .read(cx)
+                .of(&workspace)
+                .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
             if let Some(tree) = tree {
                 review.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+            if let Some(why) = error {
+                review.update(cx, |view, cx| view.follow_failed(why, cx));
             }
         }
     }
@@ -1018,9 +1032,10 @@ impl Shell {
             });
         if merges && let Some(clash) = &self.clash {
             let selected = store.selected().map(|workspace| &workspace.project);
+            let known: HashSet<&WorkspaceId> = store.state.workspaces.iter().map(|workspace| &workspace.id).collect();
             if selected == Some(&clash.project) {
                 for (workspace, _) in clash.sides() {
-                    if !watched.contains(workspace) {
+                    if known.contains(workspace) && !watched.contains(workspace) {
                         watched.push(workspace.clone());
                     }
                 }
