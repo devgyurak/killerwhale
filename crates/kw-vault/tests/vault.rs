@@ -215,6 +215,8 @@ fn given_key_of_the_old_data_folder_when_that_was_moved_then_it_is_found_until_a
 
     // When
     let after_the_move = new.keys();
+    of(".seiren").keep(&[some_key(3)]).unwrap();
+    let with_one_left_there = new.keys();
     new.keep(&[some_key(2)]).unwrap();
     let after_a_change = (old.keys(), new.keys());
     old.keep(&[some_key(1)]).unwrap();
@@ -222,6 +224,7 @@ fn given_key_of_the_old_data_folder_when_that_was_moved_then_it_is_found_until_a
 
     // Then
     assert_eq!(after_the_move, Ok(vec![some_key(1)]));
+    assert_eq!(with_one_left_there, Ok(vec![some_key(3), some_key(1)]));
     assert_eq!(after_a_change, (Ok(vec![]), Ok(vec![some_key(2)])));
     assert_eq!((old.keys(), new.keys()), (Ok(vec![]), Ok(vec![])));
 }

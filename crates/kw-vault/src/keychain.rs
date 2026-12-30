@@ -99,17 +99,31 @@ impl Keychain for SystemKeychain {
     }
 
     fn keys(&self) -> Result<Vec<Key>, String> {
-        let mut found = system::key(&self.which, &self.account())?;
-        if let (None, Some(older)) = (&found, self.older()) {
-            found = system::key(&self.which, &older)?;
-        }
-        found.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
+        let of =
+            |account: &str| system::key(&self.which, account)?.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes));
+        let own = of(&self.account());
+        let Some(older) = self.older() else { return own };
+        // Both, because the first can be left from a folder of this name that is gone. Whoever asks tries them in turn.
+        either(own, of(&older))
     }
 
     fn forget(&self) -> Result<(), String> {
         // The older one first: when the other one is gone it would count again.
         let all = self.older().into_iter().chain([self.account()]);
         all.into_iter().try_for_each(|account| system::forget(&self.which, &account))
+    }
+}
+
+/// All of both. One that cannot be read does not hide the keys of the other, but is not taken for empty either.
+fn either(own: Result<Vec<Key>, String>, older: Result<Vec<Key>, String>) -> Result<Vec<Key>, String> {
+    match (own, older) {
+        (Ok(mut all), Ok(older)) => {
+            let more: Vec<_> = older.into_iter().filter(|key| !all.contains(key)).collect();
+            all.extend(more);
+            Ok(all)
+        }
+        (Ok(keys), Err(_)) | (Err(_), Ok(keys)) if !keys.is_empty() => Ok(keys),
+        (Err(why), _) | (_, Err(why)) => Err(why),
     }
 }
 
@@ -245,5 +259,30 @@ mod system {
             return Ok(());
         }
         with(which, |keychain| keychain.search_items(attributes(account))?.iter().try_for_each(|item| item.delete()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_one_account_that_cannot_be_read_when_asking_for_the_keys_then_only_those_of_the_other_one_make_up_for_it()
+    {
+        // Given
+        let recipe = kw_core::backup::Recipe { memory_kib: 8, passes: 1, lanes: 1, salt: [7; 16] };
+        let key = Key { recipe, bytes: [1; 32] };
+        let locked = || Err("locked".to_owned());
+
+        // When
+        let all = [
+            either(locked(), Ok(vec![key.clone()])),
+            either(Ok(vec![key.clone()]), locked()),
+            either(locked(), Ok(vec![])),
+            either(Ok(vec![]), locked()),
+        ];
+
+        // Then
+        assert_eq!(all, [Ok(vec![key.clone()]), Ok(vec![key]), locked(), locked()]);
     }
 }

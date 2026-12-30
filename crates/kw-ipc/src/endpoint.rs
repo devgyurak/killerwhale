@@ -103,6 +103,19 @@ impl Endpoint {
         self.lock_there(name)
     }
 
+    /// Has a daemon this folder, or does somebody look just now? Creates nothing.
+    pub fn is_held(&self) -> io::Result<bool> {
+        match File::options().write(true).open(self.home.join("daemon.lock")) {
+            Ok(file) => match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(false),
+                Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
+                Err(e) => Err(e.into()),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn lock_there(&self, name: &str) -> io::Result<Option<Lock>> {
         let mut options = File::options();
         let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join(name))?;

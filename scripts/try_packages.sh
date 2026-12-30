@@ -91,5 +91,6 @@ say "Remove it"
 remove
 [ ! -e /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
-[ -d "$home/.seiren" ] || fail "the data of the user is gone"
+# The daemon of the older one still runs, so its folder may not have moved yet.
+[ -e "$home/.seiren/state.db" ] || [ -e "$home/.killerwhale/state.db" ] || fail "the data of the user is gone"
 say "It works"

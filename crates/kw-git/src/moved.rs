@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use kw_app::ports::GitError;
 use kw_core::moving::{plain, rebased, way};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 use crate::run::Invocation;
 use crate::snapshot::io_failed;
@@ -83,25 +84,34 @@ fn is_same(one: &Path, other: &Path) -> bool {
 /// also `git gc` runs, takes the worktree for broken and forgets it, however new it is. Nothing is changed when the file
 /// does not say `known` any more: somebody has moved the worktree with git, which has no lock for that.
 fn replace(file: &Path, known: &Path, link: &Path) -> std::io::Result<()> {
-    let new = file.with_extension(format!("new-{}", std::process::id()));
+    let new = file.with_extension(format!("killerwhale-{}", std::process::id()));
     let mut line = link.as_os_str().as_bytes().to_vec();
     line.push(b'\n');
-    let write = || {
-        let mut written = std::fs::File::create(&new)?;
+    let mut written = std::fs::File::create_new(&new)?;
+    let mut write = || {
         written.set_permissions(file.metadata()?.permissions())?;
         written.write_all(&line)?;
         written.sync_all()?;
-        // All that takes long is done before.
-        if output_path(&std::fs::read(file)?) == known {
-            std::fs::rename(&new, file)
-        } else {
-            std::fs::remove_file(&new)
-        }
+        exchange_if(&new, file, |now| std::fs::read(now).map(|now| output_path(&now) == known))
     };
-    write().inspect_err(|_| {
-        // Git does not look at it.
-        let _ = std::fs::remove_file(&new);
-    })
+    let result = write();
+    // The one that we have made, or what was in its place before. Git does not look at it.
+    let _ = std::fs::remove_file(&new);
+    result
+}
+
+/// Puts `new` in the place of `file` when `is_known` says so about what was there. That is looked at when it is out, so a
+/// change right before is not lost: it goes back.
+fn exchange_if(new: &Path, file: &Path, is_known: impl Fn(&Path) -> std::io::Result<bool>) -> std::io::Result<()> {
+    if !is_known(file)? {
+        return Ok(());
+    }
+    let exchange = || renameat_with(CWD, new, CWD, file, RenameFlags::EXCHANGE);
+    if exchange().is_err() {
+        // Not every disk can do that.
+        return std::fs::rename(new, file);
+    }
+    if is_known(new)? { Ok(()) } else { Ok(exchange()?) }
 }
 
 impl SystemGit {
@@ -219,5 +229,43 @@ mod tests {
         // Then
         assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn given_link_that_git_changes_right_before_the_exchange_when_replacing_it_then_the_change_stays() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let (new, file) = (folder.path().join("new"), folder.path().join("gitdir"));
+        std::fs::write(&new, "ours").unwrap();
+        std::fs::write(&file, "known").unwrap();
+        let is_first = std::cell::Cell::new(true);
+        let is_known = |now: &Path| {
+            let is_known = std::fs::read_to_string(now)? == "known";
+            is_first.replace(false).then(|| std::fs::write(&file, "from git")).transpose()?;
+            Ok(is_known)
+        };
+
+        // When
+        exchange_if(&new, &file, is_known).unwrap();
+
+        // Then
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "from git");
+    }
+
+    #[test]
+    fn given_file_with_the_name_of_our_temporary_one_when_replacing_the_link_then_it_stays() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("gitdir");
+        let other = folder.path().join(format!("gitdir.killerwhale-{}", std::process::id()));
+        std::fs::write(&file, "/old/w/.git\n").unwrap();
+        std::fs::write(&other, "of somebody").unwrap();
+
+        // When
+        let replaced = replace(&file, Path::new("/old/w/.git"), Path::new("/new/w/.git"));
+
+        // Then
+        assert!(replaced.is_err());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "of somebody");
     }
 }

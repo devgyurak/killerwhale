@@ -336,7 +336,7 @@ fn keep_descriptors() -> std::io::Result<()> {
 
 /// Starts a daemon that outlives this process, and waits until it answers. No daemon runs, so its folder can be moved.
 pub fn start(data: &DataFolder, caller: &Caller) -> Result<Client, Box<dyn Error>> {
-    let endpoint = &Endpoint::new(crate::moving::settle(data)?);
+    let endpoint = &Endpoint::new(crate::moving::settle(data));
     endpoint.prepare()?;
     let log = endpoint.home().join("daemon.log");
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;

@@ -88,43 +88,42 @@ fn follow(data: &DataFolder) -> Result<(), Box<dyn Error>> {
 }
 
 /// The folder to start a daemon in. It is moved now when that is due and nobody uses it, and otherwise at a later start.
-/// The error says why there is none.
-pub fn settle(data: &DataFolder) -> Result<PathBuf, String> {
+pub fn settle(data: &DataFolder) -> PathBuf {
     if data.is_due() {
-        move_it(data);
-    } else if data.is_foreign() {
-        return Err(format!(
-            "{} belongs to another program; set KILLERWHALE_HOME to a folder that killerwhale can use",
-            data.now().display()
-        ));
-    } else {
-        // Without it only an older version, used later, could take its place.
-        let _ = Endpoint::new(data.now()).prepare().and_then(|()| data.claim());
-        if data.has_left_worktrees() {
-            // It was said at the first time. A disk may be away for long.
-            let _ = follow(data);
+        let is_moved = move_it(data);
+        if is_moved && let Err(error) = follow(data) {
+            let what = "needs its old name until git can be told about these worktrees, which is tried at every start. \
+                        Delete those whose repository is gone for good";
+            note(data, what, &error);
         }
+        return data.now();
     }
-    Ok(data.now())
+    if data.is_taken() {
+        note(data, "stays here", &format!("something else is in {}", data.new_place().display()));
+    }
+    // Without it only an older version, used later, could take its place.
+    let _ = Endpoint::new(data.now()).prepare().and_then(|()| data.claim());
+    if data.has_left_worktrees() {
+        // It was said at the first time. A disk may be away for long.
+        let _ = follow(data);
+    }
+    data.now()
 }
 
-fn move_it(data: &DataFolder) {
-    let Some(_locks) = hold(&Endpoint::new(data.now())) else { return };
+/// Says whether all is done that nobody may see half done. The locks are given back then: git may take long.
+fn move_it(data: &DataFolder) -> bool {
+    let Some(_locks) = hold(&Endpoint::new(data.now())) else { return false };
     // Somebody else may have done it while we waited.
     let is_named =
         data.is_named() || (data.is_due() && data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok());
     if !is_named {
-        return;
+        return false;
     }
-    if let Err(error) = finish(data) {
-        return note(data, "moved here, and the rest is tried again at the next start", &error);
+    match finish(data) {
+        Ok(()) => note(data, "moved here", &data.old_place().display()),
+        Err(ref error) => note(data, "moved here, and the rest is tried again at the next start", error),
     }
-    note(data, "moved here", &data.old_place().display());
-    if let Err(error) = follow(data) {
-        let what = "needs its old name until git can be told about these worktrees, which is tried at every start. Delete \
-                    those whose repository is gone for good";
-        note(data, what, &error);
-    }
+    !data.is_due()
 }
 
 fn note(data: &DataFolder, what: &str, why: &dyn std::fmt::Display) {

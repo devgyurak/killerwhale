@@ -9,6 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+use rstest::rstest;
 use serde_json::Value;
 use support::{World, isolated};
 
@@ -303,8 +304,17 @@ fn given_repository_on_a_disk_that_is_away_when_the_folder_moves_then_git_is_tol
     home.assert_whole();
 }
 
-#[test]
-fn given_folder_of_another_program_when_starting_for_the_first_time_then_nothing_is_written_there() {
+/// Runs without `KILLERWHALE_HOME`, as the user does.
+fn usual(world: &World, args: &[&str]) -> std::process::Output {
+    world.command(&world.path(""), args).env_remove("KILLERWHALE_HOME").output().unwrap()
+}
+
+#[rstest]
+#[case::daemon(&["daemon", "start"])]
+#[case::stop(&["daemon", "stop"])]
+#[case::hooks(&["hooks", "install", "codex"])]
+#[case::anything(&["status"])]
+fn given_folder_of_another_program_when_running_a_command_then_nothing_is_written_there(#[case] args: &[&str]) {
     // Given
     let world = World::new();
     let folder = world.path("").join(NEW);
@@ -312,12 +322,41 @@ fn given_folder_of_another_program_when_starting_for_the_first_time_then_nothing
     std::fs::write(folder.join("state.db"), "songs").unwrap();
 
     // When
-    let mut start = world.command(&world.path(""), &["daemon", "start"]);
-    let out = start.env_remove("KILLERWHALE_HOME").output().unwrap();
+    let out = usual(&world, args);
 
     // Then
     let told = String::from_utf8(out.stderr).unwrap();
     assert!(!out.status.success() && told.contains("belongs to another program"), "{told}");
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     assert_eq!(std::fs::read_to_string(folder.join("state.db")).unwrap(), "songs");
+}
+
+#[test]
+fn given_new_home_when_the_hooks_are_installed_before_the_first_daemon_then_it_starts() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir_all(world.path("").join(".codex")).unwrap();
+    std::fs::write(world.path("").join(".codex/hooks.json"), "{}").unwrap();
+
+    // When
+    let hooks = usual(&world, &["hooks", "install", "codex"]);
+    let start = usual(&world, &["daemon", "start"]);
+    let stop = usual(&world, &["daemon", "stop", "--force"]);
+
+    // Then
+    assert!(hooks.status.success() && stop.status.success());
+    assert!(start.status.success(), "{}", String::from_utf8_lossy(&start.stderr));
+}
+
+#[test]
+fn given_new_home_when_stopping_without_a_daemon_then_nothing_is_created() {
+    // Given
+    let world = World::new();
+
+    // When
+    let stop = usual(&world, &["daemon", "stop"]);
+
+    // Then
+    assert!(stop.status.success());
+    assert!(!world.path("").join(NEW).exists());
 }

@@ -804,7 +804,7 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
         Err(ClientError::NotRunning) => {
             // A client that only looks holds the lock for a moment.
             let until = Instant::now() + Duration::from_secs(1);
-            while endpoint.lock()?.is_none() {
+            while endpoint.is_held()? {
                 if Instant::now() > until {
                     let pid = endpoint.owner().map_or_else(|| "unknown".into(), |pid| pid.to_string());
                     return Err(
@@ -819,7 +819,7 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
     }
     // The lock is free once the process is really gone. Longer than the daemon gives itself for its end.
     let until = Instant::now() + Duration::from_secs(30);
-    while endpoint.lock()?.is_none() {
+    while endpoint.is_held()? {
         if Instant::now() > until {
             return Err("the daemon did not end in time".into());
         }
@@ -831,9 +831,9 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
 fn control_daemon(data: &DataFolder, command: &DaemonCommand, json: bool) -> Result<()> {
     let endpoint = &Endpoint::new(data.now());
     match command {
-        DaemonCommand::Run => return daemon::run(&moving::settle(data)?),
+        DaemonCommand::Run => return daemon::run(&moving::settle(data)),
         DaemonCommand::Settle => {
-            moving::settle(data)?;
+            moving::settle(data);
             return Ok(());
         }
         DaemonCommand::Stop { force } => {
@@ -867,6 +867,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let data = DataFolder::of_user()?;
+    if data.is_foreign() {
+        let place = data.now().display().to_string();
+        let help = "set KILLERWHALE_HOME to a folder that killerwhale can use";
+        return Err(format!("{place} belongs to another program; {help}").into());
+    }
     let endpoint = Endpoint::new(data.now());
     if let Command::Daemon(command) = &cli.command {
         control_daemon(&data, command, cli.json)?;

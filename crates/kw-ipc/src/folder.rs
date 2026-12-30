@@ -36,17 +36,32 @@ fn write_mark(file: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let new = file.with_extension(format!("new-{}", std::process::id()));
-    let write = || {
-        let mut written = std::fs::File::create_new(&new)?;
+    let mut written = std::fs::File::create_new(&new)?;
+    let mut write = || {
         written.write_all(WORDS)?;
         written.sync_all()?;
         Ok(renameat_with(CWD, &new, CWD, file, RenameFlags::NOREPLACE)?)
     };
-    write().or_else(|error| {
+    write().or_else(|error: std::io::Error| {
+        // Only the one that we have made.
         let _ = std::fs::remove_file(&new);
         // Somebody else may have written the same at the same time.
         if is_ours(file) { Ok(()) } else { Err(error) }
     })
+}
+
+/// What can be in our folder before a daemon has used it: `kw hooks` keeps the files that it changes, a window can end
+/// before it has written a mark, and the user can bring the settings from another computer.
+const BEFORE_A_DAEMON: &[&str] =
+    &["backups", "daemon.lock", "daemon.log", "extensions", "settings.toml", "window.lock", "worktrees"];
+
+/// Is there anything, apart from the files that systems leave everywhere and what `is_known`? What cannot be read counts.
+fn has_other(folder: &Path, is_known: impl Fn(&str) -> bool) -> bool {
+    let is_other = |name: std::ffi::OsString| name.to_str().is_none_or(|name| name != ".DS_Store" && !is_known(name));
+    match std::fs::read_dir(folder) {
+        Ok(mut all) => all.any(|entry| entry.map_or(true, |entry| is_other(entry.file_name()))),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -145,17 +160,34 @@ impl DataFolder {
         [MARK, RECORD, USUAL].iter().any(|name| is_ours(&self.new_place().join(name)))
     }
 
-    /// Something is in the folder that we would use, and nothing says that it is from us. One that was asked for by name is
-    /// never foreign, and has our lock when it is used without being asked for later.
+    /// Something is in the folder that we would use that is not from us. One that was asked for by name is never foreign, and
+    /// neither is one that a daemon of ours has used under its name. The lock alone says nothing: only a daemon writes its
+    /// process there.
     pub fn is_foreign(&self) -> bool {
         let new = self.new_place();
-        if self.given.is_some() || self.now() != new || self.is_usual() || !is_gone(&new.join("daemon.lock")) {
+        if self.given.is_some() || self.now() != new || self.is_usual() || Endpoint::new(&new).owner().is_some() {
             return false;
         }
-        // The first thing we write is a mark, under a name that begins like this.
-        let is_mark = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(USUAL.as_bytes());
-        std::fs::read_dir(new)
-            .is_ok_and(|mut all| all.any(|entry| entry.is_ok_and(|entry| !is_mark(&entry.file_name()))))
+        // A daemon that could write nothing, as on a full disk, leaves an empty one.
+        let is_empty = |name: &str| new.join(name).metadata().is_ok_and(|meta| meta.len() == 0);
+        // The first thing a daemon writes is a mark, under a name that begins like this.
+        has_other(&new, |name| {
+            BEFORE_A_DAEMON.contains(&name) || name.starts_with(USUAL) || (name == "state.db" && is_empty(name))
+        })
+    }
+
+    /// The old folder cannot get the new name, because that belongs to something else.
+    pub fn is_taken(&self) -> bool {
+        self.given.is_none() && self.now() == self.old_place() && !is_gone(&self.new_place()) && !self.is_free()
+    }
+
+    /// An empty folder is in nobody's way.
+    fn is_free(&self) -> bool {
+        let new = self.new_place();
+        let is_folder = new.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        is_gone(&new)
+            || self.is_begun()
+            || (is_folder && std::fs::read_dir(new).is_ok_and(|mut all| all.next().is_none()))
     }
 
     /// Notes that the folder with the new name is the usual one, so that data which an older version writes under the old
@@ -171,7 +203,7 @@ impl DataFolder {
             return false;
         }
         let is_folder = self.old_place().symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        self.is_named() || (is_folder && (is_gone(&self.new_place()) || self.is_begun()))
+        self.is_named() || (is_folder && self.now() == self.old_place() && self.is_free())
     }
 
     /// The new name has only the link that will stay in the old place. Something has stopped the move just before it.
@@ -186,7 +218,14 @@ impl DataFolder {
         let (new, old) = (self.new_place(), self.old_place());
         let mark = old.join(MARK);
         write_mark(&mark)?;
-        let put_link = || if self.is_begun() { Ok(()) } else { std::os::unix::fs::symlink(DATA, &new) };
+        let put_link = || {
+            if self.is_begun() {
+                return Ok(());
+            }
+            // Only an empty one goes.
+            let _ = std::fs::remove_dir(&new);
+            std::os::unix::fs::symlink(DATA, &new)
+        };
         let exchange = || renameat_with(CWD, &old, CWD, &new, RenameFlags::EXCHANGE).map_err(std::io::Error::from);
         put_link().and_then(|()| exchange()).inspect_err(|_| {
             // What is left of them says nothing, and the next move begins with them.
@@ -202,7 +241,7 @@ impl DataFolder {
     }
 
     /// The lock of the window, and the folder it is on. While somebody moves the folder it is tried again for as long as
-    /// `wait` says. None when another window is open.
+    /// `wait` says, and then it is an error. None when another window is open.
     pub fn lock_window(&self, mut wait: impl FnMut() -> bool) -> std::io::Result<Option<(Endpoint, Lock)>> {
         loop {
             let endpoint = Endpoint::new(self.now());
@@ -217,7 +256,7 @@ impl DataFolder {
                 Err(error) => return Err(error),
             }
             if !wait() {
-                return Ok(None);
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "another kw is still moving it"));
             }
         }
     }
@@ -256,7 +295,7 @@ mod tests {
             let file = home.path().join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             let is_mark = [MARK, RECORD, USUAL, LEFT].iter().any(|name| file.ends_with(name));
-            std::fs::write(file, if is_mark { WORDS } else { b"" }).unwrap();
+            std::fs::write(file, if is_mark { WORDS } else { b"data" }).unwrap();
         }
         home
     }
@@ -521,7 +560,10 @@ mod tests {
     #[rstest]
     #[case::nothing_there(&[], false)]
     #[case::ours(&[".seiren/usual", ".seiren/state.db"], false)]
-    #[case::ours_that_was_asked_for_before(&[".seiren/daemon.lock", ".seiren/state.db"], false)]
+    #[case::hooks_before_the_first_daemon(&[".seiren/backups/settings.json"], false)]
+    #[case::window_that_ended_at_once(&[".seiren/window.lock"], false)]
+    #[case::settings_from_another_computer(&[".seiren/settings.toml"], false)]
+    #[case::only_a_lock_from_us(&[".seiren/daemon.lock", ".seiren/state.db"], true)]
     #[case::mark_that_is_being_written(&[".seiren/usual.new-7"], false)]
     #[case::of_another_program(&[".seiren/state.db"], true)]
     #[case::not_used_because_of_the_old_one(&[".seiren/song.txt", ".killerwhale/state.db"], false)]
@@ -537,5 +579,76 @@ mod tests {
 
         // Then
         assert_eq!(is_foreign, expected);
+    }
+
+    #[test]
+    fn given_empty_folder_with_the_new_name_when_moving_then_the_data_takes_its_place() {
+        // Given
+        let home = home(&[".killerwhale/state.db"]);
+        std::fs::create_dir(home.path().join(".seiren")).unwrap();
+        let data = DataFolder::new(home.path(), None);
+        let is_due = data.is_due();
+
+        // When
+        data.rename().unwrap();
+
+        // Then
+        assert!(is_due && !data.is_taken());
+        assert!(home.path().join(".seiren/state.db").is_file());
+    }
+
+    #[test]
+    fn given_folder_that_a_daemon_has_used_under_its_name_when_nobody_asks_for_it_then_it_is_ours() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        std::fs::write(home.path().join(".seiren/daemon.lock"), "4711").unwrap();
+
+        // When
+        let is_foreign = DataFolder::new(home.path(), None).is_foreign();
+
+        // Then
+        assert!(!is_foreign);
+    }
+
+    #[test]
+    fn given_file_with_the_name_of_our_temporary_one_when_writing_a_mark_then_it_stays() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let other = folder.path().join(format!("usual.new-{}", std::process::id()));
+        std::fs::write(&other, "a song").unwrap();
+
+        // When
+        let written = write_mark(&folder.path().join(USUAL));
+
+        // Then
+        assert!(written.is_err());
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "a song");
+    }
+
+    #[test]
+    fn given_empty_database_of_a_first_start_on_a_full_disk_when_starting_again_then_the_folder_is_ours() {
+        // Given
+        let home = home(&[".seiren/daemon.log"]);
+        std::fs::write(home.path().join(".seiren/state.db"), "").unwrap();
+
+        // When
+        let is_foreign = DataFolder::new(home.path(), None).is_foreign();
+
+        // Then
+        assert!(!is_foreign);
+    }
+
+    #[test]
+    fn given_move_that_does_not_end_when_the_window_has_waited_then_it_does_not_say_that_one_is_open() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        let data = DataFolder::new(home.path(), None);
+        let _held = Endpoint::new(data.now()).lock_all().unwrap().ok();
+
+        // When
+        let locked = data.lock_window(|| false);
+
+        // Then
+        assert_eq!(locked.err().map(|error| error.kind()), Some(ErrorKind::TimedOut));
     }
 }
