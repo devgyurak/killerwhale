@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use gpui::Focusable;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -49,6 +51,7 @@ fn narrow(style: ReviewStyle) -> ReviewStyle {
 impl Shell {
     /// Compares what both sides did to these files, and goes to one of them. Without another side there is only the work of
     /// the worktree itself.
+    #[expect(clippy::too_many_arguments, reason = "the two sides, file set, clicked file and window of one comparison")]
     pub(crate) fn show_clash(
         &mut self,
         own: &WorkspaceId,
@@ -56,6 +59,7 @@ impl Shell {
         base: &str,
         files: &[FileName],
         file: &FileName,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.store.read(cx).selected().map(|selected| selected.project.clone()) else { return };
@@ -113,6 +117,13 @@ impl Shell {
         let step = order.and_then(|order| order.steps.iter().find(|step| step.workspace == *own));
         let then = step.and_then(|step| step.conflict.clone());
         self.clash = Some(Clash { project, then, own: own.clone(), sides, _signals: signals });
+        if let Some(review) = self.clash.as_ref().and_then(|clash| clash.reviews().next()).cloned() {
+            window.focus(&review.focus_handle(cx), cx);
+            window.on_next_frame(move |window, cx| {
+                let handle = review.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            });
+        }
         self.follow_tree(cx);
         self.watch_tree(cx);
         cx.notify();

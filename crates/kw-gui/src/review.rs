@@ -340,7 +340,7 @@ impl Review {
                     }
                     self.ask_files(cx);
                 }
-                if !self.extra.is_empty() {
+                if !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
                     self.refresh_pinned(cx);
                 }
             }
@@ -379,8 +379,8 @@ impl Review {
                 self.left_out = tree.left_out;
                 self.receive(files, cx);
             }
-            // The first tree arrives together with the list that `new` asked for.
-            Scope::Since(_) if !is_first => self.ask_files(cx),
+            // The first tree arrives together with the list that `new` asked for, unless that list is already old.
+            Scope::Since(_) if !is_first || self.is_listed => self.ask_files(cx),
             Scope::Since(_) | Scope::Incoming(_) | Scope::Commit(_) => {}
         }
     }
@@ -1703,5 +1703,38 @@ impl Render for Review {
             .children(left_out)
             .children(shelf)
             .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_rename_alias_when_resolving_the_first_target_then_both_names_match() {
+        // Given
+        let mut set = OnlySet::new(BTreeSet::from([PathBuf::from("old.ts")]));
+        let file = ChangedFile {
+            path: "new.ts".into(),
+            original: Some("old.ts".into()),
+            area: Area::Changes,
+            kind: ChangeKind::Renamed,
+            conflict: None,
+            submodule: None,
+            lines: None,
+            stamp: 0,
+            on_disk: 0,
+        };
+
+        // When
+        let grew = set.matches(&file) && set.alias(&file.path, Path::new("old.ts"));
+
+        // Then
+        assert!(grew);
+        assert_eq!(
+            set.targets(Path::new("old.ts")),
+            BTreeSet::from([PathBuf::from("old.ts"), PathBuf::from("new.ts")])
+        );
+        assert!(set.matches(&file));
     }
 }

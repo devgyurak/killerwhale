@@ -310,8 +310,8 @@ impl Shell {
                         .child(file_icon(&file.0, palette.dim))
                         .child(div().min_w_0().truncate().text_ellipsis_middle().child(file.shown()))
                         .tooltip(|window, cx| Tooltip::new(t!("Compare what both sides changed")).build(window, cx))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, cx);
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.show_clash(&own, other.as_ref().map(Option::as_ref), &base, &all, &file, window, cx);
                         }))
                 });
                 div().flex().flex_col().child(div().text_color(palette.danger).child(title)).children(rows).children(

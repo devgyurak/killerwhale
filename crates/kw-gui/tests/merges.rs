@@ -229,7 +229,7 @@ fn given_conflict_comparison_when_choosing_classes_then_the_saved_preference_sta
     desk.settle();
 
     // When
-    desk.does(kw_gui::review::ToggleClasses);
+    desk.press("alt-c", "alt-c");
     desk.settle();
 
     // Then
