@@ -873,6 +873,11 @@ fn given_stale_class_destination_when_clicked_then_the_diagram_stays_with_an_err
 
     // Then
     assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    assert_eq!(
+        view.read_with(&desk.cx, |review, _| review.open_error().map(str::to_owned)),
+        Some("The file could not be read".to_owned())
+    );
 }
 
 #[test]

@@ -352,6 +352,9 @@ impl Review {
 
     /// A working-tree look failed and the list may be out of date.
     pub fn follow_failed(&mut self, why: String, cx: &mut Context<Self>) {
+        if matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+            return;
+        }
         if self.follow_error.as_deref() != Some(why.as_str()) {
             self.follow_error = Some(why);
             cx.notify();
@@ -449,6 +452,7 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
+        self.open_error = None;
         let _ = std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
         let mut expanded = false;
@@ -715,6 +719,7 @@ impl Review {
         self.wanted = None;
         self.goal = None;
         self.awaited_lines = false;
+        self.open_error = None;
         self.navigation = self.navigation.wrapping_add(1);
     }
 
@@ -1073,6 +1078,11 @@ impl Review {
             || self.sheet.sections().iter().any(|section| matches!(section.load, Load::Waiting | Load::Loading))
     }
 
+    /// Why a selected file could not be opened, while it stays open.
+    pub fn open_error(&self) -> Option<&str> {
+        self.open_error.as_deref()
+    }
+
     fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.notes.update(cx, |notes, cx| notes.picked(window, cx));
     }
@@ -1294,10 +1304,11 @@ impl Review {
     }
 
     fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
+        self.pending_target = false;
+        self.clear_destination();
         let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
         let next = if is_forward { self.sheet.next_change(Some(from)) } else { self.sheet.previous_change(from) };
         if let Some(at) = next {
-            self.pending_target = false;
             self.cursor = Some(at);
             // With some lines above it, which tell where it is.
             self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(4), offset_in_item: px(0.0) });
@@ -1307,6 +1318,7 @@ impl Review {
 
     fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.pending_target = false;
+        self.clear_destination();
         let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
@@ -1644,8 +1656,7 @@ impl Render for Review {
         };
         let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
-        let error = self.error.as_ref().or(self.follow_error.as_ref()).or(self.pinned_error.as_ref());
-        let content = match (error, self.is_listed) {
+        let content = match (self.error.as_ref(), self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
