@@ -126,6 +126,8 @@ pub struct Review {
     cursor: Option<usize>,
     /// Shown as soon as it is in the list.
     goal: Option<Key>,
+    /// The conflict comparison's first file has not been selected yet.
+    pending_target: bool,
     /// A line to show as soon as its file is compared, and whether it is one of the old version. Without a line it is the
     /// file itself: before the files are compared the list is too short to go there.
     wanted: Option<(Key, Option<u32>, bool)>,
@@ -267,6 +269,7 @@ impl Review {
             sideways: Sideways::default(),
             cursor: None,
             goal: None,
+            pending_target: false,
             wanted: None,
             awaited: None,
             classes: None,
@@ -308,6 +311,7 @@ impl Review {
     /// Shows only these files, sharing rename aliases found by any side of a conflict comparison.
     pub(crate) fn only_shared(mut self, files: Arc<Mutex<OnlySet>>, first: PathBuf) -> Self {
         self.only = Some((files, first));
+        self.pending_target = true;
         self
     }
 
@@ -409,7 +413,7 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
-        let is_first = !std::mem::replace(&mut self.is_listed, true);
+        let _ = std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
         let mut expanded = false;
         if let Some((only, first)) = self.only.clone() {
@@ -422,7 +426,7 @@ impl Review {
                 }
             }
             let targets = allowed.targets(&first);
-            let shown = if is_first || expanded {
+            let shown = if self.pending_target {
                 files
                     .iter()
                     .find(|(file, _)| {
@@ -433,8 +437,9 @@ impl Review {
             } else {
                 None
             };
-            if (is_first || expanded) && shown.is_some() {
+            if self.pending_target && shown.is_some() {
                 self.goal = shown;
+                self.pending_target = false;
             }
             files.retain(|(file, _)| allowed.matches(file));
         }
@@ -687,6 +692,7 @@ impl Review {
 
     /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
         self.place_file(file, cx);
@@ -730,6 +736,7 @@ impl Review {
         if !self.is_allowed(&path) {
             return;
         }
+        self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
         let is_shown = self.show_place(&path, line, is_gone, cx);
@@ -759,6 +766,7 @@ impl Review {
         if !self.is_allowed(path) {
             return;
         }
+        self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
         let is_shown = self.show_place(path, Some(line), is_gone, cx);

@@ -377,7 +377,8 @@ impl ClassChanges {
                 touches(class)
                     && (class.change != Change::Same
                         || self.relations.iter().any(|relation| {
-                            relation.change != Change::Same && relation.relation.from == class.class.id
+                            relation.change != Change::Same
+                                && (relation.relation.from == class.class.id || relation.relation.to == class.class.id)
                         }))
             })
             .map(|class| class.class.id.clone())
@@ -1052,6 +1053,28 @@ mod tests {
         // Then
         assert_eq!(seen(&changes), [("A", Change::Same), ("B", Change::Same), ("C", Change::Same)]);
         assert_eq!(changes.relations.len(), 2);
+    }
+
+    #[test]
+    fn given_new_relation_from_another_file_when_keeping_only_the_base_file_then_both_ends_stay() {
+        // Given
+        let at = |id: &str, file: &str, text: u64| {
+            let places = vec![Place { path: file.into(), first: 1, last: 3 }];
+            Class { id: id.into(), places, ..class(id, vec![member("m", "int", text)]) }
+        };
+        let old = map(vec![at("Base", "a.rs", 1)], vec![]);
+        let new = map(
+            vec![at("Base", "a.rs", 1), at("Sub", "b.rs", 1)],
+            vec![relation("Sub", RelationKind::Extends, "Base")],
+        );
+        let mut changes = compare(&old, &new);
+
+        // When
+        changes.keep_paths(&BTreeSet::from([PathBuf::from("a.rs")]));
+
+        // Then
+        assert_eq!(seen(&changes), [("Base", Change::Same), ("Sub", Change::Added)]);
+        assert_eq!(changes.relations.len(), 1);
     }
 
     #[test]
