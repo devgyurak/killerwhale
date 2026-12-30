@@ -1709,6 +1709,22 @@ fn given_pressed_border_when_the_mouse_moves_without_a_button_then_it_stays() {
     assert_eq!(shares(&desk), [500, 500]);
 }
 
+#[test]
+fn given_pressed_border_when_nobody_tells_that_it_was_let_go_of_then_dragging_elsewhere_leaves_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-pressed");
+    desk.drags_between_two_pictures((727.0, 400.0), &[]);
+
+    // When
+    desk.drags_between_two_pictures((900.0, 400.0), &[(950.0, 400.0), (1000.0, 400.0)]);
+    desk.lets_go((1000.0, 400.0));
+
+    // Then
+    assert_eq!(shares(&desk), [500, 500]);
+}
+
 #[rstest]
 #[case::the_mouse_moves_first(&[(900.0, 400.0)])]
 #[case::the_next_is_a_click(&[])]

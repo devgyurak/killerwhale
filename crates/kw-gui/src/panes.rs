@@ -267,9 +267,15 @@ impl Shell {
                 }
             });
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                // Nobody has told that it let go before.
-                let is_new = phase == DispatchPhase::Capture && event.button == MouseButton::Left;
-                if is_new && again.update(cx, |shell, _| shell.held_border.take()).is_some() {
+                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                    return;
+                }
+                // Nobody has told that it let go before. A border below the mouse is told about this press later.
+                let held = again.update(cx, |shell, _| {
+                    shell.pressed_border = None;
+                    shell.held_border.take()
+                });
+                if held.is_some() {
                     cx.stop_active_drag(window);
                 }
             });
@@ -293,13 +299,16 @@ impl Shell {
         let (from, size) = split.room();
         #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
         let to = ((split.along(mouse) - held.grip - from) / size * 1000.0).round() as i32;
-        let mut is_there = self.store.read(cx).ui.selected.as_ref() == Some(&held.workspace);
-        if is_there {
-            let border = &held.border;
-            self.store.update(cx, |store, cx| store.change_layout(|layout| is_there = layout.drag(border, to), cx));
-        }
-        if !is_there {
+        let store = self.store.read(cx);
+        let layout = store.layout().filter(|_| store.ui.selected.as_ref() == Some(&held.workspace));
+        let mut next = layout.cloned();
+        if !next.as_mut().is_some_and(|next| next.drag(&held.border, to)) {
             self.held_border = None;
+            return;
+        }
+        // The system repeats where the mouse is, and all of the window follows the layout.
+        if let Some(next) = next.filter(|next| Some(next) != layout) {
+            self.store.update(cx, |store, cx| store.change_layout(|layout| *layout = next, cx));
         }
     }
 
