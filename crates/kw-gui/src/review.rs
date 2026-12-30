@@ -159,6 +159,7 @@ pub struct Review {
     /// Whether a pinned refresh is already running, and whether another one was asked for.
     refresh_in_flight: bool,
     refresh_again: bool,
+    refresh_ready: Option<Instant>,
     /// A selected destination could not be opened.
     open_error: Option<String>,
     /// A queued member destination should switch to lines once it resolves.
@@ -288,6 +289,7 @@ impl Review {
             in_view: true,
             refresh_in_flight: false,
             refresh_again: false,
+            refresh_ready: None,
             open_error: None,
             awaited_lines: false,
             navigation: 0,
@@ -335,7 +337,7 @@ impl Review {
     /// The working tree is like this now.
     pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
         if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
-            if !self.extra.is_empty() && self.in_view {
+            if !self.extra.is_empty() && self.in_view && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
                 self.refresh_pinned(cx);
             }
             return;
@@ -495,6 +497,29 @@ impl Review {
         if self.extra.is_empty() || !self.in_view {
             return;
         }
+        if let Some(ready) = self.refresh_ready
+            && Instant::now() < ready
+        {
+            if !self.refresh_in_flight {
+                self.refresh_in_flight = true;
+                let wait = ready.saturating_duration_since(Instant::now());
+                cx.spawn(async move |review, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = review.update(cx, |review, cx| {
+                        review.refresh_in_flight = false;
+                        review.refresh_ready = None;
+                        if review.in_view && !review.extra.is_empty() {
+                            review.refresh_pinned(cx);
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.refresh_again = true;
+            }
+            return;
+        }
+        self.refresh_ready = None;
         if self.refresh_in_flight {
             self.refresh_again = true;
             return;
@@ -522,6 +547,7 @@ impl Review {
                 let _ = review.update(cx, |review, cx| {
                     review.refresh_in_flight = false;
                     review.refresh_again = false;
+                    review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                     review.pinned_error = Some(t!("The file could not be read").to_owned());
                     cx.notify();
                 });
@@ -564,12 +590,14 @@ impl Review {
                         .collect(),
                     Err(failure) => {
                         review.refresh_again = false;
+                        review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                         review.pinned_error = Some(failure.message);
                         cx.notify();
                         return;
                     }
                     Ok(_) => {
                         review.refresh_again = false;
+                        review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                         review.pinned_error = Some(t!("the daemon gave another answer").to_owned());
                         cx.notify();
                         return;
@@ -611,20 +639,10 @@ impl Review {
                         review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
                     }
                 }
+                review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                 let again = std::mem::take(&mut review.refresh_again);
                 if again && !review.extra.is_empty() && review.in_view {
-                    let wait = pause(started.elapsed(), true);
-                    review.refresh_in_flight = true;
-                    cx.spawn(async move |review, cx| {
-                        cx.background_executor().timer(wait).await;
-                        let _ = review.update(cx, |review, cx| {
-                            review.refresh_in_flight = false;
-                            if review.in_view && !review.extra.is_empty() {
-                                review.refresh_pinned(cx);
-                            }
-                        });
-                    })
-                    .detach();
+                    review.refresh_pinned(cx);
                 }
                 cx.notify();
             });

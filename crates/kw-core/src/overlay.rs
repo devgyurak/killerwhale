@@ -397,21 +397,21 @@ pub fn lay_files_with_caps<'a>(
             }
         }
         let mut additional = false;
-        if changed.len() > 1 && !capped.is_empty() {
+        let capped_peers: Vec<&WorkspaceId> = capped
+            .iter()
+            .filter(|id| changed.contains(*id) && !by.iter().any(|share| &share.workspace == *id))
+            .collect();
+        if changed.len() > 1 && !capped_peers.is_empty() {
             match clashes.findings {
                 None => unknown = true,
                 Some(findings) => {
                     let is_unverified =
                         |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
-                    if capped.iter().any(|id| changed.contains(id) && is_unverified(id))
+                    if capped_peers.iter().any(|id| is_unverified(id))
                         || by.iter().any(|share| is_unverified(&share.workspace))
                     {
                         unknown = true;
-                    } else if by.iter().all(|share| share.workspace == by[0].workspace)
-                        && capped
-                            .iter()
-                            .any(|id| changed.contains(id) && !by.iter().any(|share| &share.workspace == id))
-                    {
+                    } else if by.iter().all(|share| share.workspace == by[0].workspace) {
                         additional = true;
                     }
                 }
@@ -896,6 +896,23 @@ mod tests {
 
         // Then
         assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_capped_owner_and_uncapped_peer_when_looking_at_its_file_then_both_views_keep_it_alone() {
+        // Given
+        let login = [file("a.rs", None)];
+        let cart = [file("b.rs", None)];
+        let capped: HashSet<_> = [id("login")].into_iter().collect();
+
+        // When
+        let full = lay_files_with_caps([(&id("login"), &login[..]), (&id("cart"), &cart[..])], None, &capped);
+        let isolated =
+            lay_files_isolated([(&id("login"), &login[..]), (&id("cart"), &cart[..])], None, &id("login"), &capped);
+        let row = |files: &[SharedFile]| files.iter().find(|file| file.path == Path::new("a.rs")).unwrap().fit.clone();
+
+        // Then
+        assert_eq!((row(&full), row(&isolated)), (Fit::Alone, Fit::Alone));
     }
 
     #[test]

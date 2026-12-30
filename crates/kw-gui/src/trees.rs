@@ -34,9 +34,9 @@ impl EventEmitter<TreesSignal> for Trees {}
 pub struct Trees {
     backend: Shared,
     known: HashMap<WorkspaceId, Known>,
-    watched: Option<WorkspaceId>,
+    watched: Vec<WorkspaceId>,
     is_window_active: bool,
-    looking: Option<Task<()>>,
+    looking: Vec<Task<()>>,
 }
 
 pub(crate) fn pause(took: Duration, is_window_active: bool) -> Duration {
@@ -46,19 +46,19 @@ pub(crate) fn pause(took: Duration, is_window_active: bool) -> Duration {
 
 impl Trees {
     pub fn new(backend: Shared) -> Self {
-        Self { backend, known: HashMap::new(), watched: None, is_window_active: true, looking: None }
+        Self { backend, known: HashMap::new(), watched: Vec::new(), is_window_active: true, looking: Vec::new() }
     }
 
     pub fn of(&self, workspace: &WorkspaceId) -> Option<&Known> {
         self.known.get(workspace)
     }
 
-    /// Follows this workspace from now on, or none.
-    pub fn watch(&mut self, workspace: Option<WorkspaceId>, cx: &mut Context<Self>) {
-        if self.watched == workspace {
+    /// Follows these workspaces from now on, or none.
+    pub fn watch(&mut self, workspaces: Vec<WorkspaceId>, cx: &mut Context<Self>) {
+        if self.watched == workspaces {
             return;
         }
-        self.watched = workspace;
+        self.watched = workspaces;
         self.look(cx);
     }
 
@@ -73,26 +73,26 @@ impl Trees {
 
     /// Looks now, and again and again.
     pub fn look(&mut self, cx: &mut Context<Self>) {
-        let Some(workspace) = self.watched.clone() else {
-            self.looking = None;
-            return;
-        };
-        self.looking = Some(cx.spawn(async move |trees, cx| {
-            loop {
-                let started = Instant::now();
-                let Ok(backend) = trees.read_with(cx, |trees, _| trees.backend.clone()) else { return };
-                let request = Request::Look { workspace: workspace.clone(), look: Look::Changes };
-                let reply = off_thread(move || backend.request(request)).recv().await;
-                let took = started.elapsed();
-                let Ok(pause) = trees.update(cx, |trees, cx| {
-                    trees.receive(&workspace, reply.ok(), cx);
-                    pause(took, trees.is_window_active)
-                }) else {
-                    return;
-                };
-                cx.background_executor().timer(pause).await;
-            }
-        }));
+        self.looking.clear();
+        for workspace in self.watched.clone() {
+            let task = cx.spawn(async move |trees, cx| {
+                loop {
+                    let started = Instant::now();
+                    let Ok(backend) = trees.read_with(cx, |trees, _| trees.backend.clone()) else { return };
+                    let request = Request::Look { workspace: workspace.clone(), look: Look::Changes };
+                    let reply = off_thread(move || backend.request(request)).recv().await;
+                    let took = started.elapsed();
+                    let Ok(pause) = trees.update(cx, |trees, cx| {
+                        trees.receive(&workspace, reply.ok(), cx);
+                        pause(took, trees.is_window_active)
+                    }) else {
+                        return;
+                    };
+                    cx.background_executor().timer(pause).await;
+                }
+            });
+            self.looking.push(task);
+        }
     }
 
     fn receive(&mut self, workspace: &WorkspaceId, reply: Option<Result<Reply, Failure>>, cx: &mut Context<Self>) {

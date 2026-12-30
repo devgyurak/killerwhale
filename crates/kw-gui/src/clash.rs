@@ -113,6 +113,8 @@ impl Shell {
         let step = order.and_then(|order| order.steps.iter().find(|step| step.workspace == *own));
         let then = step.and_then(|step| step.conflict.clone());
         self.clash = Some(Clash { project, then, own: own.clone(), sides, _signals: signals });
+        self.follow_tree(cx);
+        self.watch_tree(cx);
         cx.notify();
     }
 
@@ -127,6 +129,7 @@ impl Shell {
         let back = self.button("back-to-merges", t!("\u{2039} Merge order"), false, cx);
         let back = back.on_click(cx.listener(|shell, _, _, cx| {
             shell.clash = None;
+            shell.watch_tree(cx);
             cx.notify();
         }));
         let names = match &clash.sides[..] {

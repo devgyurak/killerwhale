@@ -903,7 +903,7 @@ impl Shell {
     }
 
     /// Hands the newest state of the working tree to the views of its changes.
-    fn follow_tree(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow_tree(&mut self, cx: &mut Context<Self>) {
         self.tell_changes(cx);
         self.mark_review_views(cx);
         for open in &self.reviews {
@@ -975,7 +975,7 @@ impl Shell {
     }
 
     /// git is asked only while somebody sees what it says.
-    fn watch_tree(&self, cx: &mut Context<Self>) {
+    pub(crate) fn watch_tree(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         // Language servers hear from us what others write.
         let asks_servers = store.settings.edit.asks_servers;
@@ -991,7 +991,26 @@ impl Shell {
         // The names of files have the colors of their changes.
         let needs_marks = matches!(store.ui.side, Some(Side::Changes | Side::Files));
         let is_seen = store.connection == Connection::Live && (needs_marks || is_shown);
-        let watched = store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone());
+        let mut watched: Vec<_> =
+            store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone()).into_iter().collect();
+        let merges = store.connection == Connection::Live
+            && store.layout().is_some_and(|layout| {
+                layout
+                    .groups()
+                    .into_iter()
+                    .filter_map(|group| group.visible())
+                    .any(|tab| matches!(tab.content, Content::Merges))
+            });
+        if merges && let Some(clash) = &self.clash {
+            let selected = store.selected().map(|workspace| &workspace.project);
+            if selected == Some(&clash.project) {
+                for (workspace, _) in clash.sides() {
+                    if !watched.contains(workspace) {
+                        watched.push(workspace.clone());
+                    }
+                }
+            }
+        }
         self.trees.update(cx, |trees, cx| trees.watch(watched, cx));
     }
 
