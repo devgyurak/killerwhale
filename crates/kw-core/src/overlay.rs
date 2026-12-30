@@ -168,8 +168,9 @@ fn fit_with(
                 if !known {
                     conflicts.push(pair);
                 }
-            } else if capped.is_some_and(|capped| capped.contains(other))
-                || clash.conflict.count as usize > clash.conflict.files.len()
+            } else if (capped.is_some_and(|capped| capped.contains(other))
+                || by.iter().any(|share| share.workspace == *other))
+                && clash.conflict.count as usize > clash.conflict.files.len()
             {
                 is_unknown = true;
             }
@@ -315,7 +316,9 @@ pub fn lay_files_with_caps<'a>(
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else if capped.contains(other) || clash.conflict.count as usize > clash.conflict.files.len() {
+                } else if (capped.contains(other) || by.iter().any(|own| own.workspace == *other))
+                    && clash.conflict.count as usize > clash.conflict.files.len()
+                {
                     unknown = true;
                 }
             }
@@ -807,6 +810,20 @@ mod tests {
 
         // Then
         assert_eq!(files[0].fit, Fit::Unknown);
+    }
+
+    #[test]
+    fn given_truncated_clash_when_other_worktree_does_not_touch_the_file_then_it_stays_alone() {
+        // Given
+        let login = [file("a.rs", None)];
+        let cart = [file("b.rs", None)];
+        let findings = findings(&["other.rs"], 51, &[]);
+
+        // When
+        let files = lay_files([(&id("login"), &login[..]), (&id("cart"), &cart[..])], Some(&findings));
+
+        // Then
+        assert_eq!(files.iter().map(|file| &file.fit).collect::<Vec<_>>(), [&Fit::Alone, &Fit::Alone]);
     }
 
     #[test]

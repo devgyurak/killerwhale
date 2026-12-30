@@ -58,7 +58,7 @@ Before and after are read from git and from the disk, each file that stayed the 
 - Supertypes stand above, wide rows are divided, and lines from one class share their way. <!-- sync: crates/kw-core/src/classes/layout.rs::arrange -->
 - A changed class lists its changed members and counts the others.
 - A click on a class or a member goes to its lines.
-- A conflict comparison keeps only the classes changed, or with a changed relation, in its fixed file set and their neighbours in the picture, and its member jumps stay within that set.
+- A conflict comparison asks for classes changed, or with a changed relation, in its fixed file set and their neighbours before the 300-class limit, shows them in the picture, keeps its member jumps within that set, hides the class finder, and limits what it looks around to that set.
 - Any class can be found by name and shown with what is around it, also when nothing has changed.
 - It is moved and magnified as described in [the window](window.md#agents-tab). <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
 - When it becomes smaller while somebody looks at its end, it moves back into sight.

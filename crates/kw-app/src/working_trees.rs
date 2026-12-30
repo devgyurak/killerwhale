@@ -189,6 +189,9 @@ impl WorkingTrees {
             Look::Classes { query } => {
                 let query = match query {
                     ClassQuery::Changes(Scope::Since(None)) => ClassQuery::Changes(Scope::Since(Some(base()?))),
+                    ClassQuery::ChangesIn { scope: Scope::Since(None), paths } => {
+                        ClassQuery::ChangesIn { scope: Scope::Since(Some(base()?)), paths }
+                    }
                     query => query,
                 };
                 let answer = self.classes.classes(worktree, &query);

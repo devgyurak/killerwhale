@@ -57,7 +57,7 @@ use crate::store::{Connection, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
-use crate::trees::Trees;
+use crate::trees::{Trees, TreesSignal};
 
 const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
@@ -381,6 +381,7 @@ impl Shell {
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
+            cx.subscribe(&trees, |shell, _, &TreesSignal::Polled, cx| shell.poll_pinned(cx)),
             cx.subscribe_in(&changes, window, |shell, _, signal, window, cx| match signal {
                 ChangesSignal::Review(file) => shell.review(Scope::Uncommitted, file.clone(), window, cx),
                 ChangesSignal::Discard(workspace, files) => {
@@ -834,11 +835,13 @@ impl Shell {
         let (store, style) = (self.store.clone(), self.store.read(cx).settings.review);
         let font = terminal::font(&self.settings, cx);
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
-        let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
-            shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
-            shell.keep_style(cx);
-            // The title bar says what is in front.
-            cx.notify();
+        let signals = cx.subscribe(&view, |shell, _, signal, cx| {
+            if let ReviewSignal::Styled(style) = signal {
+                shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
+                shell.keep_style(cx);
+                // The title bar says what is in front.
+                cx.notify();
+            }
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -877,6 +880,12 @@ impl Shell {
             let in_view = selected.as_ref() == Some(&open.workspace)
                 && shown.iter().any(|content| matches!(content, Content::Review(scope) if *scope == open.scope));
             open.view.update(cx, |view, cx| view.set_in_view(in_view, cx));
+        }
+    }
+
+    fn poll_pinned(&mut self, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            open.view.update(cx, |view, cx| view.poll_pinned(cx));
         }
     }
 

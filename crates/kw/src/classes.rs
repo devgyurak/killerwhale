@@ -192,7 +192,7 @@ fn linked<'t>(texts: impl Iterator<Item = &'t Text>) -> ClassMap {
 fn find(question: &Question) -> Result<ClassAnswer> {
     let git = SystemGit::default();
     let scope = match &question.query {
-        ClassQuery::Changes(scope) => Some(scope),
+        ClassQuery::Changes(scope) | ClassQuery::ChangesIn { scope, .. } => Some(scope),
         ClassQuery::Around(_) | ClassQuery::Names => None,
     };
     let files = git.sources(&question.worktree, scope, wants)?;
@@ -219,10 +219,14 @@ fn find(question: &Question) -> Result<ClassAnswer> {
             return Ok(ClassAnswer::Names(names.collect()));
         }
         ClassQuery::Around(ids) => around(&map, &ids.iter().cloned().collect()),
-        ClassQuery::Changes(_) => {
+        ClassQuery::Changes(_) | ClassQuery::ChangesIn { .. } => {
             let same = after.iter().zip(new).filter(|((path, _), _)| !changed.contains(path));
             let old = linked(same.map(|(_, text)| text).chain(old).flatten());
-            let changes = compare(&old, &map);
+            let mut changes = compare(&old, &map);
+            if let ClassQuery::ChangesIn { paths, .. } = &question.query {
+                let paths: BTreeSet<_> = paths.iter().cloned().collect();
+                changes.keep_paths(&paths);
+            }
             let is_changed = |class: &&ClassChange| class.change != Change::Same;
             let names: HashSet<_> = changes.classes.iter().filter(is_changed).map(|it| it.class.name.clone()).collect();
             // A class can have moved away from a file that is still there. One that the file still has is another one of that

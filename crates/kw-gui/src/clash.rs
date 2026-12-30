@@ -70,17 +70,27 @@ impl Shell {
         let sides = sides.into_iter().map(|(name, workspace, scope)| {
             let (store, font, only) = (store.clone(), font.clone(), only.clone());
             let review = cx.new(|cx| Review::new(workspace, scope, store, style, font, cx).only(only, file.0.clone()));
-            signals.push(cx.subscribe(&review, |shell, _, ReviewSignal::Styled(style), cx| {
-                let ReviewStyle { wraps, shows_whitespace, .. } = *style;
-                shell.store.update(cx, |store, cx| {
-                    store.change_settings(
-                        |settings| {
-                            (settings.review.wraps, settings.review.shows_whitespace) = (wraps, shows_whitespace);
-                        },
-                        cx,
-                    );
-                });
-                shell.keep_style(cx);
+            signals.push(cx.subscribe(&review, |shell, _, signal, cx| match signal {
+                ReviewSignal::Styled(style) => {
+                    let ReviewStyle { wraps, shows_whitespace, .. } = *style;
+                    shell.store.update(cx, |store, cx| {
+                        store.change_settings(
+                            |settings| {
+                                (settings.review.wraps, settings.review.shows_whitespace) = (wraps, shows_whitespace);
+                            },
+                            cx,
+                        );
+                    });
+                    shell.keep_style(cx);
+                }
+                ReviewSignal::Classes { shows } => {
+                    if let Some(clash) = &shell.clash {
+                        for side in clash.reviews() {
+                            side.update(cx, |review, cx| review.choose_classes(*shows, cx));
+                        }
+                    }
+                    cx.notify();
+                }
             }));
             (name, review)
         });

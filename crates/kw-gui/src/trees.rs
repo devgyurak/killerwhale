@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Task};
+use gpui::{Context, EventEmitter, Task};
 use kw_app::api::{Edit, Failure, FailureKind, Look, Reply, Request};
 use kw_core::id::WorkspaceId;
 use kw_core::source_control::WorkingTree;
@@ -24,6 +24,12 @@ pub struct Known {
     /// Why the last look failed. `tree` is older then.
     pub error: Option<String>,
 }
+
+pub enum TreesSignal {
+    Polled,
+}
+
+impl EventEmitter<TreesSignal> for Trees {}
 
 pub struct Trees {
     backend: Shared,
@@ -105,7 +111,7 @@ impl Trees {
             cx.notify();
         } else if known.tree.is_some() {
             // A pinned path beyond a cap may have changed while the capped snapshot stayed equal.
-            cx.notify();
+            cx.emit(TreesSignal::Polled);
         }
     }
 

@@ -291,6 +291,12 @@ fn names_of(classes: &[ClassChange]) -> HashSet<String> {
 #[serde(rename_all = "snake_case")]
 pub enum ClassQuery {
     Changes(Scope),
+    /// Changes of only these files, and their neighbours, before the class limit.
+    ChangesIn {
+        scope: Scope,
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     /// These classes as they are now, by their ids, with their neighbours.
     Around(Vec<String>),
     /// All there are, to choose from.
@@ -384,14 +390,30 @@ impl ClassChanges {
             .flat_map(|relation| [relation.relation.from.as_str(), relation.relation.to.as_str()])
             .collect();
         self.classes.retain(|class| {
-            if class.change == Change::Same {
-                changed.contains(&class.class.id)
-                    || shown.contains(class.class.id.as_str()) && class.class.kind != ClassKind::File
-            } else {
-                changed.contains(&class.class.id)
-            }
+            let is_shown = shown.contains(class.class.id.as_str())
+                && (class.change != Change::Same || class.class.kind != ClassKind::File);
+            changed.contains(&class.class.id) || is_shown
         });
         self.unresolved.retain(|unresolved| changed.contains(&unresolved.class));
+        self.namesakes.retain(|namesake| paths.contains(&namesake.path));
+    }
+
+    /// Keeps only classes in these files and the relations between them.
+    pub fn keep_places(&mut self, paths: &BTreeSet<PathBuf>) {
+        let touches = |class: &ClassChange| {
+            class.class.places.iter().any(|place| paths.contains(&place.path))
+                || class
+                    .origin
+                    .as_ref()
+                    .and_then(|origin| origin.place.as_ref())
+                    .is_some_and(|place| paths.contains(&place.path))
+        };
+        self.classes.retain(touches);
+        let kept: HashSet<&str> = self.classes.iter().map(|class| class.class.id.as_str()).collect();
+        self.relations.retain(|relation| {
+            kept.contains(relation.relation.from.as_str()) && kept.contains(relation.relation.to.as_str())
+        });
+        self.unresolved.retain(|unresolved| kept.contains(unresolved.class.as_str()));
         self.namesakes.retain(|namesake| paths.contains(&namesake.path));
     }
 
@@ -1030,6 +1052,45 @@ mod tests {
         // Then
         assert_eq!(seen(&changes), [("A", Change::Same), ("B", Change::Same), ("C", Change::Same)]);
         assert_eq!(changes.relations.len(), 2);
+    }
+
+    #[test]
+    fn given_changed_neighbour_in_another_file_when_keeping_that_file_then_the_neighbour_stays() {
+        // Given
+        let at = |id: &str, file: &str, text: u64| {
+            let places = vec![Place { path: file.into(), first: 1, last: 3 }];
+            Class { id: id.into(), places, ..class(id, vec![member("m", "int", text)]) }
+        };
+        let old = map(vec![at("A", "a.rs", 1)], vec![]);
+        let new =
+            map(vec![at("A", "a.rs", 2), at("Base", "base.rs", 1)], vec![relation("A", RelationKind::Extends, "Base")]);
+        let mut changes = compare(&old, &new);
+
+        // When
+        changes.keep_paths(&BTreeSet::from([PathBuf::from("a.rs")]));
+
+        // Then
+        assert_eq!(seen(&changes), [("A", Change::Changed), ("Base", Change::Added)]);
+        assert_eq!(changes.relations.len(), 1);
+    }
+
+    #[test]
+    fn given_classes_of_two_files_when_keeping_one_places_then_only_that_file_stays() {
+        // Given
+        let at = |id: &str, file: &str| {
+            let places = vec![Place { path: file.into(), first: 1, last: 3 }];
+            Class { id: id.into(), places, ..class(id, vec![member("m", "int", 1)]) }
+        };
+        let classes = vec![at("A", "a.rs"), at("B", "b.rs")];
+        let mut around =
+            around(&map(classes, vec![relation("A", RelationKind::Holds, "B")]), &HashSet::from(["A".to_owned()]));
+
+        // When
+        around.keep_places(&BTreeSet::from([PathBuf::from("a.rs")]));
+
+        // Then
+        assert_eq!(seen(&around), [("A", Change::Same)]);
+        assert!(around.relations.is_empty());
     }
 
     #[test]

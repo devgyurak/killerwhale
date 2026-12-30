@@ -182,12 +182,13 @@ impl ClassView {
             return;
         }
         let asked = Instant::now();
-        self.ask(ClassQuery::Changes(self.scope.clone()), cx, move |view, answer, cx| {
+        let query = match &self.only {
+            Some(paths) => ClassQuery::ChangesIn { scope: self.scope.clone(), paths: paths.iter().cloned().collect() },
+            None => ClassQuery::Changes(self.scope.clone()),
+        };
+        self.ask(query, cx, move |view, answer, cx| {
             match answer {
-                Ok(ClassAnswer::Report(mut report)) => {
-                    if let Some(only) = &view.only {
-                        report.changes.keep_paths(only);
-                    }
+                Ok(ClassAnswer::Report(report)) => {
                     view.error = None;
                     view.report = Some(*report);
                     view.arrange();
@@ -226,7 +227,12 @@ impl ClassView {
                 return;
             }
             match answer {
-                Ok(ClassAnswer::Report(report)) => view.nearby = Some(*report),
+                Ok(ClassAnswer::Report(mut report)) => {
+                    if let Some(only) = &view.only {
+                        report.changes.keep_places(only);
+                    }
+                    view.nearby = Some(*report);
+                }
                 Ok(ClassAnswer::Names(_)) => {}
                 Err(failure) => view.error = Some(failure.message),
             }
@@ -244,6 +250,9 @@ impl ClassView {
     }
 
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            return;
+        }
         if self.finder.take().is_some() {
             cx.notify();
             return;
@@ -307,10 +316,12 @@ impl ClassView {
                     view.look_around(cx);
                 })))
             })
-            .child(
-                button("classes-find", t!("Find class"))
-                    .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
-            )
+            .when(self.only.is_none(), |bar| {
+                bar.child(
+                    button("classes-find", t!("Find class"))
+                        .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
+                )
+            })
     }
 
     /// What the picture does not show, so that nobody takes it for everything.

@@ -23,7 +23,7 @@ In short:
 
 ## Limits
 
-- 1000 files per area, files up to 10 MiB, and comparisons up to 6,000,000 bytes and 120,000 lines per side. A path-specific request reads the uncapped metadata of one or several paths in one scan, including both uncommitted entries, rename sources, line counts, and disk stamps; asking for a rename's old path also includes the newer entry at its destination. `kw changes --all` gives the shared layout the capped worktrees so its unknown overlaps match those of the window.
+- 1000 files per area, files up to 10 MiB, and comparisons up to 6,000,000 bytes and 120,000 lines per side. A path-specific request reads the uncapped metadata of one or several paths in one scan, including both uncommitted entries, rename sources, line counts, and disk stamps; asking for a rename's old path also includes the newer entry at its destination, and path-filtered class requests resolve the default branch the same way as unfiltered class changes. `kw changes --all` gives the shared layout the capped worktrees so its unknown overlaps match those of the window.
 - What is left out is counted or named. <!-- sync: crates/kw-core/src/source_control.rs::MOST_FILES --> <!-- sync: crates/kw-core/src/diff.rs::compare -->
 
 ## One change at a time

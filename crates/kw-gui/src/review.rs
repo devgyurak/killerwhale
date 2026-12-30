@@ -49,6 +49,7 @@ actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, Togg
 /// What another part of the window has to do.
 pub enum ReviewSignal {
     Styled(ReviewStyle),
+    Classes { shows: bool },
 }
 
 impl gpui::EventEmitter<ReviewSignal> for Review {}
@@ -63,6 +64,8 @@ pub struct Review {
     style: ReviewStyle,
     /// A file or member was opened, so this view shows lines while the saved preference stays as it is.
     preview_lines: bool,
+    /// The preview state before the latest destination lookup, to restore if it fails.
+    preview_before: bool,
     /// The dedicated class diagram command opened classes locally while the saved preference stays as it is.
     local_classes: bool,
     font: Font,
@@ -208,6 +211,7 @@ impl Review {
             list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
             style,
             preview_lines: false,
+            preview_before: false,
             local_classes: false,
             font,
             loading: HashSet::new(),
@@ -260,6 +264,13 @@ impl Review {
             if is_in_view && !self.extra.is_empty() {
                 self.refresh_pinned(cx);
             }
+        }
+    }
+
+    /// A working-tree poll finished without a new snapshot.
+    pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
+        if self.in_view && !self.extra.is_empty() {
+            self.refresh_pinned(cx);
         }
     }
 
@@ -440,11 +451,18 @@ impl Review {
                 let matches = |file: &ChangedFile| {
                     paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
                 };
+                let only = review.only.clone();
+                let is_allowed = |file: &ChangedFile| match &only {
+                    None => true,
+                    Some((only, _)) => {
+                        only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
+                    }
+                };
                 let replacements: Vec<(ChangedFile, Comparison)> = match reply {
                     Ok(Reply::WorkingTree(tree)) => tree
                         .files
                         .into_iter()
-                        .filter(|file| file.area != Area::Conflicts && matches(file))
+                        .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
                         .map(|file| {
                             let comparison =
                                 if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
@@ -454,12 +472,18 @@ impl Review {
                     Ok(Reply::ChangeSet(set)) => set
                         .files
                         .into_iter()
-                        .filter(|file| file.area != Area::Conflicts && matches(file))
+                        .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
                         .map(|file| (file, set.comparison.clone()))
                         .collect(),
-                    _ => {
+                    Err(failure) => {
                         review.refresh_again = false;
-                        review.pinned_error = Some(t!("The file could not be read").to_owned());
+                        review.pinned_error = Some(failure.message);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(_) => {
+                        review.refresh_again = false;
+                        review.pinned_error = Some(t!("the daemon gave another answer").to_owned());
                         cx.notify();
                         return;
                     }
@@ -478,9 +502,9 @@ impl Review {
                     })
                     .map(|(file, _)| (file.area, file.path.clone()))
                     .collect();
-                review.extra.retain(|(file, _)| !matches(file));
+                review.extra.retain(|(file, _)| !matches(file) && is_allowed(file));
                 review.extra.extend(replacements);
-                let mut files = review.listed.clone();
+                let mut files: Vec<_> = review.listed.iter().filter(|(file, _)| is_allowed(file)).cloned().collect();
                 for (file, comparison) in &review.extra {
                     let key = (file.area, file.path.clone());
                     if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
@@ -532,6 +556,7 @@ impl Review {
     }
 
     fn clear_destination(&mut self) {
+        self.preview_before = self.preview_lines;
         self.awaited = None;
         self.wanted = None;
         self.goal = None;
@@ -669,7 +694,7 @@ impl Review {
                         return;
                     }
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
                     cx.notify();
                 });
                 return;
@@ -678,11 +703,20 @@ impl Review {
                 if review.navigation != token {
                     return;
                 }
-                let Ok(Reply::ChangeSet(set)) = reply else {
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
-                    cx.notify();
-                    return;
+                let set = match reply {
+                    Ok(Reply::ChangeSet(set)) => *set,
+                    Err(failure) => {
+                        review.open_error = Some(failure.message);
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                        return;
+                    }
+                    Ok(_) => {
+                        review.open_error = Some(t!("the daemon gave another answer").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                        return;
+                    }
                 };
                 let file = set
                     .files
@@ -695,7 +729,9 @@ impl Review {
                     .min_by_key(|file| file.area == Area::Staged);
                 let Some(file) = file else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
+                    review.awaited = None;
+                    review.awaited_lines = false;
                     cx.notify();
                     return;
                 };
@@ -707,7 +743,7 @@ impl Review {
                     }
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
                 }
                 cx.notify();
             });
@@ -727,7 +763,7 @@ impl Review {
                         return;
                     }
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
                     cx.notify();
                 });
                 return;
@@ -736,11 +772,20 @@ impl Review {
                 if review.navigation != token {
                     return;
                 }
-                let Ok(Reply::WorkingTree(tree)) = reply else {
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
-                    cx.notify();
-                    return;
+                let tree = match reply {
+                    Ok(Reply::WorkingTree(tree)) => *tree,
+                    Err(failure) => {
+                        review.open_error = Some(failure.message);
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                        return;
+                    }
+                    Ok(_) => {
+                        review.open_error = Some(t!("the daemon gave another answer").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                        return;
+                    }
                 };
                 let files: Vec<_> = tree
                     .files
@@ -753,7 +798,9 @@ impl Review {
                     .collect();
                 if files.is_empty() {
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
+                    review.awaited = None;
+                    review.awaited_lines = false;
                     cx.notify();
                     return;
                 }
@@ -770,7 +817,7 @@ impl Review {
                     }
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = false;
+                    review.preview_lines = review.preview_before;
                 }
                 cx.notify();
             });
@@ -934,6 +981,15 @@ impl Review {
 
     pub fn shows_classes(&self) -> bool {
         !self.preview_lines && (self.local_classes || self.style.shows_classes)
+    }
+
+    /// A switch or the command for classes: conflict comparisons ask the shell to switch every side together.
+    pub fn ask_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            cx.emit(ReviewSignal::Classes { shows });
+        } else {
+            self.choose_classes(shows, cx);
+        }
     }
 
     /// A switch or the command for classes, which changes the saved preference.
@@ -1294,7 +1350,7 @@ impl Review {
         let ReviewStyle { is_split, wraps, shows_whitespace, .. } = self.style;
         let is_part = self.only.is_some();
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);
-        let switch = |shows: bool| cx.listener(move |review, _, _, cx| review.choose_classes(shows, cx));
+        let switch = |shows: bool| cx.listener(move |review, _, _, cx| review.ask_classes(shows, cx));
         let bar = div()
             .flex()
             .flex_none()
@@ -1429,12 +1485,8 @@ impl Render for Review {
                 review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
             }))
             .on_action(cx.listener(|review, _: &ToggleClasses, _, cx| {
-                if review.only.is_some() {
-                    cx.propagate();
-                    return;
-                }
                 let shows = !review.shows_classes();
-                review.choose_classes(shows, cx);
+                review.ask_classes(shows, cx);
             }))
             .size_full()
             .flex()
