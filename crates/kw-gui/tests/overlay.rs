@@ -270,6 +270,18 @@ fn renamed_files(request: &Request) -> Option<Result<Reply, Failure>> {
     }
 }
 
+fn renamed_files_with_other_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    if matches!(request, Request::FindConflicts { .. }) {
+        let mut found = findings();
+        found.clashes = serde_json::from_value(json!([{
+            "one": "ws_2", "other": "ws_3", "conflict": {"files": ["src/other"], "count": 1}, "since": 0,
+        }]))
+        .unwrap();
+        return Some(Ok(Reply::Conflicts(found)));
+    }
+    renamed_files(request)
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -458,6 +470,20 @@ fn given_isolated_worktree_with_two_renames_when_another_shares_one_name_then_bo
 
     // Then
     assert_eq!(listed(&desk), ["src/other: ws_2 (fits)", "src/shared: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_only_one_rename_conflicts_then_only_its_row_says_so() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_files_with_other_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["src/other: ws_2 (conflict)", "src/shared: ws_2 (fits)"]);
 }
 
 /// `check_out()` of the class picture.
@@ -845,7 +871,9 @@ fn given_isolated_worktree_removed_while_the_tab_is_hidden_when_it_returns_then_
 
     // Then
     assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_3")), "{alone:?}");
-    assert!(listed(&desk).iter().any(|line| line.contains("ws_2")), "{:?}", listed(&desk));
+    let shown = listed(&desk);
+    assert!(shown.iter().any(|line| line.contains("ws_2")), "{shown:?}");
+    assert!(shown.iter().all(|line| !line.contains("ws_3")), "{shown:?}");
 }
 
 #[test]

@@ -22,11 +22,12 @@ use crate::theme::{self, Palette, dp};
 use crate::tour::Stop;
 
 const HIGH: f32 = 24.0;
-/// Of each view, so that they stay in place whichever is shown. All get more when one of them has a longer name.
-const WIDE: f32 = 88.0;
+/// Of each view, so that they stay in place whichever is shown and look the same across fonts. All get more when one of
+/// them has a longer name.
+const WIDE: f32 = 112.0;
 /// In a narrower window they have only their signs, so that the name of the worktree can still be read. With the three
 /// current labels and the usual text size the names give way below 918 points; a longer label adds its width.
-const ROOM: f32 = 900.0;
+const ROOM: f32 = 918.0;
 /// What a view has beside its name: its sign, and the ground around both.
 const AROUND: f32 = 24.0;
 

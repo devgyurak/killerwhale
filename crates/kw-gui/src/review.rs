@@ -56,6 +56,7 @@ impl gpui::EventEmitter<ReviewSignal> for Review {}
 pub struct Review {
     workspace: WorkspaceId,
     scope: Scope,
+    store: Entity<Store>,
     backend: Shared,
     pub sheet: Sheet,
     list: ListState,
@@ -169,7 +170,7 @@ impl Review {
         sheet.split(style.is_split);
         let backend = store.read(cx).backend().clone();
         let focus = cx.focus_handle();
-        let notes = cx.new(|cx| Notes::new(workspace.clone(), store, focus.clone(), cx));
+        let notes = cx.new(|cx| Notes::new(workspace.clone(), store.clone(), focus.clone(), cx));
         let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
             NotesSignal::Resized => {
                 review.list.remeasure();
@@ -180,6 +181,7 @@ impl Review {
         let mut review = Self {
             workspace,
             scope,
+            store,
             backend,
             sheet,
             list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
@@ -535,14 +537,19 @@ impl Review {
 
     /// A switch or the command for classes, which changes the saved preference.
     pub(crate) fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
-        let before = self.style;
+        if self.store.read(cx).settings.review.shows_classes != shows {
+            self.store.update(cx, |store, cx| {
+                store.change_settings(|settings| settings.review.shows_classes = shows, cx);
+            });
+        }
+        if self.store.read(cx).settings.review.shows_classes != shows {
+            return;
+        }
         let was_preview = self.preview_lines;
+        let changed = self.style.shows_classes != shows;
         self.preview_lines = false;
         self.style.shows_classes = shows;
-        if self.style != before {
-            cx.emit(ReviewSignal::Styled(self.style));
-        }
-        if self.style != before || was_preview {
+        if changed || was_preview {
             cx.notify();
         }
     }

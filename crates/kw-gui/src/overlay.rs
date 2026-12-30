@@ -16,10 +16,12 @@ use kw_core::classes::layout::Size;
 use kw_core::classes::{Change, ClassAnswer, ClassQuery, ClassReport, MOST_CLASSES, Place};
 use kw_core::git::ChangeKind;
 use kw_core::id::{ProjectId, WorkspaceId};
-use kw_core::overlay::{FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files};
+use kw_core::overlay::{
+    FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files, lay_files_isolated,
+};
 use kw_core::path::FileName;
 use kw_core::radar::Findings;
-use kw_core::source_control::{ChangeSet, Scope, by_number, short_ref};
+use kw_core::source_control::{ChangeSet, Scope, short_ref};
 
 use crate::classes::gaps_of;
 use crate::diagram::{By, Card, Clicked, Drawing, Line, Row};
@@ -344,8 +346,11 @@ impl Overlay {
         let state = &self.store.read(cx).state;
         let own = state.workspaces.iter().filter(|workspace| Some(&workspace.project) == self.project.as_ref());
         let ids: Vec<_> = own.map(|workspace| workspace.id.clone()).collect();
+        let before = self.layers.len();
         self.layers.retain(|(id, _)| ids.contains(id));
-        if self.isolated.as_ref().is_some_and(|only| !ids.contains(only)) {
+        let removed = self.layers.len() != before;
+        let isolated_gone = self.isolated.as_ref().is_some_and(|only| !ids.contains(only));
+        if isolated_gone {
             self.isolated = None;
         }
         for id in &ids {
@@ -354,7 +359,11 @@ impl Overlay {
             }
         }
         self.layers.sort_by_key(|(own, _)| ids.iter().position(|id| id == own));
-        cx.notify();
+        if removed || isolated_gone {
+            self.arrange(cx);
+        } else {
+            cx.notify();
+        }
         ids
     }
 
@@ -443,28 +452,8 @@ impl Overlay {
             .filter(|file| file.is_shared())
             .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
             .collect();
-        let files = if self.isolated.is_some() {
-            let visible = || {
-                self.layers
-                    .iter()
-                    .filter(|(id, _)| self.is_shown(id))
-                    .filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])))
-            };
-            let mut files = lay_files(visible(), findings);
-            for file in &mut files {
-                if let Some(full) = all_files.iter().find(|full| file.by.iter().any(|own| full.by.contains(own))) {
-                    file.fit.clone_from(&full.fit);
-                }
-            }
-            files.sort_by(|a, b| {
-                let rank = |file: &SharedFile| match file.fit {
-                    Fit::Conflicts(_) => 0,
-                    Fit::Fits | Fit::Unknown => 1,
-                    Fit::Alone => 2,
-                };
-                rank(a).cmp(&rank(b)).then_with(|| by_number(&a.path, &b.path))
-            });
-            files
+        let files = if let Some(only) = self.isolated.as_ref() {
+            lay_files_isolated(every(), findings, only)
         } else {
             all_files
         };

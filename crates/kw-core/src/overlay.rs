@@ -120,11 +120,9 @@ fn with_one_place<'a>(
     all
 }
 
-/// Files that conflict first, then those that several have changed, then the others.
-pub fn lay_files<'a>(
+fn grouped<'a>(
     layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
-    findings: Option<&Findings>,
-) -> Vec<SharedFile> {
+) -> Vec<(&'a Path, Vec<FileShare>)> {
     let mut places: HashMap<&Path, usize> = HashMap::new();
     let mut found: Vec<(&Path, Vec<FileShare>)> = Vec::new();
     let mut order = Vec::new();
@@ -141,19 +139,81 @@ pub fn lay_files<'a>(
             found[at].1.push(FileShare { workspace, path, kind: file.kind, lines: file.lines });
         }
     }
-    let found = with_one_place(found, &order);
-    let shared = |(name, by): (&Path, Vec<FileShare>)| {
-        let is_agreed = by.iter().all(|share| share.path == by[0].path);
-        let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
-        SharedFile { path, fit: fit(name, &by, findings), by }
-    };
-    let mut files: Vec<_> = found.into_iter().map(shared).collect();
+    with_one_place(found, &order)
+}
+
+fn sort_files(files: &mut [SharedFile]) {
     let rank = |file: &SharedFile| match file.fit {
         Fit::Conflicts(_) => 0,
         Fit::Fits | Fit::Unknown => 1,
         Fit::Alone => 2,
     };
     files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| by_number(&a.path, &b.path)));
+}
+
+/// Files that conflict first, then those that several have changed, then the others.
+pub fn lay_files<'a>(
+    layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
+    findings: Option<&Findings>,
+) -> Vec<SharedFile> {
+    let shared = |(name, by): (&Path, Vec<FileShare>)| {
+        let is_agreed = by.iter().all(|share| share.path == by[0].path);
+        let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
+        SharedFile { path, fit: fit(name, &by, findings), by }
+    };
+    let mut files: Vec<_> = grouped(layers).into_iter().map(shared).collect();
+    sort_files(&mut files);
+    files
+}
+
+/// The files of one worktree, each on its own, with the conflicts it has with hidden worktrees.
+pub fn lay_files_isolated<'a>(
+    layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
+    findings: Option<&Findings>,
+    isolated: &WorkspaceId,
+) -> Vec<SharedFile> {
+    let layers: Vec<_> = layers.into_iter().collect();
+    let hidden_layers: Vec<_> = layers.iter().copied().filter(|&(id, _)| id != isolated).collect();
+    let hidden = grouped(hidden_layers.iter().copied());
+    let mut group_of: HashMap<(WorkspaceId, PathBuf), usize> = HashMap::new();
+    for (index, (_, by)) in hidden.iter().enumerate() {
+        for share in by {
+            group_of.insert((share.workspace.clone(), share.path.clone()), index);
+        }
+    }
+    let mut by_name: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    let mut by_path: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for &(workspace, files) in &hidden_layers {
+        for file in files {
+            let Some(&index) = group_of.get(&(workspace.clone(), file.path.clone())) else { continue };
+            let name = file.original.as_deref().unwrap_or(&file.path).to_path_buf();
+            by_name.entry(name).or_default().push(index);
+            by_path.entry(file.path.clone()).or_default().push(index);
+        }
+    }
+    let mut files = Vec::new();
+    for &(workspace, own) in layers.iter().filter(|&&(id, _)| id == isolated) {
+        for file in own {
+            let name = file.original.as_deref().unwrap_or(&file.path);
+            let mut adjacent: Vec<usize> = Vec::new();
+            if let Some(indices) = by_name.get(name) {
+                adjacent.extend(indices);
+            }
+            if let Some(indices) = by_path.get(&file.path) {
+                adjacent.extend(indices);
+            }
+            adjacent.sort_unstable();
+            adjacent.dedup();
+            let share =
+                FileShare { workspace: workspace.clone(), path: file.path.clone(), kind: file.kind, lines: file.lines };
+            let mut by = vec![share.clone()];
+            for index in adjacent {
+                by.extend(hidden[index].1.iter().cloned());
+            }
+            files.push(SharedFile { path: file.path.clone(), by: vec![share], fit: fit(name, &by, findings) });
+        }
+    }
+    sort_files(&mut files);
     files
 }
 

@@ -18,6 +18,7 @@ use kw_core::source_control::{Area, ChangeSet, ChangedFile, Comparison, Content,
 use kw_core::ui::ReviewStyle;
 use kw_gui::shell::{ReviewBranch, ReviewChanges};
 use rstest::rstest;
+use serde_json::json;
 use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
@@ -325,6 +326,29 @@ fn given_delayed_file_list_when_clicking_a_class_member_then_its_lines_open_when
     // Then
     assert!(!preview);
     assert!(shows_classes(&desk));
+}
+
+#[test]
+fn given_unreadable_settings_when_choosing_classes_in_a_review_then_it_stays_lines() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk_with(selected("ws_2"), value, answering(report(), 1));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    desk.settle();
+
+    // When
+    desk.does(kw_gui::review::ToggleClasses);
+    desk.settle();
+    desk.does(kw_gui::review::ToggleWrap);
+    desk.settle();
+
+    // Then
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
 }
 
 #[test]
