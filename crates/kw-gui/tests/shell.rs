@@ -1677,6 +1677,39 @@ fn given_held_border_when_another_workspace_is_shown_before_letting_go_then_the_
     assert_eq!(shares(&desk), [500, 500]);
 }
 
+#[test]
+fn given_border_that_was_only_clicked_when_dragging_the_edge_of_the_sidebar_then_the_border_stays() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-clicked");
+    desk.click(MouseButton::Left, 727.0, 400.0);
+
+    // When
+    desk.drags_between_two_pictures((280.0, 400.0), &[(290.0, 400.0), (320.0, 400.0)]);
+    desk.lets_go((320.0, 400.0));
+
+    // Then
+    let sidebar = desk.store.read_with(&desk.cx, |store, _| store.ui.sidebar_width);
+    assert_eq!((sidebar, shares(&desk)), (Some(320), vec![500, 500]));
+}
+
+#[test]
+fn given_held_border_when_nobody_tells_that_the_button_was_let_go_of_then_it_stays_where_it_was() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-lost");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    desk.hovers_at((900.0, 400.0));
+    desk.click(MouseButton::Left, 1000.0, 400.0);
+
+    // Then
+    assert_eq!(shares(&desk), [600, 400]);
+}
+
 /// Its ground is lower than the row, but nothing may go past it.
 #[rstest]
 #[case::middle(49.0)]

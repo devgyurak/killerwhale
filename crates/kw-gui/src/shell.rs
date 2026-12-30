@@ -251,7 +251,8 @@ pub struct Shell {
     pub(crate) ghostty: Settings,
     pub(crate) places: Rc<Places>,
     pub(crate) agents_ground: Ground,
-    /// Between terminals.
+    /// Between terminals: the one the mouse was pressed on last, and the one it drags.
+    pub(crate) pressed_border: Option<HeldBorder>,
     pub(crate) held_border: Option<HeldBorder>,
     /// What was changed when `settings` were made.
     pub(crate) look: TerminalLook,
@@ -486,6 +487,7 @@ impl Shell {
             ghostty: settings,
             places: Rc::default(),
             agents_ground: Ground::default(),
+            pressed_border: None,
             held_border: None,
             look: TerminalLook::default(),
             is_welcomed: false,

@@ -31,7 +31,7 @@ use crate::tour::Stop;
 /// What is dragged along with the mouse while it holds a border. Which one is in [`HeldBorder`].
 struct BorderDrag;
 
-/// The border that the mouse was pressed on last, until it lets go.
+/// A border that the mouse was pressed on.
 pub(crate) struct HeldBorder {
     workspace: WorkspaceId,
     border: Border,
@@ -96,6 +96,9 @@ pub fn title(session: &Session) -> String {
 impl Shell {
     /// Everything right of the sidebar.
     pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.held_border = None;
+        }
         let store = self.store.read(cx);
         if store.selected().is_none() {
             return self.welcome(cx);
@@ -106,9 +109,6 @@ impl Shell {
             return self.no_tabs(cx);
         }
         let count = layout.groups().len();
-        if !cx.has_active_drag() && self.held_border.as_ref().is_some_and(|held| held.grip.is_some()) {
-            self.held_border = None;
-        }
         match layout.focused().filter(|_| self.is_zoomed) {
             Some(group) => self.group(group, true, Beside::Hidden(count - 1), window, cx),
             None => {
@@ -195,7 +195,7 @@ impl Shell {
                     let store = shell.store.read(cx);
                     let border = store.layout().and_then(|layout| layout.hold(&split, at));
                     let held = border.zip(store.ui.selected.clone());
-                    shell.held_border = held.map(|(border, workspace)| HeldBorder {
+                    shell.pressed_border = held.map(|(border, workspace)| HeldBorder {
                         workspace,
                         border,
                         pressed: event.position,
@@ -203,7 +203,12 @@ impl Shell {
                     });
                 });
                 let handle = handle.occlude().on_mouse_down(MouseButton::Left, pressed);
-                handle.on_drag(BorderDrag, |_, _, _, cx| cx.new(|_| Empty))
+                // Whoever only clicks on it may drag something else next.
+                let shell = cx.entity();
+                handle.on_drag(BorderDrag, move |_, _, _, cx| {
+                    shell.update(cx, |shell, _| shell.held_border = shell.pressed_border.take());
+                    cx.new(|_| Empty)
+                })
             });
             children.push(
                 div()
@@ -221,17 +226,20 @@ impl Shell {
         let ends: Vec<_> = (0..parts.len()).map(|at| shares[..=at].iter().sum::<f32>() / whole).collect();
         let split = Rc::new(DrawnSplit { path: path.to_vec(), is_row, ends });
         let own = split.clone();
-        let moved = cx.listener(move |shell, event: &DragMoveEvent<BorderDrag>, _, cx| {
-            // Or the button was let go of where nobody has told.
+        let moved = cx.listener(move |shell, event: &DragMoveEvent<BorderDrag>, window, cx| {
             if event.event.pressed_button == Some(MouseButton::Left) {
                 shell.move_border(&own, event.bounds, event.event.position, cx);
+            } else {
+                // Nobody has told that the button was let go of.
+                shell.held_border = None;
+                cx.stop_active_drag(window);
             }
         });
         // The mouse may have moved once more before it let go, and may be over anything by then.
         let shell = cx.entity();
         let let_go = move |bounds, (), window: &mut Window, _: &mut App| {
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && cx.has_active_drag() {
+                if phase == DispatchPhase::Capture {
                     shell.update(cx, |shell, cx| shell.move_border(&split, bounds, event.position, cx));
                 }
             });

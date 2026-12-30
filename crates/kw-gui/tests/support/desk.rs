@@ -389,6 +389,18 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
+    /// Moves the mouse without a button.
+    pub fn hovers_at(&mut self, (x, y): (f32, f32)) {
+        let moved =
+            MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() };
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(PlatformInput::MouseMove(moved), cx)
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     /// Drops files of another application, as the system tells about it.
     pub fn drops(&mut self, files: &[&Path], (x, y): (f32, f32), name: &str) {
         self.hovers(files, (x, y));
