@@ -1617,7 +1617,7 @@ fn given_program_report_from_another_group_when_the_agent_returns_then_it_is_not
 }
 
 #[test]
-fn given_shell_that_execs_an_agent_when_a_new_unmarked_title_appears_then_it_is_the_agents() {
+fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_look_then_it_is_not_the_agents() {
     // Given
     let s = setup();
     s.processes.run(200, 1, 200, "-zsh", "/w/app");
@@ -1637,7 +1637,36 @@ fn given_shell_that_execs_an_agent_when_a_new_unmarked_title_appears_then_it_is_
     s.clock.0.store(200_000, Ordering::SeqCst);
 
     // When
-    s.agents.scan(&|| title("Fix login", 150_000), &owner);
+    s.agents.scan(&|| title("cc", 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_a_new_unmarked_title_appears_after_looking_then_it_is_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+
+    // When
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "Fix login", Some(200), Some(LEADER), 200_900);
 
     // Then
     assert_eq!((s.only().title_owner, s.only().status.activity), (true, Activity::Idle));
@@ -1874,6 +1903,23 @@ fn given_child_group_title_without_activity_mark_when_read_then_the_agent_keeps_
 
     // When
     s.agents.titled(&session(), "notes.txt - VIM", Some(300), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_child_in_the_claude_group_when_an_unmarked_title_appears_then_it_does_not_own_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "notes.txt - VIM", Some(200), Some(LEADER), 200_000);
 
     // Then
     let agent = s.only();

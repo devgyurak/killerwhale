@@ -349,7 +349,6 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
         };
         if matches!(first, "fg" | "bg")
             && (rest.is_empty()
-                || rest.len() == 1
                 || rest.iter().all(|word| {
                     job_arg(word) || word.starts_with('~') || word.starts_with('/') || word.starts_with('.')
                 }))
@@ -387,6 +386,20 @@ pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
         .any(|(part, source)| starts_with_launch_command(part.trim(), source.trim(), aliases))
 }
 
+fn grok_resting_title(title: &str) -> Option<&str> {
+    let text = title.trim();
+    if text.len() < 4 {
+        return None;
+    }
+    let at = text.len() - 4;
+    if !text.is_char_boundary(at) || !text[at..].eq_ignore_ascii_case("grok") {
+        return None;
+    }
+    let before = text[..at].trim_end();
+    let rest = before.strip_suffix('-')?.trim_end();
+    (!rest.is_empty()).then_some(rest)
+}
+
 /// What a harness wrote in its terminal title about its work, without the mark of what it does. None when the title
 /// says nothing about the work, such as the name of the agent, its state, or a folder.
 pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
@@ -395,10 +408,17 @@ pub fn summary(kind: AgentKind, title: &str) -> Option<String> {
 
 /// The summary, knowing the folders it may stand for so that a title that only names one of them is no summary.
 pub fn summary_with(kind: AgentKind, title: &str, folders: &[&str]) -> Option<String> {
-    if kind == AgentKind::Grok
-        && let Some((_, session)) = grok_frame(title)
-    {
-        return session.map(str::to_owned);
+    if kind == AgentKind::Grok {
+        if let Some((_, session)) = grok_frame(title) {
+            return session.map(str::to_owned);
+        }
+        let mut resting = title;
+        while let Some(rest) = grok_resting_title(resting) {
+            resting = rest;
+        }
+        if resting != title {
+            return summary_with(AgentKind::Grok, resting, folders);
+        }
     }
     let marked = title_marks_agent(kind, title);
     let leading = title.trim_start().chars().next();
@@ -937,6 +957,18 @@ mod tests {
     }
 
     #[test]
+    fn given_grok_resting_title_when_reading_summary_then_the_suffix_is_left_out() {
+        // Given
+        let title = "Fix login - grok";
+
+        // When
+        let found = summary(AgentKind::Grok, title);
+
+        // Then
+        assert_eq!(found.as_deref(), Some("Fix login"));
+    }
+
+    #[test]
     fn given_pi_wrapper_without_spaces_before_separator_when_reading_then_marker_counts() {
         // Given
         let title = "devbox|π : fix-auth - web";
@@ -979,6 +1011,8 @@ mod tests {
     #[case::job_percent("fg %1", true)]
     #[case::job_number("exit 1", true)]
     #[case::job_option("jobs -l", true)]
+    #[case::fg_sentence("fg contrast", false)]
+    #[case::bg_sentence("bg color", false)]
     #[case::capital_prose("Jobs page pagination", false)]
     #[case::exit_prose("Exit code 137 on deploy", false)]
     fn given_title_when_checking_shell_like_then_only_job_commands_count(#[case] title: &str, #[case] expected: bool) {

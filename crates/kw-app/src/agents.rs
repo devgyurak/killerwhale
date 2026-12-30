@@ -366,6 +366,11 @@ fn title_matches_folder(agent: &Agent, title: &str) -> bool {
     agent_folders(agent).iter().any(|folder| folder_matches(title, folder))
 }
 
+/// Claude writes its own activity mark on every title; the others rest with a plain name.
+fn title_may_be_unmarked(kind: AgentKind) -> bool {
+    kind != AgentKind::Claude
+}
+
 fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
     let folders = agent_folders(agent);
     let names: Vec<&str> = folders.iter().map(String::as_str).collect();
@@ -734,6 +739,7 @@ impl Table {
                     );
                     now >= start.saturating_add(OWN_TITLE_DELAY)
                         && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && title_may_be_unmarked(agent.kind)
                         && !title_has_own_mark(agent.kind, &held.title)
                         && (!looks_like_shell_title(agent.kind, &held.title)
                             || title_matches_folder(agent, &held.title))
@@ -863,6 +869,9 @@ struct TitleCheck<'a> {
 
 fn title_is_owned(kind: AgentKind, check: &TitleCheck<'_>) -> bool {
     let marked = title_has_own_mark(kind, check.title);
+    if !title_may_be_unmarked(kind) && !marked && !check.known_content {
+        return false;
+    }
     let matches = check.in_front
         && (check.title_at >= check.began_at || marked && (check.fresh || !check.known_start) || check.known_content);
     matches
@@ -1477,8 +1486,11 @@ impl Agents {
         {
             let (title, title_at) = (place.title.as_str(), place.title_at);
             let marked = title_has_own_mark(kind, title);
-            let old =
-                !marked && (title == shell.title || title_at <= shell.seen_at || looks_like_shell_title(kind, title));
+            let old = !marked
+                && (title == shell.title
+                    || title_at <= shell.seen_at
+                    || title_at <= now
+                    || looks_like_shell_title(kind, title));
             began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
         let mut agent = Agent {
@@ -2169,7 +2181,8 @@ impl Agents {
                     let live = agent
                         .pid
                         .is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
-                    !title_has_own_mark(agent.kind, title)
+                    title_may_be_unmarked(agent.kind)
+                        && !title_has_own_mark(agent.kind, title)
                         && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
                         && live
                         && title_front_matches(
@@ -2298,7 +2311,8 @@ impl Agents {
             .values()
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
             .filter(|agent| {
-                !title_has_own_mark(agent.kind, title)
+                title_may_be_unmarked(agent.kind)
+                    && !title_has_own_mark(agent.kind, title)
                     && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
                     && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
                     && before.is_none_or(|before| {
@@ -2379,6 +2393,9 @@ impl Agents {
                             && agent.title_applied_at != title_at
                             && title_at >= start
                             && (title_at >= start.saturating_add(OWN_TITLE_DELAY) || known_content || folder_match)
+                            && (title_may_be_unmarked(agent.kind)
+                                || title_has_own_mark(agent.kind, title)
+                                || known_content)
                             && (title_has_own_mark(agent.kind, title)
                                 || known_content
                                 || folder_match
