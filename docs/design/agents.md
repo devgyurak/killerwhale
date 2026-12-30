@@ -151,7 +151,8 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - Claude Code also writes it down in `~/.claude/sessions` while it runs, so it goes on when the user has started it without our hooks, too. We look in the folder the environment of the daemon says, and then in the one from the profile of the user.
 - A note that is older than the process with its number was left behind by another one and does not count. <!-- sync: crates/kw-agents/src/claude.rs::conversation --> Another agent that never told which one it had starts anew.
 - `kw agent resume` does the same in a new terminal.
-- When the folder has moved since, or the conversation went on elsewhere later, Claude Code is told the file of the conversation instead of its id, with which it would find nothing or an older state from there. It goes on under the same id in a new file, and the newest file of an id is the one we read. <!-- sync: crates/kw-agents/src/transcripts.rs::away -->
+- When the only file of the conversation is not where Claude Code looks from the folder, or when there are several, it is told the newest file instead of the id, with which it would find nothing, an older state, or two. It goes on under the same id in a new file, and the newest file of an id is the one we read. <!-- sync: crates/kw-agents/src/transcripts.rs::resumed -->
+- Gemini CLI also keeps conversations for each folder. After a move we pass the id as before, and whether it finds the conversation from the new place was not tried. The files stay where they are.
 
 ## Prompts
 

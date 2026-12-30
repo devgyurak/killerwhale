@@ -11,9 +11,12 @@ use crate::{Client, ClientError, Endpoint, Lock};
 
 /// In the folder while it is being moved, so that the next start finishes what was cut off.
 const MARK: &str = "moving";
-/// Stays in a folder that was moved. Only this tells it from one of the same name that somebody has made on their own.
+/// Stays in a folder that was moved, and tells where it was.
 const RECORD: &str = "moved-from-killerwhale";
-/// What both of them say. A file of somebody else may have the same name.
+/// In the folder that is used when nobody asks for another one. Only this tells it from one of the same name that somebody
+/// has made on their own.
+const USUAL: &str = "usual";
+/// What all of them say. A file of somebody else may have the same name.
 const WORDS: &[u8] = b"killerwhale\n";
 
 fn is_gone(path: &Path) -> bool {
@@ -25,18 +28,23 @@ fn is_ours(file: &Path) -> bool {
     file.symlink_metadata().is_ok_and(|meta| meta.is_file()) && std::fs::read(file).is_ok_and(|words| words == WORDS)
 }
 
-/// One that says nothing yet was cut off while we wrote it. Any other file stays as it is, and is an error.
+/// It is there as a whole or not at all. A file that has the name already stays as it is, and is an error unless it is ours.
 fn write_mark(file: &Path) -> std::io::Result<()> {
-    if !is_gone(file) {
-        let is_begun = file.symlink_metadata()?.is_file() && WORDS.starts_with(&std::fs::read(file)?);
-        if !is_begun {
-            return Err(std::io::Error::new(ErrorKind::AlreadyExists, format!("{} is not ours", file.display())));
-        }
-        std::fs::remove_file(file)?;
+    if is_ours(file) {
+        return Ok(());
     }
-    let mut new = std::fs::File::create_new(file)?;
-    new.write_all(WORDS)?;
-    new.sync_all()
+    let new = file.with_extension(format!("new-{}", std::process::id()));
+    let write = || {
+        let mut written = std::fs::File::create_new(&new)?;
+        written.write_all(WORDS)?;
+        written.sync_all()?;
+        Ok(renameat_with(CWD, &new, CWD, file, RenameFlags::NOREPLACE)?)
+    };
+    write().or_else(|error| {
+        let _ = std::fs::remove_file(&new);
+        // Somebody else may have written the same at the same time.
+        if is_ours(file) { Ok(()) } else { Err(error) }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -109,13 +117,21 @@ impl DataFolder {
             Some(given) => return given.clone(),
             None => {}
         }
-        if is_gone(&old) || self.is_linked() || self.is_named() || is_ours(&new.join(RECORD)) {
+        let is_usual = [MARK, RECORD, USUAL].iter().any(|name| is_ours(&new.join(name)));
+        if is_gone(&old) || self.is_linked() || is_usual {
             return new;
         }
         // Both are there, and nothing was moved. An empty folder, that of somebody else, or one that was made to try
         // something must not hide the data of the user.
         let has_data = |folder: &Path| !is_gone(&folder.join("state.db"));
         if !self.is_begun() && has_data(&new) && !has_data(&old) { new } else { old }
+    }
+
+    /// Notes that the folder with the new name is the usual one, so that data which an older version writes under the old
+    /// name later does not take its place. The folder has to be there.
+    pub fn claim(&self) -> std::io::Result<()> {
+        let is_usual = self.given.is_none() && self.now() == self.new_place();
+        if is_usual { write_mark(&self.new_place().join(USUAL)) } else { Ok(()) }
     }
 
     /// Does it still have to be moved, or was that cut off?
@@ -159,22 +175,39 @@ impl DataFolder {
     pub fn lock_window(&self, mut wait: impl FnMut() -> bool) -> std::io::Result<Option<(Endpoint, Lock)>> {
         loop {
             let endpoint = Endpoint::new(self.now());
-            let is_moving = match endpoint.lock_window() {
-                Ok(Some(lock)) => return Ok(Some((endpoint, lock))),
-                // Whoever moves it has the lock of the daemon too, and no daemon answers.
-                Ok(None) => {
-                    let is_held = endpoint.lock()?.is_none();
-                    is_held && matches!(Client::connect(&endpoint, Caller::default()), Err(ClientError::NotRunning))
-                }
+            match self.try_window(&endpoint) {
+                Ok(Tried::Locked(lock)) => return Ok(Some((endpoint, lock))),
+                Ok(Tried::Open) => return Ok(None),
+                Ok(Tried::Moving) => {}
                 // It got its new name just now, and there is a link where we have looked.
-                Err(_) if self.now() != endpoint.home() => true,
+                Err(_) if self.now() != endpoint.home() => {}
                 Err(error) => return Err(error),
-            };
-            if !is_moving || !wait() {
+            }
+            if !wait() {
                 return Ok(None);
             }
         }
     }
+
+    fn try_window(&self, endpoint: &Endpoint) -> std::io::Result<Tried> {
+        if let Some(lock) = endpoint.lock_window()? {
+            return Ok(Tried::Locked(lock));
+        }
+        // Whoever moves the folder has the lock of the daemon too, and gives it back last. No daemon answers then.
+        if endpoint.lock()?.is_some() {
+            // It may have been given back since we have looked.
+            return Ok(endpoint.lock_window()?.map_or(Tried::Open, Tried::Locked));
+        }
+        let is_moving = matches!(Client::connect(endpoint, Caller::default()), Err(ClientError::NotRunning));
+        Ok(if is_moving { Tried::Moving } else { Tried::Open })
+    }
+}
+
+enum Tried {
+    Locked(Lock),
+    /// Another window has it.
+    Open,
+    Moving,
 }
 
 #[cfg(test)]
@@ -189,7 +222,7 @@ mod tests {
         for file in files {
             let file = home.path().join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let is_mark = file.ends_with(MARK) || file.ends_with(RECORD);
+            let is_mark = [MARK, RECORD, USUAL].iter().any(|name| file.ends_with(name));
             std::fs::write(file, if is_mark { WORDS } else { b"" }).unwrap();
         }
         home
@@ -202,6 +235,7 @@ mod tests {
     #[case::cut_off(&[".seiren/state.db", ".seiren/moving"], ".seiren", true)]
     #[case::old_one_made_again(&[".seiren/state.db", ".killerwhale/daemon.lock"], ".seiren", false)]
     #[case::two_that_have_data(&[".seiren/state.db", ".killerwhale/state.db"], ".killerwhale", false)]
+    #[case::older_version_used_since(&[".seiren/state.db", ".seiren/usual", ".killerwhale/state.db"], ".seiren", false)]
     #[case::old_one_used_after_the_move(
         &[".seiren/state.db", ".seiren/moved-from-killerwhale", ".killerwhale/state.db"], ".seiren", false
     )]
@@ -312,6 +346,8 @@ mod tests {
     #[rstest]
     #[case::text("the furniture on Friday\n")]
     #[case::more_than_our_words("killerwhale\nand more")]
+    #[case::a_part_of_our_words("killer")]
+    #[case::nothing("")]
     fn given_file_of_the_user_with_the_name_of_our_mark_when_moving_then_nothing_is_moved_and_it_stays(
         #[case] text: &str,
     ) {
@@ -350,6 +386,7 @@ mod tests {
     #[case::moved(&[".seiren/moved-from-killerwhale"], true)]
     #[case::not_finished(&[".seiren/moving"], true)]
     #[case::made_by_somebody(&[".seiren/state.db"], false)]
+    #[case::usual_since_the_beginning(&[".seiren/usual"], false)]
     #[case::another_one_there_now(&[".seiren/moved-from-killerwhale", ".killerwhale/state.db"], false)]
     fn given_folder_with_the_new_name_when_asking_where_it_was_then_only_a_moved_one_has_an_answer(
         #[case] files: &[&str],
@@ -370,7 +407,7 @@ mod tests {
         // Given
         let home = home(&[".killerwhale/state.db"]);
         let data = DataFolder::new(home.path(), None);
-        let mut held = Endpoint::new(data.now()).lock_all().unwrap();
+        let mut held = Endpoint::new(data.now()).lock_all().unwrap().ok();
 
         // When
         let locked = data.lock_window(|| {
@@ -399,5 +436,52 @@ mod tests {
         // Then
         assert!(locked.unwrap().is_none());
         assert_eq!(waited, 0);
+    }
+
+    #[test]
+    fn given_new_folder_that_was_claimed_when_an_older_version_makes_the_old_one_then_the_new_one_stays_in_use() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        let data = DataFolder::new(home.path(), None);
+        data.claim().unwrap();
+
+        // When
+        std::fs::create_dir(home.path().join(".killerwhale")).unwrap();
+        std::fs::write(home.path().join(".killerwhale/state.db"), "").unwrap();
+
+        // Then
+        assert_eq!((data.now(), data.is_due()), (home.path().join(".seiren"), false));
+    }
+
+    #[test]
+    fn given_folder_that_was_asked_for_when_claiming_then_nothing_is_written() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        let new = home.path().join(".seiren");
+
+        // When
+        DataFolder::new(home.path(), Some(new.clone())).claim().unwrap();
+
+        // Then
+        assert_eq!(std::fs::read_dir(new).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn given_move_that_ends_while_the_window_looks_when_it_opens_then_it_gets_its_lock() {
+        // Given
+        let home = home(&[".seiren/state.db"]);
+        let data = DataFolder::new(home.path(), None);
+        let mut held = Endpoint::new(data.now()).lock_all().unwrap().ok();
+        let mut waited = 0;
+
+        // When
+        let locked = data.lock_window(|| {
+            waited += 1;
+            held.take().is_some()
+        });
+
+        // Then
+        assert!(locked.unwrap().is_some());
+        assert_eq!(waited, 1);
     }
 }

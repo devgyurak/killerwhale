@@ -259,3 +259,25 @@ fn given_project_that_starts_in_a_subfolder_when_an_agent_goes_on_in_a_worktree_
     let told = std::fs::read_to_string(file).unwrap();
     assert!(told.contains("/talk-1.jsonl\n"), "{told}");
 }
+
+#[test]
+fn given_new_folder_in_use_when_an_older_version_makes_the_old_one_then_the_new_one_is_still_used() {
+    // Given
+    let home = Home::new();
+    home.kw("", &["daemon", "stop", "--force"]);
+    home.kw("", &["daemon", "start"]);
+    home.kw("", &["daemon", "stop", "--force"]);
+    let (old, new) = (home.world.path("").join(OLD), home.world.path(NEW));
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(new.join("moved-from-killerwhale")).unwrap();
+    home.kw("", &["daemon", "start"]);
+
+    // When
+    std::fs::create_dir(&old).unwrap();
+    std::fs::copy(new.join("state.db"), old.join("state.db")).unwrap();
+    std::fs::write(old.join("daemon.lock"), "").unwrap();
+
+    // Then
+    assert_eq!(home.tree(), ".seiren/worktrees/app/fix");
+    assert!(!old.join("daemon.sock").exists());
+}

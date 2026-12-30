@@ -46,8 +46,11 @@ killerwhale --version && kw --version
 say "Work in a terminal, and remove it"
 as_someone sh -c 'mkdir work && cd work && git init -q && kw project add && kw terminal create -- sleep 1000'
 sleeper=$(pgrep -u someone -x sleep) || fail "nothing runs in the terminal"
+# Its name depends on the version, and the last release is tried here as well.
+data=$(as_someone sh -c 'for folder in "$HOME/.seiren" "$HOME/.killerwhale"; do if [ -e "$folder/state.db" ]; then echo "$folder"; break; fi; done')
+[ -n "$data" ] || fail "there is no data"
 pac -R killerwhale-bin
 [ ! -e /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
-[ -d /home/someone/.seiren ] || fail "the data of the user is gone"
+[ -e "$data/state.db" ] || fail "the data of the user is gone"
 say "It works"

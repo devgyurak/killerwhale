@@ -643,6 +643,41 @@ fn given_conversation_that_went_on_elsewhere_later_when_going_on_in_its_first_fo
 }
 
 #[test]
+fn given_conversation_with_two_files_when_the_one_of_this_folder_is_the_newest_then_that_file_is_named() {
+    // Given
+    let home = Home::new();
+    let own = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let (old, new) = (".claude/projects/-before/talk-1.jsonl", format!(".claude/projects/{own}/talk-1.jsonl"));
+    home.write("w/main.ts", "");
+    home.write(old, "{}\n");
+    home.write(&new, "{}\n{}\n");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(home.path(old)).unwrap().set_modified(an_hour_ago).unwrap();
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(named, home.path(&new).to_str().unwrap());
+}
+
+#[test]
+fn given_login_shell_with_its_own_folder_for_claude_when_going_on_then_a_copy_in_the_usual_one_does_not_count() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CLAUDE_CONFIG_DIR=\"$HOME/work\"\n");
+    home.write("w/main.ts", "");
+    home.write("work/projects/-before/talk-1.jsonl", "{}\n");
+    home.write(".claude/projects/-before/talk-1.jsonl", "{}\n{}\n");
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(std::path::Path::new(&named), home.path("work/projects/-before/talk-1.jsonl"));
+}
+
+#[test]
 fn given_conversation_that_went_on_in_another_folder_when_reading_it_then_the_newest_file_is_read() {
     // Given
     let home = Home::new();

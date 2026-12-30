@@ -77,6 +77,11 @@ impl Folders<'_> {
         self.own("CLAUDE_CONFIG_DIR", ".claude")
     }
 
+    fn held_by_claude(&self, id: &str) -> Vec<PathBuf> {
+        let line = format!("{id}.jsonl");
+        entries(&self.claude().join("projects")).map(|one| one.join(&line)).filter(|path| path.is_file()).collect()
+    }
+
     /// The conversation itself, and then what its subagents have written for themselves.
     fn files(&self, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         let line = format!("{id}.jsonl");
@@ -87,8 +92,7 @@ impl Folders<'_> {
         let found = match kind {
             AgentKind::Claude => {
                 // One that goes on in another folder is written there from then on, with all that was said before.
-                let all = entries(&self.claude().join("projects")).filter_map(|one| there(one.join(&line)));
-                let main = all.max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok());
+                let main = newest(self.held_by_claude(id));
                 let own = main.iter().map(|main| main.with_extension("").join("subagents"));
                 let own: Vec<_> = own.flat_map(|folder| lines_below(&folder, 3)).collect();
                 return main.into_iter().chain(own).collect();
@@ -234,20 +238,26 @@ fn all_files(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Vec<PathBuf> {
     if is_name(id) { folders.files(kind, id) } else { Vec::new() }
 }
 
-/// The file of a conversation of Claude Code that it does not find by its id from `dir`: it is elsewhere, or went on
-/// elsewhere later. None when it does find it, or when there is no such conversation.
-pub(crate) fn away(folders: &Folders<'_>, id: &str, dir: &Path) -> Option<PathBuf> {
-    let letter = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
-    // It takes the real folder. A long name gets another end, and is then not found here; its file does as well.
-    let dir = dir.canonicalize().ok()?;
-    let own: String = dir.to_string_lossy().chars().map(letter).collect();
+/// What Claude Code has to be told to go on with a conversation in `dir`: its id when the only file of it is where Claude
+/// Code looks from there, and otherwise the newest file, because the id then finds nothing, an older state, or two. None
+/// when there is no such conversation.
+pub(crate) fn resumed(folders: &Folders<'_>, id: &str, dir: &Path) -> Option<OsString> {
     if !is_name(id) {
         return None;
     }
+    let letter = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
+    // It takes the real folder. A long name gets another end, and is then told by its file, which works as well.
+    let own: String = dir.canonicalize().ok()?.to_string_lossy().chars().map(letter).collect();
     let own = folders.claude().join("projects").join(own).join(format!("{id}.jsonl"));
-    let newest = folders.files(AgentKind::Claude, id).into_iter().next()?;
-    let time = |path: &Path| path.metadata().and_then(|meta| meta.modified()).ok();
-    (time(&own) < time(&newest)).then_some(newest)
+    let all = folders.held_by_claude(id);
+    if all == [own] {
+        return Some(id.into());
+    }
+    newest(all).map(PathBuf::into_os_string)
+}
+
+fn newest(files: Vec<PathBuf>) -> Option<PathBuf> {
+    files.into_iter().max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
 }
 
 /// Changes when something is written. None when nothing is there.

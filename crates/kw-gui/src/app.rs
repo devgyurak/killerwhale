@@ -123,6 +123,8 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
         Ok(None) => return Err(t!("its window is open already").to_owned()),
         Err(error) => return Err(t!("cannot use {home}: {error}", home = data.now().display(), error = error)),
     };
+    // Without it only an older version, used later, could take the place of this folder.
+    let _ = data.claim();
     let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application().with_assets(Assets);

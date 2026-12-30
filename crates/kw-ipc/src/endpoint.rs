@@ -39,6 +39,18 @@ fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Fields are dropped in this order.
+pub struct AllLocks {
+    _window: Lock,
+    _daemon: Lock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InUse {
+    ByDaemon,
+    ByWindow,
+}
+
 impl Endpoint {
     /// `home` is the data folder of killerwhale.
     pub fn new(home: impl Into<PathBuf>) -> Self {
@@ -78,11 +90,12 @@ impl Endpoint {
         self.lock_file("window.lock")
     }
 
-    /// Both of them, in a folder that is there: it is not created again when somebody has moved it. None when a daemon or a
-    /// window uses it.
-    pub fn lock_all(&self) -> io::Result<Option<(Lock, Lock)>> {
-        let Some(daemon) = self.lock_there("daemon.lock")? else { return Ok(None) };
-        Ok(self.lock_there("window.lock")?.map(|window| (daemon, window)))
+    /// Both of them, in a folder that is there: it is not created again when somebody has moved it. That of the daemon is
+    /// taken first and given back last, so a window that is locked alone is open.
+    pub fn lock_all(&self) -> io::Result<Result<AllLocks, InUse>> {
+        let Some(daemon) = self.lock_there("daemon.lock")? else { return Ok(Err(InUse::ByDaemon)) };
+        let window = self.lock_there("window.lock")?;
+        Ok(window.map(|window| AllLocks { _window: window, _daemon: daemon }).ok_or(InUse::ByWindow))
     }
 
     fn lock_file(&self, name: &str) -> io::Result<Option<Lock>> {

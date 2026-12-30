@@ -241,12 +241,13 @@ impl AgentPrograms for Programs {
 
     fn resuming(&self, kind: AgentKind, conversation: &str, dir: &Path) -> String {
         let (home, own) = (self.shell.home(), |name: &str| std::env::var_os(name));
-        let away = || {
-            let own = transcripts::away(&Folders { home, variable: &own }, conversation, dir);
-            own.or_else(|| transcripts::away(&Folders { home, variable: &self.theirs() }, conversation, dir))
+        // It is started in a login shell, so what that has set comes first.
+        let look = || {
+            let theirs = transcripts::resumed(&Folders { home, variable: &self.theirs() }, conversation, dir);
+            theirs.or_else(|| transcripts::resumed(&Folders { home, variable: &own }, conversation, dir))
         };
-        let file = if kind == AgentKind::Claude { away() } else { None };
-        file.and_then(|file| file.into_os_string().into_string().ok()).unwrap_or_else(|| conversation.to_owned())
+        let found = if kind == AgentKind::Claude { look() } else { None };
+        found.and_then(|found| found.into_string().ok()).unwrap_or_else(|| conversation.to_owned())
     }
 
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {

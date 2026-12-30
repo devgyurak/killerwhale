@@ -59,23 +59,27 @@ kw terminal list | grep sleep || fail "the terminal is gone"
 grep -q "$app/Contents/MacOS/kw" "$HOME/.claude/settings.json" || fail "the hooks name another place"
 [ -x "$app/Contents/MacOS/kw" ] || fail "the hooks do not find kw"
 
+# Its name depends on the version, and the last release is tried here as well.
+data="$HOME/.seiren"
+[ -e "$data/state.db" ] || data="$HOME/.killerwhale"
+
 say "Remove it"
 brew uninstall --cask "$cask"
 [ ! -e "$app" ] || fail "it is still there"
 kill -0 "$sleeper" || fail "removing has ended what ran in the terminal"
-[ -e "$HOME/.seiren/state.db" ] || fail "the data of the user is gone"
+[ -e "$data/state.db" ] || fail "the data of the user is gone"
 
 say "Remove everything but the worktrees"
-mkdir -p "$HOME/.seiren/worktrees/work"
+mkdir -p "$data/worktrees/work"
 # Only a backup of the settings makes this one.
-mkdir -p "$HOME/.seiren/backup.git"
+mkdir -p "$data/backup.git"
 # Only a limit of GitHub makes this one.
-echo 4102444800000 > "$HOME/.seiren/release-limit"
+echo 4102444800000 > "$data/release-limit"
 brew install --cask "$cask"
 kw daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
-[ -d "$HOME/.seiren/worktrees/work" ] || fail "a worktree is gone"
+[ -d "$data/worktrees/work" ] || fail "a worktree is gone"
 # The locks and the socket stay: without them nobody finds a daemon that still runs, nor its agents.
-more=$(find "$HOME/.seiren" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
+more=$(find "$data" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
 [ -z "$more" ] || fail "there is still more: $more"
 say "It works"

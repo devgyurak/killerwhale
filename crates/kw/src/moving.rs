@@ -9,19 +9,22 @@ use std::time::{Duration, Instant};
 
 use kw_app::api::Caller;
 use kw_git::SystemGit;
-use kw_ipc::{Client, ClientError, DataFolder, Endpoint, Lock};
+use kw_ipc::{AllLocks, Client, ClientError, DataFolder, Endpoint, InUse};
 use kw_store::SqliteStore;
 
 /// Somebody who starts at the same time may be moving it.
 const LONGEST_WAIT: Duration = Duration::from_secs(3);
 
 /// Holds the folder so that no daemon and no window can use it. None when one does.
-fn hold(endpoint: &Endpoint) -> Option<(Lock, Lock)> {
+fn hold(endpoint: &Endpoint) -> Option<AllLocks> {
     let until = Instant::now() + LONGEST_WAIT;
     loop {
-        // An error counts as in use.
-        if let Ok(Some(locks)) = endpoint.lock_all() {
-            return Some(locks);
+        match endpoint.lock_all() {
+            Ok(Ok(locks)) => return Some(locks),
+            // It stays open for long.
+            Ok(Err(InUse::ByWindow)) => return None,
+            // An error counts as in use.
+            Ok(Err(InUse::ByDaemon)) | Err(_) => {}
         }
         let runs = !matches!(Client::connect(endpoint, Caller::default()), Err(ClientError::NotRunning));
         if runs || Instant::now() >= until {
@@ -72,7 +75,10 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
 /// The folder to start a daemon in. It is moved now when that is due and nobody uses it, and otherwise at a later start.
 pub fn settle(data: &DataFolder) -> PathBuf {
     if !data.is_due() {
-        return data.now();
+        let folder = data.now();
+        // Without it only an older version, used later, could take its place.
+        let _ = Endpoint::new(&folder).prepare().and_then(|()| data.claim());
+        return folder;
     }
     let Some(_locks) = hold(&Endpoint::new(data.now())) else { return data.now() };
     // Somebody else may have done it while we waited.

@@ -80,8 +80,9 @@ fn is_same(one: &Path, other: &Path) -> bool {
 }
 
 /// `git worktree repair` empties the file before it writes it. A `git worktree prune` that looks at it just then, which
-/// also `git gc` runs, takes the worktree for broken and forgets it, however new it is.
-fn replace(file: &Path, link: &Path) -> std::io::Result<()> {
+/// also `git gc` runs, takes the worktree for broken and forgets it, however new it is. Nothing is changed when the file
+/// does not say `known` any more: somebody has moved the worktree with git, which has no lock for that.
+fn replace(file: &Path, known: &Path, link: &Path) -> std::io::Result<()> {
     let new = file.with_extension(format!("new-{}", std::process::id()));
     let mut line = link.as_os_str().as_bytes().to_vec();
     line.push(b'\n');
@@ -90,7 +91,12 @@ fn replace(file: &Path, link: &Path) -> std::io::Result<()> {
         written.set_permissions(file.metadata()?.permissions())?;
         written.write_all(&line)?;
         written.sync_all()?;
-        std::fs::rename(&new, file)
+        // All that takes long is done before.
+        if output_path(&std::fs::read(file)?) == known {
+            std::fs::rename(&new, file)
+        } else {
+            std::fs::remove_file(&new)
+        }
     };
     write().inspect_err(|_| {
         // Git does not look at it.
@@ -136,13 +142,12 @@ impl SystemGit {
         for submodule in submodules {
             self.follow_submodule(worktree, &submodule, now)?;
         }
-        // Last, because a worktree that git knows under its new name counts as done. Read again just before, because
-        // somebody may have moved it with git meanwhile.
+        // Last, because a worktree that git knows under its new name counts as done.
         if let Some((written, back)) = way_back(entry).map_err(failed)?
             && now(&back).as_ref() == Some(&own)
         {
             let own = if written.is_absolute() { own } else { way(entry, &own) };
-            replace(&entry.join("gitdir"), &own).map_err(failed)?;
+            replace(&entry.join("gitdir"), &written, &own).map_err(failed)?;
         }
         Ok(())
     }
@@ -185,5 +190,32 @@ impl SystemGit {
         let new = if place.is_absolute() { new } else { way(folder, &new) };
         let write = Invocation::write(worktree, &["config", "--file"]).arg(file).args(&["core.worktree"]);
         self.ok(write.arg(&new)).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::as_we_have_read_it("/old/w/.git\n", "/new/w/.git\n")]
+    #[case::moved_with_git_meanwhile("/elsewhere/w/.git\n", "/elsewhere/w/.git\n")]
+    fn given_link_of_git_when_replacing_it_then_only_what_we_have_read_is_replaced(
+        #[case] written: &str,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("gitdir");
+        std::fs::write(&file, written).unwrap();
+
+        // When
+        replace(&file, Path::new("/old/w/.git"), Path::new("/new/w/.git")).unwrap();
+
+        // Then
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }
