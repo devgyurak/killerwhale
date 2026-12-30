@@ -497,8 +497,10 @@ impl Sessions {
                 } else {
                     let recovered = [foreground, after]
                         .into_iter()
-                        .flatten()
-                        .find(|front| self.agents.titled_after(id, &title, *front, leader, now, at));
+                        .enumerate()
+                        .filter_map(|(index, front)| front.map(|front| (index == 1, front)))
+                        .find(|(after, front)| self.agents.titled_after(id, &title, *front, now, at, *after))
+                        .map(|(_, front)| front);
                     if let Some(front) = recovered {
                         session.title_front = Some(front);
                     } else {

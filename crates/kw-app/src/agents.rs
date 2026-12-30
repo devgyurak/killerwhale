@@ -342,12 +342,12 @@ fn folder_names(workspaces: &HashMap<WorkspaceId, PathBuf>, agent: &Agent) -> Ve
             return names;
         }
     }
-    path.ancestors().filter_map(|path| Some(path.file_name()?.to_str()?.to_owned())).collect()
+    path.file_name().and_then(|name| name.to_str()).map(|name| vec![name.to_owned()]).unwrap_or_default()
 }
 
 fn agent_folders(agent: &Agent) -> Vec<String> {
     if agent.folders.is_empty() {
-        agent.cwd.ancestors().filter_map(|path| Some(path.file_name()?.to_str()?.to_owned())).collect()
+        agent.cwd.file_name().and_then(|name| name.to_str()).map(|name| vec![name.to_owned()]).unwrap_or_default()
     } else {
         agent.folders.clone()
     }
@@ -1856,8 +1856,6 @@ impl Agents {
         self.save(changes);
     }
 
-    /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell. `may_be_other`: could
-    /// the folder belong to a worktree that nobody has told us about? That matters as long as git has not answered.
     /// Remembers where workspaces are, so status reading stops folder names at the workspace root.
     pub fn remember_workspaces(&self, workspaces: &[Workspace]) {
         let mut table = self.table();
@@ -1869,6 +1867,8 @@ impl Agents {
         }
     }
 
+    /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell. `may_be_other`: could
+    /// the folder belong to a worktree that nobody has told us about? That matters as long as git has not answered.
     pub fn assign(
         &self,
         owner: impl Fn(&Path) -> Option<Option<WorkspaceId>>,
@@ -2065,7 +2065,8 @@ impl Agents {
                     let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
                     let known_content =
                         known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == claim.title.trim());
-                    title_front_matches(processes, snapshot, groups, agent, front, claim.title)
+                    (claim.fresh || title_has_own_mark(agent.kind, claim.title) || known_content || agent.in_front)
+                        && title_front_matches(processes, snapshot, groups, agent, front, claim.title)
                         && title_is_owned(
                             agent.kind,
                             &TitleCheck {
@@ -2232,9 +2233,9 @@ impl Agents {
         session: &SessionId,
         title: &str,
         front: u32,
-        leader: Option<u32>,
         now: Millis,
         title_at: Millis,
+        allow_unmarked: bool,
     ) -> bool {
         let cached = self.cached(session);
         let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
@@ -2249,8 +2250,11 @@ impl Agents {
             })
         };
         if marked {
-            self.titled_at(session, title, Some(front), leader, now, title_at);
+            self.titled_at(session, title, Some(front), None, now, title_at);
             return true;
+        }
+        if !allow_unmarked {
+            return false;
         }
         let mut table = self.table();
         let owner = table
@@ -2330,7 +2334,7 @@ impl Agents {
                                 || known_content)
                             && (title_has_own_mark(agent.kind, title)
                                 || known_content
-                                || !looks_like_shell_title(agent.kind, title))
+                                || agent.in_front && !looks_like_shell_title(agent.kind, title))
                             && title_front_matches(processes, last_processes, last_groups, agent, front, title)
                     })
                     .max_by_key(|agent| agent.started_at)
