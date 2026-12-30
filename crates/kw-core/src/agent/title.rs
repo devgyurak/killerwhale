@@ -175,8 +175,14 @@ pub fn read_title_in_folders(kind: AgentKind, title: &str, folders: &[&str]) -> 
                 CodexState::Permission => Signal::NeedsYou(Need::Permission),
             });
         }
-        if !title.contains('|') && codex_state_of(title).is_some() {
-            return Some(if lower.trim() == "waiting" { Signal::NeedsYou(Need::Permission) } else { Signal::Resting });
+        if !title.contains('|')
+            && let Some(state) = codex_state_of(title)
+        {
+            return Some(match state {
+                CodexState::Busy => Signal::Working,
+                CodexState::Resting => Signal::Resting,
+                CodexState::Permission => Signal::NeedsYou(Need::Permission),
+            });
         }
     }
     // At the end only: a folder or conversation may be called anything.
@@ -986,11 +992,11 @@ mod tests {
     #[case::folder_first_ready("shop | Ready", Some(Signal::Resting))]
     #[case::spinner_over_folder_state("⠹ ready", Some(Signal::Working))]
     #[case::spinner_over_pipe_state("⠹ Fix login | done", Some(Signal::Working))]
-    #[case::plain_state_folder("running", Some(Signal::Resting))]
-    #[case::plain_starting("Starting", Some(Signal::Resting))]
-    #[case::plain_waiting("Waiting", Some(Signal::NeedsYou(Need::Permission)))]
-    #[case::plain_working("Working", Some(Signal::Resting))]
-    #[case::plain_thinking("Thinking", Some(Signal::Resting))]
+    #[case::plain_state_folder("running", Some(Signal::Working))]
+    #[case::plain_starting("Starting", Some(Signal::Working))]
+    #[case::plain_waiting("Waiting", Some(Signal::Working))]
+    #[case::plain_working("Working", Some(Signal::Working))]
+    #[case::plain_thinking("Thinking", Some(Signal::Working))]
     #[case::first_state_wins("Ready | running", Some(Signal::Resting))]
     #[case::permission_after_state("done | shop | Action Required", Some(Signal::NeedsYou(Need::Permission)))]
     fn given_codex_pipe_title_when_reading_activity_then_busy_and_rest_states_differ(

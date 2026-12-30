@@ -693,7 +693,7 @@ pub trait Processes: Send + Sync {
     fn parent_of(&self, pid: u32) -> Option<u32>;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;
-    /// The same as a time, to compare with that of a file. Exact to a second or two.
+    /// The same as a time, to compare with that of a file and with title times. Precise enough to tell 100 ms apart.
     fn began(&self, pid: u32) -> Option<SystemTime>;
     /// What happens in the terminal of a process. None when that cannot be told.
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse>;

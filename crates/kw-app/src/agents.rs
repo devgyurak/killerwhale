@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, looks_like_shell_title,
-    read_hook, read_title_in_folders, recognize, runs_once, summary_with, title_has_own_mark,
+    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, folder_matches, is_script,
+    looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once, summary_with, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -719,7 +719,7 @@ impl Table {
                         &held.title,
                     );
                     now >= start.saturating_add(OWN_TITLE_DELAY)
-                        && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && held.title_at >= start.saturating_add(OWN_TITLE_DELAY)
                         && !title_has_own_mark(agent.kind, &held.title)
                         && !looks_like_shell_title(agent.kind, &held.title)
                         && matched
@@ -1391,15 +1391,18 @@ impl Agents {
             return;
         }
         table.itself.insert(root, body);
+        let roots = table.workspaces.clone();
         let Some(agent) = table.by_pid(root).filter(|agent| agent.cwd != cwd) else { return };
         agent.cwd = cwd;
         let id = agent.id.clone();
         if let Some(workspace) = workspace {
             agent.workspace = workspace;
+            agent.folders = folder_names(&roots, agent);
             let update = record(agent);
             table.unplaced.remove(&id);
             self.save(update);
         } else {
+            agent.folders = folder_names(&roots, agent);
             self.save(record(agent));
             table.unplaced.insert(id, 0);
         }
@@ -1573,8 +1576,10 @@ impl Agents {
             let (mut table, workspace) = self.table_with_owner(&cwd, owner);
             let Some(workspace) = workspace else { continue };
             table.unplaced.remove(&id);
+            let roots = table.workspaces.clone();
             let update = table.records.get_mut(&id).filter(|agent| agent.workspace != workspace).and_then(|agent| {
                 agent.workspace = workspace;
+                agent.folders = folder_names(&roots, agent);
                 record(agent)
             });
             let changed = update.is_some();
@@ -1837,7 +1842,7 @@ impl Agents {
     pub fn follow(&self, moves: &[Move]) {
         let mut table = self.table();
         let mut changes = Vec::new();
-        let Table { records, itself, .. } = &mut *table;
+        let Table { records, itself, workspaces, .. } = &mut *table;
         let move_of = |workspace: Option<&WorkspaceId>| moves.iter().find(|own| workspace == Some(&own.workspace));
         for agent in records.values_mut() {
             // Subagents can work in another worktree than their agent, and have no process that tells where they are.
@@ -1850,6 +1855,7 @@ impl Agents {
             }
             if let Some(cwd) = own.rebased(&agent.cwd) {
                 agent.cwd = cwd;
+                agent.folders = folder_names(workspaces, agent);
                 changes.extend(record(agent));
             }
         }
@@ -2125,6 +2131,7 @@ impl Agents {
             }
         }
         let known_marked = table.marked_titles.get(session).cloned();
+        let front_since = table.front_since.clone();
         let claim = TitleClaim { title, title_at, front, fresh: true };
         let (chosen, _) = self.choose_title_owner(&mut table, session, &claim, processes);
         let mut applied = chosen.is_some();
@@ -2141,7 +2148,9 @@ impl Agents {
                     let live = agent
                         .pid
                         .is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
-                    !title_has_own_mark(agent.kind, title)
+                    let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                    title_at >= start.saturating_add(OWN_TITLE_DELAY)
+                        && !title_has_own_mark(agent.kind, title)
                         && !looks_like_shell_title(agent.kind, title)
                         && live
                         && title_front_matches(
@@ -2325,13 +2334,13 @@ impl Agents {
                         let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
                         let known_content =
                             known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == title.trim());
+                        let folder_match =
+                            agent_folders(agent).iter().any(|folder| folder_matches(title.trim(), folder));
                         agent.is_alive()
                             && agent.session.as_ref() == Some(session)
                             && agent.title_applied_at != title_at
                             && title_at >= start
-                            && (title_at >= start.saturating_add(OWN_TITLE_DELAY)
-                                || now >= start.saturating_add(OWN_TITLE_DELAY)
-                                || known_content)
+                            && (title_at >= start.saturating_add(OWN_TITLE_DELAY) || known_content || folder_match)
                             && (title_has_own_mark(agent.kind, title)
                                 || known_content
                                 || agent.in_front && !looks_like_shell_title(agent.kind, title))

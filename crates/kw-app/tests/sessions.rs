@@ -954,8 +954,10 @@ fn given_unmarked_title_after_returning_to_the_foreground_when_scanned_later_the
     s.terminals.front.store(LEADER, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
 
     // When
+    s.clock.0.store(100_100, Ordering::SeqCst);
     send_title(&s, "Fix login | shop");
     s.clock.0.store(101_000, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
