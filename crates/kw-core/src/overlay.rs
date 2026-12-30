@@ -222,12 +222,23 @@ fn with_one_place<'a>(
     found: Vec<(&'a Path, Vec<FileShare>)>,
     order: &[&WorkspaceId],
 ) -> Vec<(&'a Path, Vec<FileShare>)> {
+    let found = found.into_iter().map(|(name, by)| (name, by.into_iter().map(|share| (share, ())).collect()));
+    with_each_place(found.collect(), order)
+        .into_iter()
+        .map(|(name, by)| (name, by.into_iter().map(|(share, ())| share).collect()))
+        .collect()
+}
+
+fn with_each_place<'a, T>(
+    found: Vec<(&'a Path, Vec<(FileShare, T)>)>,
+    order: &[&WorkspaceId],
+) -> Vec<(&'a Path, Vec<(FileShare, T)>)> {
     let mut there: HashMap<PathBuf, Vec<(usize, WorkspaceId)>> = HashMap::new();
-    let mut all: Vec<(&Path, Vec<FileShare>)> = Vec::new();
+    let mut all: Vec<(&'a Path, Vec<(FileShare, T)>)> = Vec::new();
     for (name, by) in found {
-        let is_met = |share: &FileShare| {
-            let known = there.get(&share.path)?.iter();
-            known.filter(|(_, other)| *other != share.workspace).map(|(at, _)| *at).next()
+        let is_met = |item: &(FileShare, T)| {
+            let known = there.get(&item.0.path)?.iter();
+            known.filter(|(_, other)| *other != item.0.workspace).map(|(at, _)| *at).next()
         };
         let mut met: Vec<_> = by.iter().filter_map(is_met).collect();
         met.sort_unstable();
@@ -239,8 +250,8 @@ fn with_one_place<'a>(
         // It can be what holds two others together.
         let mut joined: Vec<_> = met.iter().skip(1).flat_map(|other| std::mem::take(&mut all[*other].1)).collect();
         joined.extend(by);
-        for share in &joined {
-            there.entry(share.path.clone()).or_default().push((at, share.workspace.clone()));
+        for item in &joined {
+            there.entry(item.0.path.clone()).or_default().push((at, item.0.workspace.clone()));
         }
         all[at].1.extend(joined);
         if met.len() > 1 {
@@ -249,7 +260,7 @@ fn with_one_place<'a>(
     }
     all.retain(|(_, by)| !by.is_empty());
     for (_, by) in &mut all {
-        by.sort_by_key(|share| order.iter().position(|own| **own == share.workspace));
+        by.sort_by_key(|(share, _)| order.iter().position(|own| **own == share.workspace));
     }
     all
 }
@@ -306,6 +317,8 @@ pub fn lay_files_with_caps<'a>(
 ) -> Vec<SharedFile> {
     let layers: Vec<_> = layers.into_iter().collect();
     let workspaces: HashSet<&WorkspaceId> = layers.iter().map(|(id, _)| *id).collect();
+    let changed: HashSet<&WorkspaceId> =
+        layers.iter().filter(|(id, files)| !files.is_empty() || capped.contains(*id)).map(|(id, _)| *id).collect();
     let visible: HashMap<&WorkspaceId, HashSet<&Path>> = layers
         .iter()
         .map(|(id, files)| {
@@ -361,21 +374,43 @@ pub fn lay_files_with_caps<'a>(
                 }
             }
         }
+        if let Some(findings) = clashes.findings {
+            for clash in &findings.clashes {
+                let Some(other) = clash.other.as_ref() else { continue };
+                if !workspaces.contains(&clash.one) || !workspaces.contains(other) {
+                    continue;
+                }
+                let named = clash
+                    .conflict
+                    .files
+                    .iter()
+                    .any(|file| file.0.as_path() == name || by.iter().any(|own| own.path == file.0));
+                if named {
+                    let pair = (clash.one.clone(), other.clone());
+                    let known = pairs
+                        .iter()
+                        .any(|(one, two)| (one == &pair.0 && two == &pair.1) || (one == &pair.1 && two == &pair.0));
+                    if !known {
+                        pairs.push(pair);
+                    }
+                }
+            }
+        }
         let mut additional = false;
-        if workspaces.len() > 1 && !capped.is_empty() {
+        if changed.len() > 1 && !capped.is_empty() {
             match clashes.findings {
                 None => unknown = true,
                 Some(findings) => {
                     let is_unverified =
                         |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
-                    if capped.iter().any(|id| workspaces.contains(id) && is_unverified(id))
+                    if capped.iter().any(|id| changed.contains(id) && is_unverified(id))
                         || by.iter().any(|share| is_unverified(&share.workspace))
                     {
                         unknown = true;
                     } else if by.iter().all(|share| share.workspace == by[0].workspace)
                         && capped
                             .iter()
-                            .any(|id| workspaces.contains(id) && !by.iter().any(|share| &share.workspace == id))
+                            .any(|id| changed.contains(id) && !by.iter().any(|share| &share.workspace == id))
                     {
                         additional = true;
                     }
@@ -406,26 +441,35 @@ pub fn lay_files_isolated<'a>(
     let layers: Vec<_> = layers.into_iter().collect();
     let clashes = Clashes::new(findings);
     let hidden_layers: Vec<_> = layers.iter().copied().filter(|&(id, _)| id != isolated).collect();
-    let hidden_ids: HashSet<&WorkspaceId> = hidden_layers.iter().map(|(id, _)| *id).collect();
-    let capped_ids: HashSet<&WorkspaceId> =
-        hidden_layers.iter().filter(|(id, _)| capped.contains(*id)).map(|(id, _)| *id).collect();
-    let hidden = grouped(hidden_layers.iter().copied());
-    let mut group_of: HashMap<(WorkspaceId, PathBuf), usize> = HashMap::new();
-    for (index, (_, by)) in hidden.iter().enumerate() {
-        for share in by {
-            group_of.insert((share.workspace.clone(), share.path.clone()), index);
+    let hidden_ids: HashSet<&WorkspaceId> = hidden_layers
+        .iter()
+        .filter(|(id, files)| !files.is_empty() || capped.contains(*id))
+        .map(|(id, _)| *id)
+        .collect();
+    let capped_ids: HashSet<&WorkspaceId> = hidden_ids.iter().copied().filter(|id| capped.contains(*id)).collect();
+    let mut places: HashMap<&Path, usize> = HashMap::new();
+    let mut found: Vec<(&Path, Vec<(FileShare, PathBuf)>)> = Vec::new();
+    let mut order = Vec::new();
+    for &(workspace, files) in &hidden_layers {
+        order.push(workspace);
+        for file in files {
+            let name = file.original.as_deref().unwrap_or(&file.path);
+            let at = *places.entry(name).or_insert_with(|| {
+                found.push((name, Vec::new()));
+                found.len() - 1
+            });
+            let share =
+                FileShare { workspace: workspace.clone(), path: file.path.clone(), kind: file.kind, lines: file.lines };
+            found[at].1.push((share, name.to_path_buf()));
         }
     }
+    let hidden = with_each_place(found, &order);
     let mut by_name: HashMap<PathBuf, Vec<usize>> = HashMap::new();
     let mut by_path: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-    let mut hidden_names: HashMap<(WorkspaceId, PathBuf), PathBuf> = HashMap::new();
-    for &(workspace, files) in &hidden_layers {
-        for file in files {
-            let Some(&index) = group_of.get(&(workspace.clone(), file.path.clone())) else { continue };
-            let name = file.original.as_deref().unwrap_or(&file.path).to_path_buf();
-            hidden_names.insert((workspace.clone(), file.path.clone()), name.clone());
-            by_name.entry(name).or_default().push(index);
-            by_path.entry(file.path.clone()).or_default().push(index);
+    for (index, (_, entries)) in hidden.iter().enumerate() {
+        for (share, name) in entries {
+            by_name.entry(name.clone()).or_default().push(index);
+            by_path.entry(share.path.clone()).or_default().push(index);
         }
     }
     let visible: HashMap<&WorkspaceId, HashSet<&Path>> = layers
@@ -440,6 +484,11 @@ pub fn lay_files_isolated<'a>(
         .collect();
     let is_visible =
         |workspace: &WorkspaceId, path: &Path| visible.get(workspace).is_some_and(|paths| paths.contains(path));
+    let own_paths: HashSet<&Path> = layers
+        .iter()
+        .filter(|&&(id, _)| id == isolated)
+        .flat_map(|(_, files)| files.iter().map(|file| file.path.as_path()))
+        .collect();
     let mut files = Vec::new();
     for &(workspace, own) in layers.iter().filter(|&&(id, _)| id == isolated) {
         for file in own {
@@ -458,11 +507,27 @@ pub fn lay_files_isolated<'a>(
             let mut by = vec![share.clone()];
             let mut originals = vec![name.to_path_buf()];
             for index in adjacent {
-                for hidden_share in &hidden[index].1 {
-                    let key = (hidden_share.workspace.clone(), hidden_share.path.clone());
-                    let hidden_name = hidden_names.get(&key).cloned().unwrap_or_else(|| hidden_share.path.clone());
-                    if hidden_name.as_path() == name || hidden_share.path == file.path {
-                        originals.push(hidden_name);
+                let entries = &hidden[index].1;
+                let has_split = entries.iter().enumerate().any(|(at, (share, _))| {
+                    entries[at + 1..]
+                        .iter()
+                        .any(|(other, _)| other.workspace == share.workspace && other.path == share.path)
+                });
+                for (hidden_share, hidden_name) in entries {
+                    let direct = hidden_name.as_path() == name || hidden_share.path == file.path;
+                    if !direct && (!has_split || own_paths.contains(hidden_share.path.as_path())) {
+                        continue;
+                    }
+                    let original = if direct { hidden_name.clone() } else { name.to_path_buf() };
+                    let is_known = |(known, known_name): (&FileShare, &PathBuf)| {
+                        known.workspace == hidden_share.workspace
+                            && known.path == hidden_share.path
+                            && known.kind == hidden_share.kind
+                            && known.lines == hidden_share.lines
+                            && known_name == &original
+                    };
+                    if !by.iter().skip(1).zip(originals.iter().skip(1)).any(is_known) {
+                        originals.push(original);
                         by.push(hidden_share.clone());
                     }
                 }
@@ -907,6 +972,75 @@ mod tests {
         assert_eq!(files[0].path, Path::new("z.rs"));
         assert_eq!(files[0].fit, Fit::Fits);
         assert_eq!(told(&files)[1..], [("a.rs", 1), ("b.rs", 1), ("d.rs", 1)]);
+    }
+
+    #[test]
+    fn given_hidden_capped_conflict_when_it_names_a_listed_row_then_full_view_reports_it() {
+        // Given
+        let a = [file("x.rs", None)];
+        let b: [ChangedFile; 0] = [];
+        let c = [file("x.rs", None)];
+        let mut findings = findings(&["x.rs"], 1, &[]);
+        findings.clashes = vec![Clash {
+            one: id("login"),
+            other: Some(id("cart")),
+            conflict: Conflict { files: vec![FileName("x.rs".into())], count: 1 },
+            since: 0,
+        }];
+        findings.looked_at = [id("login"), id("cart"), id("docs")].to_vec();
+        let capped: HashSet<_> = [id("login"), id("cart")].into_iter().collect();
+
+        // When
+        let files = lay_files_with_caps(
+            [(&id("login"), &a[..]), (&id("cart"), &b[..]), (&id("docs"), &c[..])],
+            Some(&findings),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(files[0].fit, Fit::Conflicts(vec![(id("login"), id("cart"))]));
+    }
+
+    #[test]
+    fn given_duplicate_hidden_entries_when_isolating_old_name_then_the_conflict_is_not_lost() {
+        // Given
+        let a = [file("old.rs", None)];
+        let b = [file("new.rs", None), file("new.rs", Some("old.rs"))];
+        let c = [file("new.rs", None)];
+        let mut findings = findings(&["new.rs"], 1, &[]);
+        findings.clashes = vec![Clash {
+            one: id("login"),
+            other: Some(id("docs")),
+            conflict: Conflict { files: vec![FileName("new.rs".into())], count: 1 },
+            since: 0,
+        }];
+        findings.looked_at = [id("login"), id("cart"), id("docs")].to_vec();
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let isolated = lay_files_isolated(
+            [(&id("login"), &a[..]), (&id("cart"), &b[..]), (&id("docs"), &c[..])],
+            Some(&findings),
+            &id("login"),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(isolated[0].fit, Fit::Conflicts(vec![(id("login"), id("docs"))]));
+    }
+
+    #[test]
+    fn given_one_capped_worktree_and_a_clean_peer_when_looking_for_conflicts_then_the_row_stays_alone() {
+        // Given
+        let a = [file("z.rs", None)];
+        let b: [ChangedFile; 0] = [];
+        let capped: HashSet<_> = [id("login")].into_iter().collect();
+
+        // When
+        let files = lay_files_with_caps([(&id("login"), &a[..]), (&id("cart"), &b[..])], None, &capped);
+
+        // Then
+        assert_eq!(files[0].fit, Fit::Alone);
     }
 
     #[test]

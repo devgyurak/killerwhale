@@ -865,27 +865,40 @@ impl Shell {
     }
 
     fn mark_review_views(&mut self, cx: &mut Context<Self>) {
-        let (selected, shown) = {
+        let (selected, project, shown) = {
             let store = self.store.read(cx);
             let selected = store.selected().map(|workspace| workspace.id.clone());
+            let project = store.selected().map(|workspace| workspace.project.clone());
             let shown: Vec<_> = store
                 .layout()
                 .into_iter()
                 .flat_map(Layout::groups)
                 .filter_map(|group| Some(group.visible()?.content.clone()))
                 .collect();
-            (selected, shown)
+            (selected, project, shown)
         };
         for open in &self.reviews {
             let in_view = selected.as_ref() == Some(&open.workspace)
                 && shown.iter().any(|content| matches!(content, Content::Review(scope) if *scope == open.scope));
             open.view.update(cx, |view, cx| view.set_in_view(in_view, cx));
         }
+        let merges = shown.iter().any(|content| matches!(content, Content::Merges));
+        if let Some(clash) = &self.clash {
+            let in_view = merges && project.as_ref() == Some(&clash.project);
+            for (_, review) in clash.sides() {
+                review.update(cx, |view, cx| view.set_in_view(in_view, cx));
+            }
+        }
     }
 
     fn poll_pinned(&mut self, cx: &mut Context<Self>) {
         for open in &self.reviews {
             open.view.update(cx, |view, cx| view.poll_pinned(cx));
+        }
+        if let Some(clash) = &self.clash {
+            for review in clash.reviews() {
+                review.update(cx, |view, cx| view.poll_pinned(cx));
+            }
         }
     }
 
@@ -897,6 +910,17 @@ impl Shell {
             let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
             if let Some(tree) = tree {
                 open.view.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+        }
+        let sides: Vec<_> = self
+            .clash
+            .iter()
+            .flat_map(|clash| clash.sides().map(|(workspace, review)| (workspace.clone(), review.clone())))
+            .collect();
+        for (workspace, review) in sides {
+            let tree = self.trees.read(cx).of(&workspace).and_then(|known| known.tree.clone());
+            if let Some(tree) = tree {
+                review.update(cx, |view, cx| view.follow(&tree, cx));
             }
         }
     }

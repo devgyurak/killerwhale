@@ -24,8 +24,8 @@ use crate::theme::{self, Palette, dp};
 pub(crate) struct Clash {
     pub(crate) project: ProjectId,
     pub(crate) own: WorkspaceId,
-    /// Each with its name.
-    sides: Vec<(String, Entity<Review>)>,
+    /// Each with its name and workspace.
+    sides: Vec<(String, WorkspaceId, Entity<Review>)>,
     /// What the two conflicted in when the comparison was opened, which shows that moment.
     then: Option<Conflict>,
     _signals: Vec<Subscription>,
@@ -33,7 +33,11 @@ pub(crate) struct Clash {
 
 impl Clash {
     pub(crate) fn reviews(&self) -> impl Iterator<Item = &Entity<Review>> {
-        self.sides.iter().map(|(_, review)| review)
+        self.sides.iter().map(|(_, _, review)| review)
+    }
+
+    pub(crate) fn sides(&self) -> impl Iterator<Item = (&WorkspaceId, &Entity<Review>)> {
+        self.sides.iter().map(|(_, workspace, review)| (workspace, review))
     }
 }
 
@@ -69,8 +73,9 @@ impl Shell {
         let mut signals = Vec::new();
         let sides = sides.into_iter().map(|(name, workspace, scope)| {
             let (store, font, only) = (store.clone(), font.clone(), only.clone());
-            let review =
-                cx.new(|cx| Review::new(workspace, scope, store, style, font, cx).only_shared(only, file.0.clone()));
+            let review = cx.new(|cx| {
+                Review::new(workspace.clone(), scope, store, style, font, cx).only_shared(only, file.0.clone())
+            });
             signals.push(cx.subscribe(&review, |shell, _, signal, cx| match signal {
                 ReviewSignal::Styled(style) => {
                     let ReviewStyle { wraps, shows_whitespace, .. } = *style;
@@ -101,7 +106,7 @@ impl Shell {
                     cx.notify();
                 }
             }));
-            (name, review)
+            (name, workspace, review)
         });
         let sides = sides.collect();
         let order = self.merges.read(cx).answer(&project).and_then(|answer| answer.as_ref().ok());
@@ -125,8 +130,8 @@ impl Shell {
             cx.notify();
         }));
         let names = match &clash.sides[..] {
-            [(one, _), (other, _)] => t!("{one} and {other}", one = one, other = other),
-            sides => sides.iter().map(|(name, _)| name.as_str()).collect(),
+            [(one, _, _), (other, _, _)] => t!("{one} and {other}", one = one, other = other),
+            sides => sides.iter().map(|(name, _, _)| name.as_str()).collect(),
         };
         let step = steps.iter().find(|step| step.workspace == clash.own);
         let is_old = step.is_some_and(|step| step.conflict.is_some() && step.conflict != clash.then);
@@ -147,7 +152,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(names))
             .children(is_old)
             .children(step.map(|step| self.solve_button(step, steps, base, cx)));
-        let sides = clash.sides.iter().enumerate().map(|(nth, (name, review))| {
+        let sides = clash.sides.iter().enumerate().map(|(nth, (name, _, review))| {
             let title = div().flex_none().px(dp(12.0)).py(dp(5.0)).text_size(theme::SMALL).text_color(palette.dim);
             div()
                 .flex_1()
