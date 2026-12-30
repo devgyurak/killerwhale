@@ -1626,6 +1626,10 @@ fn shares(desk: &Desk) -> Vec<u32> {
     desk.store.read_with(&desk.cx, |store, _| shares_of(store.layout().unwrap()))
 }
 
+fn saves_shares(request: &Request, shares: &[u32]) -> bool {
+    matches!(request, Request::SaveUi { ui } if shares_of(&ui.layouts[&WorkspaceId::new("ws_2")]) == shares)
+}
+
 /// As the window shows it.
 fn shown_shares(desk: &Desk) -> Vec<u32> {
     desk.shell().read_with(&desk.cx, |shell, cx| shares_of(&shell.shown_layout(cx).unwrap()))
@@ -1826,23 +1830,64 @@ fn given_held_border_when_one_part_is_shown_alone_then_it_is_let_go_of_at_once()
     assert_eq!((while_alone, shares(&desk)), (vec![600, 400], vec![600, 400]));
 }
 
-#[test]
-fn given_held_border_when_the_sidebar_goes_away_then_it_stays_below_the_mouse() {
+#[rstest]
+#[case::it_has_moved(&[(750.0, 400.0), (816.0, 400.0)], 816.0)]
+#[case::it_was_only_pressed(&[], 727.0)]
+fn given_held_border_when_the_sidebar_goes_away_then_it_stays_below_the_mouse(
+    #[case] places: &[(f32, f32)],
+    #[case] mouse: f32,
+) {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
     desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-wider");
-    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+    desk.drags_between_two_pictures((727.0, 400.0), places);
 
     // When
     desk.does(ToggleSidebar);
     desk.settle();
     let while_held = shown_shares(&desk);
-    desk.lets_go((816.0, 400.0));
+    desk.lets_go((mouse, 400.0));
 
     // Then
-    assert!(while_held[0] > 650, "{while_held:?}");
+    assert!(while_held[0] > 600, "{while_held:?}");
     assert_eq!(shares(&desk), while_held);
+}
+
+#[test]
+fn given_terminal_beside_a_border_when_dragging_that_then_its_program_is_told_the_size_once_at_the_end() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-sizes");
+    let before = *desk.daemon.sizes("se_1").last().unwrap();
+
+    // When
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+    shot(&mut desk.cx, desk.window.into(), "drag-border-held");
+    let while_held = desk.daemon.sizes("se_1");
+    desk.lets_go((900.0, 400.0));
+    desk.settle();
+
+    // Then
+    let after = desk.daemon.sizes("se_1");
+    assert_eq!((while_held, after.len()), (Vec::new(), 1));
+    assert!(after[0].cols < before.cols && after[0].rows == before.rows, "{before:?} {after:?}");
+}
+
+#[test]
+fn given_held_border_when_the_application_ends_then_it_is_kept_where_it_was_seen() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-quit");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    desk.cx.update(|cx| cx.shutdown());
+
+    // Then
+    assert!(desk.daemon.asked(|request| saves_shares(request, &[600, 400])));
 }
 
 #[test]

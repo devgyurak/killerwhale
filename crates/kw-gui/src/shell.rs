@@ -234,8 +234,8 @@ pub(crate) struct OpenReview {
     _signals: Subscription,
 }
 
-struct Pane {
-    view: Entity<TerminalPane>,
+pub(crate) struct Pane {
+    pub(crate) view: Entity<TerminalPane>,
     /// Which run of the terminal is shown.
     run: u64,
     /// Which connection to the daemon it was opened with.
@@ -271,7 +271,7 @@ pub struct Shell {
     /// Was added, to a group or none, and is not there in the list yet.
     added: Option<(ProjectId, Option<String>)>,
     pub(crate) projects_scroll: ScrollHandle,
-    panes: HashMap<SessionId, Pane>,
+    pub(crate) panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
@@ -449,6 +449,7 @@ impl Shell {
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
             // The application can go on without a window.
             cx.on_release(|shell, cx| {
+                shell.keep_held_border(cx);
                 shell.store.update(cx, |store, cx| {
                     store.watch(false, cx);
                     store.note(Sign::Closed, now(), cx);
@@ -456,6 +457,7 @@ impl Shell {
             }),
             Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
+                shell.keep_held_border(cx);
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
                 }

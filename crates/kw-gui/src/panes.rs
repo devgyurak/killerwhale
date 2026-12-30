@@ -274,8 +274,7 @@ impl Shell {
                 let (own, holder, mouse) = (split.clone(), shell.clone(), window.mouse_position());
                 cx.defer(move |cx| {
                     holder.update(cx, |shell, cx| {
-                        let has_moved = shell.held_border.as_ref().is_some_and(|held| held.to.is_some());
-                        if has_moved && shell.holds_border_of(&own) {
+                        if shell.holds_border_of(&own) {
                             shell.move_border(&own, mouse, cx);
                         }
                     });
@@ -329,13 +328,23 @@ impl Shell {
         let to = (held.pressed != (place, room)).then_some(to);
         // The system repeats where the mouse is.
         if held.to != to {
+            let is_first = held.to.is_none();
             held.to = to;
+            if is_first {
+                self.keep_terminal_sizes(true, cx);
+            }
             cx.notify();
         }
     }
 
-    /// Lets go of the border when another workspace is shown, and forgets it when its sides are no longer beside each
-    /// other, also when they are again later.
+    fn keep_terminal_sizes(&self, keeps_size: bool, cx: &mut App) {
+        for view in self.panes.values().filter_map(|pane| pane.view.read(cx).view().cloned()).collect::<Vec<_>>() {
+            view.update(cx, |view, cx| view.keep_size(keeps_size, cx));
+        }
+    }
+
+    /// Lets go of the border when another workspace is shown, and forgets it when it is no longer in its place, also when
+    /// it is again later.
     pub(crate) fn check_held_border(&mut self, cx: &mut Context<Self>) {
         let Some(held) = &self.held_border else { return };
         let ui = &self.store.read(cx).ui;
@@ -343,14 +352,23 @@ impl Shell {
             self.let_go_of_border(cx);
         } else if !ui.layouts.get(&held.workspace).is_some_and(|layout| layout.has(&held.border)) {
             self.held_border = None;
+            self.keep_terminal_sizes(false, cx);
             cx.notify();
         }
     }
 
     /// Keeps the border where the window shows it.
     pub(crate) fn let_go_of_border(&mut self, cx: &mut Context<Self>) {
+        if self.held_border.is_some() {
+            self.keep_held_border(cx);
+            cx.notify();
+        }
+    }
+
+    /// Also when the window goes away.
+    pub(crate) fn keep_held_border(&mut self, cx: &mut App) {
         let Some(held) = self.held_border.take() else { return };
-        cx.notify();
+        self.keep_terminal_sizes(false, cx);
         if let Some(to) = held.to {
             self.store.update(cx, |store, cx| store.move_border(&held.workspace, &held.border, to, cx));
         }
