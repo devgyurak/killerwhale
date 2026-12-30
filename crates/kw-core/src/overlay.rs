@@ -80,7 +80,7 @@ impl<'a> Clashes<'a> {
 }
 
 fn fit(name: &Path, by: &[FileShare], clashes: &Clashes<'_>) -> Fit {
-    fit_with(name, by, clashes, None, None)
+    fit_with(name, by, clashes, None, None, None)
 }
 
 /// `findings` are those of the last look for conflicts. None when nobody has looked.
@@ -90,6 +90,7 @@ fn fit_with(
     clashes: &Clashes<'_>,
     only: Option<&WorkspaceId>,
     originals: Option<&[PathBuf]>,
+    hidden: Option<&HashSet<&WorkspaceId>>,
 ) -> Fit {
     let (mut conflicts, mut is_unknown) = (Vec::new(), false);
     let mut check = |at: usize, other_at: usize| -> bool {
@@ -141,6 +142,28 @@ fn fit_with(
             for other_at in (at + 1)..by.len() {
                 if !check(at, other_at) {
                     return Fit::Unknown;
+                }
+            }
+        }
+    }
+    if let Some(only) = only
+        && let Some(others) = clashes.pairs.get(only.as_str())
+    {
+        for clash in others.values() {
+            let other = if &clash.one == only { clash.other.as_ref() } else { Some(&clash.one) };
+            let Some(other) = other.filter(|other| *other != only) else { continue };
+            if hidden.is_some_and(|hidden| !hidden.contains(other)) {
+                continue;
+            }
+            let named = clash
+                .conflict
+                .files
+                .iter()
+                .any(|file| file.0.as_path() == name || file.0.as_path() == by[0].path.as_path());
+            if named {
+                let pair = (only.clone(), other.clone());
+                if !conflicts.contains(&pair) {
+                    conflicts.push(pair);
                 }
             }
         }
@@ -246,6 +269,7 @@ pub fn lay_files_isolated<'a>(
     let layers: Vec<_> = layers.into_iter().collect();
     let clashes = Clashes::new(findings);
     let hidden_layers: Vec<_> = layers.iter().copied().filter(|&(id, _)| id != isolated).collect();
+    let hidden_ids: HashSet<&WorkspaceId> = hidden_layers.iter().map(|(id, _)| *id).collect();
     let hidden = grouped(hidden_layers.iter().copied());
     let mut group_of: HashMap<(WorkspaceId, PathBuf), usize> = HashMap::new();
     for (index, (_, by)) in hidden.iter().enumerate() {
@@ -295,7 +319,7 @@ pub fn lay_files_isolated<'a>(
             files.push(SharedFile {
                 path: file.path.clone(),
                 by: vec![share],
-                fit: fit_with(name, &by, &clashes, Some(isolated), Some(&originals)),
+                fit: fit_with(name, &by, &clashes, Some(isolated), Some(&originals), Some(&hidden_ids)),
             });
         }
     }

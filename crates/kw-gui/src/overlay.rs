@@ -580,7 +580,8 @@ impl Overlay {
     }
 
     fn switch_classes(&mut self, shows_classes: bool, cx: &mut Context<Self>) {
-        if self.store.read(cx).settings.review.shows_classes == shows_classes {
+        let store = self.store.read(cx);
+        if store.settings.review.shows_classes == shows_classes || !store.may_change_settings() {
             return;
         }
         self.store.update(cx, |store, cx| {

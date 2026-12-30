@@ -297,6 +297,31 @@ fn refresh_branch(
     }
 }
 
+fn blocking_branch(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            told.lock().unwrap().recv().unwrap();
+            let mut files = vec![changed(EARLY_FILE)];
+            files.extend((0..60).map(|at| changed(&format!("src/shop/dummy{at}.py"))));
+            files.push(changed(LATER_FILE));
+            files.push(changed(FILE));
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn report_at(path: &str) -> ClassReport {
     let mut report = report();
     for class in &mut report.changes.classes {
@@ -311,6 +336,10 @@ fn report_at(path: &str) -> ClassReport {
 
 fn is_later_file(request: &Request) -> bool {
     matches!(request, Request::Look { look: Look::Versions { path, .. }, .. } if path == Path::new(LATER_FILE))
+}
+
+fn is_early_file(request: &Request) -> bool {
+    matches!(request, Request::Look { look: Look::Versions { path, .. }, .. } if path == Path::new(EARLY_FILE))
 }
 
 fn versions(desk: &Desk, wanted: &str) -> usize {
@@ -539,42 +568,6 @@ fn given_delayed_file_list_when_clicking_a_class_member_then_its_lines_open_when
 }
 
 #[test]
-fn given_delayed_file_list_when_a_member_selection_succeeds_then_the_reply_does_not_jump_back() {
-    // Given
-    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
-    let settings = Settings { review, ..Settings::default() };
-    let report = report();
-    let own = report.clone();
-    let (tell, told) = mpsc::channel();
-    let told = Mutex::new(told);
-    let calls = Arc::new(AtomicU32::new(0));
-    let own_calls = calls.clone();
-    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
-        later_branch(request, &own_calls, &told, &own)
-    });
-    desk.opened("se_1");
-    let handle = desk.window.into();
-    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
-    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
-    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
-
-    // When
-    view.update(&mut desk.cx, |view, cx| view.go_to(LATER_FILE.into(), Some(1), false, cx));
-    desk.cx.run_until_parked();
-    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
-    desk.cx.run_until_parked();
-    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
-    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
-    desk.cx.run_until_parked();
-    tell.send(()).unwrap();
-    desk.settle();
-
-    // Then
-    assert!(versions(&desk, FILE) > 0);
-    assert_eq!(versions(&desk, LATER_FILE), 0);
-}
-
-#[test]
 fn given_outdated_list_when_a_member_is_waiting_then_the_queued_refresh_still_opens_it() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
@@ -610,6 +603,35 @@ fn given_outdated_list_when_a_member_is_waiting_then_the_queued_refresh_still_op
 }
 
 #[test]
+fn given_member_beyond_file_list_when_clicked_then_its_lines_are_requested_directly() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let (_tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let calls = Arc::new(AtomicU32::new(0));
+    let own_calls = calls.clone();
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        later_branch(request, &own_calls, &told, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the earlier file", is_early_file);
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, EARLY_FILE) > 0);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
 fn given_pending_member_when_a_file_is_chosen_then_the_reply_does_not_jump_back() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
@@ -618,20 +640,13 @@ fn given_pending_member_when_a_file_is_chosen_then_the_reply_does_not_jump_back(
     let own = report.clone();
     let (tell, told) = mpsc::channel();
     let told = Mutex::new(told);
-    let calls = Arc::new(AtomicU32::new(0));
-    let own_calls = calls.clone();
-    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
-        refresh_branch(request, &own_calls, &told, &own)
-    });
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| blocking_branch(request, &told, &own));
     desk.opened("se_1");
     let handle = desk.window.into();
     desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
     asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
     let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
-    view.update(&mut desk.cx, |view, cx| view.go_to("old-a".into(), Some(1), false, cx));
-    desk.cx.run_until_parked();
-    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
-    desk.cx.run_until_parked();
 
     // When
     click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);

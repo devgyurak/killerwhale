@@ -468,6 +468,38 @@ fn renamed_with_two_hidden_paths(request: &Request) -> Option<Result<Reply, Fail
     }
 }
 
+/// The hidden worktree's capped list omits `z.txt`, but the conflict names it between the two.
+fn truncated_hidden_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str| {
+        json!({
+            "path": path, "area": "changes", "kind": "modified", "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_3", "conflict": {"files": ["z.txt"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md")],
+                "ws_2" => vec![file("a.txt"), file("z.txt")],
+                "ws_3" => vec![file("a.txt")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -759,6 +791,20 @@ fn given_isolated_worktree_when_an_unchecked_hidden_change_is_another_file_then_
 
     // Then
     assert_eq!(listed(&desk), ["x: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_hidden_list_omits_conflicting_file_then_its_row_still_conflicts() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), truncated_hidden_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["z.txt: ws_2 (conflict)", "a.txt: ws_2 (fits)"]);
 }
 
 #[test]
@@ -1102,6 +1148,7 @@ fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_
     let mut desk = desk_with(selected("ws_2"), value, |request| answer(request, 1));
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
+    let before = trouble(&desk);
 
     // When
     desk.click(MouseButton::Left, CLASSES.0, CLASSES.1 + STRIP);
@@ -1109,6 +1156,7 @@ fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_
 
     // Then
     assert!(drawn(&desk).is_empty());
+    assert_eq!(trouble(&desk), before);
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 

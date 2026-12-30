@@ -92,6 +92,14 @@ pub struct Review {
     conflicts: usize,
     /// The tree the list belongs to.
     tree: Option<Arc<WorkingTree>>,
+    /// The comparison of the last list, for opening files beyond its cap.
+    comparison: Option<Comparison>,
+    /// Files opened beyond the list, kept while the review is open.
+    extra: Vec<(ChangedFile, Comparison)>,
+    /// A selected destination could not be opened.
+    open_error: Option<String>,
+    /// A queued member destination should switch to lines once it resolves.
+    awaited_lines: bool,
     /// None is all.
     only: Option<(BTreeSet<PathBuf>, PathBuf)>,
     is_listing: bool,
@@ -206,6 +214,10 @@ impl Review {
             left_out: 0,
             conflicts: 0,
             tree: None,
+            comparison: None,
+            extra: Vec::new(),
+            open_error: None,
+            awaited_lines: false,
             only: None,
             is_listing: false,
             is_outdated: false,
@@ -244,7 +256,7 @@ impl Review {
                 let files = own.map(|file| (file.clone(), comparison(file.area))).collect();
                 self.conflicts = tree.of(Area::Conflicts).count();
                 self.left_out = tree.left_out;
-                self.receive(files, cx);
+                self.receive(files, None, cx);
             }
             // The first tree arrives together with the list that `new` asked for.
             Scope::Since(_) if !is_first => self.ask_files(cx),
@@ -271,7 +283,7 @@ impl Review {
                     let set = *set;
                     review.left_out = set.left_out;
                     let files = set.files.into_iter().map(|file| (file, set.comparison.clone())).collect();
-                    review.receive(files, cx);
+                    review.receive(files, Some(set.comparison), cx);
                 }
                 Ok(_) => {}
                 Err(failure) => {
@@ -300,8 +312,14 @@ impl Review {
         .detach();
     }
 
-    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
+    fn receive(
+        &mut self,
+        files: Vec<(ChangedFile, Comparison)>,
+        comparison: Option<Comparison>,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
+        self.comparison = comparison;
         let is_first = !std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
         if let Some((only, first)) = &self.only {
@@ -311,6 +329,12 @@ impl Review {
             let shown = files.iter().find(|(file, _)| file.path == *first).filter(|_| is_first);
             self.goal = shown.map(|(file, _)| (file.area, file.path.clone())).or(self.goal.take());
         }
+        for (file, comparison) in &self.extra {
+            let key = (file.area, file.path.clone());
+            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                files.push((file.clone(), comparison.clone()));
+            }
+        }
         self.keep_place(|sheet| {
             sheet.update(files);
         });
@@ -318,8 +342,16 @@ impl Review {
             self.place_file(goal, cx);
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
-            let is_shown = self.show_place(&path, line, is_gone, cx);
-            if !is_shown && (self.is_outdated || self.scope == Scope::Uncommitted) {
+            let mut is_shown = self.show_place(&path, line, is_gone, cx);
+            if !is_shown && self.pin_path(&path, is_gone, cx) {
+                is_shown = self.show_place(&path, line, is_gone, cx);
+            }
+            if is_shown {
+                self.open_error = None;
+                if std::mem::take(&mut self.awaited_lines) {
+                    self.show_lines(cx);
+                }
+            } else if self.is_outdated || self.scope == Scope::Uncommitted {
                 self.awaited = Some((path, line, is_gone));
             }
         }
@@ -351,11 +383,13 @@ impl Review {
         self.awaited = None;
         self.wanted = None;
         self.goal = None;
+        self.awaited_lines = false;
     }
 
     /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
         self.clear_destination();
+        self.open_error = None;
         self.place_file(file, cx);
     }
 
@@ -390,9 +424,15 @@ impl Review {
 
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        self.show_lines(cx);
         self.clear_destination();
-        let is_shown = self.show_place(&path, line, is_gone, cx);
+        self.open_error = None;
+        let mut is_shown = self.show_place(&path, line, is_gone, cx);
+        if !is_shown && self.pin_path(&path, is_gone, cx) {
+            is_shown = self.show_place(&path, line, is_gone, cx);
+        }
+        if is_shown || !self.is_listed || self.scope == Scope::Uncommitted {
+            self.show_lines(cx);
+        }
         // Nobody asks for the list of what is not committed, because it comes by itself.
         self.awaited = (!is_shown || self.scope != Scope::Uncommitted).then_some((path, line, is_gone));
         // This list may be older than what was seen, and so may be the lines of the file.
@@ -402,10 +442,49 @@ impl Review {
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
-        self.show_lines(cx);
         self.clear_destination();
-        let is_shown = self.show_place(path, Some(line), is_gone, cx);
-        self.awaited = (!is_shown).then(|| (path.to_path_buf(), Some(line), is_gone));
+        self.open_error = None;
+        let mut is_shown = self.show_place(path, Some(line), is_gone, cx);
+        if !is_shown && self.pin_path(path, is_gone, cx) {
+            is_shown = self.show_place(path, Some(line), is_gone, cx);
+        }
+        if is_shown {
+            self.show_lines(cx);
+        } else if !self.is_listed {
+            self.show_lines(cx);
+            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+        } else if self.scope == Scope::Uncommitted {
+            self.open_error = Some(t!("The file could not be read").to_owned());
+            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+            self.awaited_lines = true;
+            cx.notify();
+        } else {
+            self.open_error = Some(t!("The file could not be read").to_owned());
+            cx.notify();
+        }
+    }
+
+    fn pin_path(&mut self, path: &Path, is_gone: bool, cx: &mut Context<Self>) -> bool {
+        let Some(comparison) = self.comparison.clone() else { return false };
+        let key = (Area::Changes, path.to_path_buf());
+        if self.sheet.find(&key).is_none() {
+            let file = ChangedFile {
+                path: path.to_path_buf(),
+                original: None,
+                area: Area::Changes,
+                kind: if is_gone { ChangeKind::Deleted } else { ChangeKind::Modified },
+                conflict: None,
+                submodule: None,
+                lines: None,
+                stamp: 0,
+                on_disk: 0,
+            };
+            self.extra.push((file.clone(), comparison.clone()));
+            self.sheet.add(file, comparison);
+            self.list.reset(self.sheet.len());
+            cx.notify();
+        }
+        true
     }
 
     /// Leaves the classes for the lines of a file. False when the file is not in the list.
@@ -568,6 +647,7 @@ impl Review {
         let before = self.shows_classes();
         let saved_changed = self.style.shows_classes != shows;
         self.preview_lines = false;
+        self.awaited_lines = false;
         self.local_classes = false;
         self.style.shows_classes = shows;
         if saved_changed || before != self.shows_classes() {
@@ -597,6 +677,7 @@ impl Review {
         change(&mut self.style);
         if self.style.shows_classes != before.shows_classes {
             self.preview_lines = false;
+            self.awaited_lines = false;
             self.local_classes = false;
         }
         if self.style.is_split != before.is_split {
@@ -998,6 +1079,7 @@ impl Render for Review {
         let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
         let stale = self.error.as_ref().filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let open_error = self.open_error.as_ref().map(|why| Self::strip(why.clone(), palette));
         let conflicts = (self.conflicts > 0).then(|| {
             let text = tn!(
                 self.conflicts,
@@ -1035,6 +1117,7 @@ impl Render for Review {
             .bg(palette.ground)
             .child(self.toolbar(cx))
             .children(stale)
+            .children(open_error)
             .children(conflicts)
             .children(left_out)
             .children(shelf)
