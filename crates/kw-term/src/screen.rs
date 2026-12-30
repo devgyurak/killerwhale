@@ -73,7 +73,7 @@ impl effect::OnProgramStatus for Handler {
 }
 
 fn signal(report: ProgramStatus<'_>) -> Option<Signal> {
-    let finished = |outcome| Signal::Finished { outcome, background: false };
+    let finished = |outcome| Signal::Unlisted { outcome };
     Some(match report.state().ok()? {
         ProgramStatusState::Working => Signal::Working,
         ProgramStatusState::Blocked if matches!(report.kind(), Ok(ProgramStatusKind::Permission)) => {

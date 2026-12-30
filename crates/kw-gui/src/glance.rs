@@ -49,7 +49,7 @@ pub(crate) const STANDINGS: [Standing; 5] = [
         counted: |count| t!("{count} working", count = count),
         about: later!("Go to the next one that works"),
         state: NodeState::Working,
-        is_like: |agent| state_of(agent) == NodeState::Working,
+        is_like: |agent| matches!(state_of(agent), NodeState::Working | NodeState::Background),
     },
 ];
 

@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 const KW = "@CLI@";
 // Permissions that OpenCode grants by itself are open for a moment as well.
 const SETTLE = 500;
+// While a turn runs, the report is repeated so a long turn does not go stale.
+const HEARTBEAT = 3 * 60 * 1000;
 
 export default {
   id: "killerwhale",
@@ -18,6 +20,7 @@ export default {
     let root;
     let runs = false;
     let asked;
+    let lastAlive = 0;
     const kids = new Map();
     const outcomes = new Map();
     const firstSeen = new Map();
@@ -53,7 +56,7 @@ export default {
       for (const kid of kids.keys()) report("subagent_stop", { agent_id: kid });
       kids.clear();
       firstSeen.clear();
-      [root, runs, asked] = [id, false, undefined];
+      [root, runs, asked, lastAlive] = [id, false, undefined, 0];
       report("session_start");
     }
 
@@ -100,7 +103,12 @@ export default {
       const family = [...new Set([root, ...(sessions.family(root) ?? [])])];
       if (!runs && isRunning(root)) {
         outcomes.delete(root);
+        lastAlive = Date.now();
         report("agent_start");
+      }
+      if (runs && isRunning(root) && Date.now() - lastAlive >= HEARTBEAT) {
+        lastAlive = Date.now();
+        report("heartbeat");
       }
       lookAtKids(family);
       const asks = question(family);

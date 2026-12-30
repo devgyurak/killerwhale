@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
+use gpui_component::tooltip::Tooltip;
 use kw_core::graph::{Node, NodeKind, NodeState, forest};
 use kw_core::project::Millis;
 
@@ -155,6 +156,7 @@ impl Shell {
         let cost = cost.map(|cost| div().flex_none().child(cost.bill.label()));
         let detail = node.task.clone().or(workspace).unwrap_or_default();
         let session = node.session.clone();
+        let hint = theme::name(node.state);
         let border = if node.state == NodeState::NeedsYou { palette.signal } else { palette.line };
         self.agents_ground
             .stands(div().id(SharedString::from(format!("node-{}", node.id))))
@@ -175,6 +177,7 @@ impl Shell {
             // A run is a goal and not somebody.
             .when(node.kind == NodeKind::Run, |node| node.border_l_4())
             .when(is_over, |node| node.opacity(0.6))
+            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
             .when_some(session, |node, session| {
                 node.cursor_pointer()
                     .hover(|style| style.bg(palette.hover))

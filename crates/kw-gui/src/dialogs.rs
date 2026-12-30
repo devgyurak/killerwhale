@@ -365,7 +365,7 @@ fn urgency(agent: &Agent) -> (u8, Millis) {
     let rank = match state_of(agent) {
         NodeState::NeedsYou => 0,
         NodeState::Failed | NodeState::Done => 1,
-        NodeState::Working => 2,
+        NodeState::Working | NodeState::Background => 2,
         _ => 3,
     };
     (rank, agent.status.since)

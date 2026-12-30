@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kw_app::api::{Caller, Failure, PROTOCOL, Reply, Request, State, StreamEvent};
+use kw_app::api::{Caller, Failure, Reply, Request, State, StreamEvent};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
 
@@ -71,10 +71,12 @@ pub struct WatchCloser(UnixStream);
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
         let (mut client, welcome) = Self::greet(endpoint)?;
-        if welcome.protocol != PROTOCOL {
+        // Protocol 1 has every request and state this client reads; a daemon of it simply never sends the newer state.
+        // Each bump decides explicitly which older protocols stay compatible.
+        if !matches!(welcome.protocol, 1 | 2) {
             return Err(ClientError::OtherVersion(welcome.version));
         }
-        client.introduce(PROTOCOL, caller)?;
+        client.introduce(welcome.protocol, caller)?;
         client.daemon_version = welcome.version;
         Ok(client)
     }

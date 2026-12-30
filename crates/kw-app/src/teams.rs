@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::{Activity, Agent, AgentKind};
+use kw_core::agent::{Activity, Agent, AgentKind, Outcome};
 use kw_core::id::{DecisionId, MailId, RunId, SessionId, WorkerId};
 use kw_core::orchestration::{
     Address, Board, BoardError, Charge, Key, Letter, Mail, MailKind, Now, Overview, Run, Worker, WorkerState, pointer,
@@ -119,6 +119,10 @@ enum Seen {
     /// Its agent, or its terminal, has ended.
     Gone,
     Works,
+    /// Waiting for background work; mail can reach it, but it is not stalled.
+    Waits {
+        since: Millis,
+    },
     Rests {
         since: Millis,
         /// It has finished a turn.
@@ -149,6 +153,8 @@ fn look(sessions: &Sessions, agents: &[Agent], worker: &Worker) -> Seen {
         Some(agent) if !agent.is_alive() => Seen::Gone,
         Some(agent) => match agent.status.activity {
             Activity::Working => Seen::Works,
+            Activity::Background => Seen::Waits { since: agent.status.since },
+            Activity::Done(Outcome::Completed) if agent.status.might_have_background() => Seen::Alive,
             Activity::Done(_) => Seen::Rests { since: agent.status.since, done: true },
             Activity::Idle => Seen::Rests { since: agent.status.since, done: false },
             Activity::NeedsYou(_) | Activity::Unknown => Seen::Alive,
@@ -251,6 +257,12 @@ impl Teams {
                 Seen::Gone if worker.state == WorkerState::CutOff => Ok(()),
                 Seen::Gone | Seen::Removed => self.change(|board, now| board.vanished(id, now)),
                 Seen::Works if worker.stalled || worker.state != WorkerState::Working => confirm(),
+                Seen::Waits { since }
+                    if (!is_new || worker.own_terminal || since >= worker.started_at)
+                        && (worker.stalled || worker.state != WorkerState::Working) =>
+                {
+                    confirm()
+                }
                 // Its terminal was restarted.
                 Seen::Rests { .. } | Seen::Alive if worker.state == WorkerState::CutOff => confirm(),
                 // A quick turn can begin and end between two looks. One of an agent that ran before may be older.
@@ -266,7 +278,7 @@ impl Teams {
                 {
                     self.change(|board, now| board.stalled(id, now))
                 }
-                Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works => {
+                Seen::Rests { .. } | Seen::Alive | Seen::Nothing | Seen::Works | Seen::Waits { .. } => {
                     let (since, patience) =
                         worker.opened_at.map_or((worker.started_at, OPEN_PATIENCE), |opened| (opened, START_PATIENCE));
                     if now.saturating_sub(since) >= patience && worker.state == WorkerState::Starting {
@@ -284,7 +296,8 @@ impl Teams {
         let board = self.board();
         let now = self.ports.clock.now();
         let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_resting = |agent: &Agent| matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+        let is_resting =
+            |agent: &Agent| matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
         let mut due = Vec::new();
         for agent in sessions.agents().all().into_iter().filter(|agent| agent.is_alive() && is_resting(agent)) {
             let Some(session) = agent.session.clone() else { continue };

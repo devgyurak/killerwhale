@@ -336,7 +336,9 @@ impl Now<'_> {
                 Activity::NeedsYou(_) => What::Question(agent.kind),
                 Activity::Done(Outcome::Failed) => What::Failed(agent.kind),
                 // Also when it has ended since then: nobody may have been there to see it.
-                Activity::Done(Outcome::Completed) => What::Done(agent.kind),
+                Activity::Done(Outcome::Completed) if !agent.is_alive() || !agent.status.might_have_background() => {
+                    What::Done(agent.kind)
+                }
                 _ => return None,
             };
             // Not that of its terminal, which can be the worktree around the folder the agent works in.

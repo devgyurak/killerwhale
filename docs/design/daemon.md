@@ -29,8 +29,8 @@ Clients start it when it is not running. It leaves the session of whoever starte
 
 ## Connections
 
-- Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=1 --> so a client of another version is told what to do.
-- The greeting and the request to end never change, so every version of `kw` can end every daemon.
+- Each starts with a greeting that carries the protocol version, <!-- sync: crates/kw-app/src/api.rs::PROTOCOL=2 --> so a client of another version is told what to do.
+- The greeting and the request to end never change, so every version of `kw` can end every daemon. A newer client speaks protocol 1 to an older daemon, which only sends states it knows, while a newer daemon still refuses older clients that would not know its new state. Against protocol 1, work in the background is shown as working, because that protocol has no separate state for it.
 - A daemon of the same protocol version that is older all the same answers a request it does not know with fixed words, by which the client knows that it has to be restarted. <!-- sync: crates/kw-ipc/src/lib.rs::UNREADABLE --> After that it carries requests one at a time, or one stream: a terminal, the state after every change, or the watched files that changed. <!-- sync: crates/kw-app/src/api.rs::Request -->
 - A watch stream belongs to its connection and ends with it, and the daemon notices a client that leaves also while nothing changes: the input thread wakes a quiet watch without waiting for a tick. The watch answer names paths that were left out, so the client can poll those while the rest stay watched. The watch itself resolves its paths again about every 30 seconds, and every two seconds while a path is unreadable or to check that the descriptor reserve still holds; on Linux a queue overflow wakes its receivers at once.
 
@@ -51,7 +51,8 @@ Changes to workspaces happen one at a time; readers see the state as of the last
 ## Staying awake
 
 - While an agent in one of our terminals works, and for a minute after, the computer does not fall asleep. <!-- sync: crates/kw-app/src/awake.rs::LINGER -->
-- `kw awake off|agents|always`, the right end of the status bar, and `stay_awake` in `[agents]` of `settings.toml` change that. One that worked when it was heard last counts for two more hours, because a tool can run that long without a word, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
+- An agent waiting for background work counts as working for this.
+- `kw awake off|agents|always`, the right end of the status bar, and `stay_awake` in `[agents]` of `settings.toml` change that. An agent whose last report is more than two hours old stops keeping the computer awake even if its state still says it works, waits for background work or has background doubt, unless an unchanged title still shows work. One that worked when it was heard last counts for two more hours, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
 - The daemon runs `caffeinate` on macOS and `systemd-inhibit` on Linux, which end with it however it ends, and tries again later, less and less often, when they fail. <!-- sync: crates/kw-host/src/power.rs::SystemPower --> It says that the computer is kept awake only once that program was still there at a second look, since a refused one ends at once.
 - `KILLERWHALE_AWAKE_WITH` names another program that does it.
 - The screen may turn off.
@@ -70,7 +71,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds, including jobs that were started while the session was ending.
 - When the system does not list the programs, it is asked again, for up to 30 seconds. <!-- sync: crates/kw-term/src/lib.rs::LONGEST_UNKNOWN -->
 - Programs that left the session (`setsid`) and jobs in the background of a shell that ended by itself are not touched. They count as running in their folder.
-- What a client types goes only to the run of the terminal it is attached to.
+- What a client types goes only to the run of the terminal it is attached to; bare Escape and Ctrl-C are told apart so Ctrl-C settles an idle background wait while Escape only closes what is open.
 - After a restart the new program does not get it.
 - `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`).
 - The terminal around it would answer them a second time.

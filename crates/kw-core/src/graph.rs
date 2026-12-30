@@ -26,6 +26,8 @@ pub enum NodeState {
     Unknown,
     Idle,
     Working,
+    /// Waiting for work in the background after the turn is over.
+    Background,
     NeedsYou,
     Done,
     Failed,
@@ -75,6 +77,7 @@ fn state_of(agent: &Agent) -> NodeState {
         Activity::Unknown => NodeState::Unknown,
         Activity::Idle => NodeState::Idle,
         Activity::Working => NodeState::Working,
+        Activity::Background => NodeState::Background,
         Activity::NeedsYou(_) => NodeState::NeedsYou,
         Activity::Done(Outcome::Completed) => NodeState::Done,
         Activity::Done(Outcome::Failed) => NodeState::Failed,
@@ -198,9 +201,14 @@ impl<'a> Forest<'a> {
         let coordinator = run.coordinator.as_ref().and_then(|session| self.agent_in(session));
         let coordinator = coordinator.filter(|agent| self.placed.insert(agent.id.as_str())).map(agent_node);
         let workers = self.workers(&run.id, None);
-        let is_working = |node: &Node| node.state == NodeState::Working;
-        let state =
-            if coordinator.iter().chain(&workers).any(is_working) { NodeState::Working } else { NodeState::Idle };
+        let active: Vec<_> = coordinator.iter().chain(&workers).collect();
+        let state = if active.iter().any(|node| node.state == NodeState::Working) {
+            NodeState::Working
+        } else if active.iter().any(|node| node.state == NodeState::Background) {
+            NodeState::Background
+        } else {
+            NodeState::Idle
+        };
         let children = match coordinator {
             Some(mut coordinator) => {
                 coordinator.children.extend(workers);
@@ -249,7 +257,7 @@ pub fn forest(agents: &[Agent], overview: &Overview) -> Vec<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AgentKind, Crew, CrewEvent, Status};
+    use crate::agent::{AgentKind, Crew, CrewEvent, Outcome, Signal, Source, Status};
     use crate::id::{AgentId, TaskId};
     use crate::orchestration::{Board, Hired, NewTask, Now};
 
@@ -383,6 +391,27 @@ mod tests {
 
         // Then
         assert_eq!(draw(&trees), "first(Claude Code(task b(second(task a))))");
+    }
+
+    #[test]
+    fn given_run_whose_members_wait_for_background_work_when_drawn_then_the_run_waits_for_background_work_too() {
+        // Given
+        let mut board = Board::default();
+        let run = board.create_run("ship it".into(), Some(ses("boss")), None, NOW).unwrap();
+        hire(&mut board, &run, "boss", "one");
+        let mut boss = agent("boss", Crew::default());
+        let mut worker = agent("one", Crew::default());
+        boss.status.apply(Signal::NewTurn, Source::Hook, 0);
+        boss.status.apply(Signal::Finished { outcome: Outcome::Completed, background: true }, Source::Hook, 1);
+        worker.status.apply(Signal::NewTurn, Source::Hook, 0);
+        worker.status.apply(Signal::Finished { outcome: Outcome::Completed, background: true }, Source::Hook, 1);
+
+        // When
+        let trees = forest(&[boss, worker], &board.overview());
+
+        // Then
+        assert_eq!(trees[0].state, NodeState::Background);
+        assert!(trees[0].children.iter().all(|child| child.state == NodeState::Background));
     }
 
     #[test]

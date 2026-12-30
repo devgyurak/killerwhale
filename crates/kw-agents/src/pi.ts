@@ -4,6 +4,8 @@ import { existsSync } from "node:fs";
 
 const KW = "@CLI@";
 const LOADED = Symbol.for("killerwhale.pi");
+// While an agent runs, the report is repeated so a long turn does not go stale.
+const HEARTBEAT = 3 * 60 * 1000;
 
 export default function killerwhale(pi) {
   // Installed for all sessions and also given on the command line.
@@ -12,6 +14,9 @@ export default function killerwhale(pi) {
   const queue = [];
   let sending = false;
   let latest;
+  let active = false;
+  let lastAlive = 0;
+  let alive;
 
   // One at a time, so that events arrive in order.
   function next() {
@@ -39,12 +44,28 @@ export default function killerwhale(pi) {
     } catch { /* never in the way of the agent */ }
   }
 
+  function beat() {
+    if (active && Date.now() - lastAlive >= HEARTBEAT) {
+      lastAlive = Date.now();
+      report("heartbeat", latest);
+    }
+  }
+
   pi.on("session_start", (_event, ctx) => report("session_start", ctx));
   pi.on("before_agent_start", (event, ctx) => report("before_agent_start", ctx, { prompt: String(event.prompt ?? "").slice(0, 4000) }));
-  pi.on("agent_start", (_event, ctx) => report("agent_start", ctx));
+  pi.on("agent_start", (_event, ctx) => {
+    clearInterval(alive);
+    active = true;
+    lastAlive = Date.now();
+    alive = setInterval(beat, 30 * 1000);
+    alive.unref?.();
+    report("agent_start", ctx);
+  });
   pi.on("tool_execution_start", (event, ctx) => report("tool_execution_start", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
   pi.on("tool_execution_end", (event, ctx) => report("tool_execution_end", ctx, { tool_name: event.toolName, tool_use_id: event.toolCallId }));
   pi.on("agent_end", (event, ctx) => {
+    active = false;
+    clearInterval(alive);
     const last = [...(event.messages ?? [])].reverse().find((entry) => entry.role === "assistant");
     if (last?.stopReason === "error") report("stop_failure", ctx);
     else report("agent_end", ctx, { interrupted: last?.stopReason === "aborted" });
@@ -60,7 +81,8 @@ export default function killerwhale(pi) {
   pi.events?.on("subagents:completed", subagent("subagent_stop"));
   pi.events?.on("subagents:failed", subagent("subagent_stop"));
   pi.on("session_shutdown", (event, ctx) => {
-    if (event.reason === "reload") globalThis[LOADED] = false;
+    clearInterval(alive);
+    globalThis[LOADED] = false;
     if (event.reason === "quit") report("session_end", ctx);
   });
 }
