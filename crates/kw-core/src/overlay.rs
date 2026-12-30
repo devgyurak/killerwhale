@@ -92,42 +92,56 @@ fn fit_with(
     originals: Option<&[PathBuf]>,
 ) -> Fit {
     let (mut conflicts, mut is_unknown) = (Vec::new(), false);
-    for (at, one) in by.iter().enumerate() {
-        for (offset, other) in by[at + 1..].iter().enumerate() {
-            if other.workspace == one.workspace {
-                continue;
-            }
-            if only.is_some_and(|only| &one.workspace != only && &other.workspace != only) {
-                continue;
-            }
-            let other_at = at + 1 + offset;
-            let Some(findings) = clashes.findings else { return Fit::Unknown };
-            let is_known = |share: &FileShare| {
-                findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
-            };
-            match clashes.between(&one.workspace, &other.workspace).map(|clash| &clash.conflict) {
-                Some(conflict)
-                    if conflict.files.iter().any(|file| {
-                        let path = file.0.as_path();
-                        if only.is_some() {
-                            let hidden_at = if at == 0 { other_at } else { at };
-                            let same_file = originals.is_some_and(|names| names[hidden_at].as_path() == name);
-                            path == name
-                                || path == by[0].path.as_path()
-                                || same_file && path == by[hidden_at].path.as_path()
-                        } else {
-                            path == name || path == one.path.as_path() || path == other.path.as_path()
-                        }
-                    }) =>
-                {
-                    let pair = (one.workspace.clone(), other.workspace.clone());
-                    if !conflicts.contains(&pair) {
-                        conflicts.push(pair);
+    let mut check = |at: usize, other_at: usize| -> bool {
+        let (one, other) = (&by[at], &by[other_at]);
+        if other.workspace == one.workspace {
+            return true;
+        }
+        if only.is_some_and(|only| &one.workspace != only && &other.workspace != only) {
+            return true;
+        }
+        let Some(findings) = clashes.findings else { return false };
+        let is_known = |share: &FileShare| {
+            findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
+        };
+        match clashes.between(&one.workspace, &other.workspace).map(|clash| &clash.conflict) {
+            Some(conflict)
+                if conflict.files.iter().any(|file| {
+                    let path = file.0.as_path();
+                    if only.is_some() {
+                        let hidden_at = if at == 0 { other_at } else { at };
+                        let same_file = originals.is_some_and(|names| names[hidden_at].as_path() == name);
+                        path == name
+                            || path == by[0].path.as_path()
+                            || same_file && path == by[hidden_at].path.as_path()
+                    } else {
+                        path == name || path == one.path.as_path() || path == other.path.as_path()
                     }
+                }) =>
+            {
+                let pair = (one.workspace.clone(), other.workspace.clone());
+                if !conflicts.contains(&pair) {
+                    conflicts.push(pair);
                 }
-                // Not all of its files are named.
-                Some(conflict) if conflict.count as usize > conflict.files.len() => is_unknown = true,
-                _ => is_unknown |= !is_known(one) || !is_known(other),
+            }
+            // Not all of its files are named.
+            Some(conflict) if conflict.count as usize > conflict.files.len() => is_unknown = true,
+            _ => is_unknown |= !is_known(one) || !is_known(other),
+        }
+        true
+    };
+    if only.is_some() {
+        for other_at in 1..by.len() {
+            if !check(0, other_at) {
+                return Fit::Unknown;
+            }
+        }
+    } else {
+        for at in 0..by.len() {
+            for other_at in (at + 1)..by.len() {
+                if !check(at, other_at) {
+                    return Fit::Unknown;
+                }
             }
         }
     }

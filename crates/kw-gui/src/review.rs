@@ -347,11 +347,15 @@ impl Review {
         }
     }
 
-    /// Goes to a file, now or when it is listed, without changing the display mode again.
-    pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+    fn clear_destination(&mut self) {
         self.awaited = None;
         self.wanted = None;
         self.goal = None;
+    }
+
+    /// Goes to a file, now or when it is listed, without changing the display mode again.
+    pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        self.clear_destination();
         self.place_file(file, cx);
     }
 
@@ -387,6 +391,7 @@ impl Review {
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
         self.show_lines(cx);
+        self.clear_destination();
         let is_shown = self.show_place(&path, line, is_gone, cx);
         // Nobody asks for the list of what is not committed, because it comes by itself.
         self.awaited = (!is_shown || self.scope != Scope::Uncommitted).then_some((path, line, is_gone));
@@ -398,6 +403,7 @@ impl Review {
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
         self.show_lines(cx);
+        self.clear_destination();
         let is_shown = self.show_place(path, Some(line), is_gone, cx);
         self.awaited = (!is_shown).then(|| (path.to_path_buf(), Some(line), is_gone));
     }
@@ -548,7 +554,7 @@ impl Review {
         if self.only.is_some() {
             return;
         }
-        if !self.store.read(cx).may_change_settings() && self.local_classes {
+        if !self.store.read(cx).may_change_settings() {
             return;
         }
         if self.store.read(cx).settings.review.shows_classes != shows {
