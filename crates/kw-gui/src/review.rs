@@ -329,7 +329,16 @@ impl Review {
     }
 
     /// Goes to a file, now or when it is listed.
+    /// Shows the lines of one file without changing the setting for how changes open.
+    fn show_lines(&mut self, cx: &mut Context<Self>) {
+        if self.style.shows_classes {
+            self.style.shows_classes = false;
+            cx.notify();
+        }
+    }
+
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        self.show_lines(cx);
         match self.sheet.find(&file) {
             Some(section) => {
                 if self.sheet.sections()[section].is_folded {
@@ -360,7 +369,7 @@ impl Review {
 
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        self.style(|style| style.shows_classes = false, cx);
+        self.show_lines(cx);
         let is_shown = self.show_place(&path, line, is_gone, cx);
         // Nobody asks for the list of what is not committed, because it comes by itself.
         if !is_shown || self.scope != Scope::Uncommitted {
@@ -383,7 +392,7 @@ impl Review {
         // What is not staged is newer.
         let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return false };
         let key = (file.area, file.path.clone());
-        self.style(|style| style.shows_classes = false, cx);
+        self.show_lines(cx);
         self.show(key.clone(), cx);
         self.wanted = Some((key, line, is_gone));
         self.show_wanted();

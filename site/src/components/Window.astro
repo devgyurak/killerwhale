@@ -291,10 +291,10 @@ const nodes = [
           <strong class="all-title">All changes since they left origin/main</strong>
         </div>
         <div class="all-body">
+          <div class="layers" data-layers>
+            {["fix-login", "checkout"].map((tree) => <button data-layer={`shop/${tree}`} aria-pressed="true"><span>{tree}</span> <small></small></button>)}
+          </div>
           <div data-worktree-sheet="files">
-            <div class="layers" data-layers>
-              {["fix-login", "checkout"].map((tree) => <button data-layer={`shop/${tree}`} aria-pressed="true"><span>{tree}</span> <small></small></button>)}
-            </div>
             {shared.map((path) => (
               <div class="shared" data-shared={path}>
                 <p><Icon name="files/typescript" size={13} />{path}{sharing(path).length > 1 && <span class="with" data-both>fix-login conflicts with checkout</span>}</p>
@@ -306,18 +306,23 @@ const nodes = [
             <p class="none" data-unshared hidden></p>
           </div>
           <div data-worktree-sheet="classes" hidden>
-            <div class="zoomed classes all-diagram">
+            <div class="zoomed classes all-diagram" data-all-diagram>
               <svg viewBox="0 0 560 260" width="560" height="260" aria-hidden="true">
                 <path d="M210 93V120L120 160V190" /><path class="full" d="M210 80L214 86.5L210 93L206 86.5Z" /><path d="M115 181L120 190L125 181" />
                 <path d="M330 90V120L430 160V190" /><path d="M330 80L335 90H325Z" />
               </svg>
               <div class="card changed" style="left:160px;top:0;width:260px;height:96px">
-                <p><b>~ Login</b><small>fix-login · checkout</small></p><p class="sub">packages/web</p>
-                <ul><li>~ redirect(wanted?: string): string <small>fix-login</small></li><li>~ redirect(wanted?: string): string <small>checkout</small></li><li class="added"><ins>+</ins> leave(): void <small>fix-login</small></li></ul>
+                <p><b>~ Login</b><small data-all-names>fix-login · checkout</small></p><p class="sub">packages/web</p>
+                <ul>
+                  <li data-all-by="fix-login">~ redirect(wanted?: string): string <small>fix-login</small></li>
+                  <li data-all-by="checkout">~ redirect(wanted?: string): string <small>checkout</small></li>
+                  <li class="added" data-all-by="fix-login"><ins>+</ins> leave(): void <small>fix-login</small></li>
+                </ul>
               </div>
               <div class="card" style="left:44px;top:190px;width:150px"><p><b>Session</b><small>links</small></p><p class="sub">packages/web</p></div>
               <div class="card" style="left:350px;top:190px;width:160px"><p><b>Rule</b><small>links</small></p><p class="sub">packages/web</p></div>
             </div>
+            <p class="none" data-all-empty hidden>The shop worktrees have no changed classes.</p>
           </div>
         </div>
       </div>
@@ -591,7 +596,7 @@ const nodes = [
     .step .path { display: inline-flex; gap: 5px; align-items: center; } .step .big { font-size: 13px; color: var(--text); }
     .merges .none { color: var(--dim); }
     .all { overflow: auto; scrollbar-width: none; } .all-title { font-weight: 600; color: var(--text); padding-left: 2px; }
-    .all-body { padding: 12px 20px 20px; } .all-body .layers { margin-top: 0; } .all-diagram { margin-top: 12px; }
+    .all-body { padding: 12px 20px 20px; } .all-diagram { margin-top: 12px; } [data-all-empty] { margin-top: 12px; }
     .layers { display: flex; gap: 6px; margin: 8px 0 14px; } .layers button { padding: 0 9px; line-height: 24px; border-radius: 6px; color: var(--dim); } .layers button:hover { background: var(--hover); }
     .layers button[aria-pressed="true"] { background: var(--selected); color: var(--text); } .layers button[aria-pressed="false"] span { text-decoration: line-through; } .layers small { color: var(--dim); }
     .shared { display: grid; justify-items: start; margin-bottom: 6px; } .shared p { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 21px; } .shared .with { font-size: 11px; color: var(--danger); }

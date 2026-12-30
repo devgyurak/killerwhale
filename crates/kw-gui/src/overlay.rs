@@ -94,6 +94,8 @@ pub struct Overlay {
     blind_looks: u32,
     rests: u32,
     files: Vec<SharedFile>,
+    /// Whether any worktrees have changed the same file, even if hidden by isolation.
+    has_shared_files: bool,
     /// What the files and the picture were put together with, besides the changes.
     arranged_for: Option<Names>,
     most: usize,
@@ -148,6 +150,7 @@ impl Overlay {
             blind_looks: 0,
             rests: 0,
             files: Vec::new(),
+            has_shared_files: false,
             arranged_for: None,
             most: MOST_SHOWN,
             drawing: Drawing::default(),
@@ -215,6 +218,7 @@ impl Overlay {
         self.layers.clear();
         self.isolated = None;
         self.files.clear();
+        self.has_shared_files = false;
         self.opened.clear();
         (self.drawing, self.left_out, self.most) = (Drawing::default(), 0, MOST_SHOWN);
     }
@@ -307,7 +311,7 @@ impl Overlay {
             self.rests = self.rests.saturating_sub(1);
             self.is_tried = self.rests > 0;
         }
-        !self.is_tried && self.files.iter().any(SharedFile::is_shared)
+        !self.is_tried && self.has_shared_files
     }
 
     fn receive_findings(&mut self, findings: Findings, cx: &mut Context<Self>) {
@@ -336,6 +340,10 @@ impl Overlay {
         let state = &self.store.read(cx).state;
         let own = state.workspaces.iter().filter(|workspace| Some(&workspace.project) == self.project.as_ref());
         let ids: Vec<_> = own.map(|workspace| workspace.id.clone()).collect();
+        self.layers.retain(|(id, _)| ids.contains(id));
+        if self.isolated.as_ref().is_some_and(|only| !ids.contains(only)) {
+            self.isolated = None;
+        }
         for id in &ids {
             if !self.layers.iter().any(|(own, _)| own == id) {
                 self.layers.push((id.clone(), Layer::default()));
@@ -385,11 +393,7 @@ impl Overlay {
             }
         }
         if self.isolated.as_ref() == Some(id)
-            && self
-                .layers
-                .iter()
-                .find(|(own, _)| own == id)
-                .is_some_and(|(_, layer)| layer.set.as_ref().is_some_and(|set| set.files.is_empty()))
+            && !self.layers.iter().find(|(own, _)| own == id).is_some_and(|(_, layer)| layer.has_changes())
         {
             self.isolated = None;
         }
@@ -420,9 +424,22 @@ impl Overlay {
 
     /// Puts together what is known of the worktrees that are not taken out.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let seen = || self.layers.iter().filter(|(id, _)| self.is_shown(id));
         let findings = self.findings.as_ref();
-        let files = lay_files(seen().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..]))), findings);
+        let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
+        let all_files = lay_files(every(), findings);
+        let has_shared_files = all_files.iter().any(SharedFile::is_shared);
+        let files = if self.isolated.is_some() {
+            all_files
+                .into_iter()
+                .filter_map(|mut file| {
+                    file.by.retain(|share| self.is_shown(&share.workspace));
+                    (!file.by.is_empty()).then_some(file)
+                })
+                .collect()
+        } else {
+            all_files
+        };
+        let seen = || self.layers.iter().filter(|(id, _)| self.is_shown(id));
         let mut all = lay_classes(seen().filter_map(|(id, layer)| Some((id, &layer.classes.as_ref()?.changes))));
         let left_out = all.limit(MOST_CLASSES);
         let cards = all.classes.iter().map(|class| self.card(class, cx)).collect();
@@ -435,6 +452,7 @@ impl Overlay {
         };
         let drawing = Drawing::new(cards, &all.relations.iter().map(line).collect::<Vec<_>>());
         (self.files, self.drawing, self.left_out) = (files, drawing, left_out);
+        self.has_shared_files = has_shared_files;
         self.arranged_for = Some(self.names(cx));
         cx.notify();
     }
@@ -702,8 +720,8 @@ impl Render for Overlay {
             .text_size(theme::SMALL)
             .border_b_1()
             .border_color(palette.line)
-            .child(switch("overlay-files", t!("Files"), false, !self.shows_classes))
-            .child(switch("overlay-classes", t!("Classes"), true, self.shows_classes))
+            .child(switch("overlay-files-choice", t!("Files"), false, !self.shows_classes))
+            .child(switch("overlay-classes-choice", t!("Classes"), true, self.shows_classes))
             .child(
                 div()
                     .flex_1()

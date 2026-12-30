@@ -362,6 +362,12 @@ function showWorktrees(project: string) {
     layer.setAttribute("aria-pressed", String(isolatedLayer === null || isolatedLayer === layer.dataset.layer));
   }
   for (const sheet of all("[data-worktree-sheet]")) sheet.hidden = (sheet.dataset.worktreeSheet === "classes") !== showsClasses;
+  const hasShop = project === "shop";
+  one("[data-all-diagram]").hidden = !hasShop;
+  one("[data-all-empty]").hidden = hasShop;
+  for (const row of all("[data-all-by]")) row.hidden = isolatedLayer !== null && row.dataset.allBy !== isolatedLayer;
+  const allBy = one("[data-all-names]");
+  allBy.textContent = isolatedLayer ? nameOf(isolatedLayer) : "fix-login · checkout";
   one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
   one("[data-unshared]").textContent = shares.some(isShown) ? "All changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
@@ -594,6 +600,7 @@ for (const button of all("[data-goes]")) button.addEventListener("click", () => 
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
+    if (button.dataset.entryFile) showsClasses = false;
     front(view);
     if (button.dataset.entryFile) showFile(button.dataset.entryFile);
   });

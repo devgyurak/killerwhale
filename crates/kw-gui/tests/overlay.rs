@@ -28,6 +28,7 @@ const BASE: &str = "refs/remotes/origin/main";
 const FILES: (f32, f32) = (311.0, 79.0);
 const CLASSES: (f32, f32) = (362.0, 79.0);
 const SECOND_CHIP: (f32, f32) = (400.0, 124.0);
+const THIRD_CHIP: (f32, f32) = (480.0, 124.0);
 const SECOND_SHARE: (f32, f32) = (350.0, 225.0);
 
 /// How high the line is in which the window says that something is wrong. Everything stands lower then.
@@ -353,9 +354,7 @@ fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_sin
     stamp.store(2, Ordering::SeqCst);
     desk.pass(130_000);
     settle(&mut desk);
-    // Going to the lines of a member changed the shared setting.
-    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
-    settle(&mut desk);
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 
     // When
     desk.click(MouseButton::Left, MEMBER.0, MEMBER.1);
@@ -579,7 +578,7 @@ fn given_name_of_a_worktree_when_clicking_it_then_only_its_changes_are_shown_and
     let all = listed(&desk);
 
     // Then
-    assert_eq!(alone, ["src/login.py: ws_2", "src/order.py: ws_2"]);
+    assert_eq!(alone, ["src/order.py: ws_2 (conflict)", "src/login.py: ws_2"]);
     assert_eq!(all.len(), 6);
 }
 
@@ -608,6 +607,68 @@ fn given_setting_to_show_classes_first_when_opening_all_changes_then_the_diagram
     assert_eq!(after_files.1, 6);
     assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
     assert!(!drawn(&desk).is_empty());
+}
+
+fn until_empty(request: &Request, empty: &AtomicBool) -> Option<Result<Reply, Failure>> {
+    if empty.load(Ordering::SeqCst)
+        && matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2")
+    {
+        let none = ChangeSet::new(Comparison::Since("a".repeat(40)), Vec::new());
+        return Some(Ok(Reply::ChangeSet(Box::new(none))));
+    }
+    answer(request, 1)
+}
+
+#[test]
+fn given_isolated_worktree_that_loses_all_its_changes_when_looked_at_again_then_all_are_shown() {
+    // Given
+    let empty = Arc::new(AtomicBool::new(false));
+    let own = empty.clone();
+    let mut desk = desk_with(selected("ws_2"), crowd(), move |request| until_empty(request, &own));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+    let alone = listed(&desk);
+    empty.store(true, Ordering::SeqCst);
+
+    // When
+    desk.pass(130_000);
+    settle(&mut desk);
+
+    // Then
+    assert_eq!(alone, ["src/order.py: ws_2 (conflict)", "src/login.py: ws_2"]);
+    assert!(listed(&desk).iter().any(|line| line.contains("ws_1")), "{:?}", listed(&desk));
+}
+
+#[test]
+fn given_isolated_worktree_removed_while_the_tab_is_hidden_when_it_returns_then_all_remaining_are_shown() {
+    // Given
+    let value = crowd();
+    let mut reduced = value.clone();
+    reduced["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != "ws_1");
+    reduced["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != "ws_3");
+    reduced["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != "ws_4");
+    let mut desk = desk_with(selected("ws_2"), value, |request| answer(request, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
+    let alone = listed(&desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.cx.run_until_parked();
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_5"), cx));
+    desk.cx.run_until_parked();
+
+    // When
+    desk.learns(reduced);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.cx.run_until_parked();
+    desk.does(ShowAllWorktrees);
+    desk.pass(130_000);
+    settle(&mut desk);
+
+    // Then
+    assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_3")), "{alone:?}");
+    assert!(listed(&desk).iter().any(|line| line.contains("ws_2")), "{:?}", listed(&desk));
 }
 
 #[test]

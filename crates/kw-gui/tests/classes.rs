@@ -250,7 +250,7 @@ fn around(desk: &Desk) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn given_diagram_when_clicking_a_member_then_its_lines_are_shown() {
+fn given_diagram_when_clicking_a_member_then_its_lines_are_shown_and_the_setting_stays() {
     // Given
     let mut desk = window(report());
 
@@ -261,7 +261,8 @@ fn given_diagram_when_clicking_a_member_then_its_lines_are_shown() {
     shot(&mut desk.cx, desk.window.into(), "classes-lines");
 
     // Then
-    assert!(!shows_classes(&desk));
+    assert!(shows_classes(&desk));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
 }
 
 #[test]
