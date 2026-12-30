@@ -39,7 +39,7 @@ Tests fail when a text is not in the English file, when that file has one nobody
 
 ## Longer texts
 
-- A place for text grows or wraps. The four views in the title bar are all as wide as the longest name needs, and show only their signs when the window has no room for that. <!-- sync: crates/kw-gui/src/title_bar.rs::widths -->
+- A place for text grows or wraps. The three views in the title bar are all as wide as the longest name needs, and show only their signs when the window has no room for that. <!-- sync: crates/kw-gui/src/title_bar.rs::widths -->
 - A test opens the dialogs with texts that are half as long again, and short ones twice as long, and looks whether anything reaches their edge. In the smallest window with the largest text, "Close" on the screen for the settings may still be cut off, because a second line of buttons would hide the settings; Esc closes it. <!-- sync: crates/kw-gui/tests/words.rs::holds_its_content -->
 - `KW_GUI_LANGUAGE=ko` and `KW_GUI_LONG=1` give the pictures of all tests in Korean or with longer texts, together with `KW_GUI_SHOTS`. Tests that read texts fail then.
 

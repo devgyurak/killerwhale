@@ -396,7 +396,7 @@ impl Shell {
         let (label, state) = match content {
             Content::Agents => (t!("Agents").to_owned(), None),
             Content::Merges => (t!("Merge order").to_owned(), None),
-            Content::Overlay => (t!("All worktrees").to_owned(), None),
+            Content::Overlay => (t!("All changes").to_owned(), None),
             Content::Review(scope) => (name_of(scope), None),
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {

@@ -204,7 +204,7 @@ fn click(desk: &mut Desk, x: f32, y: f32) {
 }
 
 #[test]
-fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is_asked_for() {
+fn given_changes_line_by_line_when_using_the_class_diagram_command_then_the_diagram_is_asked_for() {
     // Given
     let mut desk = desk_with(selected("ws_2"), busy(), |request| {
         matches!(request, Request::Look { look: Look::Changes, .. }).then(|| Ok(Reply::WorkingTree(Box::default())))
@@ -212,7 +212,7 @@ fn given_changes_line_by_line_when_clicking_on_classes_above_then_the_diagram_is
     desk.opened("se_1");
 
     // When
-    click(&mut desk, 911.0, 17.0);
+    desk.press("cmd-alt-c", "ctrl-alt-c");
 
     // Then
     desk.asked("the classes", |request| matches!(request, Request::Look { look: Look::Classes { .. }, .. }));

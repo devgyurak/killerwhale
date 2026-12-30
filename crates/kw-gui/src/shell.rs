@@ -623,6 +623,7 @@ impl Shell {
         for open in &self.reviews {
             open.view.update(cx, |view, cx| view.style(|own| *own = style, cx));
         }
+        self.overlay.update(cx, |all, cx| all.set_shows_classes(style.shows_classes, cx));
         self.follow_clash_style(style, cx);
     }
 

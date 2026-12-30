@@ -25,9 +25,9 @@ use support::shot;
 
 const BASE: &str = "refs/remotes/origin/main";
 /// Places in the tab.
-const CLASSES: (f32, f32) = (1125.0, 92.0);
+const FILES: (f32, f32) = (311.0, 79.0);
+const CLASSES: (f32, f32) = (362.0, 79.0);
 const SECOND_CHIP: (f32, f32) = (400.0, 124.0);
-const THIRD_CHIP: (f32, f32) = (480.0, 124.0);
 const SECOND_SHARE: (f32, f32) = (350.0, 225.0);
 
 /// How high the line is in which the window says that something is wrong. Everything stands lower then.
@@ -289,6 +289,8 @@ fn given_settings_that_cannot_be_read_when_clicking_a_worktree_of_the_list_then_
     value["settings"]["is_readable"] = json!(false);
     value["settings"]["problems"] = json!(["line 2: invalid table header"]);
     let (mut desk, _) = with_tab(value);
+    desk.click(MouseButton::Left, FILES.0, FILES.1 + STRIP);
+    settle(&mut desk);
 
     // When
     desk.click(MouseButton::Left, SECOND_SHARE.0, SECOND_SHARE.1 + STRIP);
@@ -317,7 +319,7 @@ fn given_a_worktree_of_the_list_when_clicking_it_then_its_lines_are_shown_there(
 }
 
 /// `check_out()` of the class picture.
-const MEMBER: (f32, f32) = (366.0, 302.0);
+const MEMBER: (f32, f32) = (366.0, 286.0);
 
 #[test]
 fn given_a_member_of_a_class_when_clicking_it_then_a_note_there_goes_to_the_worktree_that_made_it() {
@@ -350,6 +352,9 @@ fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_sin
     desk.does(ShowAllWorktrees);
     stamp.store(2, Ordering::SeqCst);
     desk.pass(130_000);
+    settle(&mut desk);
+    // Going to the lines of a member changed the shared setting.
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
     settle(&mut desk);
 
     // When
@@ -464,14 +469,14 @@ fn given_hidden_worktree_that_could_not_be_read_when_it_is_shown_again_then_it_i
     });
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
-    desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
     (0..3).for_each(|_| desk.pass(130_000));
     settle(&mut desk);
     let before = listed(&desk);
 
     // When
     is_blind.store(false, Ordering::SeqCst);
-    desk.click(MouseButton::Left, THIRD_CHIP.0, THIRD_CHIP.1);
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
     (0..12).for_each(|_| desk.pass(130_000));
     settle(&mut desk);
 
@@ -562,27 +567,64 @@ fn given_question_about_one_project_when_going_to_another_then_its_answer_says_n
 }
 
 #[test]
-fn given_name_of_a_worktree_when_clicking_it_then_its_changes_go_and_come_back() {
+fn given_name_of_a_worktree_when_clicking_it_then_only_its_changes_are_shown_and_again_all() {
     // Given
     let (mut desk, _) = with_tab(crowd());
 
     // When
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
-    let without = listed(&desk);
-    shot(&mut desk.cx, desk.window.into(), "overlay-hidden");
+    let alone = listed(&desk);
+    shot(&mut desk.cx, desk.window.into(), "overlay-isolated");
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
-    let with = listed(&desk);
+    let all = listed(&desk);
 
     // Then
-    let expected = [
-        "src/cart.py: ws_3, ws_6 (fits)",
-        "src/order.py: ws_3, ws_5 (fits)",
-        "docs/old.md: ws_6",
-        "README.md: ws_1",
-        "src/receipt.py: ws_5",
-    ];
-    assert_eq!(without, expected);
-    assert_eq!(with.len(), 6);
+    assert_eq!(alone, ["src/login.py: ws_2", "src/order.py: ws_2"]);
+    assert_eq!(all.len(), 6);
+}
+
+#[test]
+fn given_setting_to_show_classes_first_when_opening_all_changes_then_the_diagram_is_shown_and_the_switch_writes_it() {
+    // Given
+    let mut settings = Settings::default();
+    settings.review.shows_classes = true;
+    let value = chosen(settings, crowd());
+    let mut desk = desk_with(selected("ws_2"), value, |request| answer(request, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let opens_in_classes = !drawn(&desk).is_empty();
+
+    // When
+    desk.click(MouseButton::Left, FILES.0, FILES.1);
+    settle(&mut desk);
+    let after_files =
+        (desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes), listed(&desk).len());
+
+    // Then
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
+    settle(&mut desk);
+    assert!(opens_in_classes);
+    assert!(!after_files.0);
+    assert_eq!(after_files.1, 6);
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+    assert!(!drawn(&desk).is_empty());
+}
+
+#[test]
+fn given_all_changes_when_the_setting_changes_then_the_open_tab_follows_it() {
+    // Given
+    let (mut desk, _) = with_tab(crowd());
+    let before = drawn(&desk);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.change_settings(|settings| settings.review.shows_classes = true, cx);
+    });
+    settle(&mut desk);
+
+    // Then
+    assert!(before.is_empty());
+    assert!(!drawn(&desk).is_empty());
 }
 
 #[test]

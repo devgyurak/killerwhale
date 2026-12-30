@@ -5,7 +5,7 @@ In short:
 - A diff of classes, members, and relations instead of lines.
 - It says only what the source says, and names what it cannot read.
 
-A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. "Classes" at the top of the window goes there directly.
+A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. The command "Class diagram of the changes" opens it for the selected worktree, and the Classes switch and "Show changes as a class diagram first" setting apply to both the review and [All changes](overlay.md).
 
 ## Languages
 
@@ -61,7 +61,7 @@ Before and after are read from git and from the disk, each file that stayed the 
 - Any class can be found by name and shown with what is around it, also when nothing has changed.
 - It is moved and magnified as described in [the window](window.md#agents-tab). <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
 - When it becomes smaller while somebody looks at its end, it moves back into sight.
-- [All worktrees](overlay.md) together are drawn in the same way, with their names. <!-- sync: crates/kw-gui/src/diagram.rs::Drawing -->
+- [All changes](overlay.md) together are drawn in the same way, with their names. <!-- sync: crates/kw-gui/src/diagram.rs::Drawing -->
 - What the picture leaves out is said above it. <!-- sync: crates/kw-gui/src/classes.rs::ClassView -->
 
 ## When it is read

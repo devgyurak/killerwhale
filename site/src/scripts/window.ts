@@ -120,7 +120,7 @@ const trees: Record<string, Tree> = {
   "shop/checkout": { path: "/code/shop-checkout", tabs: ["agent:checkout"], front: "agent:checkout" },
   "notes/main": { path: "/code/notes", tabs: ["agent:notes"], front: "agent:notes" },
 };
-const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order", worktrees: "All worktrees" };
+const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order", worktrees: "All changes" };
 /** There is no more room for them below the window. */
 const MOST_STARTED = 2;
 
@@ -144,8 +144,8 @@ let returnedAt = 0;
 const looked = new Set<string>();
 const isNews = (agent: Agent, state: "needs" | "done") => (state === "needs" ? agent.state === state : agent.ended === agent.since);
 const newsOf = (agent: Agent) => `${agent.id} ${agent.since}`;
-/** The worktrees that are not laid over the others. */
-const hiddenLayers = new Set<string>();
+/** The one worktree whose changes are shown, or all of them. */
+let isolatedLayer: string | null = null;
 let notes: Note[] = [];
 /** The files that Codex has edited. */
 const edited = new Set<string>();
@@ -297,8 +297,7 @@ function show() {
   const pane = VIEWS[tree.front] ? tree.front : "terminal";
   for (const element of all("[data-pane]")) element.hidden = element.dataset.pane !== pane;
   for (const button of all(".views [data-view]")) {
-    const view = button.dataset.view === "classes" ? showsClasses && "changes" : button.dataset.view;
-    button.setAttribute("aria-pressed", String(view === tree.front));
+    button.setAttribute("aria-pressed", String(button.dataset.view === tree.front));
   }
   for (const element of all("[data-graph] [data-in]")) element.toggleAttribute("hidden", element.dataset.in !== project);
 
@@ -350,7 +349,7 @@ function showNews() {
 function showWorktrees(project: string) {
   const isShown = (share: HTMLElement) => project === "shop" && isChanged(share.dataset.share!, share.dataset.path!);
   const shares = all("[data-share]");
-  for (const share of shares) share.hidden = !isShown(share) || hiddenLayers.has(share.dataset.share!);
+  for (const share of shares) share.hidden = !isShown(share) || (isolatedLayer !== null && share.dataset.share !== isolatedLayer);
   for (const group of all("[data-shared]")) {
     const seen = [...group.querySelectorAll<HTMLElement>("[data-share]")].filter((share) => !share.hidden).length;
     group.hidden = !seen;
@@ -360,10 +359,11 @@ function showWorktrees(project: string) {
     const count = shares.filter((share) => share.dataset.share === layer.dataset.layer && isShown(share)).length;
     layer.hidden = !count;
     layer.querySelector("small")!.textContent = String(count);
-    layer.setAttribute("aria-pressed", String(!hiddenLayers.has(layer.dataset.layer!)));
+    layer.setAttribute("aria-pressed", String(isolatedLayer === null || isolatedLayer === layer.dataset.layer));
   }
+  for (const sheet of all("[data-worktree-sheet]")) sheet.hidden = (sheet.dataset.worktreeSheet === "classes") !== showsClasses;
   one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
-  one("[data-unshared]").textContent = shares.some(isShown) ? "All worktrees with changes are hidden." : "No worktree has changed anything since it left origin/main.";
+  one("[data-unshared]").textContent = shares.some(isShown) ? "All changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
 
 function showChanges() {
@@ -594,8 +594,7 @@ for (const button of all("[data-goes]")) button.addEventListener("click", () => 
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
-    if (view === "classes" || view === "changes") showsClasses = view === "classes";
-    front(view === "classes" ? "changes" : view);
+    front(view);
     if (button.dataset.entryFile) showFile(button.dataset.entryFile);
   });
 }
@@ -606,10 +605,10 @@ function showFile(path: string) {
   const sheet = file.parentElement!;
   sheet.scrollTop += file.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
 }
-// All worktrees: a name takes its changes out, and a line of a file goes to where it was changed.
+// All changes: a name shows only its worktree, a second click shows all, and a line goes to where it was changed.
 for (const layer of all("[data-layer]")) {
   layer.addEventListener("click", () => {
-    if (!hiddenLayers.delete(layer.dataset.layer!)) hiddenLayers.add(layer.dataset.layer!);
+    isolatedLayer = isolatedLayer === layer.dataset.layer ? null : layer.dataset.layer!;
     show();
   });
 }

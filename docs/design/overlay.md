@@ -1,4 +1,4 @@
-# Changes of all worktrees
+# All changes
 
 In short:
 
@@ -8,7 +8,8 @@ In short:
 
 ## Where it is
 
-- "Worktrees" in the title bar and "Changes of all worktrees" in the list of commands open the tab. <!-- sync: crates/kw-gui/src/overlay.rs::Overlay --> It shows the project of the selected worktree.
+- "All changes" in the title bar, as the title of its tab, and in the list of commands opens the tab. <!-- sync: crates/kw-gui/src/overlay.rs::Overlay --> It shows the project of the selected worktree.
+- The "Class diagram of the changes" command and its keys stay; they open the diagram of the selected worktree in its review.
 - `kw changes --all` and `kw classes --all` tell the same in the terminal, for the project of the current folder.
 
 ## What counts
@@ -24,6 +25,7 @@ In short:
 - Those that conflict come first, then those that several have changed, then the others. <!-- sync: crates/kw-core/src/overlay.rs::lay_files -->
 - A file that one worktree has renamed is the same file as under its old name in the others, and also the same as one that got this name in another worktree.
 - A file of several worktrees says whether they conflict, from [merges that were tried out](conflicts.md). It says "not known" when nobody has tried, or when not all of the conflicts are named.
+- The switch at the left of the tab is "Files | Classes", in the same place and with the same look as "Lines | Classes" in the review of the selected worktree. Both follow "Show changes as a class diagram first" in the settings, so switching either changes that setting and both tabs.
 - The tab looks for conflicts itself, once for each state of the changes, and only when several have changed the same file. What was found about a worktree does not count any more when its changes are other ones. When one could not be read for that, the tab says why and looks again, less and less often. <!-- sync: crates/kw-core/src/radar.rs::forget -->
 - It does not take over what the watch of the daemon has found, because that may be from before the last change.
 - 300 files are shown at first, and more when asked. <!-- sync: crates/kw-gui/src/overlay.rs::MOST_SHOWN=300 -->
@@ -32,12 +34,12 @@ In short:
 
 - A class of several worktrees is one box. It is known by the file and the package or module that it was in before the change, also when one of them has moved it. New ones are the same when they are in the same file. When the worktrees began at different commits, the name decides, unless one of them has another class of that name where the other one has this. So two classes with one name in different files are two. <!-- sync: crates/kw-core/src/overlay.rs::lay_classes -->
 - The names of the worktrees stand below the class and beside each member that they have changed. Two that changed a member in different ways have a line each, also when only what it does is different.
-- Classes next to a change are drawn as in the [diagram of one worktree](classes.md), without a name.
+- Classes next to a change are drawn as in the [diagram of one worktree](classes.md), without a name, when the Classes switch is chosen.
 - When there are too many classes, those that only one worktree has changed are left out before those of several. The number is told.
 
 ## Choosing and going there
 
-- A click on the name of a worktree above takes it out of the picture or puts it back. Its name is struck through then.
+- A click on the name of a worktree above shows only that worktree's changes in one step; hidden worktrees are struck through. A click on the same name again shows all of them, and a click on another name shows only that one.
 - Worktrees are told apart by name and never by color: green and red are for new and gone, and orange is for an agent that waits.
 - A click on a file, a member, or a name beside it selects that worktree and opens the lines there. <!-- sync: crates/kw-gui/src/overlay.rs::OpenChange --> A note at a line goes to the agent of that worktree.
 - When several have made the same change, a click on the member opens the first of them, and a click on a name opens that one.

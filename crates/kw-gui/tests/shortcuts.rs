@@ -38,8 +38,8 @@ fn has_panel(desk: &Desk) -> bool {
 }
 
 /// Places in the title bar: the arrow beside the agents, and a line of its menu.
-const MORE: (f32, f32) = (758.0, 18.0);
-const ANYTHING: (f32, f32) = (670.0, 148.0);
+const MORE: (f32, f32) = (831.0, 18.0);
+const ANYTHING: (f32, f32) = (740.0, 148.0);
 
 fn is_asking(desk: &Desk) -> bool {
     desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking())

@@ -12,11 +12,11 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use kw_core::layout::{Content, Edge, Layout};
 
-use crate::assets::{self, CLASSES, CREW, MERGES, OVERLAY, PANEL, PLUS, SIDEBAR, arrow, icon};
+use crate::assets::{self, CREW, MERGES, OVERLAY, PANEL, PLUS, SIDEBAR, arrow, icon};
 use crate::settings::Part;
 use crate::shell::{
-    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, ReviewClasses, Shell, ShowAgents, ShowAllWorktrees, ShowKeys,
-    ShowMerges, ShowSettings, SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
+    BAR, BUTTONS, NewTerminal, NewWorktree, OpenPalette, Shell, ShowAgents, ShowAllWorktrees, ShowKeys, ShowMerges,
+    ShowSettings, SplitDown, SplitRight, StartAgent, TogglePanel, ToggleSidebar, gives_way,
 };
 use crate::theme::{self, Palette, dp};
 use crate::tour::Stop;
@@ -24,13 +24,14 @@ use crate::tour::Stop;
 const HIGH: f32 = 24.0;
 /// Of each view, so that they stay in place whichever is shown. All get more when one of them has a longer name.
 const WIDE: f32 = 88.0;
-/// In a narrower window they have only their signs, so that the name of the worktree can still be read.
-const ROOM: f32 = 990.0;
+/// In a narrower window they have only their signs, so that the name of the worktree can still be read. With the three
+/// current labels and the usual text size the names give way below 918 points; a longer label adds its width.
+const ROOM: f32 = 900.0;
 /// What a view has beside its name: its sign, and the ground around both.
 const AROUND: f32 = 24.0;
 
 /// How wide all views are and which window has room for them, for the names they have in this language.
-fn widths(names: [&'static str; 4], window: &Window, cx: &App) -> (Pixels, Pixels) {
+fn widths(names: [&'static str; 3], window: &Window, cx: &App) -> (Pixels, Pixels) {
     let size = theme::BODY.to_pixels(window.rem_size());
     let run = |text: &str| TextRun {
         len: text.len(),
@@ -218,7 +219,7 @@ impl Shell {
     /// What is shown in a tab of its own. None of them is chosen while a terminal or a file is in front.
     fn views(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
-        let names = [t!("Agents"), t!("Classes"), t!("Merges"), t!("Worktrees")];
+        let names = [t!("Agents"), t!("All changes"), t!("Merges")];
         let (each, room) = widths(names, window, cx);
         let has_names = window.viewport_size().width >= room;
         let store = self.store.read(cx);
@@ -226,7 +227,6 @@ impl Shell {
         let shows_agents = matches!(front, Some(Content::Agents));
         let shows_merges = matches!(front, Some(Content::Merges));
         let shows_all = matches!(front, Some(Content::Overlay));
-        let shows_classes = self.shows_classes(cx);
         // Whether it is shown now must be seen without a click.
         let view = |id, label: &'static str, about, action, sign, is_shown: bool| {
             let color = if is_shown { palette.text } else { palette.dim };
@@ -242,12 +242,10 @@ impl Shell {
         };
         let about = t!("All agents of the project, in a tab");
         let agents = view("agents", names[0], about, Some(Box::new(ShowAgents)), CREW, shows_agents);
-        let about = t!("Diagram of the changed classes, in a tab");
-        let classes = view("classes", names[1], about, Some(Box::new(ReviewClasses)), CLASSES, shows_classes);
+        let about = t!("What all worktrees have changed, laid over each other, in a tab");
+        let all = view("all-changes", names[1], about, Some(Box::new(ShowAllWorktrees)), OVERLAY, shows_all);
         let about = t!("The worktrees in the order to merge them, with their conflicts, in a tab");
         let merges = view("merges", names[2], about, Some(Box::new(ShowMerges)), MERGES, shows_merges);
-        let about = t!("What all worktrees have changed, laid over each other, in a tab");
-        let all = view("worktrees", names[3], about, Some(Box::new(ShowAllWorktrees)), OVERLAY, shows_all);
         div()
             .flex()
             .flex_none()
@@ -260,8 +258,7 @@ impl Shell {
             .relative()
             .child(self.spots.mark(Stop::Views))
             .child(agents.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Agents, window, cx))))
-            .child(classes.on_click(cx.listener(|shell, _, window, cx| shell.review_classes(window, cx))))
-            .child(merges.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))))
             .child(all.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Overlay, window, cx))))
+            .child(merges.on_click(cx.listener(|shell, _, window, cx| shell.open_tab(Content::Merges, window, cx))))
     }
 }

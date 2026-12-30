@@ -99,14 +99,15 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 ### Tour
 
 - When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
-- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, nothing is said about worktrees and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
+- Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, nothing is said about worktrees, all changes, and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
 - It comes once, to whoever has no project yet when they open the window or has taken the last one away. A dialog that is open comes first, and so does a command that is chosen in it. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
 
 ## Around the tabs
 
 ### Title bar
 
-- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; four in one frame for the views that open in a tab, agents, classes, merges, and [all worktrees](overlay.md), which are only signs in a narrow window; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- What stands on its right has three forms, because it does three things: a button that starts an agent, with a menu for a terminal, a split, or a worktree, and for the palette and the shortcuts; three in one frame for the views that open in a tab, agents, [all changes](overlay.md), and merges, which are only signs in a narrow window below 918 points with the current labels, measured again for three; and the sign of a panel that hides the one on the right, or shows what it had last. <!-- sync: crates/kw-gui/src/title_bar.rs::maker -->
+- The top is for the whole project. The class diagram is not a view of its own there: its command and the switch inside "Changes" and "All changes" open it, so nothing at the top is marked as chosen by that switch. <!-- sync: crates/kw-gui/src/title_bar.rs::views -->
 - What it had last is kept with the look of the window, as in Orca. <!-- sync: crates/kw-core/src/ui.rs::flip_side -->
 - Files, search, and changes are chosen in the panel itself, or with their keys.
 
