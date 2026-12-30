@@ -348,7 +348,7 @@ impl Focusable for Shell {
 /// Some desktops on Linux have no dialog to choose a folder.
 pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
     t!(
-        "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
+        "The system shows no dialog for folders ({error}). `sr project add <folder>` in a terminal adds one, too.",
         error = error
     )
 }

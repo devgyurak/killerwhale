@@ -6,7 +6,7 @@ In short:
 - Prices are those of the API, also for people with a subscription.
 - Only numbers and ids are stored, never words.
 
-`kw cost` says what the agents of a project have used, for each worktree and each task of a run, and `kw score` how their work went.
+`sr cost` says what the agents of a project have used, for each worktree and each task of a run, and `sr score` how their work went.
 
 - The window has both in "Costs and scores of the agents", the sum of a worktree in the sidebar, and that of a task in the tree of agents.
 - Everything stays when a worktree is removed, and goes with the project.
@@ -43,8 +43,8 @@ The first check that ends after an agent has changed something counts for it: fo
 ## Changed after a review
 
 - The share of lines an agent changed after it got remarks, compared with those before. <!-- sync: crates/kw-core/src/ledger.rs::Course -->
-- Remarks are those sent from the review of changes, or with `kw agent send --review`.
-- The lines come from the checkpoints before and after each turn, so there are none with `kw rewind --keep off`. <!-- sync: crates/kw-app/src/rewinds.rs::save -->
+- Remarks are those sent from the review of changes, or with `sr agent send --review`.
+- The lines come from the checkpoints before and after each turn, so there are none with `sr rewind --keep off`. <!-- sync: crates/kw-app/src/rewinds.rs::save -->
 - When several agents work in a worktree at the same time, all that changes meanwhile counts for each of them.
 
 ## Small numbers

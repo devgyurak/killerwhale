@@ -1,4 +1,4 @@
-//! The side of the `kw` command and the GUI.
+//! The side of the `sr` command and the GUI.
 
 use std::io::{self, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
@@ -19,11 +19,11 @@ pub enum ClientError {
     #[error("the daemon is not running")]
     NotRunning,
     #[error(
-        "the running daemon is version {0}, which this program cannot talk to; restart it with `kw daemon restart`"
+        "the running daemon is version {0}, which this program cannot talk to; restart it with `sr daemon restart`"
     )]
     OtherVersion(String),
     #[error(
-        "the running daemon was started by another version of killerwhale, which does not know this ({0}); restart it with `kw daemon restart` when nothing runs in the terminals"
+        "the running daemon was started by another version of killerwhale, which does not know this ({0}); restart it with `sr daemon restart` when nothing runs in the terminals"
     )]
     Unknown(String),
     #[error("lost the connection to the daemon: {0}")]

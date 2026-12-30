@@ -342,7 +342,7 @@ fn given_shell_that_the_user_leaves_when_it_ends_then_its_terminal_is_forgotten(
     desk.asked("forgets the terminal", |request| forgets(request, "se_1"));
 }
 
-/// `kw terminal send` and `kw terminal text` work with terminals nobody has typed into.
+/// `sr terminal send` and `sr terminal text` work with terminals nobody has typed into.
 #[test]
 fn given_shell_that_only_a_program_has_used_when_it_ends_then_its_last_screen_stays() {
     // Given

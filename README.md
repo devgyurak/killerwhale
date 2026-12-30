@@ -70,7 +70,7 @@ You have to agree to a check for each project, because it runs the code of the r
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
+- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `sr` on your path:
 
   ```bash
   brew install --cask devgyurak/tap/killerwhale
@@ -291,7 +291,7 @@ And also:
 - **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with what is not committed, except for caches that git ignores.
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
-- **Agents in other terminals, too:** `kw agent list` shows them and the folders they run in.
+- **Agents in other terminals, too:** `sr agent list` shows them and the folders they run in.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
 - **Going back** to the files as they were before a turn of an agent.
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
@@ -310,10 +310,10 @@ They run with your own accounts, in real terminals. Every other command line pro
 So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
 
 ```bash
-kw hooks status           # where hooks are
-kw hooks remove codex     # takes exactly those entries out, and they stay out
-kw hooks install codex    # puts them back
-kw hooks off              # adds none by itself, and takes out those it has added
+sr hooks status           # where hooks are
+sr hooks remove codex     # takes exactly those entries out, and they stay out
+sr hooks install codex    # puts them back
+sr hooks off              # adds none by itself, and takes out those it has added
 ```
 
 With `add_hooks = false` under `[agents]` in `~/.seiren/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
@@ -322,26 +322,26 @@ Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
+`sr` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
 
 ```bash
-kw project add .                          # the repository that contains this folder
-kw worktree create fix-login              # a worktree with its own branch
-kw agent start claude "Fix the login" --worktree fix-login
-kw status                                 # projects, worktrees, and terminals
-kw agent tree                             # who works for whom
-kw changes fix-login                      # what has changed
-kw changes --all                          # what all worktrees have changed, and who
-kw conflicts --all                        # which worktrees would conflict, and in which files
-kw merge-order                            # what to merge first
-kw check set "cargo test"                 # how this project is tested
-kw check run fix-login                    # runs it, whatever the agent says
-kw rewind                                 # the files before and after each turn of an agent
-kw settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
-kw worktree rm fix-login                  # archives it, once nothing runs in it any more
+sr project add .                          # the repository that contains this folder
+sr worktree create fix-login              # a worktree with its own branch
+sr agent start claude "Fix the login" --worktree fix-login
+sr status                                 # projects, worktrees, and terminals
+sr agent tree                             # who works for whom
+sr changes fix-login                      # what has changed
+sr changes --all                          # what all worktrees have changed, and who
+sr conflicts --all                        # which worktrees would conflict, and in which files
+sr merge-order                            # what to merge first
+sr check set "cargo test"                 # how this project is tested
+sr check run fix-login                    # runs it, whatever the agent says
+sr rewind                                 # the files before and after each turn of an agent
+sr settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
+sr worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 
-`kw --help` lists everything, and `--json` prints JSON for scripts. `kw guide` tells agents how to work together, and `kw computer guide` how to operate other applications.
+`sr --help` lists everything, and `--json` prints JSON for scripts. `sr guide` tells agents how to work together, and `sr computer guide` how to operate other applications.
 
 ## Keyboard shortcuts
 

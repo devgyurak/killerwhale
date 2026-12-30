@@ -19,7 +19,7 @@ const OURS: &str = "made-by-killerwhale";
 /// Not about settings: a message can be read by everybody who sees the repository. CI of the usual kinds leaves it alone.
 const MESSAGE: &str = "Back up the settings of killerwhale [skip ci]\n";
 const README: &str = "# Settings of killerwhale\n\nThis branch belongs to [killerwhale](https://killerwhale.devgyurak.com). `settings.sealed` has the settings of its user, \
-encrypted with a password that is not in here.\n\nTo bring them back: \"Restore\" on the screen with the settings, or `kw settings restore`.\n";
+encrypted with a password that is not in here.\n\nTo bring them back: \"Restore\" on the screen with the settings, or `sr settings restore`.\n";
 /// Neither a name nor an address of the user.
 const AUTHOR: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "killerwhale"),

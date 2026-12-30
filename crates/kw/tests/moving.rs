@@ -49,7 +49,7 @@ impl Home {
         let world = World::new();
         let mut guard = Command::new("/bin/sh");
         isolated(&mut guard, &world.path(""));
-        guard.env_remove("KILLERWHALE_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).process_group(0);
+        guard.env_remove("KILLERWHALE_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).process_group(0);
         let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let home = Self { world, guard };
         // An older version knows only this folder.
@@ -72,7 +72,7 @@ impl Home {
 
     fn kw(&self, dir: &str, args: &[&str]) -> String {
         let out = self.command(dir, args).output().unwrap();
-        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "sr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 

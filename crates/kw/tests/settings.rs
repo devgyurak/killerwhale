@@ -149,7 +149,7 @@ fn given_new_user_when_they_leave_hooks_off_then_the_ones_they_added_themselves_
     );
 }
 
-/// What `kw status` prints where somebody reads its errors in a terminal.
+/// What `sr status` prints where somebody reads its errors in a terminal.
 fn read_in_a_terminal(world: &World) -> String {
     let outer = rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY).unwrap();
     // A program that keeps it would never hear that this test has ended.
@@ -182,7 +182,7 @@ fn given_user_without_the_window_when_they_first_read_a_command_in_a_terminal_th
     let second = read_in_a_terminal(&world);
 
     // Then
-    assert!(first.contains("adds hooks") && first.contains("kw hooks off"), "{first}");
+    assert!(first.contains("adds hooks") && first.contains("sr hooks off"), "{first}");
     assert_eq!((unread, second.as_str(), hook_word(&world)), (HookWord::Waits, "the end", HookWord::Told));
 }
 

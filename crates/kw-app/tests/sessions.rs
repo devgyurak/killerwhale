@@ -576,7 +576,7 @@ fn given_shell_in_another_application_when_counting_then_it_counts_unless_it_wai
     let s = setup();
     s.processes.run(301, 1, 301, "-zsh", "/w/fix/packages");
     s.processes.run(302, 301, 301, "ssh server", "/elsewhere");
-    s.processes.run(303, 301, 301, "kw worktree rm fix", "/w/fix/packages");
+    s.processes.run(303, 301, 301, "sr worktree rm fix", "/w/fix/packages");
     foreground.iter().for_each(|group| s.processes.use_terminal(301, *group));
 
     // When

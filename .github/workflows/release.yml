@@ -90,7 +90,7 @@ jobs:
       - name: The packaged programs run
         run: |
           mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
-          unpacked/bin/kw --version && unpacked/bin/killerwhale --version
+          unpacked/bin/sr --version && unpacked/bin/kw --version && unpacked/bin/killerwhale --version
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -239,7 +239,7 @@ jobs:
       - run: scripts/setup_zig.sh
       - run: python3 scripts/package.py --only-build
       # An archive, because artifacts forget which files can be run.
-      - run: tar -czf programs.tar.gz -C target/release killerwhale kw kw-computer
+      - run: tar -czf programs.tar.gz -C target/release killerwhale sr kw-computer
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -288,7 +288,7 @@ jobs:
       - name: The packaged programs run
         run: |
           mkdir image && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PWD/image" dist/*.dmg
-          image/killerwhale.app/Contents/MacOS/kw --version
+          image/killerwhale.app/Contents/MacOS/sr --version
           image/killerwhale.app/Contents/MacOS/killerwhale --version
           hdiutil detach -quiet image
       - id: upload

@@ -17,7 +17,7 @@ const TASK_CHARS: usize = 200;
 #[serde(rename_all = "snake_case")]
 pub enum HookState {
     Installed,
-    /// From another version, or for a `kw` that is somewhere else now.
+    /// From another version, or for a `sr` that is somewhere else now.
     Outdated,
     Missing,
 }

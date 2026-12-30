@@ -1,4 +1,4 @@
-//! `kw cost` and `kw score`
+//! `sr cost` and `sr score`
 
 use kw_app::api::{Reply, Request, State};
 use kw_core::id::ProjectId;

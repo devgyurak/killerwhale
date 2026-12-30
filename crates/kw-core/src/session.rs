@@ -101,7 +101,7 @@ pub fn is_shell(arguments: &[String]) -> bool {
     shells.contains(&program(arguments))
 }
 
-/// First words after `kw`.
+/// First words after `sr`.
 pub const COMMANDS: &[&str] = &[
     "status",
     "project",
@@ -134,13 +134,16 @@ pub const COMMANDS: &[&str] = &[
     "daemon",
 ];
 
-/// Is it `kw` itself? Another program may have that name, too.
+/// Our command, and its name before 0.2.0, under which it is still installed as a link.
+const PROGRAMS: [&str; 2] = ["sr", "kw"];
+
+/// Is it `sr` itself? Another program may have that name, too.
 pub fn is_ours(arguments: &[String]) -> bool {
     let command = arguments.iter().skip(1).find(|word| !word.starts_with('-'));
-    program(arguments) == "kw" && command.is_some_and(|word| COMMANDS.contains(&word.as_str()))
+    PROGRAMS.contains(&program(arguments)) && command.is_some_and(|word| COMMANDS.contains(&word.as_str()))
 }
 
-/// A program that may lose nothing when its folder goes away: `kw` itself, or a shell somebody types into. Whether that one
+/// A program that may lose nothing when its folder goes away: `sr` itself, or a shell somebody types into. Whether that one
 /// waits at its prompt only its terminal tells, because it runs `source` and loops itself.
 pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[String]>) -> bool {
     // With an argument it runs a script. Without one it may read a script, as after `curl … | sh`, and then it was
@@ -154,7 +157,7 @@ pub fn is_bystander(arguments: &[String], has_terminal: bool, parent: Option<&[S
 pub const DAEMON: &str = "killerwhale-daemon";
 
 /// Does it work for killerwhale, and lose nothing when its folder goes away? That is git when the daemon asks it, also
-/// through `kw` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
+/// through `sr` that reads classes, and what the window has started, such as a language server. `line` begins with the program itself, then comes the one that
 /// started it, and so on. Terminals have the daemon above them, too, and a window may have started the daemon.
 pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [String]>) -> bool {
     // `ps` of macOS puts the name in parentheses, without arguments, while a program begins or ends.
@@ -176,7 +179,7 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
             name => {
                 is_asked &= name == "git"
                     || is_ours(arguments)
-                    || is_only(arguments, "(kw)")
+                    || PROGRAMS.iter().any(|name| is_only(arguments, &format!("({name})")))
                     || is_check(arguments)
                     || is_script(arguments);
             }
@@ -402,8 +405,8 @@ mod tests {
     #[case("-zsh", true, "login -fp me", true)]
     #[case("/bin/bash -l", true, "tmux", true)]
     #[case("/usr/local/bin/kw worktree rm fix", true, "-zsh", true)]
-    #[case("kw --json terminal attach ses_1", true, "-zsh", true)]
-    #[case::another_program_of_that_name("kw convert main.kw", true, "-zsh", false)]
+    #[case("sr --json terminal attach ses_1", true, "-zsh", true)]
+    #[case::another_program_of_that_name("sr google rust", true, "-zsh", false)]
     #[case("bash build.sh", true, "tmux", false)]
     #[case("/bin/sh -c sleep 5", true, "make", false)]
     #[case("node server.js", true, "-zsh", false)]
@@ -428,11 +431,12 @@ mod tests {
     #[rstest]
     #[case::git_of_the_daemon("/usr/bin/git status < killerwhale-daemon daemon run < launchd", false, true)]
     #[case::git_that_asks_git("git status < git status < killerwhale-daemon", false, true)]
-    #[case::reader_of_classes("git rev-parse HEAD < /opt/kw read-classes < killerwhale-daemon", false, true)]
+    #[case::reader_of_classes("git rev-parse HEAD < /opt/sr read-classes < killerwhale-daemon", false, true)]
     #[case::git_that_is_ending("(git) < killerwhale-daemon", false, true)]
     #[case::git_of_macos("/a/xcodebuild -license check < /usr/bin/git status < killerwhale-daemon", false, true)]
     #[case::git_of_macos_that_is_ending("(xcodebuild) < /usr/bin/git status < killerwhale-daemon", false, true)]
-    #[case::reader_of_classes_that_is_ending("(kw) < killerwhale-daemon", false, true)]
+    #[case::reader_of_classes_that_is_ending("(sr) < killerwhale-daemon", false, true)]
+    #[case::reader_of_an_older_version_that_is_ending("(kw) < killerwhale-daemon", false, true)]
     #[case::program_of_a_hook_that_begins("(node) < git commit < killerwhale-daemon", false, false)]
     #[case::hook_that_is_ending("git gc < (sh) < git commit < killerwhale-daemon", false, false)]
     #[case::script_in_front_of_git("git status < /bin/sh /home/a/bin/git status < killerwhale-daemon", false, true)]

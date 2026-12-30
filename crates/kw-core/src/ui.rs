@@ -209,7 +209,7 @@ pub struct Ui {
     pub files: BTreeMap<WorkspaceId, FilesUi>,
     #[serde(deserialize_with = "or_none")]
     pub first_steps: FirstSteps,
-    /// Of projects that were added in the window. The others were there before anybody asked, or came from `kw`.
+    /// Of projects that were added in the window. The others were there before anybody asked, or came from `sr`.
     #[serde(deserialize_with = "or_none")]
     pub tests_questions: BTreeMap<ProjectId, TestsQuestion>,
     #[serde(deserialize_with = "or_none")]

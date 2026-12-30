@@ -72,7 +72,7 @@ killerwhale은 여러 코딩 에이전트와 동시에 일하기 위한 개발 �
 | macOS | 15 (Sequoia) | Apple 실리콘은 `arm64`, 인텔은 `x86_64` |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed나 Leap 16, 또는 그 이후 버전 | `x86_64`와 `aarch64` |
 
-- **macOS**: 디스크 이미지를 열어 killerwhale을 응용 프로그램 폴더로 옮긴 뒤 거기서 실행하세요. 서명되어 있고 Apple의 공증도 받았습니다. [Homebrew](https://brew.sh)로도 설치할 수 있으며, 이때는 `kw`도 `PATH`에 추가됩니다.
+- **macOS**: 디스크 이미지를 열어 killerwhale을 응용 프로그램 폴더로 옮긴 뒤 거기서 실행하세요. 서명되어 있고 Apple의 공증도 받았습니다. [Homebrew](https://brew.sh)로도 설치할 수 있으며, 이때는 `sr`도 `PATH`에 추가됩니다.
 
   ```bash
   brew install --cask devgyurak/tap/killerwhale
@@ -293,7 +293,7 @@ killerwhale은 머지하기 전에 모든 머지를 미리 시험해 봅니다. 
 - **워크트리**마다 포트를 10개씩 나눠 주므로 개발 서버의 포트가 겹치지 않습니다. 워크트리를 제거하면 커밋하지 않은 것까지 함께 보관합니다. git이 무시하는 캐시는 제외합니다.
 - **터미널**을 탭과 분할 화면으로 쓸 수 있습니다. 색상, 글꼴, 단축키는 사용자의 Ghostty 설정을 따릅니다.
 - **복원.** 비정상 종료되거나 다시 시작한 뒤에도 탭, 폴더, 이전 출력을 되살립니다. 어떤 대화를 하고 있었는지 알려 준 에이전트는 그 대화를 이어 갑니다.
-- **다른 터미널의 에이전트도 찾습니다.** `kw agent list`로 에이전트와 실행 중인 폴더를 볼 수 있습니다.
+- **다른 터미널의 에이전트도 찾습니다.** `sr agent list`로 에이전트와 실행 중인 폴더를 볼 수 있습니다.
 - **컴퓨터 사용.** 허용하면 에이전트가 다른 앱의 창을 읽고 조작할 수 있습니다.
 - **되돌리기.** 파일을 에이전트의 턴이 시작되기 전 상태로 되돌립니다.
 - **도중에 에이전트 바꾸기.** Claude Code가 시작한 일을 Codex가 이어받을 수 있습니다. 그때까지 나눈 대화도 함께 넘어갑니다.
@@ -312,10 +312,10 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, GitHub Copilot을 지원합니�
 에이전트가 일하는 중인지, 사용자가 필요한지, 끝났는지 알릴 수 있도록 killerwhale은 설치된 에이전트의 설정에 훅을 추가합니다. 대상은 Claude Code, Codex, Grok, Gemini, Copilot, Pi, OpenCode입니다. 추가하기 전에 알려 주며, 거절할 수 있습니다. 설정 파일의 나머지 내용은 그대로 둡니다. 나중에 정해도 됩니다.
 
 ```bash
-kw hooks status           # 훅이 어디에 있는지 봅니다
-kw hooks remove codex     # 추가한 항목만 정확히 빼고, 다시 넣지 않습니다
-kw hooks install codex    # 다시 넣습니다
-kw hooks off              # 앞으로 스스로 추가하지 않고, 이미 추가한 것도 뺍니다
+sr hooks status           # 훅이 어디에 있는지 봅니다
+sr hooks remove codex     # 추가한 항목만 정확히 빼고, 다시 넣지 않습니다
+sr hooks install codex    # 다시 넣습니다
+sr hooks off              # 앞으로 스스로 추가하지 않고, 이미 추가한 것도 뺍니다
 ```
 
 `~/.seiren/settings.toml`의 `[agents]` 아래에 `add_hooks = false`를 적거나 명령 팔레트의 "Hooks of agents"(에이전트 훅)에서 끄면 훅을 스스로 추가하지 않습니다.
@@ -324,26 +324,26 @@ Codex는 `/hooks`에서 훅을 신뢰한다고 승인해야 실행합니다.
 
 ## 명령줄
 
-`kw`는 창과 똑같은 프로젝트, 워크트리, 터미널, 에이전트를 다룹니다. 에이전트도 `kw`를 씁니다. macOS에서는 앱 안의 `killerwhale.app/Contents/MacOS/kw`에 있습니다. Linux에서는 `/usr/bin`에 있고, 압축 파일을 풀어 설치했다면 `~/.local/bin`에 있습니다.
+`sr`는 창과 똑같은 프로젝트, 워크트리, 터미널, 에이전트를 다룹니다. 에이전트도 `sr`를 씁니다. macOS에서는 앱 안의 `killerwhale.app/Contents/MacOS/kw`에 있습니다. Linux에서는 `/usr/bin`에 있고, 압축 파일을 풀어 설치했다면 `~/.local/bin`에 있습니다.
 
 ```bash
-kw project add .                          # 이 폴더가 들어 있는 저장소를 추가합니다
-kw worktree create fix-login              # 자기 브랜치를 가진 워크트리를 만듭니다
-kw agent start claude "Fix the login" --worktree fix-login
-kw status                                 # 프로젝트, 워크트리, 터미널
-kw agent tree                             # 누가 누구의 일을 하는지
-kw changes fix-login                      # 무엇이 바뀌었는지
-kw changes --all                          # 모든 워크트리에서 누가 무엇을 바꿨는지
-kw conflicts --all                        # 어느 워크트리의 어떤 파일이 충돌할지
-kw merge-order                            # 무엇부터 머지할지
-kw check set "cargo test"                 # 이 프로젝트를 테스트하는 명령을 정합니다
-kw check run fix-login                    # 에이전트가 뭐라고 하든 직접 돌립니다
-kw rewind                                 # 에이전트의 턴마다 그 전후의 파일
-kw settings backup --to <repository>      # 설정을 암호화해 내 git 저장소에 백업합니다
-kw worktree rm fix-login                  # 실행 중인 것이 없으면 보관합니다
+sr project add .                          # 이 폴더가 들어 있는 저장소를 추가합니다
+sr worktree create fix-login              # 자기 브랜치를 가진 워크트리를 만듭니다
+sr agent start claude "Fix the login" --worktree fix-login
+sr status                                 # 프로젝트, 워크트리, 터미널
+sr agent tree                             # 누가 누구의 일을 하는지
+sr changes fix-login                      # 무엇이 바뀌었는지
+sr changes --all                          # 모든 워크트리에서 누가 무엇을 바꿨는지
+sr conflicts --all                        # 어느 워크트리의 어떤 파일이 충돌할지
+sr merge-order                            # 무엇부터 머지할지
+sr check set "cargo test"                 # 이 프로젝트를 테스트하는 명령을 정합니다
+sr check run fix-login                    # 에이전트가 뭐라고 하든 직접 돌립니다
+sr rewind                                 # 에이전트의 턴마다 그 전후의 파일
+sr settings backup --to <repository>      # 설정을 암호화해 내 git 저장소에 백업합니다
+sr worktree rm fix-login                  # 실행 중인 것이 없으면 보관합니다
 ```
 
-`kw --help`는 모든 명령을 보여 주고, `--json`은 스크립트에서 쓸 JSON을 출력합니다. `kw guide`는 에이전트에게 함께 일하는 방법을, `kw computer guide`는 다른 앱을 조작하는 방법을 알려 줍니다.
+`sr --help`는 모든 명령을 보여 주고, `--json`은 스크립트에서 쓸 JSON을 출력합니다. `sr guide`는 에이전트에게 함께 일하는 방법을, `sr computer guide`는 다른 앱을 조작하는 방법을 알려 줍니다.
 
 ## 키보드 단축키
 

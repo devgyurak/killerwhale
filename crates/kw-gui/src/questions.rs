@@ -98,7 +98,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Somebody may have answered with `kw` in the meantime, or the run has ended. The dialog stays until the user closes
+    /// Somebody may have answered with `sr` in the meantime, or the run has ended. The dialog stays until the user closes
     /// it: they may be typing, and the rest of it would go to the terminal behind.
     pub(crate) fn notice_answered(&mut self, cx: &mut Context<Self>) {
         let Some(Modal::Decision(open)) = &mut self.modal else { return };

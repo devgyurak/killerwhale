@@ -1,9 +1,9 @@
 # Architecture
 
-killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
+killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `sr` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
 
 ```text
- window (killerwhale)      kw command      agents, through hooks and kw
+ window (killerwhale)      sr command      agents, through hooks and sr
           \                    |                    /
            +-------- Unix socket (kw-ipc) ---------+
                                |
@@ -69,7 +69,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 | `kw-lsp` | adapter | Speaks with language servers, and starts and ends them |
 | `kw-vault` | adapter | Encrypts the settings with a password, and keeps the key of automatic backups in the keychain of the system |
 | `kw-ipc` | adapter | Unix socket between the daemon and its clients: server, client, framing, and where the socket is |
-| `kw` | bin | The `kw` command and the daemon in one program, and `kw-computer`, the helper for computer use |
+| `kw` | bin | The `sr` command and the daemon in one program, and `kw-computer`, the helper for computer use |
 | `kw-gui` | bin | The window, `killerwhale`: projects and agents beside the terminals they run in. `killerwhale --draw` draws one SVG file without a window |
 
 ## Site

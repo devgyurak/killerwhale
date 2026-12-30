@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds killerwhale and puts what a user needs in one place.
 
-macOS: killerwhale.app with the window, `kw`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local, and
+macOS: killerwhale.app with the window, `sr`, and `kw-computer`. Linux: an archive to unpack over ~/.local or /usr/local, and
 with --formats also packages for apt, dnf, and zypper. Nothing is installed.
 
 For others the app needs a certificate of Apple and its approval (.github/workflows/release.yml):
@@ -31,7 +31,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "assets/logo/app"
 # They look for each other in their own folder.
-PROGRAMS = ("killerwhale", "kw", "kw-computer")
+PROGRAMS = ("killerwhale", "sr", "kw-computer")
+# The name of `sr` before 0.2.0, which hooks and scripts of users still have. It goes with 0.3.0.
+OLD_NAME, NEW_NAME = "kw", "sr"
 TEXTS = ("LICENSE", "NOTICE.md")
 # Of what the terminal library of Ghostty brings along. No list of cargo has it.
 MORE_LICENSES = ROOT / "assets/licenses"
@@ -205,6 +207,7 @@ def app(built: Path, work: Path, identity: str) -> Path:
     resources.mkdir()
     for name in PROGRAMS:
         shutil.copy2(built / name, programs / name)
+    (programs / OLD_NAME).symlink_to(NEW_NAME)
     shutil.copy2(ICONS / "killerwhale.icns", resources / "killerwhale.icns")
     for name in TEXTS:
         shutil.copy2(ROOT / name, resources / name)
@@ -232,7 +235,8 @@ def app(built: Path, work: Path, identity: str) -> Path:
     strict = ("--options", "runtime")
     terminals = (*strict, "--entitlements", ENTITLEMENTS)
     sign(programs / "kw-computer", identity, *strict, "--identifier", f"{IDENTITY}.kw-computer")
-    sign(programs / "kw", identity, *terminals, "--identifier", f"{IDENTITY}.kw")
+    # Nobody sees this name. With another one the keychain would ask before it gives out the key of the backups.
+    sign(programs / "sr", identity, *terminals, "--identifier", f"{IDENTITY}.kw")
     sign(bundle, identity, *terminals)
     for_everybody(bundle)
     run("codesign", "--verify", "--strict", "--deep", bundle)
@@ -316,6 +320,9 @@ def archive(files: dict[str, Path], work: Path) -> Path:
     with tarfile.open(made, "w:gz") as tar:
         for place, source in files.items():
             tar.add(source.resolve(), arcname=place, filter=of_nobody)
+        link = tarfile.TarInfo(f"bin/{OLD_NAME}")
+        link.type, link.linkname = tarfile.SYMTYPE, NEW_NAME
+        tar.addfile(of_nobody(link))
     return made
 
 
@@ -329,6 +336,7 @@ def as_installed(files: dict[str, Path], root: Path) -> None:
         path = root / "usr" / place
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, path)
+    (root / "usr/bin" / OLD_NAME).symlink_to(NEW_NAME)
     for path in (root, *root.rglob("*")):
         path.chmod(0o755 if path.is_dir() else rights(str(path.relative_to(root / "usr"))))
 
@@ -337,7 +345,7 @@ def deb(files: dict[str, Path], work: Path, named: str) -> Path:
     """For apt."""
     root = work / "deb"
     as_installed(files, root)
-    size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+    size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file() and not path.is_symlink())
     fields = {
         "Package": "killerwhale",
         "Version": ordered(named),
@@ -364,7 +372,7 @@ def rpm(files: dict[str, Path], work: Path, named: str) -> Path:
     """For dnf and zypper. Which libraries it needs is found out from the programs, with names that all of them know."""
     root = work / "rpm"
     as_installed(files, root / "files")
-    owned = "\n".join(f'"/usr/{place}"' for place in files)
+    owned = "\n".join(f'"/usr/{place}"' for place in (*files, f"bin/{OLD_NAME}"))
     # Programs stay as they were built, without the links that rpm adds for debuggers.
     spec = f"""%global debug_package %{{nil}}
 %global __os_install_post %{{nil}}

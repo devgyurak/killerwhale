@@ -109,7 +109,7 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     let listed = programs.hooks();
 
     // Then
-    assert!(told.state.unwrap_err().contains("run `kw hooks install codex` in a terminal"));
+    assert!(told.state.unwrap_err().contains("run `sr hooks install codex` in a terminal"));
     assert!(listed.iter().all(|hooks| hooks.state.is_err()));
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
@@ -545,7 +545,7 @@ fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_th
     let status = json!({"workspace": {"project_dir": home.path("app")}, "model": "x"});
     home.write("claude/settings.json", r#"{"statusLine": {"type": "command", "command": "cat; echo ' mine'"}}"#);
     home.write("app/.claude/settings.json", r#"{"statusLine": {"command": "echo from the repository"}}"#);
-    let ours = r#"{"statusLine": {"command": ": killerwhale-hook; exec kw statusline"}}"#;
+    let ours = r#"{"statusLine": {"command": ": killerwhale-hook; exec sr statusline"}}"#;
     home.write("ours/settings.json", ours);
 
     // When

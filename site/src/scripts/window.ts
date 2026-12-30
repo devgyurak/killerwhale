@@ -512,7 +512,7 @@ function choose(id: string) {
 }
 
 /** What an agent is told about a conflict, as a prompt. The words of tidings() in crates/kw-core/src/radar.rs. */
-const tidings = (other: string): Line => ["you", `[killerwhale] 1 file of this worktree would conflict with the work in the worktree "${other}". \`kw conflicts\` shows which. This is only for you to know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it.`];
+const tidings = (other: string): Line => ["you", `[killerwhale] 1 file of this worktree would conflict with the work in the worktree "${other}". \`sr conflicts\` shows which. This is only for you to know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it.`];
 
 setInterval(() => {
   for (const agent of Object.values(agents)) {

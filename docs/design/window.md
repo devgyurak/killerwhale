@@ -10,7 +10,7 @@ In short:
 
 - Each workspace has its own tabs, in groups that share the window as splits within splits. <!-- sync: crates/kw-core/src/layout.rs::Node -->
 - A tab is shown once.
-- Every terminal of the workspace has a tab, also one an agent or `kw` has started, which does not come to the front by itself.
+- Every terminal of the workspace has a tab, also one an agent or `sr` has started, which does not come to the front by itself.
 
 ## Kept by the daemon
 
@@ -34,7 +34,7 @@ One window for each data folder, because two would undo what the other one has c
 - Everything else stays with its last screen, to be restarted or closed, and so does a shell nobody has typed into in the window, because a script may still read it.
 - Closing the tab of a shell that waits at its prompt with nothing in the background ends it at once.
 - When something runs, or the system does not tell, the user is asked first. <!-- sync: crates/kw-app/src/sessions.rs::close_terminal -->
-- `kw terminal close` does the same and wants `--force` instead.
+- `sr terminal close` does the same and wants `--force` instead.
 
 ## After the daemon has ended
 
@@ -116,7 +116,7 @@ What the user has chosen is in `~/.seiren/settings.toml`: the [language](languag
 - The icons have the color of the text, because a color of a brand could be taken for a signal.
 - Worktree and agent rows are taller than their content, so they have room while the whole row stays clickable, and rows inside one project sit closer together than one project and the next: <!-- sync: crates/kw-gui/src/sidebar.rs::ROW_GAP --> the room above a project or group is larger than the added room inside it, so each project reads as one group. <!-- sync: crates/kw-gui/src/sidebar.rs::ABOVE_PROJECT --> That room belongs to the name below it, so a click there folds or unfolds the project or group.
 - A right click renames a session, on its row or on its tab; the name the user gives counts before what the agent or the program tells.
-- Agents in terminals of other applications are not shown in the window; `kw agent list` and the checks before a removal know them. One that works outside of all projects is shown where its terminal belongs, and below all projects when that belongs to none.
+- Agents in terminals of other applications are not shown in the window; `sr agent list` and the checks before a removal know them. One that works outside of all projects is shown where its terminal belongs, and below all projects when that belongs to none.
 - A worktree whose folder was deleted is not shown unless a terminal, unsaved text, or notes are left in it.
 - The daemon still knows it, because its disk may only be gone for a while, and it comes back with its folder. <!-- sync: crates/kw-gui/src/store.rs::is_shown -->
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
@@ -136,7 +136,7 @@ What the user has chosen is in `~/.seiren/settings.toml`: the [language](languag
 ### Groups
 
 - A group is a name such as "Work", made with a right click in the sidebar.
-- Projects are dragged onto it, or put there with their menu or `kw project group <project> <name>`. "Add project" in the menu of a group adds one there right away, and moves one that is there already. The group opens once that has worked.
+- Projects are dragged onto it, or put there with their menu or `sr project group <project> <name>`. "Add project" in the menu of a group adds one there right away, and moves one that is there already. The group opens once that has worked.
 - The daemon keeps the name with the project. <!-- sync: crates/kw-core/src/project.rs::group_name -->
 - Projects without a group stand anywhere between the groups. <!-- sync: crates/kw-core/src/order.rs::Place --> They are dropped above the name of a group, onto each other, or below everything.
 - The order is the one the user has dragged them into. It belongs to the look of the window, as do groups that are empty. <!-- sync: crates/kw-core/src/order.rs::follow_projects -->
@@ -217,7 +217,7 @@ One line tells what has happened while the user was away: [While you were away](
 
 - The daemon goes on after an update, because it has the terminals. When its version is not that of the window, or it cannot tell, a line above the terminals says so. <!-- sync: crates/kw-gui/src/versions.rs::other_daemon -->
 - "Later" hides the line until killerwhale starts again.
-- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open killerwhale again. A `kw` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
+- A daemon that is newer than the window is not offered a restart, which would change nothing. The line says to open killerwhale again. A `sr` that an update has replaced meanwhile is not used for a restart either, for the same reason. <!-- sync: crates/kw-gui/src/link.rs::restart_daemon -->
 - "Restart it…" opens a dialog that names what runs in the terminals, at most eight of them. <!-- sync: crates/kw-gui/src/versions.rs::MOST_NAMED=8 --> When the daemon does not answer, it says that nobody can tell. Enter alone does not restart it.
 - When a terminal or an agent begins or ends while the dialog is open, the choice is taken back, and the user has to choose again. <!-- sync: crates/kw-gui/src/versions.rs::follow_ends -->
 - Only a daemon in which the dialog has shown something running, or could not tell, is made to end it. Otherwise the daemon looks itself, and refuses when something has begun meanwhile. <!-- sync: crates/kw-gui/src/versions.rs::renew_daemon -->
@@ -283,7 +283,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 ### Trying it out
 
 - `cargo run -p kw-gui --example hidden` opens a real window that is never shown and takes no focus.
-- `cargo run --release -p kw-gui --example measure` measures time and memory against a real daemon in a temporary home, without a screen; build `kw` with `--release` before.
+- `cargo run --release -p kw-gui --example measure` measures time and memory against a real daemon in a temporary home, without a screen; build `sr` with `--release` before.
 
 ## Measurements
 

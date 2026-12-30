@@ -58,7 +58,7 @@ fn given_edits_nobody_has_committed_when_asking_from_a_subfolder_then_the_confli
     let others = [three.as_str(), "app", "app/packages/web"].map(|folder| world.kw(folder, &["conflicts"]));
 
     // Then
-    let elsewhere = "1 conflict elsewhere in this project; `kw conflicts --all` shows it";
+    let elsewhere = "1 conflict elsewhere in this project; `sr conflicts --all` shows it";
     assert_eq!(first, "one and two conflict in\n    packages/web/main.ts");
     let expected = ["three", "app", "app"].map(|name| format!("no conflicts in {name}\n{elsewhere}"));
     assert_eq!(others, expected);
@@ -92,7 +92,7 @@ fn given_worktree_nobody_can_look_at_when_asking_from_another_one_then_the_answe
 
     // Then
     let expected = "one and two conflict in\n    packages/web/main.ts\n\
-                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+                    1 worktree elsewhere in this project could not be looked at; `sr conflicts --all` shows it";
     assert_eq!(answer, expected);
 }
 
@@ -123,7 +123,7 @@ fn given_worktree_whose_folder_was_moved_away_when_asking_from_another_one_then_
 
     // Then
     let expected = "no conflicts in one with the worktrees that could be looked at\n\
-                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+                    1 worktree elsewhere in this project could not be looked at; `sr conflicts --all` shows it";
     assert_eq!(answer, expected);
 }
 

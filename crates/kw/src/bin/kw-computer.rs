@@ -11,7 +11,7 @@ use kw_host::{RandomIds, SystemClock};
 fn main() -> ExitCode {
     let arguments = stand_alone();
     let [folder] = arguments.as_slice() else {
-        eprintln!("kw-computer is started by the killerwhale daemon; use `kw computer`");
+        eprintln!("kw-computer is started by the killerwhale daemon; use `sr computer`");
         return ExitCode::FAILURE;
     };
     match serve(System::default(), Arc::new(SystemClock), Arc::new(RandomIds), &PathBuf::from(folder)) {

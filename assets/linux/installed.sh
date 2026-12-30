@@ -4,7 +4,7 @@
 look() {
 	if [ -e "$1/bin/killerwhale" ]; then
 		echo "killerwhale is also in $1/bin, unpacked by hand. That one starts instead of this one, and gets no updates."
-		echo "To have only this one, delete killerwhale, kw, and kw-computer there, and $1/share/applications/killerwhale.desktop."
+		echo "To have only this one, delete killerwhale, sr, kw, and kw-computer there, and $1/share/applications/killerwhale.desktop."
 	fi
 }
 look /usr/local

@@ -1,4 +1,4 @@
-//! `kw computer`: windows of other applications, for agents.
+//! `sr computer`: windows of other applications, for agents.
 
 use std::io::{IsTerminal as _, Read as _};
 use std::process::ExitCode;

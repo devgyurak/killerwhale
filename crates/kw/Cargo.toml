@@ -3,11 +3,15 @@ name = "kw"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-default-run = "kw"
+default-run = "sr"
 license.workspace = true
 
 [package.metadata.killerwhale]
 layer = "bin"
+
+[[bin]]
+name = "sr"
+path = "src/main.rs"
 
 [lints]
 workspace = true

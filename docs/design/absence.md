@@ -33,7 +33,7 @@ In short:
 - An agent that is done counts as seen only while somebody is there, and not in front of a locked screen. <!-- sync: crates/kw-gui/src/shell.rs::notice -->
 - An agent that the user goes to is left out as well when its terminal is in another worktree. What else is new in the worktree that it works in stays. <!-- sync: crates/kw-core/src/absence.rs::LookedAt -->
 - A result that was looked at is no news in another worktree, such as when an agent goes there or its own one is removed. The last 1000 things are remembered. <!-- sync: crates/kw-core/src/absence.rs::MOST_KNOWN=1000 -->
-- "Mark all as seen" empties the list. What the list does not have yet comes the next time. Only the user can do that, and no agent in one of our terminals. Whoever is in none counts as the user, as everywhere in `kw`. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
+- "Mark all as seen" empties the list. What the list does not have yet comes the next time. Only the user can do that, and no agent in one of our terminals. Whoever is in none counts as the user, as everywhere in `sr`. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
 
 ## The line and the list
 

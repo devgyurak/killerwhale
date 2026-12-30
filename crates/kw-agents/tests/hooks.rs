@@ -56,7 +56,7 @@ impl Setup {
         self.dir.path().join(relative)
     }
 
-    /// Something in the place of `kw`, where the hooks look for it.
+    /// Something in the place of `sr`, where the hooks look for it.
     fn program(&self, script: &str) {
         write_program(&self.path("it's here/kw"), script);
     }

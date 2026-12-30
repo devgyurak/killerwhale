@@ -32,7 +32,7 @@ class PackageTest(unittest.TestCase):
 
     def test_given_programs_when_packing_for_linux_then_only_files_of_nobody_are_in_it(self) -> None:
         # Given
-        for name in ("killerwhale", "kw", "kw-computer"):
+        for name in ("killerwhale", "sr", "kw-computer"):
             (self.folder / name).write_text(name)
         work = self.folder / "work"
         work.mkdir()
@@ -47,7 +47,8 @@ class PackageTest(unittest.TestCase):
         program, other = (True, 0, 0, "", "", 0o755), (True, 0, 0, "", "", 0o644)
         expected = {
             "bin/killerwhale": program,
-            "bin/kw": program,
+            "bin/kw": (False, 0, 0, "", "", 0o755),
+            "bin/sr": program,
             "bin/kw-computer": program,
             "share/applications/killerwhale.desktop": other,
             "share/doc/killerwhale/LICENSE": other,
@@ -59,7 +60,7 @@ class PackageTest(unittest.TestCase):
 
     def test_given_files_kept_from_others_when_making_the_app_then_everybody_can_open_it(self) -> None:
         # Given
-        for name in ("killerwhale", "kw", "kw-computer"):
+        for name in ("killerwhale", "sr", "kw-computer"):
             (self.folder / name).write_text(name)
         work = self.folder / "work"
         work.mkdir()
@@ -91,6 +92,7 @@ class PackageTest(unittest.TestCase):
             f"{contents}/MacOS": "0o755",
             f"{contents}/MacOS/killerwhale": "0o755",
             f"{contents}/MacOS/kw": "0o755",
+            f"{contents}/MacOS/sr": "0o755",
             f"{contents}/MacOS/kw-computer": "0o755",
             f"{contents}/Resources": "0o755",
             f"{contents}/Resources/LICENSE": "0o644",

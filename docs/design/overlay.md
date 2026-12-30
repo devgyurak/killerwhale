@@ -9,7 +9,7 @@ In short:
 ## Where it is
 
 - "Worktrees" in the title bar and "Changes of all worktrees" in the list of commands open the tab. <!-- sync: crates/kw-gui/src/overlay.rs::Overlay --> It shows the project of the selected worktree.
-- `kw changes --all` and `kw classes --all` tell the same in the terminal, for the project of the current folder.
+- `sr changes --all` and `sr classes --all` tell the same in the terminal, for the project of the current folder.
 
 ## What counts
 
@@ -47,7 +47,7 @@ In short:
 - One worktree is read after the other, and each is shown as soon as it is there.
 - Classes are only read while they are shown, and again only for a worktree whose changes are other ones than before.
 - Nobody looks while the tab is hidden. The rest between two looks grows with how long one takes, and it is longer while the window is in the background.
-- `kw` reads everything anew each time.
+- `sr` reads everything anew each time.
 
 ## What is not there
 

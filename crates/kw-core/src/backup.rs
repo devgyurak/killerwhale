@@ -8,7 +8,7 @@ use zeroize::Zeroize;
 use crate::project::Millis;
 use crate::settings::Difference;
 
-/// In bytes. `kw` reads it from a terminal, where somebody may have pasted a file.
+/// In bytes. `sr` reads it from a terminal, where somebody may have pasted a file.
 pub const LONGEST_PASSWORD: usize = 1024;
 
 /// Shares no history with the code that may be in the same repository.

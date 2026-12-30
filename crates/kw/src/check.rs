@@ -1,4 +1,4 @@
-//! `kw check`
+//! `sr check`
 
 use std::time::Duration;
 
@@ -75,7 +75,7 @@ fn told(card: &Card) -> String {
         });
         lines.extend(evidence.swap.as_ref().map(kw_core::evidence::Swap::label));
         lines.extend(evidence.tests_label());
-        lines.extend(evidence.session.as_ref().map(|session| format!("output: kw terminal read {session}")));
+        lines.extend(evidence.session.as_ref().map(|session| format!("output: sr terminal read {session}")));
     }
     if lines.is_empty() {
         lines.push("not checked yet".to_owned());

@@ -1,4 +1,4 @@
-//! What clients can ask the daemon. The `kw` command and the GUI use the same requests.
+//! What clients can ask the daemon. The `sr` command and the GUI use the same requests.
 
 use std::path::PathBuf;
 

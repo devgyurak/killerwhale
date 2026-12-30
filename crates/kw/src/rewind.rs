@@ -1,4 +1,4 @@
-//! `kw rewind`
+//! `sr rewind`
 
 use kw_app::api::{Reply, Request};
 use kw_core::checkpoint::{Checkpoint, Effect, History, count};
@@ -60,7 +60,7 @@ fn done(undo: Option<u32>, effect: &Effect, staying: &[FileName]) -> String {
     let first = match undo {
         _ if effect.is_empty() => "the files are like that already".to_owned(),
         None => counts.join(", "),
-        Some(undo) => format!("{}; `kw rewind {undo}` undoes it", counts.join(", ")),
+        Some(undo) => format!("{}; `sr rewind {undo}` undoes it", counts.join(", ")),
     };
     let large = (!staying.is_empty()).then_some(("too large to be kept, so they stay as they are", staying));
     let lists = effect.groups().chain(large).flat_map(|(what, files)| {

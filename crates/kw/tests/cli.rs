@@ -368,6 +368,32 @@ fn given_ended_terminal_when_attaching_then_its_last_screen_and_the_end_are_show
 }
 
 #[test]
+fn given_link_with_the_old_name_when_working_with_it_then_everything_goes_on_under_the_new_one() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("old")).unwrap();
+    let old = world.path("old/kw");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sr"), &old).unwrap();
+    std::fs::create_dir(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/hooks.json"), "{}").unwrap();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&old);
+        isolated(&mut command, &world.path(""));
+        command.args(args).output().unwrap()
+    };
+
+    // When
+    let started = run(&["daemon", "start"]);
+    let added = run(&["hooks", "install", "codex"]);
+
+    // Then
+    assert!(started.status.success() && added.status.success(), "{started:?} {added:?}");
+    assert!(world.kw("", &["daemon", "status"]).starts_with("running"));
+    let hooks = std::fs::read_to_string(world.path(".codex/hooks.json")).unwrap();
+    assert!(hooks.contains("/sr") && !hooks.contains("old/kw"), "{hooks}");
+}
+
+#[test]
 fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_daemon_goes_on() {
     // Given
     let world = World::new();
@@ -511,7 +537,7 @@ fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_t
 
     // Then
     daemon.join().unwrap();
-    assert!(refused.contains("started by another version") && refused.contains("kw daemon restart"), "{refused}");
+    assert!(refused.contains("started by another version") && refused.contains("sr daemon restart"), "{refused}");
     assert!(refused.contains("refresh_limits") && !refused.contains("ping"), "{refused}");
 }
 
@@ -547,7 +573,7 @@ fn given_file_left_open_by_the_caller_when_the_daemon_starts_then_it_does_not_ke
     // When
     let mut shell = Command::new("sh");
     isolated(&mut shell, &world.path(""));
-    let script = format!("exec 7>'{}'; '{}' daemon start", pipe.display(), env!("CARGO_BIN_EXE_kw"));
+    let script = format!("exec 7>'{}'; '{}' daemon start", pipe.display(), env!("CARGO_BIN_EXE_sr"));
     assert!(shell.args(["-c", &script]).status().unwrap().success());
 
     // Then
@@ -1048,7 +1074,7 @@ fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_c
     // When
     let mut ends = Command::new("sh");
     isolated(&mut ends, &world.path(""));
-    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_sr")).env("PID", pid.to_string());
     let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
     world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
     let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
@@ -1811,7 +1837,7 @@ fn given_new_worktree_in_the_place_of_a_moved_one_when_asking_for_it_from_a_subf
     assert_eq!(meant["path"].as_str(), world.path("app/trees/one").canonicalize().unwrap().to_str());
 }
 
-/// kw has not looked since then, so it knows the name and the path for the one that was moved.
+/// sr has not looked since then, so it knows the name and the path for the one that was moved.
 #[rstest]
 #[case::by_path("app/trees/one")]
 #[case::by_name("one")]
@@ -1954,7 +1980,7 @@ fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both
     let world = World::new();
     let project = world.id("app", &["project", "add", "."]);
     let hook = world.path("app/.git/hooks/post-checkout");
-    let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
+    let (program, home) = (env!("CARGO_BIN_EXE_sr"), world.path("kw"));
     let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
     write_program(&hook, &format!("#!/bin/sh\ncd packages/web && {start}\n"));
 
@@ -2111,7 +2137,7 @@ fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_end
     let world = World::new();
     world.kw("app", &["project", "add"]);
     world.kw("app", &["worktree", "create", "fix"]);
-    let script = format!("'{}' worktree rm fix --lose running; read x", env!("CARGO_BIN_EXE_kw"));
+    let script = format!("'{}' worktree rm fix --lose running; read x", env!("CARGO_BIN_EXE_sr"));
 
     // When
     let terminal = world.id("kw/worktrees/app/fix", &["terminal", "create", "--", "sh", "-c", &script]);

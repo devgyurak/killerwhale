@@ -1,6 +1,6 @@
 //! Removes the questions programs ask their terminal from output that is shown in another terminal.
 //!
-//! The daemon's terminal has already answered them. If the terminal around `kw terminal attach` answered as well, the
+//! The daemon's terminal has already answered them. If the terminal around `sr terminal attach` answered as well, the
 //! program would take the second answer for typing.
 //!
 //! Everything else is passed on, also when a program copies to the clipboard (OSC 52): the user looks at this terminal, and

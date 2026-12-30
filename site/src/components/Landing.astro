@@ -118,7 +118,7 @@ const systems = [
 
       <section class="deep scene rising">
         <div class="beside five-seven wrap">
-          <div><Feature name={t.backName} commands={["kw rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
+          <div><Feature name={t.backName} commands={["sr rewind"]} /><h2>{t.backTitle}</h2><p class="text">{t.backText} <a href={`${GITHUB}/blob/main/docs/design/conflicts.md#going-back`}>{t.backLimits}</a></p></div>
           <div class="pushes" data-pushed={t.backAlt}><img src="/repo/shots/rewind-dark.png" alt={t.backAlt} width={REWIND[0]} height={REWIND[1]} style={room(REWIND)} loading="lazy" /></div>
         </div>
       </section>
@@ -144,7 +144,7 @@ const systems = [
 
       <section class="everyone wrap">
         <div class="beside five-seven">
-          <div><Feature name={t.allName} commands={["kw changes --all", "kw classes --all"]} /><h2>{t.allTitle}</h2><p class="text">{t.allText}</p></div>
+          <div><Feature name={t.allName} commands={["sr changes --all", "sr classes --all"]} /><h2>{t.allTitle}</h2><p class="text">{t.allText}</p></div>
           <div class="pushes" data-pushed={t.allAlt}>
             <img class="on-light" src="/repo/shots/worktrees.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
             <img class="on-dark" src="/repo/shots/worktrees-dark.png" alt={t.allAlt} width={WORKTREES[0]} height={WORKTREES[1]} style={room(WORKTREES)} loading="lazy" />
@@ -154,7 +154,7 @@ const systems = [
 
       <section class="real wrap">
         <figure>
-          <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["kw classes", "kw changes"]} /><h2>{t.linesTitle}</h2></div><p class="text">{t.linesText}</p></figcaption>
+          <figcaption class="head five-seven"><div><Feature name={t.linesName} commands={["sr classes", "sr changes"]} /><h2>{t.linesTitle}</h2></div><p class="text">{t.linesText}</p></figcaption>
           <div class="pick" role="group" aria-label={t.views}>
             <button data-show="classes" aria-pressed="true">{t.viewClasses}</button>
             <button data-show="review" aria-pressed="false">{t.viewLines}</button>

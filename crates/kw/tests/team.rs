@@ -77,13 +77,13 @@ impl Team {
     /// What the coordinator gets from a command that must succeed.
     fn kw(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
-        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "sr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     fn refusal(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
-        assert!(!out.status.success(), "kw {args:?} succeeded");
+        assert!(!out.status.success(), "sr {args:?} succeeded");
         String::from_utf8(out.stderr).unwrap()
     }
 

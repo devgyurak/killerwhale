@@ -1,4 +1,4 @@
-//! Classes of a worktree: `kw classes`, and the process that reads them for the daemon.
+//! Classes of a worktree: `sr classes`, and the process that reads them for the daemon.
 //!
 //! Reading takes a lot of memory for a moment, and the parsers are C code that gets whatever is in a repository. In a
 //! process of its own both end with the answer.
@@ -99,7 +99,7 @@ impl ClassReader for ClassProcess {
     }
 }
 
-/// `kw read-classes`: takes a question from its input and prints the answer.
+/// `sr read-classes`: takes a question from its input and prints the answer.
 pub fn answer() -> Result<()> {
     // The window and the agents go first.
     let _ = rustix::process::nice(5);

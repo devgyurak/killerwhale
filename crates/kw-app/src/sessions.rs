@@ -727,7 +727,7 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
-        // At its prompt, or it waits for the `kw` that asks us.
+        // At its prompt, or it waits for the `sr` that asks us.
         let waits = |pid: u32| {
             processes.terminal_of(pid).is_some_and(|now| {
                 (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))

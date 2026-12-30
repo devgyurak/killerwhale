@@ -1,6 +1,6 @@
-# Operating applications with `kw computer`
+# Operating applications with `sr computer`
 
-`kw` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`. Use this only when a window has
+`sr` is `"$KILLERWHALE_CLI"` inside a killerwhale terminal. Every command takes `--json`. Use this only when a window has
 to be operated: a shell, git, an HTTP request, or the command of an application is faster and surer.
 
 ## Limits
@@ -12,9 +12,9 @@ to be operated: a shell, git, an HTTP request, or the command of an application 
 ## The loop
 
 ```text
-kw computer list-apps
-kw computer get-app-state --app <app>
-kw computer click --app <app> --element-index <n>
+sr computer list-apps
+sr computer get-app-state --app <app>
+sr computer click --app <app> --element-index <n>
 ```
 
 1. `list-apps`, then name the application by its bundle ID, its name, or `pid:<number>`.
@@ -77,5 +77,5 @@ wait for the user to agree. The same goes for `launch-app --activate` and `--all
 
 ## When it is refused
 
-The message says what to do next. `kw computer capabilities` tells what this desktop can do, and `kw computer permissions`
+The message says what to do next. `sr computer capabilities` tells what this desktop can do, and `sr computer permissions`
 what the user has allowed. Only the user can allow more.

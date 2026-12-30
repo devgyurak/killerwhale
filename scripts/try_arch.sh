@@ -38,19 +38,19 @@ as_someone makepkg
 pac -U killerwhale-bin-*.pkg.tar.*
 
 say "Everything it needs is there"
-for program in killerwhale kw kw-computer; do
+for program in killerwhale sr kw-computer; do
 	if ldd "/usr/bin/$program" | grep "not found"; then fail "$program lacks a library"; fi
 done
-killerwhale --version && kw --version
+killerwhale --version && sr --version && kw --version
 
 say "Work in a terminal, and remove it"
-as_someone sh -c 'mkdir work && cd work && git init -q && kw project add && kw terminal create -- sleep 1000'
+as_someone sh -c 'mkdir work && cd work && git init -q && sr project add && sr terminal create -- sleep 1000'
 sleeper=$(pgrep -u someone -x sleep) || fail "nothing runs in the terminal"
 # Its name depends on the version, and the last release is tried here as well.
 data=$(as_someone sh -c 'for folder in "$HOME/.seiren" "$HOME/.killerwhale"; do if [ -e "$folder/state.db" ]; then echo "$folder"; break; fi; done')
 [ -n "$data" ] || fail "there is no data"
 pac -R killerwhale-bin
-[ ! -e /usr/bin/kw ] || fail "it is still there"
+[ ! -e /usr/bin/sr ] && [ ! -L /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
 [ -e "$data/state.db" ] || fail "the data of the user is gone"
 say "It works"

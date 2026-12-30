@@ -112,7 +112,7 @@ fn given_code_that_does_not_pass_when_checking_then_the_command_fails_and_the_ou
     // Then
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(text.contains("failed with 1 after") && text.contains("output: kw terminal read ses_"), "{text}");
+    assert!(text.contains("failed with 1 after") && text.contains("output: sr terminal read ses_"), "{text}");
 }
 
 #[rstest]

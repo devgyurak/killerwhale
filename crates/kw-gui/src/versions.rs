@@ -23,7 +23,7 @@ use crate::store::{Connection, Store, now};
 use crate::theme::{self, Palette, dp};
 use crate::web;
 
-/// This one, and that of the `kw` beside it.
+/// This one, and that of the `sr` beside it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const RELEASES: &str = "https://api.github.com/repos/devgyurak/killerwhale/releases";

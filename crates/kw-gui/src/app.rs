@@ -22,13 +22,13 @@ use kw_ipc::DataFolder;
 
 /// The window opens after this time also when the daemon does not answer.
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
-/// How long the window waits while another `kw` moves the data folder, after its own one has given up or is done.
+/// How long the window waits while another `sr` moves the data folder, after its own one has given up or is done.
 const LONGEST_MOVE: Duration = Duration::from_secs(30);
 
 /// Beside us in a package and in a build folder.
-fn kw_program() -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("kw")));
-    beside.filter(|path| path.exists()).unwrap_or_else(|| "kw".into())
+fn sr_program() -> PathBuf {
+    let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("sr")));
+    beside.filter(|path| path.exists()).unwrap_or_else(|| "sr".into())
 }
 
 /// How the window looked last. The daemon keeps that and may have to be started first, so this waits.
@@ -107,11 +107,11 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 /// the window is being opened. The error says why it cannot start.
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
-    // The same as `kw`, or the two would use different daemons.
+    // The same as `sr`, or the two would use different daemons.
     let data = DataFolder::of_user().map_err(|_| t!("there is no home folder"))?;
     if data.is_due() || data.has_left_worktrees() {
-        // `kw` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
-        let _ = Command::new(kw_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
+        // `sr` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
+        let _ = Command::new(sr_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
     }
     if data.is_foreign() {
         let error = t!("another program uses this folder");
@@ -129,7 +129,7 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
     };
     // Without it only an older version, used later, could take the place of this folder.
     let _ = data.claim();
-    let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
+    let daemon = Arc::new(Daemon::new(endpoint, sr_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };

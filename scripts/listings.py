@@ -122,6 +122,7 @@ cask "killerwhale" do
   depends_on macos: :sequoia
 
   app "killerwhale.app"
+  binary "#{{appdir}}/killerwhale.app/Contents/MacOS/sr"
   binary "#{{appdir}}/killerwhale.app/Contents/MacOS/kw"
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
@@ -131,7 +132,7 @@ cask "killerwhale" do
 
   caveats <<~EOS
     Terminals and agents go on after an update, and after killerwhale is removed.
-    To end them, run `kw daemon stop --force` before that.
+    To end them, run `sr daemon stop --force` before that.
     Your worktrees are in ~/.seiren/worktrees and stay there in any case.
   EOS
 end

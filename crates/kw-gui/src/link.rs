@@ -161,7 +161,7 @@ pub struct Attached {
 /// The daemon of this user.
 pub struct Daemon {
     pub endpoint: Endpoint,
-    /// The `kw` program, which starts it.
+    /// The `sr` program, which starts it.
     pub program: PathBuf,
     version: Mutex<Option<String>>,
 }
@@ -280,7 +280,7 @@ impl Backend for Daemon {
         let version = answer.split_whitespace().next_back().unwrap_or(t!("unknown"));
         if version != VERSION {
             let why = t!(
-                "`kw` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",
+                "`sr` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",
                 version = version,
                 window = VERSION
             );
@@ -388,14 +388,14 @@ mod tests {
         assert_eq!(longest, seconds.map(Duration::from_secs));
     }
 
-    /// A `kw` of this version, which writes down what else it is asked to do.
+    /// A `sr` of this version, which writes down what else it is asked to do.
     fn daemon_with(version: &str, dir: &std::path::Path) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
 
-        let program = dir.join("kw");
+        let program = dir.join("sr");
         let asked = dir.join("asked");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'kw {version}'; else echo \"$@\" >> '{}'; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'sr {version}'; else echo \"$@\" >> '{}'; fi\n",
             asked.display()
         );
         std::fs::write(&program, script).unwrap();

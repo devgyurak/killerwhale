@@ -219,7 +219,7 @@ pub fn tidings(news: &News, other: &str) -> String {
         count => format!("{count} files of this worktree would conflict"),
     };
     format!(
-        "[killerwhale] {files} with the work in the worktree \"{name}\". `kw conflicts` shows which. This is only for you to \
+        "[killerwhale] {files} with the work in the worktree \"{name}\". `sr conflicts` shows which. This is only for you to \
          know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it."
     )
 }
@@ -317,7 +317,7 @@ pub fn task(step: &Step, base: &str, branch: Option<&str>, opponents: &[Opponent
         let named: Vec<_> = named.collect();
         let rest = conflict.count.saturating_sub(u32::try_from(named.len()).unwrap_or(u32::MAX));
         lines.extend(named);
-        lines.extend((rest > 0).then(|| format!("- and {rest} more, which `kw merge-order` shows")));
+        lines.extend((rest > 0).then(|| format!("- and {rest} more, which `sr merge-order` shows")));
     }
     lines.extend([String::new(), "The other side:".to_owned()]);
     if step.with.iter().any(|rival| rival.workspace.is_none()) {
@@ -336,7 +336,7 @@ pub fn task(step: &Step, base: &str, branch: Option<&str>, opponents: &[Opponent
     }));
     if step.with.is_empty() {
         lines.push(
-            "- several worktrees, only all together. `kw merge-order` shows the ones before this one.".to_owned(),
+            "- several worktrees, only all together. `sr merge-order` shows the ones before this one.".to_owned(),
         );
     }
     if branch.is_none() {
@@ -571,7 +571,7 @@ mod tests {
 
         // Then
         let lines: Vec<_> = task.lines().filter(|line| line.starts_with("- ")).collect();
-        assert_eq!(lines[..3], ["- \"a.ts\"", "- \"b\u{fffd}c.ts\"", "- and 2 more, which `kw merge-order` shows"]);
+        assert_eq!(lines[..3], ["- \"a.ts\"", "- \"b\u{fffd}c.ts\"", "- and 2 more, which `sr merge-order` shows"]);
         assert_eq!(lines[3], "- \"origin/main\": merge it into this branch and solve the conflicts.");
         assert!(lines[4].contains("merge its branch \"fix\" into this one"), "{task}");
         assert!(
@@ -646,7 +646,7 @@ mod tests {
         let task = task(&step, "refs/heads/main", Some("late"), &[]);
 
         // Then
-        assert!(task.contains("- several worktrees, only all together. `kw merge-order` shows"), "{task}");
+        assert!(task.contains("- several worktrees, only all together. `sr merge-order` shows"), "{task}");
     }
 
     fn names(steps: &[Step]) -> Vec<&str> {

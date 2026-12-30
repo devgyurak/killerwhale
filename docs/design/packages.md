@@ -10,13 +10,14 @@ In short:
 
 ## macOS
 
-`killerwhale.app` with the window, `kw`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it, with the same limits as a release: the hardened runtime, and `assets/mac/entitlements.plist` for what programs in terminals may ask the user for.
+`killerwhale.app` with the window, `sr`, and `kw-computer`, which look for each other in their own folder. It is signed for the computer that built it, with the same limits as a release: the hardened runtime, and `assets/mac/entitlements.plist` for what programs in terminals may ask the user for.
 
+- `kw` is a link to `sr`, here and in every package. It was the name before 0.2.0, and hooks that are installed and scripts of users still have it. It goes with 0.3.0. <!-- sync: scripts/package.py -->
 - It says why programs in its terminals may want the microphone, other applications, and the like, because macOS refuses them otherwise.
 
 ## Linux
 
-An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop. It holds only files, which belong to whoever unpacks them.
+An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu of the desktop. It holds only files and that link, which belong to whoever unpacks them.
 
 ### Packages for apt, dnf, and zypper
 
@@ -37,8 +38,8 @@ The repository:
 - Nothing is in the AUR yet, because we have no account there. Until there is an `AUR_KEY`, a release makes and tries the package for Arch but leaves out the AUR, and `README.md` sends users of Arch to the archive.
 - `scripts/listings.py` writes `killerwhale-bin` for the AUR and a cask for our own tap, `devgyurak/homebrew-tap`. Both take the packages of the release on GitHub and check them against their checksums. Neither builds anything. <!-- sync: scripts/listings.py -->
 - The package for Arch asks only for what our programs need. Of the libraries of GCC that is `libgcc`, which is in every Arch, and not all of `gcc-libs`, which `base` no longer brings. <!-- sync: scripts/listings.py -->
-- The cask also puts `kw` on the path. The hooks of agents name the one inside of the app, whose place stays the same with every version.
-- Removing leaves `~/.seiren` alone. With `--zap` everything we keep in it goes, and in `~/.killerwhale` where it could not be moved, to the Trash. Homebrew keeps the list from the installation, so it cannot depend on whose folder that is by then. What stays are the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out. The key of the settings backup stays in the keychain under "killerwhale settings backup".
+- The cask also puts `sr` and `kw` on the path. The hooks of agents name the one inside of the app, whose place stays the same with every version.
+- Removing leaves `~/.seiren` alone. With `--zap` everything we keep in it goes, and in `~/.killerwhale` where it could not be moved, to the Trash. Homebrew keeps the list from the installation, so it cannot depend on whose folder that is by then. What stays are the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `sr`; `sr hooks off` before that takes them out. The key of the settings backup stays in the keychain under "killerwhale settings backup".
 - After a release its workflow brings both files to where they belong, each with a key that can write nowhere else. The keys of the two servers are in `assets/listings/known_hosts`, and nothing is forced. Versions to try are not listed. <!-- sync: scripts/publish_listing.sh -->
 - Before a release is published, the package for Arch is made and installed in a container, and Homebrew installs, updates, and removes the cask on a Mac of each kind while a terminal goes on. `.github/workflows/listings.yml` does the same with the last release when a pull request changes how. <!-- sync: scripts/try_homebrew.sh -->
 

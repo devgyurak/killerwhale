@@ -1,4 +1,4 @@
-//! `kw agent`, `kw hooks` and `kw limits`.
+//! `sr agent`, `sr hooks` and `sr limits`.
 
 use std::collections::HashMap;
 use std::io::{Read, Write as _};
@@ -89,7 +89,7 @@ pub enum AgentCommand {
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]
         unsure: bool,
-        /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
+        /// It is a review of what the agent has changed. `sr score` counts what is changed after it.
         #[arg(long)]
         review: bool,
         /// Wait until the agent is done with it or needs you; background doubt is named in the result.
@@ -218,7 +218,7 @@ impl Awaited {
 
 const ABOUT_HOOKS: &str = "\
 killerwhale adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
-Everything else in these files stays. `kw hooks status` shows them, and `kw hooks off` leaves them off.
+Everything else in these files stays. `sr hooks status` shows them, and `sr hooks off` leaves them off.
 ";
 
 impl App {
@@ -260,7 +260,7 @@ impl App {
         }
         eprintln!(
             "warning: no agent has started in this terminal yet; a startup file of your shell may have replaced the \
-             shell. Look at it with `kw terminal attach {}`",
+             shell. Look at it with `sr terminal attach {}`",
             session.id
         );
         Ok(())
@@ -407,7 +407,7 @@ impl App {
                 left => format!("{}  was stopped by a limit that ends in {}", one.agent, ago_of(left)),
             };
             let hint =
-                "`kw limits --resume on` lets agents go on by themselves then, which uses your plan; `off` does not";
+                "`sr limits --resume on` lets agents go on by themselves then, which uses your plan; `off` does not";
             let hint = (!unasked.is_empty()).then(|| hint.to_owned());
             let lines = limits.iter().map(line).chain(untold.iter().map(why)).chain(comebacks.iter().map(comeback));
             let lines = lines.chain(unasked.iter().map(waits)).chain(hint);

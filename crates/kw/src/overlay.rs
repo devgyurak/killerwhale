@@ -1,4 +1,4 @@
-//! `kw changes --all` and `kw classes --all`: what all worktrees of a project have changed, laid over each other.
+//! `sr changes --all` and `sr classes --all`: what all worktrees of a project have changed, laid over each other.
 
 use std::collections::BTreeSet;
 

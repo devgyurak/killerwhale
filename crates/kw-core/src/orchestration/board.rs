@@ -63,7 +63,7 @@ pub enum BoardError {
     OwnWorker,
     #[error("task {0} is completed; reopen it first")]
     Finished(TaskId),
-    #[error("worker {0} may do that only for the tasks and workers below its own; ask the coordinator with `kw ask`")]
+    #[error("worker {0} may do that only for the tasks and workers below its own; ask the coordinator with `sr ask`")]
     NotInCharge(WorkerId),
     #[error("{0} has more unread mail than anybody can read")]
     Full(String),

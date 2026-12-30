@@ -844,7 +844,7 @@ class StopGateRunner(unittest.TestCase):
         self.assertIn("Exit code 3", stop_gate.run(["sh", "-c", "exit 3"], ROOT, timeout=60) or "")
 
     def test_given_two_runs_of_the_same_failing_tests_when_comparing_then_they_are_the_same_problem(self) -> None:
-        run = "Nextest run ID {}\n  FAIL [   0.0{}s] (1/2) kw a::{}\n  FAIL [   0.02s] (2/2) kw a::{}\n"
+        run = "Nextest run ID {}\n  FAIL [   0.0{}s] (1/2) sr a::{}\n  FAIL [   0.02s] (2/2) sr a::{}\n"
         first, second, other = run.format("ab-1", 1, "x", "y"), run.format("cd-2", 5, "y", "x"), run.format("ab-1", 1, "x", "z")
         self.assertEqual(stop_gate.identity(first), stop_gate.identity(second))
         self.assertNotEqual(stop_gate.identity(first), stop_gate.identity(other))

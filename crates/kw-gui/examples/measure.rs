@@ -78,7 +78,7 @@ fn work(pid: u32) -> f64 {
 
 impl Bench {
     fn open(folder: &Path) -> Self {
-        let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("kw");
+        let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("sr");
         assert!(program.exists(), "build it first: cargo build --release -p kw");
         let daemon = Arc::new(Daemon::new(Endpoint::new(folder.join("kw")), program));
         #[cfg(target_os = "macos")]

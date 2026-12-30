@@ -6,7 +6,7 @@ In short:
 - Nothing schedules by itself: the coordinator starts every worker.
 - A worker counts as gone only when its process is.
 
-A coordinator splits an objective into tasks, and workers do them and report. Both are ordinary agents in terminals. `kw guide` prints what they need to know, and nothing schedules by itself: the coordinator starts every worker.
+A coordinator splits an objective into tasks, and workers do them and report. Both are ordinary agents in terminals. `sr guide` prints what they need to know, and nothing schedules by itself: the coordinator starts every worker.
 
 ## The board
 
@@ -26,7 +26,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 ## Who may do what
 
 - The coordinator and the user may do everything.
-- A worker decides only about tasks split off below its own and about workers started below it. <!-- sync: crates/kw-core/src/orchestration/board.rs::Charge --> It cannot close the run, or settle, stop, or answer what others do. That also holds for its terminal after its report, unless the user or somebody in that terminal makes it the coordinator with `kw run use`.
+- A worker decides only about tasks split off below its own and about workers started below it. <!-- sync: crates/kw-core/src/orchestration/board.rs::Charge --> It cannot close the run, or settle, stop, or answer what others do. That also holds for its terminal after its report, unless the user or somebody in that terminal makes it the coordinator with `sr run use`.
 - The terminal that led the run before is not told.
 - A worker reports and asks to the one that started it, and when that one has ended, to the next one above.
 - A decision can be made by nobody in a terminal of its run. This prevents mistakes and is no security boundary: every program of the same user can claim to be any terminal.
@@ -64,12 +64,12 @@ Decisions are questions only the user can answer. Their task waits, and the firs
 
 ## Ending
 
-- `kw worker stop` ends only terminals that were started for the task.
+- `sr worker stop` ends only terminals that were started for the task.
 - Worktrees and branches of workers stay.
 
 ## Who works for whom
 
-`kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the Agents tab of the window draws it.
+`kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `sr agent tree` prints it for a project, and the Agents tab of the window draws it.
 - An agent whose turn is over while background work goes on has the state waiting for background work; its node has its own mark and says so in its tooltip. <!-- sync: crates/kw-core/src/graph.rs::NodeState -->
 
 Subagents are known from the hooks of all agents that have hooks. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> They differ in what they tell:

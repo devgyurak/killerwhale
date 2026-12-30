@@ -463,7 +463,7 @@ impl Layout {
     }
 
     /// Drops the tabs of terminals that are gone, and adds one for each that has none, without showing it: agents and the
-    /// `kw` command start terminals too. True when something changed.
+    /// `sr` command start terminals too. True when something changed.
     pub fn follow(&mut self, terminals: &[SessionId]) -> bool {
         let known: HashSet<_> = terminals.iter().collect();
         let is_gone = |tab: &&Tab| matches!(&tab.content, Content::Terminal(id) if !known.contains(id));

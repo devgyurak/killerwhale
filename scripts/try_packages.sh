@@ -67,15 +67,15 @@ echo "$told" | grep "killerwhale is also in $home/.local/bin" || fail "nothing w
 before=$(installed)
 
 say "Everything it needs is there"
-for program in killerwhale kw kw-computer; do
+for program in killerwhale sr kw-computer; do
 	if ldd "/usr/bin/$program" | grep "not found"; then fail "$program lacks a library"; fi
 done
 ldconfig -p | grep 'libvulkan\.so\.1' || fail "Vulkan is missing"
-killerwhale --version && kw --version && git --version
+killerwhale --version && sr --version && kw --version && git --version
 
 say "Work in a terminal"
 as_someone() { runuser -u someone -- env -C "$home" HOME="$home" SHELL=/bin/sh "$@"; }
-as_someone sh -c 'mkdir work && cd work && git init -q && kw project add && kw terminal create -- sleep 1000'
+as_someone sh -c 'mkdir work && cd work && git init -q && sr project add && sr terminal create -- sleep 1000'
 sleeper=$(pgrep -u someone -x sleep) || fail "nothing runs in the terminal"
 
 say "Update from the repository"
@@ -85,11 +85,11 @@ after=$(installed)
 echo "$before is $after now"
 [ "$before" != "$after" ] || fail "it was not updated"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "the update has ended what ran in the terminal"
-as_someone kw terminal list | grep sleep || fail "the terminal is gone"
+as_someone sr terminal list | grep sleep || fail "the terminal is gone"
 
 say "Remove it"
 remove
-[ ! -e /usr/bin/kw ] || fail "it is still there"
+[ ! -e /usr/bin/sr ] && [ ! -L /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
 # The daemon of the older one still runs, so its folder may not have moved yet.
 [ -e "$home/.seiren/state.db" ] || [ -e "$home/.killerwhale/state.db" ] || fail "the data of the user is gone"

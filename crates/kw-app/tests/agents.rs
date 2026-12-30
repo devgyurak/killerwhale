@@ -736,7 +736,7 @@ fn given_agent_taken_for_the_one_a_script_started_when_the_script_speaks_itself_
     let before = s.only().workspace;
 
     // When
-    s.processes.run(202, 200, LEADER, "/bin/sh -c kw hook claude", "/w/app/packages");
+    s.processes.run(202, 200, LEADER, "/bin/sh -c sr hook claude", "/w/app/packages");
     s.report(202, &json!({"hook_event_name": "Stop"}));
     s.scan();
 
@@ -910,7 +910,7 @@ fn given_hook_run_by_a_shell_of_the_agent_when_reported_then_its_agent_is_found_
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
-    s.processes.run(201, 200, LEADER, "/bin/sh -c kw hook claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "/bin/sh -c sr hook claude", "/w/app");
 
     // When
     s.report(201, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "c1", "prompt": "Fix it\nplease"}));

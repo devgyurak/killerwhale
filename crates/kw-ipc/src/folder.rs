@@ -50,7 +50,7 @@ fn write_mark(file: &Path) -> std::io::Result<()> {
     })
 }
 
-/// What can be in our folder before a daemon has used it: `kw hooks` keeps the files that it changes, a window can end
+/// What can be in our folder before a daemon has used it: `sr hooks` keeps the files that it changes, a window can end
 /// before it has written a mark, and the user can bring the settings from another computer.
 const BEFORE_A_DAEMON: &[&str] =
     &["backups", "daemon.lock", "daemon.log", "extensions", "settings.toml", "window.lock", "worktrees"];
@@ -256,7 +256,7 @@ impl DataFolder {
                 Err(error) => return Err(error),
             }
             if !wait() {
-                return Err(std::io::Error::new(ErrorKind::TimedOut, "another kw is still moving it"));
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "another sr is still moving it"));
             }
         }
     }

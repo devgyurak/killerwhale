@@ -1,4 +1,4 @@
-//! `kw settings`
+//! `sr settings`
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
@@ -194,7 +194,7 @@ fn or_why_password<T>(done: Result<T>) -> Result<std::result::Result<T, String>>
 fn told(view: &BackupView) -> String {
     let Some(repository) = &view.repository else {
         let why = view.trouble.as_ref().map(|why| format!("{}\n", one_line(why))).unwrap_or_default();
-        return format!("{why}the settings are not backed up; `kw settings backup --to <address>` begins with it");
+        return format!("{why}the settings are not backed up; `sr settings backup --to <address>` begins with it");
     };
     let mut lines = vec![format!("{repository}, branch {BRANCH}")];
     lines.push(match view.last {
@@ -361,7 +361,7 @@ impl App {
         }
         let request = Request::RestoreSettings { repository: from, password, backup: kept.id.clone() };
         self.backup_view(&request)?;
-        self.show(&json!({"restored": kept}), || "restored; `kw settings restore --undo` takes it back".to_owned())
+        self.show(&json!({"restored": kept}), || "restored; `sr settings restore --undo` takes it back".to_owned())
     }
 }
 

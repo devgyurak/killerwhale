@@ -60,7 +60,7 @@ impl Engine {
 
     fn plan_of(&self, workspace: &Workspace) -> Result<CheckPlan, Failure> {
         let plan = self.checks.plan(&workspace.project);
-        plan.ok_or_else(|| refused("nobody has set how this project is checked; the user can with `kw check set`"))
+        plan.ok_or_else(|| refused("nobody has set how this project is checked; the user can with `sr check set`"))
     }
 
     /// `swaps` is None for what the user has chosen for the project.

@@ -8,13 +8,13 @@ In short:
 
 ## What the user does
 
-- "Back up or restore the settings…" in the list of commands, the part "Backup" of the settings, and `kw settings status`, `backup`, and `restore` do the same. `kw` reads the password from the terminal and takes none as an argument. <!-- sync: crates/kw-gui/src/backups.rs::BackupsForm -->
+- "Back up or restore the settings…" in the list of commands, the part "Backup" of the settings, and `sr settings status`, `backup`, and `restore` do the same. `sr` reads the password from the terminal and takes none as an argument. <!-- sync: crates/kw-gui/src/backups.rs::BackupsForm -->
 - The dialog offers the `origin` of each project, recommends a private repository, and says who else can read the one that was typed. Only for GitHub, and with the user's `gh`, can it know that. <!-- sync: crates/kw-core/src/backup.rs::Readers -->
 - It also says that a branch in a shared repository is seen by everybody there, and may start their CI.
 - Restoring begins with a list: date, computer, and what would change here. Nothing changes before one of them is chosen.
 - An editor that saves at the same moment is not overwritten: the files are swapped in one step, and swapped back when it was not the one that was looked at. On a disk that cannot swap, such as one in the network, the old file is moved aside and looked at first, so for a moment there is none. It is put back when that fails, and by the next daemon when this one dies meanwhile. When the new one was in place already, the old one goes aside as `.settings.toml.killerwhale-old-1`. When only half of the new one was there, the old one comes back, also when somebody has emptied or deleted the file before that daemon starts. <!-- sync: crates/kw-store/src/text.rs::recover --> <!-- sync: crates/kw-store/src/text.rs::put -->
 - What was in `settings.toml` before is kept, the last ten times, so restoring can be undone. <!-- sync: crates/kw-app/src/backup.rs::MOST_COPIES=10 -->
-- In the terminal of an agent `kw` refuses to back up, list, restore, or stop it: whoever restores settings can turn anything on. That keeps an agent from doing it by mistake, not a program that wants to get around it. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
+- In the terminal of an agent `sr` refuses to back up, list, restore, or stop it: whoever restores settings can turn anything on. That keeps an agent from doing it by mistake, not a program that wants to get around it. They can see the address and how it stands, as with the other settings. <!-- sync: crates/kw-app/src/engine/backup.rs::answer_backup -->
 
 ## Backups by themselves
 

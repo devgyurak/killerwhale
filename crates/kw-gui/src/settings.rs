@@ -127,7 +127,7 @@ macro_rules! switch {
 
 /// All of the file but the shortcuts, which have a line for each command. A test fails when one is missing.
 const LINES: &[Line] = lines! {
-    Look "language": "Language", "Of the window. The terminals and kw have their own." => Control::Choice(
+    Look "language": "Language", "Of the window. The terminals and sr have their own." => Control::Choice(
         // Each by its own name, so that whoever cannot read the others finds it.
         &["As the system", "English", "\u{d55c}\u{ad6d}\u{c5b4}"],
         |settings| LANGUAGES.iter().position(|language| *language == settings.language),

@@ -267,7 +267,7 @@ fn mail_text(mail: &Mail) -> String {
         MailKind::Alert => "alert",
     };
     let hint = if mail.kind == MailKind::Question && mail.answer.is_none() {
-        format!("\n(answer with: kw mail answer {} \"<text>\")", mail.id)
+        format!("\n(answer with: sr mail answer {} \"<text>\")", mail.id)
     } else {
         String::new()
     };

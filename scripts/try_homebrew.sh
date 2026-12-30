@@ -38,26 +38,29 @@ brew style --cask "$cask"
 
 say "Install"
 brew install --cask "$cask"
-kw=$(command -v kw) || fail "kw is not on the path"
-"$kw" --version
+sr=$(command -v sr) || fail "sr is not on the path"
+"$sr" --version
+# The name before 0.2.0, which scripts of the user and older hooks have.
+kw --version || fail "kw is not on the path"
 "$app/Contents/MacOS/killerwhale" --version
 codesign --verify --strict "$app"
 
 say "Work in a terminal"
 mkdir "$work/project"
-(cd "$work/project" && git init -q && kw project add && kw terminal create -- sleep 1000)
+(cd "$work/project" && git init -q && sr project add && sr terminal create -- sleep 1000)
 sleeper=$(pgrep -f '^sleep 1000$') || fail "nothing runs in the terminal"
 mkdir -p "$HOME/.claude"
-kw hooks install claude
+sr hooks install claude
 
 say "Update"
 list 0.0.2
 brew upgrade --cask "$cask"
 brew list --cask --versions killerwhale | grep '0\.0\.2' || fail "it was not updated"
 kill -0 "$sleeper" || fail "the update has ended what ran in the terminal"
-kw terminal list | grep sleep || fail "the terminal is gone"
-grep -q "$app/Contents/MacOS/kw" "$HOME/.claude/settings.json" || fail "the hooks name another place"
-[ -x "$app/Contents/MacOS/kw" ] || fail "the hooks do not find kw"
+sr terminal list | grep sleep || fail "the terminal is gone"
+grep -q "$app/Contents/MacOS/sr" "$HOME/.claude/settings.json" || fail "the hooks name another place"
+[ -x "$app/Contents/MacOS/sr" ] || fail "the hooks do not find sr"
+[ -x "$app/Contents/MacOS/kw" ] || fail "older hooks do not find kw"
 
 # Its name depends on the version, and the last release is tried here as well.
 data="$HOME/.seiren"
@@ -76,7 +79,7 @@ mkdir -p "$data/backup.git"
 # Only a limit of GitHub makes this one.
 echo 4102444800000 > "$data/release-limit"
 brew install --cask "$cask"
-kw daemon stop --force || fail "the daemon does not end"
+sr daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
 [ -d "$data/worktrees/work" ] || fail "a worktree is gone"
 # The locks and the socket stay: without them nobody finds a daemon that still runs, nor its agents.

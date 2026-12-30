@@ -1,4 +1,4 @@
-//! `kw changes`
+//! `sr changes`
 
 use kw_app::api::{Look, Reply, Request};
 use kw_core::git::ChangeKind;

@@ -2,15 +2,15 @@
 
 In short:
 
-- Agents read and operate the windows of other applications with `kw computer`, once the user allows it.
+- Agents read and operate the windows of other applications with `sr computer`, once the user allows it.
 - A program of its own does it, so that the permission does not cover everything else.
 - The user comes first: an agent stops when the user takes the mouse.
 
-Agents read and operate the windows of other applications with `kw computer`. `kw computer guide` is the text for them.
+Agents read and operate the windows of other applications with `sr computer`. `sr computer guide` is the text for them.
 
 ## A program of its own
 
-- The daemon starts `kw-computer`, which lies beside `kw`, and speaks with it in lines of JSON.
+- The daemon starts `kw-computer`, which lies beside `sr`, and speaks with it in lines of JSON.
 - Applications can hang and system libraries can crash, and neither may end terminals.
 - A call that takes longer than a minute ends the helper with everything it has started, and an idle one ends by itself. So an application that answers slowly is looked at once or twice after an action, and not until something changes. <!-- sync: crates/kw-app/src/computer/act.rs::LONGEST_POLLING -->
 - Typing is refused beforehand when it would take longer than that. <!-- sync: crates/kw-desktop/src/linux/x11.rs::LONGEST_TYPING=Duration::from_secs(30) -->
@@ -19,7 +19,7 @@ Agents read and operate the windows of other applications with `kw computer`. `k
 
 ## Permissions
 
-- `kw computer permissions` and the dialog "Permissions for computer use" of the window tell what is allowed.
+- `sr computer permissions` and the dialog "Permissions for computer use" of the window tell what is allowed.
 - The system asks the user only with `--request` or after a click in that dialog. <!-- sync: crates/kw-gui/src/permissions.rs::Allowed -->
 
 ## Rules are in the core

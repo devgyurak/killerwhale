@@ -70,7 +70,7 @@ impl Theirs {
 }
 
 pub struct Programs {
-    /// The `kw` program.
+    /// The `sr` program.
     pub cli: PathBuf,
     /// Data folder of killerwhale.
     pub home: PathBuf,
@@ -99,7 +99,7 @@ impl Programs {
     fn uncertain(hooks: AgentHooks) -> AgentHooks {
         let kind = hooks.kind.id();
         let why = format!(
-            "your shell did not tell where its settings are; run `kw hooks install {kind}` in a terminal instead"
+            "your shell did not tell where its settings are; run `sr hooks install {kind}` in a terminal instead"
         );
         AgentHooks { state: Err(why), ..hooks }
     }

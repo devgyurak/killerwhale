@@ -1,4 +1,4 @@
-//! `kw`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
+//! `sr`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
 
 mod agents;
 mod attach;
@@ -40,7 +40,7 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 const TIMED_OUT: u8 = 75;
 
 #[derive(Parser)]
-#[command(name = "kw", version, about = "Run and organize coding agents in git worktrees")]
+#[command(name = "sr", version, about = "Run and organize coding agents in git worktrees")]
 struct Cli {
     /// Print JSON.
     #[arg(long, global = true)]
@@ -420,7 +420,7 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
-/// Writes to a closed pipe end quietly, as with `kw … | head`.
+/// Writes to a closed pipe end quietly, as with `sr … | head`.
 fn print(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
@@ -514,7 +514,7 @@ impl App {
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
                 let without =
                     if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
-                format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
+                format!("removed; `sr worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
             Reply::Removed { leftover, branch, preserved, .. } => {
                 let branch = branch.as_ref().map(|name| format!(" with its merged branch {name}")).unwrap_or_default();
@@ -541,7 +541,7 @@ impl App {
         }
         match self.ask(&Request::Resolve { dir: dir.clone() })? {
             Reply::Owner(Some(workspace)) => Ok(workspace),
-            _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
+            _ => Err(format!("{} is in no known worktree; add it with `sr project add`", dir.display()).into()),
         }
     }
 
@@ -612,7 +612,7 @@ impl App {
                 lines.push("unregistered".into());
                 lines.extend(stray.iter().map(|session| format!("    {}", session_line(session))));
             }
-            if lines.is_empty() { "nothing here yet; start with `kw project add`".into() } else { lines.join("\n") }
+            if lines.is_empty() { "nothing here yet; start with `sr project add`".into() } else { lines.join("\n") }
         })
     }
 

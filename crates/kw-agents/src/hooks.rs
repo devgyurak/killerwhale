@@ -1,5 +1,5 @@
 //! Our entries in the user's own agent configuration. The daemon adds them by itself, and the user decides about them with
-//! `kw hooks` or in the window.
+//! `sr hooks` or in the window.
 //! Everything else in those files stays as it is.
 
 use std::ffi::OsString;
@@ -27,7 +27,7 @@ const NOTED: &str = "installed";
 const REFUSED: &str = "removed";
 /// The user has installed them themselves, so only they take them out.
 const CHOSEN: &str = "chosen";
-/// Where the path of `kw` goes in our extensions.
+/// Where the path of `sr` goes in our extensions.
 const CLI: &str = "\"@CLI@\"";
 /// Copilot's own form of a file with hooks, without any.
 const COPILOT_EMPTY: &[u8] = b"{\n  \"version\": 1,\n  \"hooks\": {}\n}\n";
@@ -113,7 +113,7 @@ pub struct Hooks {
     pub copilot: PathBuf,
     pub pi: PathBuf,
     pub opencode: PathBuf,
-    /// The `kw` program the hooks run.
+    /// The `sr` program the hooks run.
     pub cli: PathBuf,
     /// Copies of what was there before a change.
     pub backups: PathBuf,
@@ -127,14 +127,14 @@ pub(crate) fn is_ours(command: &str) -> bool {
     command.starts_with(MARKER)
 }
 
-/// Does nothing when killerwhale was moved or removed. `exec` makes the agent the parent of `kw`.
+/// Does nothing when killerwhale was moved or removed. `exec` makes the agent the parent of `sr`.
 pub(crate) fn hook_command(kind: AgentKind, cli: &Path) -> String {
     let cli = shell_quoted(cli);
     format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook {}; fi; cat >/dev/null", kind.id())
 }
 
 /// Copilot does not say in every event which one it is. It wants an answer to each, and takes a failure for a refusal, so
-/// `kw` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
+/// `sr` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
 fn copilot_command(cli: &Path, event: &str) -> String {
     let cli = shell_quoted(cli);
     let run = format!("[ -x {cli} ] && {cli} hook copilot {event} $PPID >/dev/null 2>&1");
@@ -267,7 +267,7 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// The `kw` that our entries run. Every one of them asks whether it is there, and a script of ours has it as a text.
+/// The `sr` that our entries run. Every one of them asks whether it is there, and a script of ours has it as a text.
 fn named_program(kind: AgentKind, own: &Value) -> Option<PathBuf> {
     if let Some(script) = own.as_str() {
         let source = if kind == AgentKind::Pi { PI } else { OPENCODE };
@@ -620,7 +620,7 @@ impl Hooks {
     }
 
     /// The same for entries whose note is gone, such as after the data folder was deleted: they are as we write them now,
-    /// except for the place of `kw`.
+    /// except for the place of `sr`.
     fn is_as_written(&self, kind: AgentKind, own: &Value) -> Result<bool, HookError> {
         let Some(cli) = named_program(kind, own) else { return Ok(false) };
         let there = Self { cli, ..self.clone() };
