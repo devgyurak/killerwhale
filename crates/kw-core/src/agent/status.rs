@@ -1076,6 +1076,7 @@ impl Status {
                 self.source = source;
                 self.updated = now;
                 self.last_real = now;
+                self.escaped = None;
                 return false;
             }
             let before = (self.activity, self.open.clone());
@@ -1276,6 +1277,7 @@ impl Status {
                 self.grok_unknown = false;
                 self.grok_finished.clear();
                 self.owed_notifications.clear();
+                self.ended_subagents.clear();
                 self.waiting_on_subagents = false;
                 self.enter(Activity::Idle, now);
                 if had_background {
@@ -1287,6 +1289,7 @@ impl Status {
                 }
             }
             Signal::OwnTurn => {
+                self.ended_subagents.clear();
                 self.save_wait_for_new_turn();
                 self.unconfirmed = false;
                 self.grace = false;
@@ -1299,6 +1302,7 @@ impl Status {
                 }
             }
             Signal::NewTurn => {
+                self.ended_subagents.clear();
                 self.save_wait_for_new_turn();
                 self.unconfirmed = false;
                 self.grace = false;

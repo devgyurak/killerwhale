@@ -161,6 +161,7 @@ fn describe(agent: &Agent) -> &'static str {
         Activity::Working => "working",
         Activity::NeedsYou(Need::Permission) => "needs permission",
         Activity::NeedsYou(Need::Question) => "has a question",
+        Activity::Done(Outcome::Completed) if agent.status.might_have_background() => "done, background unknown",
         Activity::Done(Outcome::Completed) => "done",
         Activity::Done(Outcome::Interrupted) => "interrupted",
         Activity::Done(Outcome::Failed) => "failed",
