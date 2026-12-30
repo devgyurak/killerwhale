@@ -181,7 +181,12 @@ impl ClassView {
     pub fn set_only(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
         self.only = Some(paths);
         self.generation = self.generation.wrapping_add(1);
+        self.nearby = None;
+        self.arrange();
         self.refresh(cx);
+        if !self.chosen.is_empty() {
+            self.look_around(cx);
+        }
     }
 
     /// The files are others now.
@@ -239,9 +244,10 @@ impl ClassView {
             return;
         }
         let chosen = self.chosen.clone();
+        let generation = self.generation;
         self.ask(ClassQuery::Around(chosen.iter().cloned().collect()), cx, move |view, answer, cx| {
             // Somebody may have picked another one since.
-            if view.chosen != chosen {
+            if view.chosen != chosen || view.generation != generation {
                 return;
             }
             match answer {

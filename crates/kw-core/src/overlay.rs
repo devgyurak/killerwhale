@@ -152,10 +152,16 @@ fn fit_with(
         }
     }
     if let Some(only) = only
-        && let Some(others) = clashes.pairs.get(only.as_str())
+        && let Some(findings) = clashes.findings
     {
-        for clash in others.values() {
-            let other = if &clash.one == only { clash.other.as_ref() } else { Some(&clash.one) };
+        for clash in &findings.clashes {
+            let other = if &clash.one == only {
+                clash.other.as_ref()
+            } else if clash.other.as_ref() == Some(only) {
+                Some(&clash.one)
+            } else {
+                None
+            };
             let Some(other) = other.filter(|other| *other != only) else { continue };
             if hidden.is_some_and(|hidden| !hidden.contains(other)) {
                 continue;
@@ -340,9 +346,15 @@ pub fn lay_files_with_caps<'a>(
         };
         let mut unknown = matches!(fit, Fit::Unknown);
         for share in &by {
-            let Some(others) = clashes.pairs.get(share.workspace.as_str()) else { continue };
-            for clash in others.values() {
-                let other = if clash.one == share.workspace { clash.other.as_ref() } else { Some(&clash.one) };
+            let Some(findings) = clashes.findings else { continue };
+            for clash in &findings.clashes {
+                let other = if clash.one == share.workspace {
+                    clash.other.as_ref()
+                } else if clash.other.as_ref() == Some(&share.workspace) {
+                    Some(&clash.one)
+                } else {
+                    None
+                };
                 let Some(other) = other.filter(|other| *other != &share.workspace) else { continue };
                 if !workspaces.contains(other) {
                     continue;

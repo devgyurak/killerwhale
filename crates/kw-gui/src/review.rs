@@ -156,6 +156,8 @@ pub struct Review {
     refresh_id: u64,
     /// Whether this review is in the visible tab.
     in_view: bool,
+    /// Rename aliases widened while hidden and still need applying.
+    only_stale: bool,
     /// Whether a pinned refresh is already running, and whether another one was asked for.
     refresh_in_flight: bool,
     refresh_again: bool,
@@ -287,6 +289,7 @@ impl Review {
             listed: Vec::new(),
             refresh_id: 0,
             in_view: true,
+            only_stale: false,
             refresh_in_flight: false,
             refresh_again: false,
             refresh_ready: None,
@@ -326,8 +329,20 @@ impl Review {
     pub fn set_in_view(&mut self, is_in_view: bool, cx: &mut Context<Self>) {
         if self.in_view != is_in_view {
             self.in_view = is_in_view;
-            if is_in_view && !self.extra.is_empty() {
-                self.refresh_pinned(cx);
+            if is_in_view {
+                if std::mem::take(&mut self.only_stale) {
+                    let paths = self
+                        .only
+                        .as_ref()
+                        .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+                    if let (Some((view, _)), Some(paths)) = (&self.classes, paths) {
+                        view.update(cx, |view, cx| view.set_only(paths, cx));
+                    }
+                    self.ask_files(cx);
+                }
+                if !self.extra.is_empty() {
+                    self.refresh_pinned(cx);
+                }
             }
         }
     }
@@ -708,9 +723,18 @@ impl Review {
 
     /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
     pub fn only_changed(&mut self, cx: &mut Context<Self>) {
-        let Some((only, _)) = &self.only else { return };
-        let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone();
-        if let Some((view, _)) = &self.classes {
+        if self.only.is_none() {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
+            return;
+        }
+        let paths = self
+            .only
+            .as_ref()
+            .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+        if let (Some((view, _)), Some(paths)) = (&self.classes, paths) {
             view.update(cx, |view, cx| view.set_only(paths, cx));
         }
         self.ask_files(cx);
