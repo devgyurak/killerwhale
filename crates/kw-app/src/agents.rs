@@ -2113,13 +2113,14 @@ impl Agents {
         table.held_titles.remove(session);
         {
             let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
-            for agent in records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
-                let in_front = front
-                    .is_some_and(|front| in_front_with_groups(processes, last_processes, last_groups, agent, front));
-                if in_front && !agent.in_front {
-                    front_since.insert(agent.id.clone(), title_at);
+            if let Some(front) = front {
+                for agent in records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+                    let in_front = in_front_with_groups(processes, last_processes, last_groups, agent, front);
+                    if in_front && !agent.in_front {
+                        front_since.insert(agent.id.clone(), title_at);
+                    }
+                    agent.in_front = in_front;
                 }
-                agent.in_front = in_front;
             }
         }
         let known_marked = table.marked_titles.get(session).cloned();

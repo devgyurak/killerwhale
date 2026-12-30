@@ -217,12 +217,22 @@ fn codex_state_in(title: &str, folders: &[&str]) -> Option<CodexState> {
         return None;
     }
     let segments: Vec<_> = title.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
-    let is_folder = |segment: &&str| folders.iter().any(|folder| folder_matches(segment, folder));
-    let non_state_folder = segments.iter().any(|segment| is_folder(segment) && codex_state_of(segment).is_none());
+    let mut used = Vec::new();
+    let mut matched = Vec::new();
+    let mut remaining = Vec::new();
+    for segment in segments.iter().copied() {
+        if let Some(folder) = folders.iter().find(|folder| !used.contains(folder) && folder_matches(segment, folder)) {
+            used.push(folder);
+            matched.push(segment);
+        } else {
+            remaining.push(segment);
+        }
+    }
+    let non_state_folder = matched.iter().any(|segment| codex_state_of(segment).is_none());
     let states: Vec<_> = if non_state_folder {
         segments.iter().filter_map(|segment| codex_state_of(segment)).collect()
     } else {
-        segments.iter().filter(|segment| !is_folder(segment)).filter_map(|segment| codex_state_of(segment)).collect()
+        remaining.iter().filter_map(|segment| codex_state_of(segment)).collect()
     };
     if states.contains(&CodexState::Permission) {
         return Some(CodexState::Permission);
@@ -812,6 +822,18 @@ mod tests {
 
         // Then
         assert!(shell);
+    }
+
+    #[test]
+    fn given_folder_named_like_state_and_same_state_word_when_reading_then_state_is_kept() {
+        // Given
+        let folders = ["running"];
+
+        // When
+        let state = read_title_in_folders(AgentKind::Codex, "running | Running", &folders);
+
+        // Then
+        assert_eq!(state, Some(Signal::Working));
     }
 
     #[test]

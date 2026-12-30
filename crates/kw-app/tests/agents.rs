@@ -2307,3 +2307,35 @@ fn given_marked_title_when_same_unmarked_resting_title_arrives_then_it_keeps_own
     assert!(agent.title_owner);
     assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
 }
+
+#[test]
+fn given_unknown_foreground_when_title_arrives_then_the_last_agent_in_front_gets_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, LEADER, LEADER, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.titled(&session(), "⠂ Fix login", None, Some(LEADER), 100_000);
+    let agents = s.agents.all();
+    let older = agents.iter().find(|agent| agent.pid == Some(200)).unwrap();
+    let newer = agents.iter().find(|agent| agent.pid == Some(201)).unwrap();
+
+    // Then
+    assert_eq!(older.status.activity, Activity::Working);
+    assert_ne!(newer.status.activity, Activity::Working);
+}
