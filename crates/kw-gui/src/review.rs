@@ -378,9 +378,7 @@ impl Review {
         self.show_lines(cx);
         let is_shown = self.show_place(&path, line, is_gone, cx);
         // Nobody asks for the list of what is not committed, because it comes by itself.
-        if !is_shown || self.scope != Scope::Uncommitted {
-            self.awaited = Some((path, line, is_gone));
-        }
+        self.awaited = (!is_shown || self.scope != Scope::Uncommitted).then_some((path, line, is_gone));
         // This list may be older than what was seen, and so may be the lines of the file.
         if self.is_listed {
             self.ask_files(cx);
@@ -389,9 +387,8 @@ impl Review {
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
         self.show_lines(cx);
-        if !self.show_place(path, Some(line), is_gone, cx) {
-            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
-        }
+        let is_shown = self.show_place(path, Some(line), is_gone, cx);
+        self.awaited = (!is_shown).then(|| (path.to_path_buf(), Some(line), is_gone));
     }
 
     /// Leaves the classes for the lines of a file. False when the file is not in the list.
@@ -536,7 +533,7 @@ impl Review {
     }
 
     /// A switch or the command for classes, which changes the saved preference.
-    pub(crate) fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+    pub fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
         if self.only.is_some() {
             return;
         }

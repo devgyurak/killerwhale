@@ -4,7 +4,9 @@
 
 mod support;
 
-use std::sync::{Mutex, mpsc};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
 use kw_app::api::{Failure, Look, Reply, Request};
@@ -23,6 +25,7 @@ use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
 
 const FILE: &str = "src/shop/order.py";
+const LATER_FILE: &str = "src/shop/later.py";
 
 fn place(line: u32) -> Place {
     Place { path: FILE.into(), first: line, last: line }
@@ -172,13 +175,9 @@ fn answering(
     }
 }
 
-fn delayed_branch(
-    request: &Request,
-    told: &Mutex<mpsc::Receiver<()>>,
-    report: &ClassReport,
-) -> Option<Result<Reply, Failure>> {
-    let file = ChangedFile {
-        path: FILE.into(),
+fn changed(path: &str) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
         original: None,
         area: Area::Changes,
         kind: ChangeKind::Modified,
@@ -187,11 +186,18 @@ fn delayed_branch(
         lines: None,
         stamp: 1,
         on_disk: 0,
-    };
+    }
+}
+
+fn delayed_branch(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { look: Look::Since { .. }, .. } => {
             told.lock().unwrap().recv().unwrap();
-            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![file]);
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
         }
         Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
@@ -202,6 +208,42 @@ fn delayed_branch(
         }
         _ => None,
     }
+}
+
+fn later_branch(
+    request: &Request,
+    calls: &AtomicU32,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            let is_first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+            if !is_first {
+                told.lock().unwrap().recv().unwrap();
+            }
+            let files = if is_first { vec![changed(FILE)] } else { vec![changed(FILE), changed(LATER_FILE)] };
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
+fn versions(desk: &Desk, wanted: &str) -> usize {
+    let requests = desk.daemon.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter(|request| {
+            matches!(request, Request::Look { look: Look::Versions { path, .. }, .. } if path == Path::new(wanted))
+        })
+        .count()
 }
 
 fn window(report: ClassReport) -> Desk {
@@ -344,6 +386,42 @@ fn given_delayed_file_list_when_clicking_a_class_member_then_its_lines_open_when
     // Then
     assert!(!preview);
     assert!(shows_classes(&desk));
+}
+
+#[test]
+fn given_delayed_file_list_when_a_member_selection_succeeds_then_the_reply_does_not_jump_back() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report();
+    let own = report.clone();
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let calls = Arc::new(AtomicU32::new(0));
+    let own_calls = calls.clone();
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        later_branch(request, &own_calls, &told, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(LATER_FILE.into(), Some(1), false, cx));
+    desk.cx.run_until_parked();
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
+    desk.cx.run_until_parked();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
+    desk.cx.run_until_parked();
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, FILE) > 0);
+    assert_eq!(versions(&desk, LATER_FILE), 0);
 }
 
 #[test]

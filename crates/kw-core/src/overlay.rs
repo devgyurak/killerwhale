@@ -242,8 +242,11 @@ pub fn lay_files_isolated<'a>(
             for index in adjacent {
                 for hidden_share in &hidden[index].1 {
                     let key = (hidden_share.workspace.clone(), hidden_share.path.clone());
-                    originals.push(hidden_names.get(&key).cloned().unwrap_or_else(|| hidden_share.path.clone()));
-                    by.push(hidden_share.clone());
+                    let hidden_name = hidden_names.get(&key).cloned().unwrap_or_else(|| hidden_share.path.clone());
+                    if hidden_name.as_path() == name || hidden_share.path == file.path {
+                        originals.push(hidden_name);
+                        by.push(hidden_share.clone());
+                    }
                 }
             }
             files.push(SharedFile {

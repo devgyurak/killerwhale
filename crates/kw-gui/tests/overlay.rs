@@ -234,19 +234,22 @@ fn delayed_checkout_list(request: &Request, told: &Mutex<mpsc::Receiver<()>>) ->
     answer(request, 1)
 }
 
-fn fail_once_after_base_change(
+fn fail_until_allowed(
     request: &Request,
     base: &AtomicBool,
     failed: &AtomicBool,
+    allowed: &AtomicBool,
 ) -> Option<Result<Reply, Failure>> {
     if matches!(request, Request::DefaultBranch { .. }) {
         let base = if base.load(Ordering::SeqCst) { "refs/remotes/origin/master" } else { BASE };
         return Some(Ok(Reply::DefaultBranch(base.to_owned())));
     }
     if base.load(Ordering::SeqCst)
-        && matches!(request, Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_2")
-        && !failed.swap(true, Ordering::SeqCst)
+        && matches!(request, Request::Look { workspace, look: Look::Since { base: Some(base) } }
+            if workspace.as_str() == "ws_2" && base == "refs/remotes/origin/master")
+        && !allowed.load(Ordering::SeqCst)
     {
+        failed.store(true, Ordering::SeqCst);
         return Some(Err(Failure::new(FailureKind::Unavailable, "the disk cannot be read")));
     }
     answer(request, 1)
@@ -377,6 +380,38 @@ fn renamed_onto_other_file(request: &Request) -> Option<Result<Reply, Failure>> 
             let files = match workspace.as_str() {
                 "ws_1" => vec![file("README.md", None, "modified")],
                 "ws_2" => vec![file("x", None, "modified"), file("y", None, "added")],
+                "ws_3" => vec![file("y", Some("x"), "renamed")],
+                "ws_5" => vec![file("y", None, "added")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
+/// The isolated worktree changes `x`; a hidden rename and an unchecked addition both touch `y`.
+fn renamed_with_blind_addition(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes.clear();
+            found.looked_at.retain(|id| id != &WorkspaceId::new("ws_5"));
+            found.blind = serde_json::from_value(json!([{"workspace": "ws_5", "why": "git took too long"}])).unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![file("x", None, "modified")],
                 "ws_3" => vec![file("y", Some("x"), "renamed")],
                 "ws_5" => vec![file("y", None, "added")],
                 _ => Vec::new(),
@@ -559,10 +594,12 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
     // Given
     let base = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
+    let allowed = Arc::new(AtomicBool::new(false));
     let own_base = base.clone();
     let own_failed = failed.clone();
+    let own_allowed = allowed.clone();
     let mut desk = desk_with(selected("ws_2"), crowd(), move |request| {
-        fail_once_after_base_change(request, &own_base, &own_failed)
+        fail_until_allowed(request, &own_base, &own_failed, &own_allowed)
     });
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
@@ -579,6 +616,7 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
     });
     desk.cx.run_until_parked();
     let after_failure = listed(&desk);
+    allowed.store(true, Ordering::SeqCst);
     desk.pass(130_000);
     let shell = desk.shell();
     wait_for(&mut desk.cx, "the recovery", |cx| {
@@ -662,6 +700,20 @@ fn given_isolated_worktree_when_a_hidden_conflict_names_another_file_then_only_t
 
     // Then
     assert_eq!(listed(&desk), ["y: ws_2 (conflict)", "x: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_an_unchecked_hidden_change_is_another_file_then_it_is_not_unknown() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_with_blind_addition);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["x: ws_2 (fits)"]);
 }
 
 /// `check_out()` of the class picture.
