@@ -328,11 +328,9 @@ impl Shell {
         let to = (held.pressed != (place, room)).then_some(to);
         // The system repeats where the mouse is.
         if held.to != to {
-            let is_first = held.to.is_none();
             held.to = to;
-            if is_first {
-                self.keep_terminal_sizes(true, cx);
-            }
+            // Again each time, because a terminal may have been connected anew meanwhile.
+            self.keep_terminal_sizes(true, cx);
             cx.notify();
         }
     }
@@ -448,8 +446,9 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // A terminal keeps its size while a border is dragged, and may have no room.
-                    .overflow_hidden()
+                    // A terminal keeps its size meanwhile, and may have no room. At other times what lies above it, such as
+                    // the field to find something, may be wider than a narrow one.
+                    .when(self.held_border.is_some(), |part| part.overflow_hidden())
                     // The part without the keyboard steps back a little, into its own color.
                     .when(is_terminal, |part| part.bg(self.terminal_ground()))
                     .relative()

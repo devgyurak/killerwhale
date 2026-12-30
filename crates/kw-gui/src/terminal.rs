@@ -578,8 +578,10 @@ impl TerminalView {
 
     /// While its place changes all the time, its program is not told, or it would draw itself anew each time.
     pub fn keep_size(&mut self, keeps_size: bool, cx: &mut Context<Self>) {
-        self.keeps_size = keeps_size;
-        cx.notify();
+        if self.keeps_size != keeps_size {
+            self.keeps_size = keeps_size;
+            cx.notify();
+        }
     }
 
     /// The daemon has changed the size of the terminal.

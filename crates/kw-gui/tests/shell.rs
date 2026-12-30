@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use gpui::{KeyDownEvent, Keystroke, MouseButton, PlatformInput};
+use gpui::{KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseMoveEvent, PlatformInput, point, px};
 use kw_app::api::{Failure, FailureKind, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::awake::AwakeMode;
@@ -1630,6 +1630,11 @@ fn saves_shares(request: &Request, shares: &[u32]) -> bool {
     matches!(request, Request::SaveUi { ui } if shares_of(&ui.layouts[&WorkspaceId::new("ws_2")]) == shares)
 }
 
+fn dragged_to(x: f32) -> PlatformInput {
+    let (position, pressed_button) = (point(px(x), px(400.0)), Some(MouseButton::Left));
+    PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers: Modifiers::default() })
+}
+
 /// As the window shows it.
 fn shown_shares(desk: &Desk) -> Vec<u32> {
     desk.shell().read_with(&desk.cx, |shell, cx| shares_of(&shell.shown_layout(cx).unwrap()))
@@ -1873,6 +1878,56 @@ fn given_terminal_beside_a_border_when_dragging_that_then_its_program_is_told_th
     let after = desk.daemon.sizes("se_1");
     assert_eq!((while_held, after.len()), (Vec::new(), 1));
     assert!(after[0].cols < before.cols && after[0].rows == before.rows, "{before:?} {after:?}");
+}
+
+#[test]
+fn given_terminal_connected_anew_during_a_drag_when_dragging_on_then_its_program_is_told_the_size_at_the_end() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-anew");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (780.0, 400.0)]);
+    desk.daemon.print("se_1", Output::Event(StreamEvent::Lagged));
+    let daemon = desk.daemon.clone();
+    let count = || daemon.opened.lock().unwrap()[&SessionId::new("se_1")].len();
+    wait_for(&mut desk.cx, "the new view", |_| count() == 2);
+    desk.settle();
+    let first = desk.daemon.sizes("se_1");
+
+    // When
+    [800.0, 850.0, 900.0].iter().for_each(|x| {
+        desk.cx.update_window(desk.window.into(), |_, window, cx| window.dispatch_event(dragged_to(*x), cx)).unwrap();
+        desk.cx.run_until_parked();
+    });
+    let while_held = desk.daemon.sizes("se_1");
+    desk.lets_go((900.0, 400.0));
+    desk.settle();
+
+    // Then
+    assert_eq!((first.len(), while_held, desk.daemon.sizes("se_1").len()), (1, Vec::new(), 1));
+}
+
+/// The field to find something is wider than it.
+#[test]
+fn given_narrow_terminal_when_looking_for_something_then_the_whole_field_is_there() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "narrow-find-before");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(900.0, 400.0), (1000.0, 400.0)]);
+    desk.lets_go((1000.0, 400.0));
+    desk.settle();
+    let beside = |desk: &mut Desk, name| {
+        image::imageops::crop_imm(&shot(&mut desk.cx, desk.window.into(), name), 1700, 140, 280, 40).to_image()
+    };
+    let before = beside(&mut desk, "narrow-find-closed");
+
+    // When
+    desk.press("cmd-f", "ctrl-shift-f");
+    desk.settle();
+
+    // Then
+    assert!(beside(&mut desk, "narrow-find-open") != before);
 }
 
 /// It keeps its size meanwhile, so its last rows have no room.
