@@ -13,7 +13,7 @@ use crate::classes::{
 use crate::git::ChangeKind;
 use crate::id::WorkspaceId;
 use crate::path::any_path;
-use crate::radar::Findings;
+use crate::radar::{Clash, Findings};
 use crate::source_control::{ChangedFile, LineCount, by_number};
 
 /// What one worktree did to a file.
@@ -55,15 +55,39 @@ impl SharedFile {
     }
 }
 
-fn fit(name: &Path, by: &[FileShare], findings: Option<&Findings>) -> Fit {
-    fit_with(name, by, findings, None, None)
+struct Clashes<'a> {
+    findings: Option<&'a Findings>,
+    pairs: HashMap<&'a str, HashMap<&'a str, &'a Clash>>,
+}
+
+impl<'a> Clashes<'a> {
+    fn new(findings: Option<&'a Findings>) -> Self {
+        let mut pairs: HashMap<&'a str, HashMap<&'a str, &'a Clash>> = HashMap::new();
+        if let Some(findings) = findings {
+            for clash in &findings.clashes {
+                if let Some(other) = clash.other.as_ref() {
+                    pairs.entry(clash.one.as_str()).or_default().entry(other.as_str()).or_insert(clash);
+                    pairs.entry(other.as_str()).or_default().entry(clash.one.as_str()).or_insert(clash);
+                }
+            }
+        }
+        Self { findings, pairs }
+    }
+
+    fn between(&self, one: &WorkspaceId, other: &WorkspaceId) -> Option<&'a Clash> {
+        self.pairs.get(one.as_str())?.get(other.as_str()).copied()
+    }
+}
+
+fn fit(name: &Path, by: &[FileShare], clashes: &Clashes<'_>) -> Fit {
+    fit_with(name, by, clashes, None, None)
 }
 
 /// `findings` are those of the last look for conflicts. None when nobody has looked.
 fn fit_with(
     name: &Path,
     by: &[FileShare],
-    findings: Option<&Findings>,
+    clashes: &Clashes<'_>,
     only: Option<&WorkspaceId>,
     originals: Option<&[PathBuf]>,
 ) -> Fit {
@@ -77,11 +101,11 @@ fn fit_with(
                 continue;
             }
             let other_at = at + 1 + offset;
-            let Some(findings) = findings else { return Fit::Unknown };
+            let Some(findings) = clashes.findings else { return Fit::Unknown };
             let is_known = |share: &FileShare| {
                 findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
             };
-            match findings.between(&one.workspace, Some(&other.workspace)).map(|clash| &clash.conflict) {
+            match clashes.between(&one.workspace, &other.workspace).map(|clash| &clash.conflict) {
                 Some(conflict)
                     if conflict.files.iter().any(|file| {
                         let path = file.0.as_path();
@@ -188,10 +212,11 @@ pub fn lay_files<'a>(
     layers: impl IntoIterator<Item = (&'a WorkspaceId, &'a [ChangedFile])>,
     findings: Option<&Findings>,
 ) -> Vec<SharedFile> {
+    let clashes = Clashes::new(findings);
     let shared = |(name, by): (&Path, Vec<FileShare>)| {
         let is_agreed = by.iter().all(|share| share.path == by[0].path);
         let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
-        SharedFile { path, fit: fit(name, &by, findings), by }
+        SharedFile { path, fit: fit(name, &by, &clashes), by }
     };
     let mut files: Vec<_> = grouped(layers).into_iter().map(shared).collect();
     sort_files(&mut files);
@@ -205,6 +230,7 @@ pub fn lay_files_isolated<'a>(
     isolated: &WorkspaceId,
 ) -> Vec<SharedFile> {
     let layers: Vec<_> = layers.into_iter().collect();
+    let clashes = Clashes::new(findings);
     let hidden_layers: Vec<_> = layers.iter().copied().filter(|&(id, _)| id != isolated).collect();
     let hidden = grouped(hidden_layers.iter().copied());
     let mut group_of: HashMap<(WorkspaceId, PathBuf), usize> = HashMap::new();
@@ -255,7 +281,7 @@ pub fn lay_files_isolated<'a>(
             files.push(SharedFile {
                 path: file.path.clone(),
                 by: vec![share],
-                fit: fit_with(name, &by, findings, Some(isolated), Some(&originals)),
+                fit: fit_with(name, &by, &clashes, Some(isolated), Some(&originals)),
             });
         }
     }

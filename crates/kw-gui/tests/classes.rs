@@ -262,6 +262,39 @@ fn retry_branch(
     }
 }
 
+fn refresh_branch(
+    request: &Request,
+    calls: &AtomicU32,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            if call > 0 {
+                told.lock().unwrap().recv().unwrap();
+            }
+            let files = if call == 0 {
+                vec![changed(FILE)]
+            } else {
+                let mut files = vec![changed(FILE)];
+                files.extend((0..60).map(|at| changed(&format!("src/shop/dummy{at}.py"))));
+                files.push(changed(LATER_FILE));
+                files
+            };
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn report_at(path: &str) -> ClassReport {
     let mut report = report();
     for class in &mut report.changes.classes {
@@ -350,6 +383,27 @@ fn given_unreadable_settings_when_using_the_class_diagram_command_then_the_diagr
     // When
     desk.press("cmd-alt-c", "ctrl-alt-c");
     desk.settle();
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
+fn given_local_diagram_when_choosing_lines_with_unreadable_settings_then_it_stays_classes() {
+    // Given
+    let mut value = chosen(Settings::default(), busy());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk_with(selected("ws_2"), value, answering(report(), 1));
+    desk.opened("se_1");
+    desk.press("cmd-alt-c", "ctrl-alt-c");
+    desk.settle();
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(false, cx));
+    desk.cx.run_until_parked();
 
     // Then
     assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
@@ -520,6 +574,71 @@ fn given_outdated_list_when_a_member_is_waiting_then_the_queued_refresh_still_op
     desk.cx.run_until_parked();
     click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
     tell.send(()).unwrap();
+    desk.asked("the later file", is_later_file);
+    desk.settle();
+
+    // Then
+    assert!(versions(&desk, LATER_FILE) > 0);
+}
+
+#[test]
+fn given_pending_member_when_a_file_is_chosen_then_the_reply_does_not_jump_back() {
+    // Given
+    let early = "src/shop/aaa.py";
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(early);
+    let own = report.clone();
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let calls = Arc::new(AtomicU32::new(0));
+    let own_calls = calls.clone();
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        refresh_branch(request, &own_calls, &told, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    view.update(&mut desk.cx, |view, cx| view.go_to("old-a".into(), Some(1), false, cx));
+    desk.cx.run_until_parked();
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
+    desk.cx.run_until_parked();
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    view.update(&mut desk.cx, |view, cx| view.show((Area::Changes, FILE.into()), cx));
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!(versions(&desk, early), 0);
+}
+
+#[test]
+fn given_uncommitted_review_when_an_older_snapshot_arrives_then_a_member_jump_is_kept() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), answering(report_at(LATER_FILE), 1));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    let old = Arc::new(WorkingTree { head: Some("a".repeat(40)), files: Vec::new(), ..WorkingTree::default() });
+    view.update(&mut desk.cx, |view, cx| view.follow(&old, cx));
+    desk.cx.run_until_parked();
+    let new = Arc::new(WorkingTree {
+        head: Some("a".repeat(40)),
+        files: vec![changed(LATER_FILE)],
+        ..WorkingTree::default()
+    });
+    view.update(&mut desk.cx, |view, cx| view.follow(&new, cx));
     desk.asked("the later file", is_later_file);
     desk.settle();
 

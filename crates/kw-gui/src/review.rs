@@ -315,11 +315,11 @@ impl Review {
             sheet.update(files);
         });
         if let Some(goal) = self.goal.take() {
-            self.show(goal, cx);
+            self.place_file(goal, cx);
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
             let is_shown = self.show_place(&path, line, is_gone, cx);
-            if !is_shown && self.is_outdated {
+            if !is_shown && (self.is_outdated || self.scope == Scope::Uncommitted) {
                 self.awaited = Some((path, line, is_gone));
             }
         }
@@ -349,6 +349,13 @@ impl Review {
 
     /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        self.awaited = None;
+        self.wanted = None;
+        self.goal = None;
+        self.place_file(file, cx);
+    }
+
+    fn place_file(&mut self, file: Key, cx: &mut Context<Self>) {
         match self.sheet.find(&file) {
             Some(section) => {
                 if self.sheet.sections()[section].is_folded {
@@ -402,7 +409,7 @@ impl Review {
         // What is not staged is newer.
         let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return false };
         let key = (file.area, file.path.clone());
-        self.show(key.clone(), cx);
+        self.place_file(key.clone(), cx);
         self.wanted = Some((key, line, is_gone));
         self.show_wanted();
         true
@@ -539,6 +546,9 @@ impl Review {
     /// A switch or the command for classes, which changes the saved preference.
     pub fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
         if self.only.is_some() {
+            return;
+        }
+        if !self.store.read(cx).may_change_settings() && self.local_classes {
             return;
         }
         if self.store.read(cx).settings.review.shows_classes != shows {

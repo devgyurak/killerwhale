@@ -1,6 +1,6 @@
 //! What all worktrees of the project have changed, laid over each other: file by file, or in one picture of classes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -95,7 +95,11 @@ pub struct Overlay {
     /// How often in a row that look could not say all, and how many rounds it still rests because of that.
     blind_looks: u32,
     rests: u32,
-    files: Vec<SharedFile>,
+    files: Arc<Vec<SharedFile>>,
+    /// All files of all worktrees, kept until a change set or findings change.
+    shared_files: Option<Arc<Vec<SharedFile>>>,
+    /// The files of one isolated worktree, with conflicts against hidden worktrees.
+    isolated_files: HashMap<WorkspaceId, Arc<Vec<SharedFile>>>,
     /// Whether any worktrees have changed the same file, even if hidden by isolation.
     has_shared_files: bool,
     /// The worktrees that share a changed file with another one, including hidden ones.
@@ -153,7 +157,9 @@ impl Overlay {
             is_tried: false,
             blind_looks: 0,
             rests: 0,
-            files: Vec::new(),
+            files: Arc::new(Vec::new()),
+            shared_files: None,
+            isolated_files: HashMap::new(),
             has_shared_files: false,
             shared_workspaces: HashSet::new(),
             arranged_for: None,
@@ -187,8 +193,16 @@ impl Overlay {
             self.isolated = None;
         }
         if self.layers.len() != before || isolated_gone {
+            if self.layers.len() != before {
+                self.invalidate_files();
+            }
             self.arrange(cx);
         }
+    }
+
+    fn invalidate_files(&mut self) {
+        self.shared_files = None;
+        self.isolated_files.clear();
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
@@ -220,11 +234,16 @@ impl Overlay {
         }
         if self.is_shown {
             let ids: Vec<_> = store.state.workspaces.iter().map(|workspace| &workspace.id).collect();
+            let before = self.layers.len();
             self.layers.retain(|(id, _)| ids.contains(&id));
+            let removed = self.layers.len() != before;
             if self.isolated.as_ref().is_some_and(|only| !ids.contains(&only)) {
                 self.isolated = None;
             }
-            if self.arranged_for.as_ref() != Some(&self.names(cx)) {
+            if removed {
+                self.invalidate_files();
+            }
+            if removed || self.arranged_for.as_ref() != Some(&self.names(cx)) {
                 self.arrange(cx);
             }
             if self.looking.is_none() {
@@ -238,7 +257,9 @@ impl Overlay {
         (self.blind_looks, self.rests) = (0, 0);
         self.layers.clear();
         self.isolated = None;
-        self.files.clear();
+        self.files = Arc::new(Vec::new());
+        self.shared_files = None;
+        self.isolated_files.clear();
         self.has_shared_files = false;
         self.shared_workspaces.clear();
         self.opened.clear();
@@ -345,6 +366,7 @@ impl Overlay {
         self.blind_looks = if is_blind { self.blind_looks + 1 } else { 0 };
         self.rests = 2_u32.saturating_pow(self.blind_looks).min(MOST_RESTS);
         (self.findings, self.is_tried) = (Some(findings), true);
+        self.invalidate_files();
         self.arrange(cx);
     }
 
@@ -375,6 +397,9 @@ impl Overlay {
             }
         }
         self.layers.sort_by_key(|(own, _)| ids.iter().position(|id| id == own));
+        if removed {
+            self.invalidate_files();
+        }
         if removed || isolated_gone {
             self.arrange(cx);
         } else {
@@ -420,6 +445,7 @@ impl Overlay {
             if !layer.has_changes() {
                 layer.read_for.clone_from(&layer.set);
             }
+            self.invalidate_files();
             (self.is_tried, self.blind_looks) = (false, 0);
             if let Some(findings) = &mut self.findings {
                 findings.forget(id);
@@ -460,18 +486,36 @@ impl Overlay {
     /// Puts together what is known of the worktrees that are not taken out.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let findings = self.findings.as_ref();
-        let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
-        let all_files = lay_files(every(), findings);
-        let has_shared_files = all_files.iter().any(SharedFile::is_shared);
-        let shared_workspaces = all_files
-            .iter()
-            .filter(|file| file.is_shared())
-            .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
-            .collect();
-        let files = if let Some(only) = self.isolated.as_ref() {
-            lay_files_isolated(every(), findings, only)
+        if self.shared_files.is_none() {
+            let built = {
+                let every = || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
+                lay_files(every(), findings)
+            };
+            self.has_shared_files = built.iter().any(SharedFile::is_shared);
+            self.shared_workspaces = built
+                .iter()
+                .filter(|file| file.is_shared())
+                .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
+                .collect();
+            self.shared_files = Some(Arc::new(built));
+        }
+        let files = if let Some(only) = self.isolated.clone() {
+            if let Some(rows) = self.isolated_files.get(&only) {
+                Arc::clone(rows)
+            } else {
+                let rows = {
+                    let every =
+                        || self.layers.iter().filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])));
+                    lay_files_isolated(every(), findings, &only)
+                };
+                let rows = Arc::new(rows);
+                self.isolated_files.insert(only, Arc::clone(&rows));
+                rows
+            }
+        } else if let Some(all) = &self.shared_files {
+            Arc::clone(all)
         } else {
-            all_files
+            Arc::new(Vec::new())
         };
         let seen = || self.layers.iter().filter(|(id, _)| self.is_shown(id));
         let mut all = lay_classes(seen().filter_map(|(id, layer)| Some((id, &layer.classes.as_ref()?.changes))));
@@ -486,7 +530,6 @@ impl Overlay {
         };
         let drawing = Drawing::new(cards, &all.relations.iter().map(line).collect::<Vec<_>>());
         (self.files, self.drawing, self.left_out) = (files, drawing, left_out);
-        (self.has_shared_files, self.shared_workspaces) = (has_shared_files, shared_workspaces);
         self.arranged_for = Some(self.names(cx));
         cx.notify();
     }
