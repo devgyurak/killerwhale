@@ -1628,7 +1628,7 @@ fn shares(desk: &Desk) -> Vec<u32> {
 #[rstest]
 #[case::several_moves(727.0, &[750.0, 780.0, 800.0, 816.0], 850.0, [600, 400], [638, 362])]
 #[case::held_beside_it_and_back(725.0, &[750.0, 816.0, 725.0], 725.0, [500, 500], [500, 500])]
-#[case::one_move(727.0, &[816.0], 816.0, [500, 500], [600, 400])]
+#[case::one_move(727.0, &[816.0], 850.0, [600, 400], [638, 362])]
 fn given_two_terminals_when_dragging_their_border_faster_than_the_window_draws_then_it_follows_the_mouse(
     #[case] from: f32,
     #[case] moves: &[f32],
@@ -1709,6 +1709,25 @@ fn given_held_border_when_nobody_tells_that_the_button_was_let_go_of_then_it_sta
     // When
     places.iter().for_each(|place| desk.hovers_at(*place));
     desk.click(MouseButton::Left, 1000.0, 400.0);
+
+    // Then
+    assert_eq!(shares(&desk), [600, 400]);
+}
+
+#[test]
+fn given_held_border_when_another_workspace_was_shown_in_between_then_letting_go_moves_nothing() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-back");
+    desk.drags_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (816.0, 400.0)]);
+
+    // When
+    ["ws_1", "ws_2"].iter().for_each(|id| {
+        desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new(*id), cx));
+        desk.cx.run_until_parked();
+    });
+    desk.lets_go((900.0, 400.0));
 
     // Then
     assert_eq!(shares(&desk), [600, 400]);

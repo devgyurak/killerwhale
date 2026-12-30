@@ -110,10 +110,9 @@ pub fn title(session: &Session) -> String {
 impl Shell {
     /// Everything right of the sidebar.
     pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !cx.has_active_drag() {
-            self.held_border = None;
-        }
         let store = self.store.read(cx);
+        let is_elsewhere = |held: &mut HeldBorder| store.ui.selected.as_ref() != Some(&held.workspace);
+        self.held_border.take_if(|held| !cx.has_active_drag() || is_elsewhere(held));
         if store.selected().is_none() {
             return self.welcome(cx);
         }
@@ -221,9 +220,12 @@ impl Shell {
                 });
                 let handle = handle.occlude().on_mouse_down(MouseButton::Left, pressed);
                 // Whoever only clicks on it may drag something else next.
-                let shell = cx.entity();
-                handle.on_drag(BorderDrag, move |_, _, _, cx| {
-                    shell.update(cx, |shell, _| shell.held_border = shell.pressed_border.take());
+                let (shell, own) = (cx.entity(), split.clone());
+                handle.on_drag(BorderDrag, move |_, _, window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.held_border = shell.pressed_border.take();
+                        shell.move_border(&own, window.mouse_position(), cx);
+                    });
                     cx.new(|_| Empty)
                 })
             });

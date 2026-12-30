@@ -81,6 +81,8 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | Notes about lines have no level for a whole file and take no reply, and nothing is sent to an agent that asks something | A question would take the note for its answer |
 | Limits come from the agents only | We never touch their tokens. Those of single models, such as Fable, come from Claude Code itself, where Orca asks the service with its token |
 | The conversation of a Claude Code that has no hooks of ours is read from the note it keeps about itself | Orca knows only what its hooks report. Users start `claude` in a shell, too, and its restarted terminal would begin from nothing |
+| Each side of a border between terminals keeps 8% of the split; Orca keeps 15% | Chosen here before it was compared with Orca, and kept so that the layouts people have stay as they are |
+| The border between terminals is moved with the mouse only; Orca's also with the arrow keys, Home, and End | Not ported yet |
 | The status bar has only the limits of agents that work in the selected project, and one number for each; Orca shows every provider and folds them together when there is no room | User decision. All of them in a row were too long. A click opens a panel upwards with every limit, as in Orca |
 | Cursor is no agent of its own; Orca has both | User decision. Its program is Grok under another name, so everything about it was there twice |
 | Nobody asks for limits for 30 seconds after the user did | Orca has no pause. The user wants one, so that no provider limits us |

@@ -102,8 +102,9 @@ pub struct Border {
     path: Vec<usize>,
     at: usize,
     sides: [Vec<GroupId>; 2],
-    /// In thousandths of the split. A part that was smaller than usual at first may stay so.
-    least: [u32; 2],
+    /// The shares of both sides, and of all parts. A side that was smaller than usual at first may stay so.
+    shares: [u32; 2],
+    whole: u32,
 }
 
 impl Border {
@@ -111,16 +112,11 @@ impl Border {
     pub fn new(path: &[usize], parts: &[Part], at: usize) -> Option<Self> {
         let whole = parts.iter().map(|part| part.share).sum::<u32>().max(1);
         let sides = sides(parts, at)?;
-        let least = [at, at + 1].map(|side| (parts[side].share * WHOLE / whole).min(LEAST));
-        Some(Self { path: path.to_vec(), at, sides, least })
+        Some(Self { path: path.to_vec(), at, sides, shares: [parts[at].share, parts[at + 1].share], whole })
     }
 
     pub fn is_in(&self, path: &[usize]) -> bool {
         self.path == path
-    }
-
-    pub fn at(&self) -> usize {
-        self.at
     }
 }
 
@@ -505,7 +501,10 @@ impl Layout {
         let start = parts.iter().take(border.at).map(|part| part.share).sum::<u32>();
         let Some([before, after]) = parts.get_mut(border.at..border.at + 2) else { return false };
         let both = before.share + after.share;
-        let least = border.least.map(|least| (least * whole / WHOLE).max(1).min(both / 2));
+        let least = border.shares.map(|share| {
+            let at_first = share * whole / border.whole;
+            (LEAST * whole / WHOLE).min(at_first).max(1).min(both / 2)
+        });
         let place = (i64::from(to_mille) * i64::from(whole) + i64::from(WHOLE / 2)) / i64::from(WHOLE);
         let wanted = u32::try_from((place - i64::from(start)).max(0)).unwrap_or(u32::MAX);
         before.share = wanted.clamp(least[0], both - least[1]);
@@ -880,6 +879,25 @@ mod tests {
 
         // Then
         assert_eq!((held, shares(&layout)), (vec![960, 40], vec![960, 40]));
+    }
+
+    #[test]
+    fn given_narrow_part_when_dragging_its_border_to_the_end_again_and_again_then_it_does_not_get_narrower() {
+        // Given
+        let mut layout = layout(&["a"]);
+        ["b", "c", "d", "e"].iter().for_each(|name| {
+            layout.split(Edge::Right, terminal(name));
+        });
+        let before = shares(&layout);
+
+        // When
+        (0..5).for_each(|_| {
+            let border = border(&layout, 3);
+            layout.drag(&border, 1200);
+        });
+
+        // Then
+        assert_eq!((before, shares(&layout)), (vec![500, 250, 125, 62, 62], vec![500, 250, 125, 62, 62]));
     }
 
     #[test]
