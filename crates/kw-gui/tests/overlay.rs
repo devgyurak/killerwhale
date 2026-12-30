@@ -7,7 +7,7 @@ mod support;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use gpui::MouseButton;
+use gpui::{Entity, HeadlessAppContext, MouseButton};
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::classes::{ClassAnswer, ClassQuery, ClassReport};
 use kw_core::id::WorkspaceId;
@@ -17,11 +17,12 @@ use kw_core::radar::Findings;
 use kw_core::settings::Settings;
 use kw_core::source_control::{ChangeSet, Comparison, Content, Scope, Versions};
 use kw_gui::diagram::{By, Card};
+use kw_gui::overlay::Overlay;
 use kw_gui::shell::ShowAllWorktrees;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, chosen, desk_with, selected};
-use support::shot;
+use support::{shot, wait_for};
 
 const BASE: &str = "refs/remotes/origin/main";
 /// Places in the tab.
@@ -176,13 +177,17 @@ fn fit(file: &SharedFile) -> &'static str {
     }
 }
 
-fn listed(desk: &Desk) -> Vec<String> {
-    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+fn lines_of(overlay: &Entity<Overlay>, cx: &HeadlessAppContext) -> Vec<String> {
     let line = |file: &SharedFile| {
         let by: Vec<_> = file.by.iter().map(|share| share.workspace.to_string()).collect();
         format!("{}: {}{}", file.path.display(), by.join(", "), fit(file))
     };
-    overlay.read_with(&desk.cx, |all, _| all.files().iter().map(line).collect())
+    overlay.read_with(cx, |all, _| all.files().iter().map(line).collect())
+}
+
+fn listed(desk: &Desk) -> Vec<String> {
+    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+    lines_of(&overlay, &desk.cx)
 }
 
 fn gaps(desk: &Desk) -> Vec<String> {
@@ -309,6 +314,38 @@ fn renamed_with_hidden_conflict(request: &Request) -> Option<Result<Reply, Failu
                 "ws_1" => vec![file("README.md", None, "modified")],
                 "ws_2" => vec![file("session.ts", Some("login.ts"), "renamed")],
                 "ws_3" | "ws_5" => vec![file("login.ts", None, "modified")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
+/// The isolated worktree changes `x`; a hidden one renames `x` to `y` and changes it.
+fn modified_with_renamed_hidden(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_3", "conflict": {"files": ["y"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![file("x", None, "modified")],
+                "ws_3" => vec![file("y", Some("x"), "renamed")],
                 _ => Vec::new(),
             };
             let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
@@ -534,10 +571,20 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
     base.store(true, Ordering::SeqCst);
 
     // When
-    desk.pass_until_up_to("the failed comparison", 200_000, |_| failed.load(Ordering::SeqCst));
+    desk.pass(130_000);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed comparison", |cx| {
+        cx.run_until_parked();
+        failed.load(Ordering::SeqCst) && daemon.open_requests.load(Ordering::SeqCst) == 0
+    });
+    desk.cx.run_until_parked();
     let after_failure = listed(&desk);
     desk.pass(130_000);
-    settle(&mut desk);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the recovery", |cx| {
+        let overlay = shell.read_with(cx, |shell, _| shell.overlay().clone());
+        daemon.open_requests.load(Ordering::SeqCst) == 0 && lines_of(&overlay, cx) == alone
+    });
     let after_recovery = listed(&desk);
 
     // Then
@@ -573,6 +620,20 @@ fn given_isolated_worktree_when_only_one_rename_conflicts_then_only_its_row_says
 
     // Then
     assert_eq!(listed(&desk), ["src/other: ws_2 (conflict)", "src/shared: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_a_hidden_rename_conflicts_then_its_old_file_conflicts() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), modified_with_renamed_hidden);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["x: ws_2 (conflict)"]);
 }
 
 #[test]
