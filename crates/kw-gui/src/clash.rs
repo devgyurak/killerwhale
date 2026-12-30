@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -63,13 +64,15 @@ impl Shell {
             Some(None) => sides.push((short_ref(base).to_owned(), own.clone(), Scope::Incoming(base.to_owned()))),
             None => {}
         }
-        let only: BTreeSet<PathBuf> = files.iter().map(|file| file.0.clone()).collect();
+        let only: Arc<Mutex<BTreeSet<PathBuf>>> =
+            Arc::new(Mutex::new(files.iter().map(|file| file.0.clone()).collect()));
         let (store, style) = (self.store.clone(), narrow(self.store.read(cx).settings.review));
         let font = terminal::font(&self.settings, cx);
         let mut signals = Vec::new();
         let sides = sides.into_iter().map(|(name, workspace, scope)| {
             let (store, font, only) = (store.clone(), font.clone(), only.clone());
-            let review = cx.new(|cx| Review::new(workspace, scope, store, style, font, cx).only(only, file.0.clone()));
+            let review =
+                cx.new(|cx| Review::new(workspace, scope, store, style, font, cx).only_shared(only, file.0.clone()));
             signals.push(cx.subscribe(&review, |shell, _, signal, cx| match signal {
                 ReviewSignal::Styled(style) => {
                     let ReviewStyle { wraps, shows_whitespace, .. } = *style;
@@ -87,6 +90,14 @@ impl Shell {
                     if let Some(clash) = &shell.clash {
                         for side in clash.reviews() {
                             side.update(cx, |review, cx| review.choose_classes(*shows, cx));
+                        }
+                    }
+                    cx.notify();
+                }
+                ReviewSignal::OnlyChanged => {
+                    if let Some(clash) = &shell.clash {
+                        for side in clash.reviews() {
+                            side.update(cx, |review, cx| review.only_changed(cx));
                         }
                     }
                     cx.notify();

@@ -168,9 +168,9 @@ fn fit_with(
                 if !known {
                     conflicts.push(pair);
                 }
-            } else if (capped.is_some_and(|capped| capped.contains(other))
-                || by.iter().any(|share| share.workspace == *other))
-                && clash.conflict.count as usize > clash.conflict.files.len()
+            } else if capped.is_some_and(|capped| capped.contains(other))
+                || by.iter().any(|share| share.workspace == *other)
+                    && clash.conflict.count as usize > clash.conflict.files.len()
             {
                 is_unknown = true;
             }
@@ -183,10 +183,7 @@ fn fit_with(
             let unverified = |workspace: &WorkspaceId| {
                 !findings.looked_at.contains(workspace) || findings.blind_to(workspace).is_some()
             };
-            let alone = by.iter().all(|share| share.workspace == by[0].workspace);
-            let hidden = alone && capped.iter().any(|workspace| !by.iter().any(|share| &share.workspace == *workspace));
-            if hidden
-                || capped.iter().any(|workspace| unverified(workspace))
+            if capped.iter().any(|workspace| unverified(workspace))
                 || by.iter().any(|share| unverified(&share.workspace))
             {
                 is_unknown = true;
@@ -322,8 +319,9 @@ pub fn lay_files_with_caps<'a>(
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else if (capped.contains(other) || by.iter().any(|own| own.workspace == *other))
-                    && clash.conflict.count as usize > clash.conflict.files.len()
+                } else if capped.contains(other)
+                    || by.iter().any(|own| own.workspace == *other)
+                        && clash.conflict.count as usize > clash.conflict.files.len()
                 {
                     unknown = true;
                 }
@@ -335,11 +333,8 @@ pub fn lay_files_with_caps<'a>(
                 Some(findings) => {
                     let is_unverified =
                         |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
-                    let alone = by.iter().all(|share| share.workspace == by[0].workspace);
-                    capped.iter().any(|id| {
-                        workspaces.contains(id)
-                            && (is_unverified(id) || alone && !by.iter().any(|share| &share.workspace == id))
-                    }) || by.iter().any(|share| is_unverified(&share.workspace))
+                    capped.iter().any(|id| workspaces.contains(id) && is_unverified(id))
+                        || by.iter().any(|share| is_unverified(&share.workspace))
                 }
             };
             if unverified {
@@ -859,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn given_verified_capped_peer_when_only_one_share_is_listed_then_both_overlaps_are_unknown() {
+    fn given_verified_capped_peer_when_only_one_share_is_listed_then_both_stay_alone() {
         // Given
         let login = [file("z.rs", None)];
         let empty: [ChangedFile; 0] = [];
@@ -878,7 +873,7 @@ mod tests {
         );
 
         // Then
-        assert_eq!((full[0].fit.clone(), isolated[0].fit.clone()), (Fit::Unknown, Fit::Unknown));
+        assert_eq!((full[0].fit.clone(), isolated[0].fit.clone()), (Fit::Alone, Fit::Alone));
     }
 
     #[test]

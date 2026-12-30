@@ -370,6 +370,41 @@ mod tests {
         assert_eq!((kept, left_out), (vec!["b/c/changed.py", "b/c/near.py", "b/other/close.py"], 2));
     }
 
+    #[test]
+    fn given_two_changed_files_when_asking_for_one_then_the_other_class_is_not_shown() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("old.ts"), "export class Order { total() { return 1; } }\n").unwrap();
+        std::fs::write(root.join("other.ts"), "export class Other { other() { return 1; } }\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["mv", "old.ts", "new.ts"]);
+        std::fs::write(root.join("new.ts"), "export class Order { total() { return 2; } }\n").unwrap();
+        std::fs::write(root.join("other.ts"), "export class Other { other() { return 2; } }\n").unwrap();
+        let worktree = CanonicalPath::new(root).unwrap();
+        let query = ClassQuery::ChangesIn { scope: Scope::Uncommitted, paths: vec![PathBuf::from("new.ts")] };
+
+        // When
+        let answer = find(&Question { worktree, query }).unwrap();
+
+        // Then
+        let ClassAnswer::Report(report) = answer else { panic!("expected a class report") };
+        let names: Vec<_> = report.changes.classes.iter().map(|class| class.class.name.as_str()).collect();
+        assert!(names.contains(&"Order"), "{names:?}");
+        assert!(!names.contains(&"Other"), "{names:?}");
+    }
+
     #[rstest]
     #[case::crashes("kill -SEGV $$", 60_000, "ended without an answer")]
     #[case::says_nonsense("echo nonsense", 60_000, "ended without an answer")]

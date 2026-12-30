@@ -10,7 +10,7 @@ use kw_app::ports::{Gap, Git, GitError, SourceControl};
 use kw_core::git::{ChangeKind, Side};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
-    Area, ChangedFile, Comparison, Content, Digest, Discard, Distance, Exchange, LineCount, Operation, Versions,
+    Area, ChangedFile, Comparison, Content, Digest, Discard, Distance, Exchange, LineCount, Operation, Scope, Versions,
 };
 use kw_git::SystemGit;
 use rstest::rstest;
@@ -210,6 +210,47 @@ fn given_staged_rename_with_an_unstaged_edit_when_looking_up_its_old_path_then_b
         "{:?}",
         tree.files
     );
+}
+
+#[test]
+fn given_paths_when_reading_a_scope_then_only_those_entries_are_returned_in_one_scan() {
+    // Given
+    let repo = repo();
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.write(FILE, "second\n");
+    repo.write("packages/web/src/other.ts", "other\n");
+    repo.commit_all("second");
+    let second = repo.git(&["rev-parse", "HEAD"]);
+    let dir = repo.dir();
+    let wanted = paths(&[FILE]);
+
+    // When
+    let commit = repo.git.changes_at_many(&dir, &Scope::Commit(second), &wanted).unwrap();
+    let since = repo.git.changes_at_many(&dir, &Scope::Since(Some(first)), &wanted).unwrap();
+
+    // Then
+    assert_eq!(commit.files.iter().map(|file| file.path.as_path()).collect::<Vec<_>>(), [Path::new(FILE)]);
+    assert_eq!(since.files.iter().map(|file| file.path.as_path()).collect::<Vec<_>>(), [Path::new(FILE)]);
+}
+
+#[test]
+fn given_staged_rename_with_a_new_edit_when_reading_a_scope_by_old_path_then_both_entries_stay() {
+    // Given
+    let repo = repo();
+    let renamed = "packages/web/src/renamed.ts";
+    repo.write(FILE, "one\ntwo\nthree\nfour\nfive\n");
+    repo.commit_all("longer");
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["mv", FILE, renamed]);
+    repo.write(renamed, "one\ntwo\nthree\nfour\nfive\nsix\n");
+    let dir = repo.dir();
+
+    // When
+    let scope = Scope::Since(Some(first));
+    let set = repo.git.changes_at_many(&dir, &scope, &paths(&[FILE])).unwrap();
+
+    // Then
+    assert!(set.files.iter().any(|file| file.path == Path::new(renamed)), "{:?}", set.files);
 }
 
 #[rstest]

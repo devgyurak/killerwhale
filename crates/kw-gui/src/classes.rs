@@ -174,6 +174,12 @@ impl ClassView {
         .detach();
     }
 
+    /// A conflict comparison's fixed file set gained another name.
+    pub fn set_only(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
+        self.only = Some(paths);
+        self.refresh(cx);
+    }
+
     /// The files are others now.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // One that is under way may have missed the last change, so it is followed by another.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
@@ -52,6 +52,7 @@ actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, Togg
 pub enum ReviewSignal {
     Styled(ReviewStyle),
     Classes { shows: bool },
+    OnlyChanged,
 }
 
 impl gpui::EventEmitter<ReviewSignal> for Review {}
@@ -117,7 +118,7 @@ pub struct Review {
     /// Changes whenever a newer destination supersedes an asynchronous lookup.
     navigation: u64,
     /// None is all.
-    only: Option<(BTreeSet<PathBuf>, PathBuf)>,
+    only: Option<(Arc<Mutex<BTreeSet<PathBuf>>>, PathBuf)>,
     is_listing: bool,
     /// Something changed while the list was on its way.
     is_outdated: bool,
@@ -254,7 +255,12 @@ impl Review {
     }
 
     /// Shows only these files, and one of them first. There is no room for more than the lines.
-    pub fn only(mut self, files: BTreeSet<PathBuf>, first: PathBuf) -> Self {
+    pub fn only(self, files: BTreeSet<PathBuf>, first: PathBuf) -> Self {
+        self.only_shared(Arc::new(Mutex::new(files)), first)
+    }
+
+    /// Shows only these files, sharing rename aliases found by any side of a conflict comparison.
+    pub fn only_shared(mut self, files: Arc<Mutex<BTreeSet<PathBuf>>>, first: PathBuf) -> Self {
         self.only = Some((files, first));
         self
     }
@@ -359,12 +365,42 @@ impl Review {
         self.error = None;
         let is_first = !std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
-        if let Some((only, first)) = &self.only {
+        let mut expanded = false;
+        if let Some((only, first)) = self.only.clone() {
+            let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (file, _) in &files {
+                if let Some(before) = &file.original
+                    && (allowed.contains(&file.path) || allowed.contains(before))
+                {
+                    let was = allowed.len();
+                    allowed.insert(file.path.clone());
+                    allowed.insert(before.clone());
+                    expanded |= allowed.len() > was;
+                }
+            }
+            let shown = if is_first {
+                files
+                    .iter()
+                    .find(|(file, _)| file.path == first || file.original.as_deref() == Some(first.as_path()))
+                    .or_else(|| {
+                        files.iter().find(|(file, _)| {
+                            allowed.contains(&file.path)
+                                || file.original.as_ref().is_some_and(|before| allowed.contains(before))
+                        })
+                    })
+                    .map(|(file, _)| (file.area, file.path.clone()))
+            } else {
+                None
+            };
+            if is_first {
+                self.goal = shown.or(self.goal.take());
+            }
             files.retain(|(file, _)| {
-                only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
+                allowed.contains(&file.path) || file.original.as_ref().is_some_and(|before| allowed.contains(before))
             });
-            let shown = files.iter().find(|(file, _)| file.path == *first).filter(|_| is_first);
-            self.goal = shown.map(|(file, _)| (file.area, file.path.clone())).or(self.goal.take());
+        }
+        if expanded {
+            cx.emit(ReviewSignal::OnlyChanged);
         }
         self.listed = files.clone();
         for (file, comparison) in &self.extra {
@@ -455,10 +491,13 @@ impl Review {
                 let matches = |file: &ChangedFile| {
                     paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
                 };
-                let only = review.only.clone();
+                let only = review
+                    .only
+                    .as_ref()
+                    .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
                 let is_allowed = |file: &ChangedFile| match &only {
                     None => true,
-                    Some((only, _)) => {
+                    Some(only) => {
                         only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
                     }
                 };
@@ -582,16 +621,29 @@ impl Review {
     /// Whether a file belongs to this view: a conflict comparison keeps only the files it opened with.
     fn is_allowed_file(&self, file: &ChangedFile) -> bool {
         let Some((only, _)) = &self.only else { return true };
+        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
     }
 
     /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
     fn is_allowed(&self, path: &Path) -> bool {
         let Some((only, _)) = &self.only else { return true };
+        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         only.contains(path)
             || self.listed.iter().chain(self.extra.iter()).any(|(file, _)| {
-                self.is_allowed_file(file) && (file.path == path || file.original.as_deref() == Some(path))
+                (only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before)))
+                    && (file.path == path || file.original.as_deref() == Some(path))
             })
+    }
+
+    /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
+    pub fn only_changed(&mut self, cx: &mut Context<Self>) {
+        let Some((only, _)) = &self.only else { return };
+        let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some((view, _)) = &self.classes {
+            view.update(cx, |view, cx| view.set_only(paths, cx));
+        }
+        self.ask_files(cx);
     }
 
     /// Goes to a file, now or when it is listed, without changing the display mode again.
@@ -622,7 +674,8 @@ impl Review {
         }
         let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
         let ground = self.ground.clone();
-        let only = self.only.as_ref().map(|(only, _)| only.clone());
+        let only =
+            self.only.as_ref().map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
         let view = cx.new(|cx| ClassView::new(workspace, scope, only, backend, ground, cx));
         let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
             review.show_line(path, *line, *is_gone, cx);
@@ -697,7 +750,8 @@ impl Review {
     }
 
     fn resolve_change(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        let token = self.navigation;
+        let token = self.navigation.wrapping_add(1);
+        self.navigation = token;
         let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
         let look = Look::ChangeAt { scope, path: path.clone() };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
@@ -766,7 +820,8 @@ impl Review {
     }
 
     fn resolve_uncommitted(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        let token = self.navigation;
+        let token = self.navigation.wrapping_add(1);
+        self.navigation = token;
         let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
         let look = Look::ChangesAt { path: path.clone() };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));

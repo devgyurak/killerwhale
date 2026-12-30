@@ -7,6 +7,7 @@ mod support;
 use gpui::MouseButton;
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::agent::AgentKind;
+use kw_core::classes::ClassQuery;
 use kw_core::id::WorkspaceId;
 use kw_core::radar::{MergeOrder, RadarMode};
 use kw_core::source_control::{ChangeSet, Comparison, Content, Versions};
@@ -65,6 +66,23 @@ fn answer(request: &Request) -> Option<Result<Reply, Failure>> {
 fn answer_without_blind(request: &Request) -> Option<Result<Reply, Failure>> {
     let order = MergeOrder { blind: Vec::new(), ..order(&["rest", "commit"]) };
     matches!(request, Request::OrderMerges { .. }).then(|| Ok(Reply::MergeOrder(order)))
+}
+
+fn asks_classes_in(desk: &Desk, path: &str) -> bool {
+    class_queries(desk).iter().any(
+        |query| matches!(query, ClassQuery::ChangesIn { paths, .. } if paths.contains(&std::path::PathBuf::from(path))),
+    )
+}
+
+fn class_queries(desk: &Desk) -> Vec<ClassQuery> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Look { look: Look::Classes { query }, .. } => Some(query.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn times_asked(desk: &Desk) -> usize {
@@ -217,6 +235,7 @@ fn given_conflict_comparison_when_choosing_classes_then_the_saved_preference_sta
     // Then
     assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+    assert!(asks_classes_in(&desk, "packages/web/login.ts"));
 }
 
 #[test]
