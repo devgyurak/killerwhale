@@ -448,6 +448,8 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_h_0()
+                    // A terminal keeps its size while a border is dragged, and may have no room.
+                    .overflow_hidden()
                     // The part without the keyboard steps back a little, into its own color.
                     .when(is_terminal, |part| part.bg(self.terminal_ground()))
                     .relative()

@@ -1875,6 +1875,30 @@ fn given_terminal_beside_a_border_when_dragging_that_then_its_program_is_told_th
     assert!(after[0].cols < before.cols && after[0].rows == before.rows, "{before:?} {after:?}");
 }
 
+/// It keeps its size meanwhile, so its last rows have no room.
+#[test]
+fn given_terminal_below_another_when_dragging_the_border_down_then_it_does_not_run_over_the_status_bar() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (700.0, 660.0), "drag-border-stacked");
+    let size = *desk.daemon.sizes("se_1").last().unwrap();
+    desk.daemon.print("se_1", Output::Event(StreamEvent::Resized { size }));
+    desk.daemon.print("se_1", Output::Bytes("\r\n\x1b[7mthe last rows\x1b[0m".repeat(60).into_bytes()));
+    desk.settle();
+    let status_bar = |desk: &mut Desk, name| {
+        image::imageops::crop_imm(&shot(&mut desk.cx, desk.window.into(), name), 0, 1394, 2360, 46).to_image()
+    };
+    let before = status_bar(&mut desk, "drag-border-stacked-before");
+
+    // When
+    desk.drags_between_two_pictures((700.0, 364.0), &[(700.0, 400.0), (700.0, 520.0)]);
+
+    // Then
+    let while_held = status_bar(&mut desk, "drag-border-stacked-held");
+    assert_eq!((shown_shares(&desk)[0] > 600, before == while_held), (true, true));
+}
+
 #[test]
 fn given_held_border_when_the_application_ends_then_it_is_kept_where_it_was_seen() {
     // Given
