@@ -357,6 +357,32 @@ impl Desk {
         self.cx.run_until_parked();
     }
 
+    /// Drags with a mouse that tells more often where it is than the window draws: all these places come before one picture.
+    pub fn drag_between_two_pictures(&mut self, from: (f32, f32), places: &[(f32, f32)]) {
+        let place = |(x, y): (f32, f32)| point(px(x), px(y));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let moved = |to| {
+            let position = place(to);
+            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers })
+        };
+        let position = place(from);
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        // The first two only begin it.
+        for event in [PlatformInput::MouseDown(down), moved((from.0 + 6.0, from.1 + 6.0)), moved(from)] {
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.cx.run_until_parked();
+        }
+        let events: Vec<_> = places.iter().map(|to| moved(*to)).collect();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                for event in events {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     /// Drops files of another application, as the system tells about it.
     pub fn drops(&mut self, files: &[&Path], (x, y): (f32, f32), name: &str) {
         self.hovers(files, (x, y));

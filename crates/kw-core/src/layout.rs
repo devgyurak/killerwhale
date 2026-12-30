@@ -443,8 +443,9 @@ impl Layout {
         self.focus = groups[step.from(at, groups.len())];
     }
 
-    /// Moves the border after part `at` of the split that `path` leads to, by this part of the size of the split.
-    pub fn drag(&mut self, path: &[usize], at: usize, by_mille: i32) {
+    /// Puts the border after part `at` of the split that `path` leads to at this place, in thousandths of the split. A place
+    /// and not a distance, because the mouse tells several before the window has drawn the first.
+    pub fn drag(&mut self, path: &[usize], at: usize, to_mille: i32) {
         let mut node = &mut self.root;
         for step in path {
             let Node::Split { parts, .. } = node else { return };
@@ -453,10 +454,11 @@ impl Layout {
         }
         let Node::Split { parts, .. } = node else { return };
         let whole = parts.iter().map(|part| part.share).sum::<u32>();
+        let start = parts.iter().take(at).map(|part| part.share).sum::<u32>();
         let Some([before, after]) = parts.get_mut(at..at + 2) else { return };
         let both = before.share + after.share;
         let least = (LEAST * whole / WHOLE).min(both / 2);
-        let wanted = i64::from(before.share) + i64::from(by_mille) * i64::from(whole) / i64::from(WHOLE);
+        let wanted = i64::from(to_mille) * i64::from(whole) / i64::from(WHOLE) - i64::from(start);
         let wanted = u32::try_from(wanted.max(0)).unwrap_or(u32::MAX);
         before.share = wanted.clamp(least, both - least);
         after.share = both - before.share;
@@ -757,19 +759,35 @@ mod tests {
     }
 
     #[rstest]
-    #[case::a_little(100, [600, 400])]
-    #[case::too_far(900, [920, 80])]
+    #[case::a_little(600, [600, 400])]
+    #[case::too_far(1400, [920, 80])]
     #[case::back(-2000, [80, 920])]
-    fn given_two_parts_when_dragging_their_border_then_neither_disappears(#[case] by: i32, #[case] expected: [u32; 2]) {
+    fn given_two_parts_when_dragging_their_border_then_neither_disappears(#[case] to: i32, #[case] expected: [u32; 2]) {
         // Given
         let mut layout = layout(&["a"]);
         layout.split(Edge::Right, terminal("b"));
 
         // When
-        layout.drag(&[], 0, by);
+        layout.drag(&[], 0, to);
 
         // Then
         assert_eq!(shares(&layout), expected);
+    }
+
+    #[test]
+    fn given_three_parts_when_dragging_the_second_border_to_one_place_twice_then_it_stays_there_and_the_first_part_too()
+    {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        layout.split(Edge::Right, terminal("c"));
+
+        // When
+        layout.drag(&[], 1, 600);
+        layout.drag(&[], 1, 600);
+
+        // Then
+        assert_eq!(shares(&layout), [500, 100, 400]);
     }
 
     #[test]

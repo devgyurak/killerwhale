@@ -198,11 +198,10 @@ impl Shell {
             } else {
                 (event.bounds.origin.y, event.bounds.size.height, event.event.position.y)
             };
-            let now = shares[..=at].iter().sum::<f32>() / whole;
             #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
-            let by = (((mouse - from) / size - now) * 1000.0) as i32;
+            let to = ((mouse - from) / size * 1000.0) as i32;
             let path = own.clone();
-            shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(&path, at, by), cx));
+            shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(&path, at, to), cx));
         });
         let split = div().flex().size_full().on_drag_move(moved);
         (if is_row { split } else { split.flex_col() }).children(children).into_any_element()

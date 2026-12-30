@@ -1616,6 +1616,29 @@ fn given_two_tabs_when_dragging_one_to_an_edge_and_back_to_the_middle_then_it_is
     assert_eq!(desk.parts(), [vec!["se_2", "se_1"]]);
 }
 
+/// How the first split shares its room.
+fn shares(desk: &Desk) -> Vec<u32> {
+    desk.store.read_with(&desk.cx, |store, _| {
+        let Node::Split { parts, .. } = &store.layout().unwrap().root else { return Vec::new() };
+        parts.iter().map(|part| part.share).collect()
+    })
+}
+
+#[test]
+fn given_two_terminals_when_the_mouse_moves_several_times_between_two_pictures_then_the_border_is_below_it() {
+    // Given
+    let mut desk = desk(selected("ws_2"), busy());
+    desk.opened("se_1");
+    desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-before");
+
+    // When
+    desk.drag_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (780.0, 400.0), (800.0, 400.0), (816.0, 400.0)]);
+    shot(&mut desk.cx, desk.window.into(), "drag-border");
+
+    // Then
+    assert_eq!(shares(&desk), [599, 401]);
+}
+
 /// Its ground is lower than the row, but nothing may go past it.
 #[rstest]
 #[case::middle(49.0)]
