@@ -40,7 +40,7 @@ use kw_host::{
     DiskTree, FileWatches, RandomIds, ScreenFiles, SystemClock, SystemFiles, SystemPower, SystemProcesses,
     missing_language,
 };
-use kw_ipc::{Client, ClientError, Endpoint, Lock};
+use kw_ipc::{Client, ClientError, DataFolder, Endpoint, Lock};
 use kw_store::{SqliteStore, TextFile};
 use kw_term::PtyTerminals;
 use kw_vault::{PasswordVault, SystemKeychain};
@@ -74,12 +74,9 @@ const END_TIMEOUT: Duration = Duration::from_secs(5);
 /// For a worktree that is being archived. Stopping in between loses nothing, but leaves folders to clean up.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// `KILLERWHALE_HOME`, or `~/.killerwhale`.
+/// `KILLERWHALE_HOME`, or `~/.seiren`, which is `~/.killerwhale` until it could be moved.
 pub fn home() -> Result<PathBuf, String> {
-    if let Some(home) = std::env::var_os("KILLERWHALE_HOME").filter(|home| !home.is_empty()) {
-        return std::path::absolute(home).map_err(|e| e.to_string());
-    }
-    std::env::home_dir().map(|home| home.join(".killerwhale")).ok_or_else(|| "cannot find the home folder".into())
+    Ok(DataFolder::of_user()?.now())
 }
 
 fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
@@ -337,8 +334,9 @@ fn keep_descriptors() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts a daemon that outlives this process, and waits until it answers.
-pub fn start(endpoint: &Endpoint, caller: &Caller) -> Result<Client, Box<dyn Error>> {
+/// Starts a daemon that outlives this process, and waits until it answers. No daemon runs, so its folder can be moved.
+pub fn start(data: &DataFolder, caller: &Caller) -> Result<Client, Box<dyn Error>> {
+    let endpoint = &Endpoint::new(crate::moving::settle(data));
     endpoint.prepare()?;
     let log = endpoint.home().join("daemon.log");
     let output = File::options().create(true).append(true).mode(0o600).open(&log)?;

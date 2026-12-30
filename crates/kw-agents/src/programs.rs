@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{AgentHooks, AgentKind};
 use kw_core::limits::Limits;
+use kw_core::moving::{DATA, OLD_DATA};
 use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
@@ -23,8 +24,6 @@ use crate::{claude, codex};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a shell is left alone that has not answered.
 const SILENT: Duration = Duration::from_secs(60);
-/// The usual data folder, in the home folder.
-const DATA: &str = ".killerwhale";
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
 /// Where programs often are, for when the shell of the user does not tell.
@@ -171,7 +170,8 @@ impl AgentPrograms for Programs {
 
     fn adds_hooks(&self) -> bool {
         // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
-        resolved(&self.home) == resolved(&self.shell.home().join(DATA))
+        // It has its old name until nobody uses it.
+        [DATA, OLD_DATA].iter().any(|name| resolved(&self.home) == resolved(&self.shell.home().join(name)))
     }
 
     fn add_hooks(&self, running: &[AgentKind], with_installed: bool) -> bool {
@@ -237,6 +237,16 @@ impl AgentPrograms for Programs {
             // Others can only be told in the user's own configuration. See `add_hooks`.
             _ => Vec::new(),
         }
+    }
+
+    fn resuming(&self, kind: AgentKind, conversation: &str, dir: &Path) -> String {
+        let (home, own) = (self.shell.home(), |name: &str| std::env::var_os(name));
+        let away = || {
+            let own = transcripts::away(&Folders { home, variable: &own }, conversation, dir);
+            own.or_else(|| transcripts::away(&Folders { home, variable: &self.theirs() }, conversation, dir))
+        };
+        let file = if kind == AgentKind::Claude { away() } else { None };
+        file.and_then(|file| file.into_os_string().into_string().ok()).unwrap_or_else(|| conversation.to_owned())
     }
 
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {

@@ -106,7 +106,7 @@ impl Engine {
             let conversation = agent.conversation.clone();
             let conversation = conversation
                 .ok_or_else(|| Failure::new(FailureKind::Conflict, "it has not told which conversation it has"))?;
-            (more, Some(conversation))
+            (more, Some(self.programs.resuming(kind, &conversation, &agent.cwd)))
         } else {
             (Some(self.brief_of(agent, more.as_deref())?), None)
         };

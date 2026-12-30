@@ -78,8 +78,19 @@ impl Endpoint {
         self.lock_file("window.lock")
     }
 
+    /// Both of them, in a folder that is there: it is not created again when somebody has moved it. None when a daemon or a
+    /// window uses it.
+    pub fn lock_all(&self) -> io::Result<Option<(Lock, Lock)>> {
+        let Some(daemon) = self.lock_there("daemon.lock")? else { return Ok(None) };
+        Ok(self.lock_there("window.lock")?.map(|window| (daemon, window)))
+    }
+
     fn lock_file(&self, name: &str) -> io::Result<Option<Lock>> {
         self.prepare()?;
+        self.lock_there(name)
+    }
+
+    fn lock_there(&self, name: &str) -> io::Result<Option<Lock>> {
         let mut options = File::options();
         let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join(name))?;
         match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {

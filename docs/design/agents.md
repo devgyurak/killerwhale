@@ -119,7 +119,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - The daemon adds them to every installed agent when it starts, and to one that runs for the first time later. Those that name a `kw` in another place, or come from another version, are brought up to date as long as they are as we wrote them. When `backups/` is gone, that is told from their form: they, or the whole file for Pi and OpenCode, have to be what we write for the `kw` they name. <!-- sync: crates/kw-app/src/engine.rs::follow_hooks -->
 - What the user has taken out or changed stays so, with `kw hooks remove`, in the window, or by hand, until they install it again. `backups/` has a note about that for each place, also for when the file becomes a link later. An installation ends that as soon as the entries are in the file, even when `backups/` cannot be written then. <!-- sync: crates/kw-agents/src/hooks.rs::add -->
 - `add_hooks = false` in `[agents]` of `settings.toml`, or the button in "Hooks of agents", turns it off. Hooks that are there stay. While something in the file cannot be read, none are added.
-- Only the daemon of the usual data folder, `~/.killerwhale`, does it. With another `KILLERWHALE_HOME` somebody tries something, and would change the settings for everything else. <!-- sync: crates/kw-agents/src/programs.rs::add_hooks -->
+- Only the daemon of the usual data folder, `~/.seiren` (or `~/.killerwhale` while that could not be [moved](daemon.md#the-old-folder)), does it. With another `KILLERWHALE_HOME` somebody tries something, and would change the settings for everything else. <!-- sync: crates/kw-agents/src/programs.rs::add_hooks -->
 - A folder outside of the home that is in the environment of the daemon already, such as with `XDG_CONFIG_HOME`, is left alone: it may belong to another home. The dialog installs there.
 - When the shell does not answer or a file cannot be written, it is tried again after two minutes, and then less and less often. The dialog tells why. <!-- sync: crates/kw-app/src/hook_turns.rs::HookTurns -->
 
@@ -151,6 +151,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - Claude Code also writes it down in `~/.claude/sessions` while it runs, so it goes on when the user has started it without our hooks, too. We look in the folder the environment of the daemon says, and then in the one from the profile of the user.
 - A note that is older than the process with its number was left behind by another one and does not count. <!-- sync: crates/kw-agents/src/claude.rs::conversation --> Another agent that never told which one it had starts anew.
 - `kw agent resume` does the same in a new terminal.
+- When the folder has moved since, Claude Code is told the file of the conversation instead of its id, which it would not find from there. It goes on under the same id in a new file, and the newest file of an id is the one we read. <!-- sync: crates/kw-agents/src/transcripts.rs::away -->
 
 ## Prompts
 

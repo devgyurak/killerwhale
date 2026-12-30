@@ -10,6 +10,7 @@ mod conflicts;
 mod daemon;
 mod hook;
 mod ledger;
+mod moving;
 mod overlay;
 mod rewind;
 mod select;
@@ -30,7 +31,7 @@ use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
-use kw_ipc::{Client, ClientError, Endpoint};
+use kw_ipc::{Client, ClientError, DataFolder, Endpoint};
 use serde::Serialize;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
@@ -387,6 +388,9 @@ enum TerminalCommand {
 enum DaemonCommand {
     /// Run in the foreground.
     Run,
+    /// Give the data folder its present name, for the window before it opens.
+    #[command(hide = true)]
+    Settle,
     Start,
     /// End the daemon. Refused while terminals run.
     Stop {
@@ -824,9 +828,14 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> Result<()> {
+fn control_daemon(data: &DataFolder, command: &DaemonCommand, json: bool) -> Result<()> {
+    let endpoint = &Endpoint::new(data.now());
     match command {
-        DaemonCommand::Run => return daemon::run(endpoint.home()),
+        DaemonCommand::Run => return daemon::run(&moving::settle(data)),
+        DaemonCommand::Settle => {
+            moving::settle(data);
+            return Ok(());
+        }
         DaemonCommand::Stop { force } => {
             print(if stop_daemon(endpoint, *force)? { "stopped" } else { "not running" });
             return Ok(());
@@ -839,7 +848,7 @@ fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> R
             print(if json { "null" } else { "not running" });
             return Ok(());
         }
-        Err(ClientError::NotRunning) => daemon::start(endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(data, &caller())?,
         other => other?,
     };
     let reply = client.request(&Request::Ping)?;
@@ -857,9 +866,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         classes::answer()?;
         return Ok(ExitCode::SUCCESS);
     }
-    let endpoint = Endpoint::new(daemon::home()?);
+    let data = DataFolder::of_user()?;
+    let endpoint = Endpoint::new(data.now());
     if let Command::Daemon(command) = &cli.command {
-        control_daemon(&endpoint, command, cli.json)?;
+        control_daemon(&data, command, cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Hooks(command) = &cli.command {
@@ -871,7 +881,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let client = match Client::connect(&endpoint, caller()) {
-        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(&data, &caller())?,
         other => other?,
     };
     let mut app = App { client, json: cli.json };

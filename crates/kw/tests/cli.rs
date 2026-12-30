@@ -936,8 +936,8 @@ fn given_claude_without_hooks_that_was_cut_off_when_restarting_its_terminal_then
     let world = World::new();
     world.tool(
         "claude",
-        "#!/bin/sh\necho \"started with $*\"\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
-         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+        "#!/bin/sh\necho \"started with $*\"\nproject=~/.claude/projects/$(pwd -P | tr -c 'A-Za-z0-9\\n' -)\n\
+         mkdir -p ~/.claude/sessions \"$project\"\necho '{}' > \"$project/talk-7.jsonl\"\n\
          echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\nread -r line\n",
     );
     let terminal = world.id("app/packages/web", &["terminal", "create"]);

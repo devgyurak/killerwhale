@@ -1,0 +1,233 @@
+//! The data folder of killerwhale becomes that of Seiren, with the real program and daemons in a temporary home.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use serde_json::Value;
+use support::{World, isolated};
+
+const OLD: &str = ".killerwhale";
+const NEW: &str = ".seiren";
+/// Ends the daemon of the usual folder also when this test is killed.
+const GUARD: &str = r#"read -r line; "$0" daemon stop --force; exit 0"#;
+
+/// Keeps its conversation in a folder with the name of the one it runs in, as the real one does.
+const CLAUDE: &str = r#"#!/bin/sh
+case "$*" in *--settings*) ;; *) exit 1 ;; esac
+printf '%s\n' "$@" >> "$HOME/claude.txt"
+project="$HOME/.claude/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
+mkdir -p "$project"
+echo '{"type":"user","message":{"content":"mend it"}}' > "$project/talk-1.jsonl"
+printf '{"hook_event_name":"Stop","session_id":"talk-1"}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+echo "waits in $(pwd -P)"
+read -r line
+"#;
+
+/// A home in which nothing says where the data is, as that of a user.
+struct Home {
+    world: World,
+    guard: Child,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = self.guard.stdin.take().map(|mut input| input.write_all(b"done\n"));
+        let _ = self.guard.wait();
+    }
+}
+
+impl Home {
+    /// Has the data of an older version: a project, a worktree with work in it, and a terminal in a subfolder of that.
+    fn new() -> Self {
+        let world = World::new();
+        let mut guard = Command::new("/bin/sh");
+        isolated(&mut guard, &world.path(""));
+        guard.env_remove("KILLERWHALE_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).process_group(0);
+        let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let home = Self { world, guard };
+        // An older version knows only this folder.
+        let mut start = home.command("", &["daemon", "start"]);
+        assert!(start.env("KILLERWHALE_HOME", home.world.path("").join(OLD)).output().unwrap().status.success());
+        home.kw("app", &["project", "add"]);
+        home.kw("app", &["worktree", "create", "fix"]);
+        let web = format!("{}/packages/web", home.tree());
+        home.kw(&web, &["terminal", "create", "--", "sleep", "600"]);
+        std::fs::write(home.world.path(&web).join("main.ts"), "two\n").unwrap();
+        std::fs::write(home.world.path(&web).join("new.ts"), "new\n").unwrap();
+        home
+    }
+
+    fn command(&self, dir: &str, args: &[&str]) -> Command {
+        let mut command = self.world.command(&self.world.path(dir), args);
+        command.env_remove("KILLERWHALE_HOME");
+        command
+    }
+
+    fn kw(&self, dir: &str, args: &[&str]) -> String {
+        let out = self.command(dir, args).output().unwrap();
+        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn state(&self) -> Value {
+        serde_json::from_str(&self.kw("", &["--json", "status"])).unwrap()
+    }
+
+    fn workspace(&self) -> Value {
+        let state = self.state();
+        let all = state["workspaces"].as_array().unwrap();
+        all.iter().find(|workspace| workspace["is_main"] == false).unwrap().clone()
+    }
+
+    /// The worktree, from the home.
+    fn tree(&self) -> String {
+        let path = self.workspace()["path"].as_str().unwrap().to_owned();
+        Path::new(&path).strip_prefix(self.world.path("")).unwrap().to_str().unwrap().to_owned()
+    }
+
+    fn git(&self, dir: &str, args: &[&str]) -> String {
+        let mut git = Command::new("git");
+        isolated(&mut git, &self.world.path(""));
+        let out = git.current_dir(self.world.path(dir)).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+
+    fn is_folder(&self, name: &str) -> bool {
+        self.world.path("").join(name).symlink_metadata().is_ok_and(|meta| meta.is_dir())
+    }
+
+    fn assert_whole(&self) {
+        assert_eq!(std::fs::read_link(self.world.path("").join(OLD)).unwrap(), Path::new(NEW));
+        assert!(!self.world.path(NEW).join("moving").exists(), "{}", self.log());
+        let prunable = self.git("app", &["worktree", "prune", "-n", "-v", "--expire=now"]);
+        assert_eq!(prunable, "");
+        let list = self.git("app", &["worktree", "list", "--porcelain"]);
+        assert!(!list.contains(OLD) && list.contains(".seiren/worktrees/app/fix\n"), "{list}");
+        let status = self.git(".seiren/worktrees/app/fix", &["status", "--porcelain"]);
+        assert_eq!(status, " M packages/web/main.ts\n?? packages/web/new.ts");
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.world.path(NEW).join("daemon.log")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn given_data_of_killerwhale_when_starting_then_everything_is_in_the_new_folder_and_works_as_before() {
+    // Given
+    let home = Home::new();
+    let before = home.workspace();
+    home.kw("", &["daemon", "stop", "--force"]);
+
+    // When
+    let state = home.state();
+
+    // Then
+    home.assert_whole();
+    let after = home.workspace();
+    assert_eq!((&after["id"], &after["branch"], &after["present"]), (&before["id"], &before["branch"], &true.into()));
+    let web = home.world.path(".seiren/worktrees/app/fix/packages/web");
+    assert_eq!(state["sessions"][0]["cwd"], web.to_str().unwrap());
+    assert_eq!(state["sessions"][0]["workspace"], before["id"]);
+    // A program started in the subfolder still belongs to the worktree.
+    home.kw(".seiren/worktrees/app/fix/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    let owners: Vec<_> = home.state()["sessions"].as_array().unwrap().iter().map(|s| s["workspace"].clone()).collect();
+    assert_eq!(owners, [before["id"].clone(), before["id"].clone()]);
+}
+
+#[test]
+fn given_daemon_with_a_terminal_when_a_command_runs_then_nothing_is_moved_until_it_has_ended() {
+    // Given
+    let home = Home::new();
+
+    // When
+    home.kw("", &["daemon", "start"]);
+    home.kw("", &["daemon", "settle"]);
+    let while_it_runs = (home.is_folder(OLD), home.is_folder(NEW));
+    home.kw("", &["daemon", "stop", "--force"]);
+    home.kw("", &["daemon", "start"]);
+
+    // Then
+    assert_eq!(while_it_runs, (true, false));
+    home.assert_whole();
+}
+
+#[test]
+fn given_move_that_was_cut_off_after_the_new_name_when_starting_then_the_rest_is_done() {
+    // Given
+    let home = Home::new();
+    home.kw("", &["daemon", "stop", "--force"]);
+    std::fs::rename(home.world.path(OLD), home.world.path("").join(NEW)).unwrap();
+    std::fs::write(home.world.path(NEW).join("moving"), "").unwrap();
+
+    // When
+    home.kw("", &["daemon", "start"]);
+
+    // Then
+    home.assert_whole();
+    assert_eq!(home.tree(), ".seiren/worktrees/app/fix");
+}
+
+#[test]
+fn given_several_commands_that_start_at_once_when_the_folder_is_moved_then_they_share_one_daemon() {
+    // Given
+    let home = Home::new();
+    home.kw("", &["daemon", "stop", "--force"]);
+
+    // When
+    let start = |_| home.command("", &["--json", "daemon", "start"]).stdout(Stdio::piped()).spawn().unwrap();
+    let started: Vec<_> = (0..6).map(start).collect();
+    let answers = started.into_iter().map(|one| one.wait_with_output().unwrap());
+    let answers: Vec<_> = answers.map(|out| (out.status.success(), String::from_utf8(out.stdout).unwrap())).collect();
+
+    // Then
+    assert!(answers.iter().all(|answer| answer.0 && *answer == answers[0]), "{answers:?}");
+    home.assert_whole();
+}
+
+#[test]
+fn given_archived_worktree_when_the_folder_was_moved_then_it_can_be_brought_back() {
+    // Given
+    let home = Home::new();
+    home.kw("app", &["worktree", "rm", "fix", "--lose", "running"]);
+    let archive = home.state()["archives"][0]["id"].as_str().unwrap().to_owned();
+    home.kw("", &["daemon", "stop", "--force"]);
+
+    // When
+    home.kw("app", &["worktree", "restore", &archive]);
+
+    // Then
+    home.assert_whole();
+    assert_eq!(home.tree(), ".seiren/worktrees/app/fix");
+}
+
+#[test]
+fn given_agent_in_a_worktree_when_the_folder_was_moved_then_its_conversation_goes_on_in_the_new_place() {
+    // Given
+    let home = Home::new();
+    home.world.tool("claude", CLAUDE);
+    let agent = home.kw(&home.tree(), &["agent", "start", "claude"]);
+    let terminal = agent.split_whitespace().next().unwrap();
+    let read = || home.kw("", &["terminal", "read", terminal]);
+    home.world.until("the agent has answered", || read().contains("waits in"));
+    home.kw("", &["daemon", "stop", "--force"]);
+
+    // When
+    home.kw("", &["terminal", "restart", terminal]);
+
+    // Then
+    home.world.until("the agent goes on", || {
+        read().split_whitespace().collect::<String>().contains(".seiren/worktrees/app/fix")
+    });
+    let told = std::fs::read_to_string(home.world.path("claude.txt")).unwrap();
+    let resumed = told.split("--resume\n").nth(1).unwrap().lines().next().unwrap();
+    assert!(resumed.contains("--killerwhale-worktrees-app-fix/talk-1.jsonl"), "{told}");
+    assert!(Path::new(resumed).is_file(), "{told}");
+}

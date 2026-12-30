@@ -6,6 +6,7 @@
 
 mod client;
 mod endpoint;
+mod folder;
 mod frame;
 mod server;
 
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError, Input, StateStream, TerminalMessage, TerminalStream, WatchCloser, WatchStream};
 pub use endpoint::{Endpoint, Lock};
+pub use folder::DataFolder;
 pub use server::serve;
 
 #[derive(Debug, Serialize, Deserialize)]

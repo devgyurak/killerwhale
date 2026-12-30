@@ -1,0 +1,90 @@
+//! Moves the folder with all data from its old name to the new one, with the worktrees in it.
+
+use std::error::Error;
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use kw_app::api::Caller;
+use kw_git::SystemGit;
+use kw_ipc::{Client, ClientError, DataFolder, Endpoint, Lock};
+use kw_store::SqliteStore;
+
+/// Somebody who starts at the same time may be moving it.
+const LONGEST_WAIT: Duration = Duration::from_secs(3);
+
+/// Holds the folder so that no daemon and no window can use it. None when one does.
+fn hold(endpoint: &Endpoint) -> Option<(Lock, Lock)> {
+    let until = Instant::now() + LONGEST_WAIT;
+    loop {
+        // An error counts as in use.
+        if let Ok(Some(locks)) = endpoint.lock_all() {
+            return Some(locks);
+        }
+        let runs = !matches!(Client::connect(endpoint, Caller::default()), Err(ClientError::NotRunning));
+        if runs || Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Worktrees we have made: `worktrees/<project>/<name>`.
+fn worktrees(folder: &Path) -> Vec<PathBuf> {
+    let below = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    below(folder.join("worktrees")).flat_map(below).filter(|tree| tree.join(".git").is_file()).collect()
+}
+
+/// Everything after the new name. Can be done again.
+fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
+    // From here on the old name leads to the new one, so nothing is lost when one of the next steps fails.
+    data.link()?;
+    let (old, new) = (data.old_place(), data.new_place());
+    let real = new.canonicalize()?;
+    let real_old = real.with_file_name(old.file_name().unwrap_or_default());
+    if new.join("state.db").try_exists()? {
+        let store = SqliteStore::open(&new.join("state.db"))?;
+        store.relocate(&real_old, &real)?;
+        store.relocate(&old, &new)?;
+    }
+    let git = SystemGit::default();
+    let mut failed = Vec::new();
+    for tree in worktrees(&real) {
+        if let Err(error) = git.follow_worktree(&tree, &[&real_old, &old], &real) {
+            failed.push(format!("{}: {error}", tree.display()));
+        }
+    }
+    if !failed.is_empty() {
+        return Err(format!("git could not be told about {}", failed.join("; ")).into());
+    }
+    std::fs::remove_file(data.mark())?;
+    Ok(())
+}
+
+/// The folder to start a daemon in. It is moved now when that is due and nobody uses it, and otherwise at a later start.
+pub fn settle(data: &DataFolder) -> PathBuf {
+    if !data.is_due() {
+        return data.now();
+    }
+    let Some(_locks) = hold(&Endpoint::new(data.now())) else { return data.now() };
+    // Somebody else may have done it while we waited.
+    if data.is_due() {
+        let is_named = data.mark().exists() || data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok();
+        if is_named {
+            match finish(data) {
+                Ok(()) => note(data, "moved here", &data.old_place().display()),
+                Err(e) => note(data, "moved here, and the rest is tried again at the next start", &e),
+            }
+        }
+    }
+    data.now()
+}
+
+fn note(data: &DataFolder, what: &str, why: &dyn std::fmt::Display) {
+    let log = data.now().join("daemon.log");
+    // Whoever cannot write there has more to worry about than this line.
+    let file = File::options().create(true).append(true).mode(0o600).open(log);
+    let _ = file.and_then(|mut file| writeln!(file, "data folder {what}: {why}"));
+}

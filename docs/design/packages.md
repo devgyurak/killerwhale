@@ -22,7 +22,7 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 
 - `--formats deb rpm` makes them from the same programs and files as the archive. They go into `/usr`, belong to root, and name what they need: glibc 2.35, Vulkan, `libxkbcommon-x11`, fontconfig, and git. A system that is too old refuses them. <!-- sync: scripts/package.py -->
 - A version to try, such as `1.0.0-rc.1`, is `1.0.0~rc.1` there, which comes before `1.0.0`.
-- An update and a removal end nothing: the daemon goes on with its terminals, and `~/.killerwhale` stays.
+- An update and a removal end nothing: the daemon goes on with its terminals, and `~/.seiren` stays.
 - Whoever has unpacked the archive before still starts that one, because `~/.local/bin` and `/usr/local/bin` are looked at first. The package says so while it is installed, for everybody who has a home on that computer, and touches nothing there. <!-- sync: assets/linux/installed.sh -->
 
 The repository:
@@ -38,7 +38,7 @@ The repository:
 - `scripts/listings.py` writes `killerwhale-bin` for the AUR and a cask for our own tap, `devgyurak/homebrew-tap`. Both take the packages of the release on GitHub and check them against their checksums. Neither builds anything. <!-- sync: scripts/listings.py -->
 - The package for Arch asks only for what our programs need. Of the libraries of GCC that is `libgcc`, which is in every Arch, and not all of `gcc-libs`, which `base` no longer brings. <!-- sync: scripts/listings.py -->
 - The cask also puts `kw` on the path. The hooks of agents name the one inside of the app, whose place stays the same with every version.
-- Removing leaves `~/.killerwhale` alone. With `--zap` everything in it goes except the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out. The key of the settings backup stays in the keychain under "killerwhale settings backup".
+- Removing leaves `~/.seiren` alone. With `--zap` everything in it goes except the worktrees, which may have work that is nowhere else, and the locks and the socket, without which nobody would find a daemon that still runs. The hooks in the settings of agents stay, and do nothing without `kw`; `kw hooks off` before that takes them out. The key of the settings backup stays in the keychain under "killerwhale settings backup".
 - After a release its workflow brings both files to where they belong, each with a key that can write nowhere else. The keys of the two servers are in `assets/listings/known_hosts`, and nothing is forced. Versions to try are not listed. <!-- sync: scripts/publish_listing.sh -->
 - Before a release is published, the package for Arch is made and installed in a container, and Homebrew installs, updates, and removes the cask on a Mac of each kind while a terminal goes on. `.github/workflows/listings.yml` does the same with the last release when a pull request changes how. <!-- sync: scripts/try_homebrew.sh -->
 

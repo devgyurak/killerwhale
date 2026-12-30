@@ -416,10 +416,11 @@ impl App {
     }
 }
 
-fn leave_hooks_off(data: &Path) -> Result<()> {
-    let endpoint = Endpoint::new(data);
+fn leave_hooks_off() -> Result<()> {
+    let data = kw_ipc::DataFolder::of_user()?;
+    let endpoint = Endpoint::new(data.now());
     let mut client = match Client::connect(&endpoint, caller()) {
-        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(&data, &caller())?,
         other => other?,
     };
     client.request(&Request::AnswerHooks { wanted: false })?;
@@ -439,7 +440,7 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         HooksCommand::Status { agent } => (agent, None),
         HooksCommand::Install { agent } => (agent, Some(true)),
         HooksCommand::Remove { agent } => (agent, Some(false)),
-        HooksCommand::Off => return leave_hooks_off(data),
+        HooksCommand::Off => return leave_hooks_off(),
     };
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],

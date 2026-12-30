@@ -99,7 +99,7 @@ You have to agree to a check for each project, because it runs the code of the r
   sudo zypper install killerwhale
   ```
 
-  Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
+  Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.seiren`.
 
   On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The command expects one archive in the folder; with several, write the name of the one you want. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
 
@@ -297,7 +297,7 @@ And also:
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
 - **Plan limits** in the status bar: how much the agents of a project have used of your plans. A click shows all limits, and when each starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
-- **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
+- **Your keys and settings** on one screen with a search, and in one file, `~/.seiren/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
 - **A backup of your settings**, encrypted, in a git repository of yours. Any computer that can reach the repository can restore it with your password.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
@@ -316,7 +316,7 @@ kw hooks install codex    # puts them back
 kw hooks off              # adds none by itself, and takes out those it has added
 ```
 
-With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
+With `add_hooks = false` under `[agents]` in `~/.seiren/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
 
 Codex runs them once you trust them with `/hooks`.
 
@@ -357,11 +357,11 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
 
-The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
+The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.seiren/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
 
 ## Your data
 
-Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
+Everything is on your computer, in `~/.seiren` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
 By itself, killerwhale uses the network for four things, and for a fifth one when you turn it on:
 

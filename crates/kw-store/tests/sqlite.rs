@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use kw_app::ports::{Change, Store, StoreError};
 use kw_store::SqliteStore;
 
@@ -37,4 +39,20 @@ fn given_file_from_newer_version_when_opening_then_it_is_left_alone() {
 
     // Then
     assert!(matches!(result, Err(StoreError::TooNew { found: 99, supported: 1 })));
+}
+
+#[test]
+fn given_documents_of_several_kinds_when_the_data_folder_is_moved_then_only_paths_in_it_change() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+    let session = Change::Put { kind: "session", id: "s".into(), json: r#"{"cwd":"/h/.old/worktrees/w"}"#.into() };
+    store.commit(&[put("a", r#"{"root":"/h/app"}"#), session]).unwrap();
+
+    // When
+    store.relocate(Path::new("/h/.old"), Path::new("/h/.new")).unwrap();
+
+    // Then
+    assert_eq!(store.load("session").unwrap(), [("s".to_owned(), r#"{"cwd":"/h/.new/worktrees/w"}"#.to_owned())]);
+    assert_eq!(store.load("project").unwrap(), [("a".to_owned(), r#"{"root":"/h/app"}"#.to_owned())]);
 }

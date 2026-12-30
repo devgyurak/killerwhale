@@ -49,7 +49,7 @@ One window for each data folder, because two would undo what the other one has c
 
 ### Settings
 
-What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](languages.md), size of the text, look of terminals, how files and changes are shown, the first agent, what is done around agents, and which notifications are sent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
+What the user has chosen is in `~/.seiren/settings.toml`: the [language](languages.md), size of the text, look of terminals, how files and changes are shown, the first agent, what is done around agents, and which notifications are sent. <!-- sync: crates/kw-core/src/settings.rs::with_changes -->
 
 - The daemon reads the file every few seconds and tells the window, so a change made with an editor counts at once.
 - The window changes only the entries the user has changed there. Remarks and entries that nobody knows stay, also what stands above an entry that is taken out, and how lines end. A read-only file is left alone, and so is one that somebody saves meanwhile, except in the moment between the last look and the replacement. <!-- sync: crates/kw-core/src/settings.rs::edited -->

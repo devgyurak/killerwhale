@@ -598,3 +598,52 @@ fn given_conversation_in_a_folder_only_the_profile_names_when_reading_it_often_t
     assert_eq!((missing, home.read("asked.txt").as_str()), ([None, None], "asked\n"));
     assert!(short.is_some() && long.is_some() && short != long);
 }
+
+#[rstest]
+#[case::held_there(".claude/projects/{old}/talk-1.jsonl", "w", None)]
+#[case::folder_was_moved(".claude/projects/{old}/talk-1.jsonl", "moved", Some(".claude/projects/{old}/talk-1.jsonl"))]
+#[case::nothing_written(".claude/projects/{old}/talk-2.jsonl", "moved", None)]
+fn given_conversation_of_claude_when_it_goes_on_in_a_folder_then_it_is_named_so_that_it_is_found_from_there(
+    #[case] written: &str,
+    #[case] dir: &str,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let home = Home::new();
+    let old = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    home.write(&written.replace("{old}", &old), "{}\n");
+    home.write("w/main.ts", "");
+    home.write("moved/main.ts", "");
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path(dir));
+
+    // Then
+    let file = expected.map(|file| home.path(&file.replace("{old}", &old)).to_str().unwrap().to_owned());
+    assert_eq!(named, file.unwrap_or("talk-1".into()));
+}
+
+#[test]
+fn given_conversation_that_went_on_in_another_folder_when_reading_it_then_the_newest_file_is_read() {
+    // Given
+    let home = Home::new();
+    let line = |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
+    let write = |folder: &str, text: &str, age: u64| {
+        let file = format!(".claude/projects/{folder}/talk-1.jsonl");
+        home.write(&file, &line(text));
+        let written = std::time::SystemTime::now() - Duration::from_secs(age);
+        std::fs::File::open(home.path(&file)).unwrap().set_modified(written).unwrap();
+    };
+    write("a", "old", 60);
+    write("b", "new", 0);
+    write("c", "older", 120);
+
+    // When
+    let mut records = Vec::new();
+    let found =
+        home.programs("/bin/sh").transcript(AgentKind::Claude, "talk-1", false, &mut |record| records.push(record));
+
+    // Then
+    let told = format!("{records:?}");
+    assert!(found.unwrap() && told.contains("new") && !told.contains("old"), "{told}");
+}

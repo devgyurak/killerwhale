@@ -32,6 +32,7 @@ pub mod layout;
 pub mod ledger;
 pub mod limits;
 pub mod markdown;
+pub mod moving;
 pub mod name;
 pub mod notes;
 pub mod orchestration;

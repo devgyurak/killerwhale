@@ -63,19 +63,19 @@ say "Remove it"
 brew uninstall --cask "$cask"
 [ ! -e "$app" ] || fail "it is still there"
 kill -0 "$sleeper" || fail "removing has ended what ran in the terminal"
-[ -e "$HOME/.killerwhale/state.db" ] || fail "the data of the user is gone"
+[ -e "$HOME/.seiren/state.db" ] || fail "the data of the user is gone"
 
 say "Remove everything but the worktrees"
-mkdir -p "$HOME/.killerwhale/worktrees/work"
+mkdir -p "$HOME/.seiren/worktrees/work"
 # Only a backup of the settings makes this one.
-mkdir -p "$HOME/.killerwhale/backup.git"
+mkdir -p "$HOME/.seiren/backup.git"
 # Only a limit of GitHub makes this one.
-echo 4102444800000 > "$HOME/.killerwhale/release-limit"
+echo 4102444800000 > "$HOME/.seiren/release-limit"
 brew install --cask "$cask"
 kw daemon stop --force || fail "the daemon does not end"
 brew uninstall --cask --zap "$cask"
-[ -d "$HOME/.killerwhale/worktrees/work" ] || fail "a worktree is gone"
+[ -d "$HOME/.seiren/worktrees/work" ] || fail "a worktree is gone"
 # The locks and the socket stay: without them nobody finds a daemon that still runs, nor its agents.
-more=$(find "$HOME/.killerwhale" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
+more=$(find "$HOME/.seiren" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
 [ -z "$more" ] || fail "there is still more: $more"
 say "It works"

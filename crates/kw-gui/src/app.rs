@@ -1,6 +1,7 @@
 //! Starts the application.
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use gpui::{App, WindowingRequest};
 use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
-use kw_ipc::Endpoint;
+use kw_ipc::{DataFolder, Endpoint};
 
 /// The window opens after this time also when the daemon does not answer.
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
@@ -105,9 +106,12 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
     // The same as `kw`, or the two would use different daemons.
-    let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
-    let own = own.and_then(|own| std::path::absolute(own).ok());
-    let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
+    let data = DataFolder::of_user().map_err(|_| t!("there is no home folder"))?;
+    if data.is_due() {
+        // `kw` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
+        let _ = Command::new(kw_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
+    }
+    let endpoint = Endpoint::new(data.now());
     let _only_window = match endpoint.lock_window() {
         Ok(Some(lock)) => lock,
         Ok(None) => return Err(t!("its window is open already").to_owned()),

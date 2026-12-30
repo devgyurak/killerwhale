@@ -8,9 +8,21 @@ In short:
 
 ## One per data folder
 
-- The folder is `KILLERWHALE_HOME`, or `~/.killerwhale`.
+- The folder is `KILLERWHALE_HOME`, or `~/.seiren`. <!-- sync: crates/kw-ipc/src/folder.rs::DataFolder -->
 - A file lock decides which daemon owns it, and only its holder replaces the socket.
 - The kernel releases the lock however the daemon ends.
+
+## The old folder
+
+Before 0.2.0 it was `~/.killerwhale`. The first start with no daemon and no window on it moves it, with the worktrees in it. <!-- sync: crates/kw/src/moving.rs::settle -->
+
+1. Both locks are taken, so nobody uses it meanwhile. When a daemon or a window runs, the old folder stays in use until a later start. `kw hook` never moves anything.
+2. The folder gets its new name in one step, with a mark in it. When something stops the move after that, the next start sees the mark and does the rest.
+3. A link stays at `~/.killerwhale`. Terminals and agents that outlived their daemon, build folders, and repositories still know that name, and because of it `git worktree prune` never finds a worktree missing.
+4. Paths in the database change, in one transaction for each spelling of the folder.
+5. git is told the new place of each worktree, and of the submodules in it, which `git worktree repair` leaves out. A folder whose entry in the repository belongs to another worktree is left alone. <!-- sync: crates/kw-git/src/moved.rs::follow_worktree -->
+
+A step that fails is written to `daemon.log` and tried again at the next start, and the daemon starts all the same. A `~/.seiren` without our data does not hide the old folder, and one that `KILLERWHALE_HOME` names is never moved.
 
 ## Start
 

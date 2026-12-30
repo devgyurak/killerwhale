@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::Agent;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
+use kw_core::moving::rebased;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
@@ -173,12 +174,6 @@ impl Move {
     pub(crate) fn rebased(&self, path: &Path) -> Option<PathBuf> {
         rebased(path, self.from.as_path(), self.to.as_path())
     }
-}
-
-/// Where something is now that was in a folder before that was moved.
-fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    // An empty rest would leave a slash at the end.
-    path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
 /// The same for a folder above `from`, when one further up got a new name in its place.

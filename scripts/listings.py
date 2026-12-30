@@ -101,24 +101,24 @@ cask "killerwhale" do
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap trash: [
-    "~/.killerwhale/avatars",
-    "~/.killerwhale/backup.git",
-    "~/.killerwhale/backups",
-    "~/.killerwhale/bench",
-    "~/.killerwhale/checkpoints",
-    "~/.killerwhale/computer",
-    "~/.killerwhale/daemon.log",
-    "~/.killerwhale/extensions",
-    "~/.killerwhale/release-limit",
-    "~/.killerwhale/screens",
-    "~/.killerwhale/settings.toml",
-    "~/.killerwhale/state.db*",
+    "~/.seiren/avatars",
+    "~/.seiren/backup.git",
+    "~/.seiren/backups",
+    "~/.seiren/bench",
+    "~/.seiren/checkpoints",
+    "~/.seiren/computer",
+    "~/.seiren/daemon.log",
+    "~/.seiren/extensions",
+    "~/.seiren/release-limit",
+    "~/.seiren/screens",
+    "~/.seiren/settings.toml",
+    "~/.seiren/state.db*",
   ]
 
   caveats <<~EOS
     Terminals and agents go on after an update, and after killerwhale is removed.
     To end them, run `kw daemon stop --force` before that.
-    Your worktrees are in ~/.killerwhale/worktrees and stay there in any case.
+    Your worktrees are in ~/.seiren/worktrees and stay there in any case.
   EOS
 end
 """

@@ -3934,6 +3934,7 @@ version = "0.1.2"
 dependencies = [
  "kw-app",
  "kw-core",
+ "rstest",
  "rustix",
  "serde",
  "serde_json",
@@ -3959,6 +3960,7 @@ name = "kw-store"
 version = "0.1.2"
 dependencies = [
  "kw-app",
+ "kw-core",
  "rstest",
  "rusqlite",
  "rustix",

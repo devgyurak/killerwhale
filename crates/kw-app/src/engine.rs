@@ -600,7 +600,7 @@ impl Engine {
     /// Command that starts an agent again. It continues its conversation, unless it never told which one it had.
     fn again(&self, agent: &Agent) -> Option<Vec<String>> {
         let options = LaunchOptions {
-            resume: agent.conversation.clone(),
+            resume: agent.conversation.as_ref().map(|talk| self.programs.resuming(agent.kind, talk, &agent.cwd)),
             extra: self.programs.reporting(agent.kind),
             ..LaunchOptions::default()
         };
@@ -613,12 +613,18 @@ impl Engine {
         if let Some(left) = left {
             return Err(still_runs(left));
         }
-        let options = LaunchOptions {
-            prompt: new.prompt,
-            model: new.model,
-            resume: new.resume,
-            extra: self.programs.reporting(new.kind),
+        let of_workspace = || {
+            let view = self.view();
+            let own = view.workspaces.iter().find(|w| Some(&w.id) == new.workspace.as_ref());
+            own.map(|w| w.path.as_path().to_path_buf())
         };
+        let dir = new.dir.clone().or_else(of_workspace);
+        let resume = new.resume.map(|talk| match &dir {
+            Some(dir) => self.programs.resuming(new.kind, &talk, dir),
+            None => talk,
+        });
+        let options =
+            LaunchOptions { prompt: new.prompt, model: new.model, resume, extra: self.programs.reporting(new.kind) };
         let command = new.kind.launch(&options);
         let command = command
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;

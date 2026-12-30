@@ -86,8 +86,9 @@ impl Folders<'_> {
         let agent = Path::new("agent-transcripts");
         let found = match kind {
             AgentKind::Claude => {
-                let projects = self.claude().join("projects");
-                let main = in_each(projects, line.into());
+                // One that goes on in another folder is written there from then on, with all that was said before.
+                let all = entries(&self.claude().join("projects")).filter_map(|one| there(one.join(&line)));
+                let main = all.max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok());
                 let own = main.iter().map(|main| main.with_extension("").join("subagents"));
                 let own: Vec<_> = own.flat_map(|folder| lines_below(&folder, 3)).collect();
                 return main.into_iter().chain(own).collect();
@@ -231,6 +232,19 @@ fn all_files(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         return vec![own.to_path_buf()];
     }
     if is_name(id) { folders.files(kind, id) } else { Vec::new() }
+}
+
+/// The file of a conversation of Claude Code that it does not find by its id from `dir`. None when it does, or when there
+/// is no such conversation.
+pub(crate) fn away(folders: &Folders<'_>, id: &str, dir: &Path) -> Option<PathBuf> {
+    let letter = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
+    // It takes the real folder. A long name gets another end, and is then not found here; its file does as well.
+    let dir = dir.canonicalize().ok()?;
+    let own: String = dir.to_string_lossy().chars().map(letter).collect();
+    if !is_name(id) || folders.claude().join("projects").join(own).join(format!("{id}.jsonl")).is_file() {
+        return None;
+    }
+    folders.files(AgentKind::Claude, id).into_iter().next()
 }
 
 /// Changes when something is written. None when nothing is there.
