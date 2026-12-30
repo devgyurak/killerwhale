@@ -883,10 +883,22 @@ impl Shell {
             open.view.update(cx, |view, cx| view.set_in_view(in_view, cx));
         }
         let merges = shown.iter().any(|content| matches!(content, Content::Merges));
-        if let Some(clash) = &self.clash {
-            let in_view = merges && project.as_ref() == Some(&clash.project);
-            for (_, review) in clash.sides() {
-                review.update(cx, |view, cx| view.set_in_view(in_view, cx));
+        let clash_sides: Vec<_> = self
+            .clash
+            .iter()
+            .flat_map(|clash| {
+                let in_view = merges && project.as_ref() == Some(&clash.project);
+                clash.sides().map(move |(workspace, review)| (workspace.clone(), review.clone(), in_view))
+            })
+            .collect();
+        for (workspace, review, in_view) in clash_sides {
+            let was = review.read(cx).is_in_view();
+            review.update(cx, |view, cx| view.set_in_view(in_view, cx));
+            if in_view && !was {
+                let tree = self.trees.read(cx).of(&workspace).and_then(|known| known.tree.clone());
+                if let Some(tree) = tree {
+                    review.update(cx, |view, cx| view.follow(&tree, cx));
+                }
             }
         }
     }
@@ -1067,7 +1079,10 @@ impl Shell {
         let store = self.store.read(cx);
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
         if matches!(front, Some(Content::Merges))
-            && let Some(side) = self.clash.as_ref().and_then(|clash| clash.reviews().next())
+            && let Some(clash) = self.clash.as_ref().filter(|clash| {
+                store.selected().map(|workspace| workspace.project.clone()) == Some(clash.project.clone())
+            })
+            && let Some(side) = clash.reviews().next()
         {
             return side.read(cx).shows_classes();
         }
@@ -1080,10 +1095,11 @@ impl Shell {
 
     /// Switches the class diagram of a conflict comparison locally, away from the saved preference.
     fn toggle_clash_classes(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.store.read(cx).layout().and_then(Layout::current).map(|tab| &tab.content),
-            Some(Content::Merges)
-        ) {
+        let store = self.store.read(cx);
+        let selected = store.selected().map(|workspace| workspace.project.clone());
+        if !matches!(store.layout().and_then(Layout::current).map(|tab| &tab.content), Some(Content::Merges))
+            || self.clash.as_ref().is_none_or(|clash| Some(&clash.project) != selected.as_ref())
+        {
             return;
         }
         let Some(shows) =

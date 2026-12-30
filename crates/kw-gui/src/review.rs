@@ -498,6 +498,7 @@ impl Review {
                 if std::mem::take(&mut self.awaited_lines) {
                     self.show_lines(cx);
                 }
+                self.preview_before = self.preview_lines;
             } else if is_shown && staged_only {
                 self.awaited = Some((path.clone(), line, is_gone));
                 self.resolve_uncommitted(path, line, is_gone, cx);
@@ -792,6 +793,7 @@ impl Review {
         let is_shown = self.show_place(&path, line, is_gone, cx);
         if is_shown {
             self.show_lines(cx);
+            self.preview_before = self.preview_lines;
         } else if !self.is_listed || self.scope == Scope::Uncommitted {
             self.show_lines(cx);
             if self.scope == Scope::Uncommitted {
@@ -833,6 +835,7 @@ impl Review {
                 self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             }
             self.show_lines(cx);
+            self.preview_before = self.preview_lines;
         } else if !self.is_listed {
             self.show_lines(cx);
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
@@ -908,6 +911,7 @@ impl Review {
                     if std::mem::take(&mut review.awaited_lines) {
                         review.show_lines(cx);
                     }
+                    review.preview_before = review.preview_lines;
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
                     review.preview_lines = review.preview_before;
@@ -989,6 +993,7 @@ impl Review {
                     if std::mem::take(&mut review.awaited_lines) {
                         review.show_lines(cx);
                     }
+                    review.preview_before = review.preview_lines;
                 } else {
                     review.open_error = Some(t!("The file could not be read").to_owned());
                     review.preview_lines = review.preview_before;

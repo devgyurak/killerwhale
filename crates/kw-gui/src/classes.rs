@@ -184,9 +184,6 @@ impl ClassView {
         self.nearby = None;
         self.arrange();
         self.refresh(cx);
-        if !self.chosen.is_empty() {
-            self.look_around(cx);
-        }
     }
 
     /// The files are others now.
