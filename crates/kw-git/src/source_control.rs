@@ -12,7 +12,7 @@ use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
     Area, Branch, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Digest, Discard, Distance, Exchange,
-    LineCount, Operation, Scope, Versions, WorkingTree, parse_line_counts, parse_log, parse_raw_diff, stamp,
+    LineCount, Operation, Scope, Versions, WorkingTree, by_number, parse_line_counts, parse_log, parse_raw_diff, stamp,
 };
 
 use crate::run::Invocation;
@@ -618,12 +618,13 @@ impl SourceControl for SystemGit {
                 return Err(GitError::Refused("the scope needs a resolved base".into()));
             }
         };
-        let files = files
+        let mut files: Vec<_> = files
             .into_iter()
             .filter(|file| {
                 paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
             })
             .collect();
+        files.sort_by(|a, b| by_number(&a.path, &b.path));
         Ok(ChangeSet { comparison, files, left_out: 0, rest: 0 })
     }
 

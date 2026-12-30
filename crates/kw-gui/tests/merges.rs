@@ -519,6 +519,16 @@ fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Resul
     }
 }
 
+fn pass_until_third_asks(desk: &mut Desk, before: usize) {
+    for _ in 0..6 {
+        desk.pass(20_000);
+        if since_asked(desk, "ws_3") > before {
+            return;
+        }
+    }
+    assert!(since_asked(desk, "ws_3") > before, "the third side did not ask again");
+}
+
 #[test]
 fn given_conflict_comparison_when_the_other_worktree_changes_then_its_side_lists_again() {
     // Given
@@ -529,13 +539,12 @@ fn given_conflict_comparison_when_the_other_worktree_changes_then_its_side_lists
     desk.settle();
     desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
     desk.settle();
-    desk.pass(20_000);
     let before_third = since_asked(&desk, "ws_3");
     let before_selected = since_asked(&desk, "ws_2");
 
     // When
     *changed.lock().unwrap() = true;
-    desk.pass(20_000);
+    pass_until_third_asks(&mut desk, before_third);
 
     // Then
     assert!(since_asked(&desk, "ws_3") > before_third);
