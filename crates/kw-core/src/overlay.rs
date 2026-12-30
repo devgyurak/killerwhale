@@ -96,7 +96,10 @@ fn fit_with(
                         }
                     }) =>
                 {
-                    conflicts.push((one.workspace.clone(), other.workspace.clone()));
+                    let pair = (one.workspace.clone(), other.workspace.clone());
+                    if !conflicts.contains(&pair) {
+                        conflicts.push(pair);
+                    }
                 }
                 // Not all of its files are named.
                 Some(conflict) if conflict.count as usize > conflict.files.len() => is_unknown = true,

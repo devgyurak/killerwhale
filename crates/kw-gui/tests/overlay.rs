@@ -199,6 +199,19 @@ fn trouble(desk: &Desk) -> Option<String> {
     desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
 }
 
+fn conflict_pairs(desk: &Desk) -> Vec<(WorkspaceId, WorkspaceId)> {
+    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+    overlay.read_with(&desk.cx, |all, _| {
+        all.files()
+            .iter()
+            .flat_map(|file| match &file.fit {
+                Fit::Conflicts(pairs) => pairs.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    })
+}
+
 /// Each class and each of its members with the names behind it.
 fn drawn(desk: &Desk) -> Vec<String> {
     let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
@@ -414,6 +427,38 @@ fn renamed_with_blind_addition(request: &Request) -> Option<Result<Reply, Failur
                 "ws_2" => vec![file("x", None, "modified")],
                 "ws_3" => vec![file("y", Some("x"), "renamed")],
                 "ws_5" => vec![file("y", None, "added")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
+/// The isolated worktree renames `x` to `y`; a hidden one renames `x` to `z` and adds `y`.
+fn renamed_with_two_hidden_paths(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_2", "other": "ws_3", "conflict": {"files": ["y"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![file("y", Some("x"), "renamed")],
+                "ws_3" => vec![file("z", Some("x"), "renamed"), file("y", None, "added")],
                 _ => Vec::new(),
             };
             let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
@@ -714,6 +759,21 @@ fn given_isolated_worktree_when_an_unchecked_hidden_change_is_another_file_then_
 
     // Then
     assert_eq!(listed(&desk), ["x: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_two_hidden_paths_match_then_its_conflict_is_listed_once() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_with_two_hidden_paths);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["y: ws_2 (conflict)"]);
+    assert_eq!(conflict_pairs(&desk), [(WorkspaceId::new("ws_2"), WorkspaceId::new("ws_3"))]);
 }
 
 /// `check_out()` of the class picture.

@@ -63,6 +63,8 @@ pub struct Review {
     style: ReviewStyle,
     /// A file or member was opened, so this view shows lines while the saved preference stays as it is.
     preview_lines: bool,
+    /// The dedicated class diagram command opened classes locally while the saved preference stays as it is.
+    local_classes: bool,
     font: Font,
     /// Files whose versions are on their way.
     loading: HashSet<Key>,
@@ -187,6 +189,7 @@ impl Review {
             list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
             style,
             preview_lines: false,
+            local_classes: false,
             font,
             loading: HashSet::new(),
             sideways: Sideways::default(),
@@ -230,9 +233,7 @@ impl Review {
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             match &self.classes {
-                Some((view, _)) if self.style.shows_classes && !self.preview_lines => {
-                    view.update(cx, ClassView::refresh)
-                }
+                Some((view, _)) if self.shows_classes() => view.update(cx, ClassView::refresh),
                 _ => self.classes = None,
             }
         }
@@ -317,7 +318,10 @@ impl Review {
             self.show(goal, cx);
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
-            self.show_place(&path, line, is_gone, cx);
+            let is_shown = self.show_place(&path, line, is_gone, cx);
+            if !is_shown && self.is_outdated {
+                self.awaited = Some((path, line, is_gone));
+            }
         }
         cx.notify();
     }
@@ -337,7 +341,7 @@ impl Review {
 
     /// Shows lines in this view while the setting for how changes open stays as it is.
     pub(crate) fn show_lines(&mut self, cx: &mut Context<Self>) {
-        if self.style.shows_classes && !self.preview_lines {
+        if self.shows_classes() {
             self.preview_lines = true;
             cx.notify();
         }
@@ -529,7 +533,7 @@ impl Review {
     }
 
     pub fn shows_classes(&self) -> bool {
-        self.style.shows_classes && !self.preview_lines
+        !self.preview_lines && (self.local_classes || self.style.shows_classes)
     }
 
     /// A switch or the command for classes, which changes the saved preference.
@@ -545,11 +549,12 @@ impl Review {
         if self.store.read(cx).settings.review.shows_classes != shows {
             return;
         }
-        let was_preview = self.preview_lines;
-        let changed = self.style.shows_classes != shows;
+        let before = self.shows_classes();
+        let saved_changed = self.style.shows_classes != shows;
         self.preview_lines = false;
+        self.local_classes = false;
         self.style.shows_classes = shows;
-        if changed || was_preview {
+        if saved_changed || before != self.shows_classes() {
             cx.notify();
         }
     }
@@ -563,10 +568,10 @@ impl Review {
             self.choose_classes(true, cx);
             return;
         }
-        let changed = !self.style.shows_classes || self.preview_lines;
+        let before = self.shows_classes();
         self.preview_lines = false;
-        self.style.shows_classes = true;
-        if changed {
+        self.local_classes = !self.style.shows_classes;
+        if before != self.shows_classes() {
             cx.notify();
         }
     }
@@ -576,6 +581,7 @@ impl Review {
         change(&mut self.style);
         if self.style.shows_classes != before.shows_classes {
             self.preview_lines = false;
+            self.local_classes = false;
         }
         if self.style.is_split != before.is_split {
             let is_split = self.style.is_split;
