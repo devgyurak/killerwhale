@@ -52,6 +52,7 @@ type Early = (Signal, Option<u32>, Millis, Option<AgentId>, bool);
 #[derive(Clone)]
 struct ShellLeader {
     seen_at: Millis,
+    started: Option<u64>,
     title: String,
 }
 
@@ -1122,12 +1123,17 @@ impl Agents {
     pub fn prefetch_terminals(&self, session: &SessionId, front: Option<u32>) {
         let (targets, relays): (Vec<(u32, Option<u64>)>, Vec<u32>) = {
             let table = self.table();
-            let targets = table
+            let targets: Vec<(u32, Option<u64>)> = table
                 .records
                 .values()
                 .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
                 .filter_map(|agent| Some((agent.pid?, agent.pid_since)))
                 .collect();
+            if targets.is_empty() {
+                drop(table);
+                lock(&self.terminals).remove(session);
+                return;
+            }
             let relays = table
                 .last_processes
                 .iter()
@@ -1481,7 +1487,8 @@ impl Agents {
             .session_of(process.pid)
             .and_then(|leader| places.iter().find(|place| place.leader == leader))
             .or(place);
-        if let Some(shell) = self.table().shell_leaders.get(&process.pid).cloned()
+        if let Some(shell) =
+            self.table().shell_leaders.get(&process.pid).filter(|shell| shell.started == started).cloned()
             && let Some(place) = own_place
         {
             let (title, title_at) = (place.title.as_str(), place.title_at);
@@ -1785,7 +1792,13 @@ impl Agents {
         let registered: HashSet<u32> =
             table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
         let mut shell_leaders = std::mem::take(&mut table.shell_leaders);
-        shell_leaders.retain(|pid, _| by_pid.contains_key(pid) && !registered.contains(pid));
+        let shell_starts: HashMap<u32, Option<u64>> =
+            processes.iter().map(|process| (process.pid, self.ports.processes.started(process.pid))).collect();
+        shell_leaders.retain(|pid, leader| {
+            by_pid.contains_key(pid)
+                && !registered.contains(pid)
+                && leader.started == shell_starts.get(pid).copied().flatten()
+        });
         for process in processes.iter().filter(|process| is_shell(&process.arguments)) {
             let place = self
                 .ports
@@ -1795,7 +1808,14 @@ impl Agents {
             if let Some(place) = place {
                 let known = shell_leaders.get(&process.pid).map(|leader| leader.title.clone());
                 let title = if place.title_at <= listed_at { place.title.clone() } else { known.unwrap_or_default() };
-                shell_leaders.insert(process.pid, ShellLeader { seen_at: listed_at, title });
+                shell_leaders.insert(
+                    process.pid,
+                    ShellLeader {
+                        seen_at: listed_at,
+                        started: shell_starts.get(&process.pid).copied().flatten(),
+                        title,
+                    },
+                );
             }
         }
         table.shell_leaders = shell_leaders;

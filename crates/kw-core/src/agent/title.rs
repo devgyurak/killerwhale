@@ -270,11 +270,11 @@ pub fn title_has_own_mark(kind: AgentKind, title: &str) -> bool {
     let first = text.chars().next();
     let spinner = first.is_some_and(is_spinner);
     match kind {
-        AgentKind::Claude => spinner || matches!(first, Some('✳' | '✓' | '⏳' | '⚠' | '▲')),
+        AgentKind::Claude => spinner || matches!(first, Some('✳')),
         AgentKind::Codex => spinner || codex_state(text).is_some(),
         AgentKind::Grok => grok_frame(text).is_some() || spinner,
         AgentKind::Pi => pi_marker_status(text).is_some() || spinner,
-        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲' | '▲')),
+        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲')),
         AgentKind::Opencode => spinner || matches!(first, Some('▣')) || opencode_native(text),
         _ => spinner,
     }
@@ -285,11 +285,11 @@ pub fn title_has_distinct_mark(kind: AgentKind, title: &str) -> bool {
     let text = title.trim_start();
     let first = text.chars().next();
     match kind {
-        AgentKind::Claude => matches!(first, Some('✳' | '✓' | '⏳' | '⚠' | '▲')),
+        AgentKind::Claude => matches!(first, Some('✳')),
         AgentKind::Codex => codex_state(text).is_some(),
         AgentKind::Grok => grok_frame(text).is_some(),
         AgentKind::Pi => pi_marker_status(text).is_some(),
-        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲' | '▲')),
+        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲')),
         AgentKind::Opencode => matches!(first, Some('▣')) || opencode_native(text),
         _ => false,
     }
@@ -1030,9 +1030,14 @@ mod tests {
     #[case::claude_spinner(AgentKind::Claude, "⠋ working", true)]
     #[case::claude_claude_mark(AgentKind::Claude, "✳ rest", true)]
     #[case::claude_foreign_mark(AgentKind::Claude, "✦ working", false)]
+    #[case::claude_foreign_check(AgentKind::Claude, "✓ tests", false)]
+    #[case::claude_foreign_hourglass(AgentKind::Claude, "⏳ wait", false)]
+    #[case::claude_foreign_warning(AgentKind::Claude, "⚠ prod", false)]
+    #[case::claude_foreign_triangle(AgentKind::Claude, "▲ page", false)]
     #[case::codex_spinner(AgentKind::Codex, "⠋ working", true)]
     #[case::codex_foreign_check(AgentKind::Codex, "✓ ~/repo", false)]
     #[case::gemini_mark(AgentKind::Gemini, "✦ working", true)]
+    #[case::gemini_foreign_triangle(AgentKind::Gemini, "▲ page", false)]
     fn given_title_when_checking_the_kinds_own_mark_then_only_that_kinds_marks_count(
         #[case] kind: AgentKind,
         #[case] title: &str,
@@ -1043,6 +1048,29 @@ mod tests {
 
         // When
         let marked = title_has_own_mark(kind, input);
+
+        // Then
+        assert_eq!(marked, expected);
+    }
+
+    #[rstest]
+    #[case::claude_spinner(AgentKind::Claude, "⠋ working", false)]
+    #[case::claude_star(AgentKind::Claude, "✳ rest", true)]
+    #[case::claude_check(AgentKind::Claude, "✓ tests", false)]
+    #[case::claude_warning(AgentKind::Claude, "⚠ prod", false)]
+    #[case::codex_codex_state(AgentKind::Codex, "Working | shop", true)]
+    #[case::gemini_working(AgentKind::Gemini, "✦ working", true)]
+    #[case::gemini_triangle(AgentKind::Gemini, "▲ page", false)]
+    fn given_title_when_checking_the_kinds_distinct_mark_then_only_its_own_glyphs_count(
+        #[case] kind: AgentKind,
+        #[case] title: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let input = title;
+
+        // When
+        let marked = title_has_distinct_mark(kind, input);
 
         // Then
         assert_eq!(marked, expected);

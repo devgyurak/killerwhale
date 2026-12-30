@@ -1927,6 +1927,29 @@ fn given_child_in_the_claude_group_when_an_unmarked_title_appears_then_it_does_n
     assert_eq!(agent.status.activity, Activity::Unknown);
 }
 
+#[rstest]
+#[case::check_same_group("✓ Tests passed", 200)]
+#[case::check_child_group("✓ Tests passed", 300)]
+#[case::warning_same_group("⚠ prod-db", 200)]
+#[case::warning_child_group("⚠ prod-db", 300)]
+fn given_generic_title_glyph_when_it_arrives_for_claude_then_it_is_not_owned(#[case] title: &str, #[case] front: u32) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "npm run dev", "/w/app");
+    s.processes.join(201, 300);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), title, Some(front), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
 #[test]
 fn given_script_with_job_control_below_the_agent_when_its_child_group_writes_a_title_then_the_agent_owns_it() {
     // Given
