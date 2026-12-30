@@ -202,6 +202,23 @@ fn given_file_with_a_conflict_when_clicking_it_then_both_sides_are_compared_next
 }
 
 #[test]
+fn given_conflict_comparison_when_choosing_classes_then_the_saved_preference_stays_lines() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), compares);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+
+    // When
+    desk.does(kw_gui::review::ToggleClasses);
+    desk.settle();
+
+    // Then
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
 fn given_file_that_conflicts_with_the_base_when_clicking_it_then_the_news_of_the_base_are_the_other_side() {
     // Given
     let mut desk = desk_with(selected("ws_2"), clashing(1), compares);

@@ -55,11 +55,18 @@ impl SharedFile {
     }
 }
 
-/// `findings` are those of the last look for conflicts. None when nobody has looked.
 fn fit(name: &Path, by: &[FileShare], findings: Option<&Findings>) -> Fit {
+    fit_with(name, by, findings, None)
+}
+
+/// `findings` are those of the last look for conflicts. None when nobody has looked.
+fn fit_with(name: &Path, by: &[FileShare], findings: Option<&Findings>, only: Option<&WorkspaceId>) -> Fit {
     let (mut conflicts, mut is_unknown) = (Vec::new(), false);
     for (at, one) in by.iter().enumerate() {
         for other in by[at + 1..].iter().filter(|other| other.workspace != one.workspace) {
+            if only.is_some_and(|only| &one.workspace != only && &other.workspace != only) {
+                continue;
+            }
             let Some(findings) = findings else { return Fit::Unknown };
             let is_known = |share: &FileShare| {
                 findings.looked_at.contains(&share.workspace) && findings.blind_to(&share.workspace).is_none()
@@ -210,7 +217,11 @@ pub fn lay_files_isolated<'a>(
             for index in adjacent {
                 by.extend(hidden[index].1.iter().cloned());
             }
-            files.push(SharedFile { path: file.path.clone(), by: vec![share], fit: fit(name, &by, findings) });
+            files.push(SharedFile {
+                path: file.path.clone(),
+                by: vec![share],
+                fit: fit_with(name, &by, findings, Some(isolated)),
+            });
         }
     }
     sort_files(&mut files);

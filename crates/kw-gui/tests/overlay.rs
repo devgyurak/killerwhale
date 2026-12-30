@@ -190,6 +190,10 @@ fn gaps(desk: &Desk) -> Vec<String> {
     overlay.read_with(&desk.cx, |all, cx| all.gaps(cx))
 }
 
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
+}
+
 /// Each class and each of its members with the names behind it.
 fn drawn(desk: &Desk) -> Vec<String> {
     let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
@@ -282,6 +286,38 @@ fn renamed_files_with_other_conflict(request: &Request) -> Option<Result<Reply, 
     renamed_files(request)
 }
 
+/// A renamed a file that two hidden worktrees changed incompatibly with each other.
+fn renamed_with_hidden_conflict(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => {
+            let mut found = findings();
+            found.clashes = serde_json::from_value(json!([{
+                "one": "ws_3", "other": "ws_5", "conflict": {"files": ["login.ts"], "count": 1}, "since": 0,
+            }]))
+            .unwrap();
+            Some(Ok(Reply::Conflicts(found)))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![file("session.ts", Some("login.ts"), "renamed")],
+                "ws_3" | "ws_5" => vec![file("login.ts", None, "modified")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -343,6 +379,26 @@ fn given_classes_of_all_when_one_worktree_changes_then_only_that_one_is_read_aga
     // Then
     assert_eq!(before, ["ws_1", "ws_2", "ws_3", "ws_5", "ws_6"]);
     assert_eq!(read(&desk)[5..], ["ws_3"]);
+}
+
+#[test]
+fn given_unreadable_settings_when_clicking_the_chosen_switch_then_no_error_is_raised() {
+    // Given
+    let mut value = chosen(Settings::default(), crowd());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk_with(selected("ws_2"), value, |request| answer(request, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+    let before = trouble(&desk);
+
+    // When
+    desk.click(MouseButton::Left, FILES.0, FILES.1 + STRIP);
+    settle(&mut desk);
+
+    // Then
+    assert_eq!(trouble(&desk), before);
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 
 #[test]
@@ -484,6 +540,20 @@ fn given_isolated_worktree_when_only_one_rename_conflicts_then_only_its_row_says
 
     // Then
     assert_eq!(listed(&desk), ["src/other: ws_2 (conflict)", "src/shared: ws_2 (fits)"]);
+}
+
+#[test]
+fn given_isolated_worktree_when_hidden_worktrees_conflict_then_its_renamed_file_does_not() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_with_hidden_conflict);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["session.ts: ws_2 (fits)"]);
 }
 
 /// `check_out()` of the class picture.

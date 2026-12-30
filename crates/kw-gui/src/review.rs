@@ -537,6 +537,9 @@ impl Review {
 
     /// A switch or the command for classes, which changes the saved preference.
     pub(crate) fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            return;
+        }
         if self.store.read(cx).settings.review.shows_classes != shows {
             self.store.update(cx, |store, cx| {
                 store.change_settings(|settings| settings.review.shows_classes = shows, cx);
