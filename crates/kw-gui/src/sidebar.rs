@@ -68,10 +68,11 @@ pub(crate) fn left(at: Millis, now: Millis) -> String {
 /// The states of several agents in one: whatever needs the user first.
 pub fn roll_up(states: impl IntoIterator<Item = NodeState>) -> Option<NodeState> {
     let order = |state: &NodeState| match state {
-        NodeState::NeedsYou => 6,
-        NodeState::Failed => 5,
-        NodeState::Done => 4,
-        NodeState::Working => 3,
+        NodeState::NeedsYou => 7,
+        NodeState::Failed => 6,
+        NodeState::Done => 5,
+        NodeState::Working => 4,
+        NodeState::Background => 3,
         NodeState::Unknown => 2,
         NodeState::Stopped => 1,
         NodeState::Idle => 0,
@@ -108,6 +109,7 @@ fn strip(changes: Vec<(Millis, NodeState)>, palette: Palette) -> impl IntoElemen
             let color = match state {
                 NodeState::NeedsYou | NodeState::Failed => palette.state(state),
                 NodeState::Working => palette.faint.opacity(0.55),
+                NodeState::Background => palette.faint.opacity(0.3),
                 NodeState::Done | NodeState::Idle | NodeState::Stopped | NodeState::Unknown => palette.line,
             };
             let left = bounds.origin.x + bounds.size.width * from;

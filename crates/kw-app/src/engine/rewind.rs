@@ -20,11 +20,19 @@ impl Engine {
         // The turn of one that has ended is over, whatever it did last.
         let glance = |agent: &Agent| {
             let Status { activity, since, .. } = agent.status;
-            let is_cut = matches!(activity, Activity::Working | Activity::NeedsYou(_));
+            let is_cut = matches!(activity, Activity::Working | Activity::Background | Activity::NeedsYou(_));
             let ended = agent.ended_at.filter(|_| is_cut);
             (
                 agent.id.clone(),
-                ended.map_or(Glance { activity, since }, |since| Glance { activity: Activity::Idle, since }),
+                ended.map_or(
+                    Glance { activity, since, is_over: agent.status.is_turn_over(), finishes: agent.status.finishes() },
+                    |since| Glance {
+                        activity: Activity::Idle,
+                        since,
+                        is_over: true,
+                        finishes: agent.status.finishes(),
+                    },
+                ),
             )
         };
         let is_new = |id: &_| agents.iter().any(|agent| agent.id == *id && agent.started_at >= since);
@@ -69,9 +77,26 @@ impl Engine {
         {
             return Err(busy(&format!("{} works", agent.kind.label())));
         }
-        if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown).filter(|_| !is_sure) {
-            let message = format!("nobody can tell whether {} is at work in this worktree", agent.kind.label());
-            return Err(Failure::new(FailureKind::Blocked, message));
+        if !is_sure {
+            let mut reasons = Vec::new();
+            if let Some(agent) = own()
+                .find(|agent| agent.status.activity == Activity::Background || agent.status.might_have_background())
+            {
+                reasons.push(format!("{} has work in the background in this worktree", agent.kind.label()));
+            }
+            if let Some(agent) = agents.iter().filter(|agent| agent.is_alive()).find(|agent| {
+                agent.crew.members().iter().any(|member| {
+                    member.is_alive() && member.workspace.as_ref().or(agent.workspace.as_ref()) == Some(id)
+                })
+            }) {
+                reasons.push(format!("{} may have subagents at work in this worktree", agent.kind.label()));
+            }
+            if let Some(agent) = own().find(|agent| agent.status.activity == Activity::Unknown) {
+                reasons.push(format!("nobody can tell whether {} is at work in this worktree", agent.kind.label()));
+            }
+            if !reasons.is_empty() {
+                return Err(Failure::new(FailureKind::Blocked, reasons.join("; ")));
+            }
         }
         if matches!(self.checks.card(id).stage, Some(Stage::Checking | Stage::Swapping)) {
             return Err(busy("a check runs"));

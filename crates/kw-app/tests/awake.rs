@@ -113,6 +113,9 @@ const HOUR: Millis = 60 * 60 * 1000;
 
 #[rstest]
 #[case::at_work(json!("se_1"), "working", false, 0, true)]
+#[case::working_for_too_long(json!("se_1"), "working", false, 2 * HOUR, false)]
+#[case::background_recent(json!("se_1"), "background", false, HOUR, true)]
+#[case::background_for_too_long(json!("se_1"), "background", false, 2 * HOUR, false)]
 #[case::silent_for_long(json!("se_1"), "unknown", true, HOUR, true)]
 #[case::silent_for_too_long(json!("se_1"), "unknown", true, 2 * HOUR, false)]
 #[case::never_heard(json!("se_1"), "unknown", false, 0, false)]
@@ -140,6 +143,46 @@ fn given_agent_when_asking_whether_it_works_then_long_silence_counts_and_other_a
 
     // Then
     assert_eq!(is_working, expected);
+}
+
+#[test]
+fn given_working_agent_with_working_title_when_silent_for_long_then_it_stays_awake() {
+    // Given
+    let heard = 1_000_000;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": "ag_1", "kind": "claude", "session": "se_1", "workspace": null, "cwd": "/code", "conversation": null,
+        "pid": 1, "task": null, "started_at": 1, "ended_at": null, "crew": [],
+        "status": {"activity": "working", "source": "title", "since": heard, "seen": true, "updated": heard,
+            "title_worked": true, "title_rested": null},
+    }))
+    .unwrap();
+
+    // When
+    let is_working = is_at_work(&agent, heard + 3 * HOUR);
+
+    // Then
+    assert!(is_working);
+}
+
+#[test]
+fn given_finished_agent_with_background_doubt_when_recent_then_it_stays_awake() {
+    // Given
+    let heard = 1_000_000;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": "ag_1", "kind": "claude", "session": "se_1", "workspace": null, "cwd": "/code", "conversation": null,
+        "pid": 1, "task": null, "started_at": 1, "ended_at": null, "crew": [],
+        "status": {"activity": {"done": "interrupted"}, "source": "hook", "since": heard, "seen": true,
+            "updated": heard, "background_maybe": true},
+    }))
+    .unwrap();
+
+    // When
+    let recent = is_at_work(&agent, heard + HOUR);
+    let stale = is_at_work(&agent, heard + 2 * HOUR);
+
+    // Then
+    assert!(recent);
+    assert!(!stale);
 }
 
 #[test]

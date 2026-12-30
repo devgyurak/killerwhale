@@ -163,6 +163,7 @@ pub fn state_of(agent: &Agent) -> NodeState {
         _ if !agent.is_alive() => NodeState::Stopped,
         Activity::Unknown => NodeState::Unknown,
         Activity::Working => NodeState::Working,
+        Activity::Background => NodeState::Background,
         Activity::NeedsYou(_) => NodeState::NeedsYou,
         Activity::Done(Outcome::Failed) => NodeState::Failed,
         // What the user has seen is not news any more.

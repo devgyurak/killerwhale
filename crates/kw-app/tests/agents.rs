@@ -136,6 +136,22 @@ fn given_running_agent_when_it_moves_to_another_folder_then_it_stays_the_same_ag
 }
 
 #[test]
+fn given_agent_that_began_a_tool_when_it_is_silent_for_thirty_minutes_then_it_still_works() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1"}));
+
+    // When
+    s.clock.0.store(30 * 60 * 1000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Working);
+}
+
+#[test]
 fn given_agent_in_our_terminal_outside_every_workspace_when_a_project_is_added_then_it_joins_it() {
     // Given
     let s = setup();
@@ -2407,4 +2423,255 @@ fn given_unknown_foreground_when_title_arrives_then_the_last_agent_in_front_gets
     // Then
     assert_eq!(older.status.activity, Activity::Working);
     assert_ne!(newer.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_grok_shell_wait_when_the_task_completes_then_the_next_stop_ends_the_agent() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(
+        200,
+        &json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "b1", "type": "shell", "status": "running"}
+        ]}),
+    );
+    let waiting = s.only().status.activity;
+
+    // When
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"}));
+    let after_task = s.only().status.activity;
+    s.report(200, &json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": []}));
+
+    // Then
+    assert_eq!(
+        (waiting, after_task, s.only().status.activity),
+        (Activity::Background, Activity::Background, Activity::Done(Outcome::Completed))
+    );
+}
+
+#[test]
+fn given_grok_shell_started_then_cancelled_when_it_completes_then_the_agent_is_interrupted() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "c1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}}),
+    );
+
+    // When
+    s.report(200, &json!({"hookEventName": "stop_cancelled", "sessionId": "c1"}));
+    let waiting = (s.only().status.activity, s.only().status.is_turn_over());
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b2 done"}));
+
+    // Then
+    assert_eq!(waiting, (Activity::Background, true));
+    assert_eq!(s.only().status.activity, Activity::Done(Outcome::Interrupted));
+}
+
+#[test]
+fn given_grok_failed_turn_with_a_started_shell_when_it_completes_then_the_doubt_clears() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "c1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}}),
+    );
+
+    // When
+    s.report(200, &json!({"hookEventName": "stop_failure", "sessionId": "c1"}));
+    let doubt = s.only().status.might_have_background();
+    s.report(
+        200,
+        &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b2 done"}),
+    );
+
+    // Then
+    assert!(doubt);
+    assert!(!s.only().status.might_have_background());
+}
+
+#[test]
+fn given_claude_background_notification_when_escaped_then_it_is_not_left_with_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b1"}}));
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit", "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+
+    // When
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(200 + 10_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
+
+#[test]
+fn given_claude_two_started_tasks_when_one_notification_ends_then_the_other_keeps_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b1"}}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b2"}}));
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+
+    // When
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(200 + 10_000, Ordering::SeqCst);
+    s.scan();
+    s.clock.0.store(200 + 20_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(agent.status.might_have_background());
+}
+
+#[test]
+fn given_claude_empty_stop_when_notification_and_escape_follow_then_it_is_not_left_with_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "tool_response": {"backgroundTaskId": "b1"}}));
+    s.report(200, &json!({"hook_event_name": "Stop", "background_tasks": []}));
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+
+    // When
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(200 + 10_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
+
+#[test]
+fn given_claude_listed_stop_when_next_prompt_ends_empty_then_it_waits_for_the_notification() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "Stop", "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}),
+    );
+
+    // When
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Again"}));
+    s.report(200, &json!({"hook_event_name": "Stop", "background_tasks": []}));
+    let waiting = s.only().status.activity;
+
+    // Then
+    assert_eq!(waiting, Activity::Background);
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.report(
+        200,
+        &json!({"hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"}),
+    );
+    s.clock.0.store(300, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(10_500, Ordering::SeqCst);
+    s.scan();
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
+
+#[test]
+fn given_claude_listed_stop_when_task_stops_and_new_turn_is_escaped_then_there_is_no_doubt() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "Stop", "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}),
+    );
+
+    // When
+    s.clock.0.store(100, Ordering::SeqCst);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "Again"}));
+    s.report(
+        200,
+        &json!({"hook_event_name": "PostToolUse", "tool_name": "TaskStop", "tool_response": {"task_id": "b1"}}),
+    );
+    s.clock.0.store(200, Ordering::SeqCst);
+    s.agents.interrupted(&session());
+    s.clock.0.store(10_500, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let agent = s.only();
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Interrupted));
+    assert!(!agent.status.might_have_background());
+}
+
+#[test]
+fn given_grok_live_subagent_and_unlisted_failure_when_shell_completes_then_doubt_stays() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app");
+    s.scan();
+    s.report(200, &json!({"hookEventName": "user_prompt_submit", "sessionId": "talk-1", "prompt": "Run it"}));
+    s.report(
+        200,
+        &json!({"hookEventName": "subagent_start", "sessionId": "talk-1", "subagentId": "a1", "subagentType": "explore", "description": "help"}),
+    );
+    s.report(
+        200,
+        &json!({"hookEventName": "post_tool_use", "sessionId": "talk-1", "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b1"}}),
+    );
+    s.report(200, &json!({"hookEventName": "stop_failure", "sessionId": "talk-1"}));
+    let alive = s.only().crew.alive_subagents();
+
+    // When
+    s.report(200, &json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "talk-1", "message": "b1 done"}));
+
+    // Then
+    let agent = s.only();
+    assert!(alive > 0, "alive={alive} agent={agent:?}");
+    assert!(agent.status.might_have_background());
 }

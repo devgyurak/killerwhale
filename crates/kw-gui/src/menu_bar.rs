@@ -95,7 +95,7 @@ impl Icon {
                 None => (String::new(), NSColor::labelColor()),
                 Some((state, count)) => match state {
                     NodeState::NeedsYou => (format!(" \u{25a0} {count}"), NSColor::systemOrangeColor()),
-                    NodeState::Working => (format!(" \u{25c9} {count}"), NSColor::labelColor()),
+                    NodeState::Working | NodeState::Background => (format!(" \u{25c9} {count}"), NSColor::labelColor()),
                     NodeState::Failed => (format!(" \u{2715} {count}"), NSColor::systemRedColor()),
                     _ => (format!(" \u{25cf} {count}"), NSColor::labelColor()),
                 },

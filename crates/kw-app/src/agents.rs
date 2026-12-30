@@ -12,9 +12,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, folder_matches, is_script,
-    looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once, summary_with,
-    title_has_distinct_mark, title_has_own_mark,
+    Activity, Agent, AgentKind, Crew, CrewEvent, Origin, Outcome, Program, Signal, Source, Status, cut_off_in,
+    folder_matches, is_script, looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once,
+    summary_with, title_has_distinct_mark, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -1222,14 +1222,80 @@ impl Agents {
             changed |= agent.task != report.task;
             agent.task = report.task;
         }
+        if report.subagents_ended {
+            changed |= agent.status.subagents_ended(now);
+        }
+        if agent.kind == AgentKind::Grok
+            && matches!(
+                report.signal,
+                Some(Signal::Unlisted { outcome: Outcome::Interrupted | Outcome::Failed })
+                    | Some(Signal::Finished { outcome: Outcome::Failed, .. })
+            )
+            && agent.crew.alive_subagents() > 0
+        {
+            agent.status.mark_waiting_on_subagents();
+        }
+        if let Some(id) = report.background_stopped_id.as_deref() {
+            changed |= agent.status.background_ended(Some(id));
+        }
+        if report.background_ended {
+            for id in &report.background_ended_ids {
+                changed |= agent.status.background_ended(Some(id));
+            }
+        }
+        let child_finished = matches!(report.signal, Some(Signal::ChildFinished { .. }));
+        if child_finished && !report.background_ids.is_empty() {
+            agent.status.set_background_tasks(&report.background_ids);
+        }
         if let Some(signal) = report.signal {
             changed |= agent.status.apply_call(signal, &report.call, Source::Hook, now);
+        }
+        if agent.kind == AgentKind::Grok
+            && matches!(
+                report.signal,
+                Some(Signal::Unlisted { outcome: Outcome::Interrupted | Outcome::Failed })
+                    | Some(Signal::Finished { outcome: Outcome::Failed, .. })
+            )
+            && agent.crew.alive_subagents() > 0
+        {
+            agent.status.mark_waiting_on_subagents();
+        }
+        if !child_finished && !report.background_ids.is_empty() {
+            agent.status.set_background_tasks(&report.background_ids);
+        }
+        if report.background_subagents_only {
+            agent.status.mark_waiting_on_subagents();
+        }
+        if !report.grok_shell_ids.is_empty() || report.grok_subagents || report.grok_unknown_tasks {
+            agent.status.set_grok_tasks(&report.grok_shell_ids, report.grok_subagents, report.grok_unknown_tasks);
+        }
+        if report.starts_background {
+            agent.status.note_background_started(report.background_started_id.as_deref());
+        }
+        if let Some(task) = report.grok_started_task.as_deref() {
+            agent.status.grok_task_started(task);
+        }
+        if let Some(message) = report.grok_task_message.as_deref() {
+            changed |= agent.status.grok_task_completed(message, now);
+        }
+        if let Some(change) = report.tool
+            && (!report.call.is_plugin()
+                || agent.status.activity == Activity::Working
+                || matches!(change, kw_core::agent::ToolChange::Finished))
+        {
+            agent.status.note_tool(change, &report.call, now);
         }
         if report.is_limited {
             agent.limited = Some(agent.status.since);
         }
         if let Some(event) = report.crew {
+            if let CrewEvent::Started { id, .. } = &event {
+                agent.status.subagent_started(id);
+            }
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
+            if agent.kind == AgentKind::Grok && agent.crew.has_subagents() && agent.crew.alive_subagents() == 0 {
+                changed |= agent.status.subagents_ended(now);
+            }
         }
         let update = record(agent).filter(|_| moved);
         let now_known = agent.clone();
@@ -2084,10 +2150,10 @@ impl Agents {
         id_in_front(&table, &view, session, front, &members)
     }
 
-    pub fn interrupt_agent(&self, id: &AgentId) {
+    pub fn interrupt_agent(&self, id: &AgentId, ctrl_c: bool) {
         let now = self.ports.clock.now();
         if let Some(agent) = self.table().records.get_mut(id) {
-            agent.status.interrupt(now);
+            agent.status.interrupt_key(now, ctrl_c);
         }
     }
 
@@ -2459,18 +2525,13 @@ impl Agents {
 
     /// The user pressed Escape or Ctrl-C in a terminal.
     pub fn interrupted(&self, session: &SessionId) {
-        self.interrupted_at(session, None);
+        self.interrupted_key(session, false);
     }
 
-    pub fn interrupted_at(&self, session: &SessionId, front: Option<u32>) {
-        self.prefetch_terminals(session, front);
+    pub fn interrupted_key(&self, session: &SessionId, ctrl_c: bool) {
         let now = self.ports.clock.now();
-        let members = self.dead_group_members(session, front);
-        let cached = self.cached(session);
-        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
-        let mut table = self.table();
-        if let Some(agent) = table.in_session_at(session, front, &view, &members) {
-            agent.status.interrupt(now);
+        if let Some(agent) = self.table().in_session(session) {
+            agent.status.interrupt_key(now, ctrl_c);
         }
     }
 

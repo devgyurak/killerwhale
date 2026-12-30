@@ -293,6 +293,7 @@ fn mark(state: NodeState) -> &'static str {
         NodeState::Unknown => "?",
         NodeState::Idle => "○",
         NodeState::Working => "●",
+        NodeState::Background => "◐",
         NodeState::NeedsYou => "!",
         NodeState::Done => "✓",
         NodeState::Failed => "✗",

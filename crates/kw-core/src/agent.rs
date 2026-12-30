@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
-pub use status::{Activity, Call, Need, Outcome, Signal, Source, Status};
+pub use status::{Activity, Call, LONG_SILENCE, Need, Outcome, Signal, Source, Status, ToolChange};
 pub use title::{
     folder_matches, looks_like_shell_title, plain_title, read_title, read_title_in_folders, summary, summary_with,
     title_has_distinct_mark, title_has_own_mark, title_marks_agent, title_shows_questions, title_shows_rest,

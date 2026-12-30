@@ -92,7 +92,7 @@ pub enum AgentCommand {
         /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
         #[arg(long)]
         review: bool,
-        /// Wait until the agent is done with it or needs you.
+        /// Wait until the agent is done with it or needs you; background doubt is named in the result.
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600)]
@@ -157,10 +157,11 @@ fn describe(agent: &Agent) -> &'static str {
     match agent.status.activity {
         Activity::Unknown => "running",
         Activity::Idle => "idle",
-        Activity::Working if agent.status.background => "in background",
+        Activity::Background => "in background",
         Activity::Working => "working",
         Activity::NeedsYou(Need::Permission) => "needs permission",
         Activity::NeedsYou(Need::Question) => "has a question",
+        Activity::Done(Outcome::Completed) if agent.status.might_have_background() => "done, background unknown",
         Activity::Done(Outcome::Completed) => "done",
         Activity::Done(Outcome::Interrupted) => "interrupted",
         Activity::Done(Outcome::Failed) => "failed",

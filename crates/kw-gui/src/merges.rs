@@ -49,7 +49,10 @@ impl Merges {
         let store = self.store.read(cx);
         let project = store.selected().filter(|_| store.connection == Connection::Live)?.project.clone();
         let is_busy = |id: &WorkspaceId| {
-            store.agents_in(id).any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)))
+            store.agents_in(id).any(|agent| {
+                matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+                    || agent.status.might_have_background()
+            })
         };
         let own = store.state.workspaces.iter().filter(|w| w.project == project && w.present);
         let is_own = |id: &WorkspaceId| store.state.workspaces.iter().any(|w| w.id == *id && w.project == project);

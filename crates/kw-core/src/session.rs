@@ -194,7 +194,12 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
 /// keyboard protocol of kitty sends them?
 pub fn is_interrupt(typed: &[u8]) -> bool {
-    matches!(typed, b"\x1b" | b"\x03" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
+    is_ctrl_c(typed) || matches!(typed, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u")
+}
+
+/// Ctrl-C, which ends a background wait, unlike Escape which only closes what is open.
+pub fn is_ctrl_c(typed: &[u8]) -> bool {
+    matches!(typed, b"\x03" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
 }
 
 /// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
