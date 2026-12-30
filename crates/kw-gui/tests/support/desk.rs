@@ -358,7 +358,8 @@ impl Desk {
     }
 
     /// Drags with a mouse that tells more often where it is than the window draws: all these places come before one picture.
-    pub fn drag_between_two_pictures(&mut self, from: (f32, f32), places: &[(f32, f32)]) {
+    /// It lets go at `to` without having told before that it is there.
+    pub fn drag_between_two_pictures(&mut self, from: (f32, f32), places: &[(f32, f32)], to: (f32, f32)) {
         let place = |(x, y): (f32, f32)| point(px(x), px(y));
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         let moved = |to| {
@@ -379,6 +380,11 @@ impl Desk {
                     window.dispatch_event(event, cx);
                 }
             })
+            .unwrap();
+        self.cx.run_until_parked();
+        let up = MouseUpEvent { button, position: place(to), modifiers, click_count: 1 };
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx))
             .unwrap();
         self.cx.run_until_parked();
     }

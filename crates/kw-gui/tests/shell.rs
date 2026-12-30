@@ -1624,19 +1624,27 @@ fn shares(desk: &Desk) -> Vec<u32> {
     })
 }
 
-#[test]
-fn given_two_terminals_when_the_mouse_moves_several_times_between_two_pictures_then_the_border_is_below_it() {
+/// The border is at 727 at first, in a split from 280 to 1174.
+#[rstest]
+#[case::to_the_right(727.0, 816.0, [600, 400])]
+#[case::let_go_farther_than_told(727.0, 850.0, [638, 362])]
+#[case::held_beside_it_and_back(725.0, 725.0, [500, 500])]
+fn given_two_terminals_when_dragging_their_border_with_several_moves_between_two_pictures_then_it_follows_the_mouse(
+    #[case] from: f32,
+    #[case] to: f32,
+    #[case] expected: [u32; 2],
+) {
     // Given
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
     desk.drag((330.0, 49.0), (1150.0, 400.0), "drag-border-before");
 
     // When
-    desk.drag_between_two_pictures((727.0, 400.0), &[(750.0, 400.0), (780.0, 400.0), (800.0, 400.0), (816.0, 400.0)]);
-    shot(&mut desk.cx, desk.window.into(), "drag-border");
+    let moves = [(750.0, 400.0), (780.0, 400.0), (800.0, 400.0), (816.0, 400.0)];
+    desk.drag_between_two_pictures((from, 400.0), &moves, (to, 400.0));
 
     // Then
-    assert_eq!(shares(&desk), [599, 401]);
+    assert_eq!(shares(&desk), expected);
 }
 
 /// Its ground is lower than the row, but nothing may go past it.

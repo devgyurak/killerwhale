@@ -453,12 +453,16 @@ impl Layout {
             node = &mut part.node;
         }
         let Node::Split { parts, .. } = node else { return };
+        // Splitting halves shares, so they can become too small to tell places apart.
+        let finer = WHOLE / parts.iter().map(|part| part.share).sum::<u32>().clamp(1, WHOLE);
+        parts.iter_mut().for_each(|part| part.share *= finer);
         let whole = parts.iter().map(|part| part.share).sum::<u32>();
         let start = parts.iter().take(at).map(|part| part.share).sum::<u32>();
         let Some([before, after]) = parts.get_mut(at..at + 2) else { return };
         let both = before.share + after.share;
         let least = (LEAST * whole / WHOLE).min(both / 2);
-        let wanted = i64::from(to_mille) * i64::from(whole) / i64::from(WHOLE) - i64::from(start);
+        let place = (i64::from(to_mille) * i64::from(whole) + i64::from(WHOLE / 2)) / i64::from(WHOLE);
+        let wanted = place - i64::from(start);
         let wanted = u32::try_from(wanted.max(0)).unwrap_or(u32::MAX);
         before.share = wanted.clamp(least, both - least);
         after.share = both - before.share;
@@ -772,6 +776,21 @@ mod tests {
 
         // Then
         assert_eq!(shares(&layout), expected);
+    }
+
+    #[test]
+    fn given_parts_with_tiny_shares_when_taking_hold_of_their_border_then_it_stays_and_neither_disappears() {
+        // Given
+        let mut layout = layout(&["a"]);
+        layout.split(Edge::Right, terminal("b"));
+        let mut tiny = [1, 2].into_iter();
+        layout.root.each_part(&mut |part| part.share = tiny.next().unwrap());
+
+        // When
+        layout.drag(&[], 0, 333);
+
+        // Then
+        assert_eq!(shares(&layout), [333, 666]);
     }
 
     #[test]

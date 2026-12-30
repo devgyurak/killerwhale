@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DispatchPhase, DragMoveEvent, Empty, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
@@ -30,6 +30,13 @@ use crate::tour::Stop;
 struct Border {
     path: Vec<usize>,
     at: usize,
+}
+
+/// The border that is being dragged, and how far from it the mouse has taken hold of it.
+pub(crate) struct HeldBorder {
+    path: Vec<usize>,
+    at: usize,
+    grip: Pixels,
 }
 
 /// Other parts of the window beside one.
@@ -90,6 +97,9 @@ impl Shell {
             return self.no_tabs(cx);
         }
         let count = layout.groups().len();
+        if !cx.has_active_drag() {
+            self.held_border = None;
+        }
         match layout.focused().filter(|_| self.is_zoomed) {
             Some(group) => self.group(group, true, Beside::Hidden(count - 1), window, cx),
             None => {
@@ -171,7 +181,9 @@ impl Shell {
                     handle.left_0().bottom(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
                 };
                 // Or a scrollbar below it would be taken as well.
-                handle.occlude().on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
+                let pressed = cx.listener(|shell, event: &MouseDownEvent, _, _| shell.border_pressed = event.position);
+                let handle = handle.occlude().on_mouse_down(MouseButton::Left, pressed);
+                handle.on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
             });
             children.push(
                 div()
@@ -186,25 +198,46 @@ impl Shell {
                     .children(border),
             );
         }
+        let along = move |place: Point<Pixels>| if is_row { place.x } else { place.y };
+        let room = move |bounds: Bounds<Pixels>| {
+            (along(bounds.origin), if is_row { bounds.size.width } else { bounds.size.height })
+        };
         let own = path.to_vec();
         let moved = cx.listener(move |shell, event: &DragMoveEvent<Border>, _, cx| {
-            let border = event.drag(cx);
-            if border.path != own {
+            let Border { path, at } = event.drag(cx);
+            if *path != own {
                 return;
             }
-            let at = border.at;
-            let (from, size, mouse) = if is_row {
-                (event.bounds.origin.x, event.bounds.size.width, event.event.position.x)
-            } else {
-                (event.bounds.origin.y, event.bounds.size.height, event.event.position.y)
-            };
-            #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
-            let to = ((mouse - from) / size * 1000.0) as i32;
-            let path = own.clone();
-            shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(&path, at, to), cx));
+            let at = *at;
+            if shell.held_border.is_none() {
+                let (from, size) = room(event.bounds);
+                let border = from + size * (shares[..=at].iter().sum::<f32>() / whole);
+                let grip = along(shell.border_pressed) - border;
+                shell.held_border = Some(HeldBorder { path: own.clone(), at, grip });
+            }
+            shell.move_border(&own, room(event.bounds), along(event.event.position), cx);
         });
-        let split = div().flex().size_full().on_drag_move(moved);
-        (if is_row { split } else { split.flex_col() }).children(children).into_any_element()
+        // The mouse may have moved once more before it let go, and may be over anything by then.
+        let (shell, own) = (cx.entity(), path.to_vec());
+        let let_go = move |bounds, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    shell.update(cx, |shell, cx| shell.move_border(&own, room(bounds), along(event.position), cx));
+                }
+            });
+        };
+        let let_go = canvas(|_, _, _| (), let_go).absolute().size_full();
+        let split = div().relative().flex().size_full().on_drag_move(moved);
+        (if is_row { split } else { split.flex_col() }).children(children).child(let_go).into_any_element()
+    }
+
+    /// Moves the border that is held, if it belongs to the split that `path` leads to and has this room.
+    fn move_border(&mut self, path: &[usize], (from, size): (Pixels, Pixels), mouse: Pixels, cx: &mut Context<Self>) {
+        let Some(held) = self.held_border.as_ref().filter(|held| held.path == path) else { return };
+        #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
+        let to = ((mouse - held.grip - from) / size * 1000.0).round() as i32;
+        let at = held.at;
+        self.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(path, at, to), cx));
     }
 
     fn group(
