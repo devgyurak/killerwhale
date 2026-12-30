@@ -23,6 +23,7 @@ In short:
 - When it fails, it is tried again after a minute, then after twice as long each time, up to an hour. <!-- sync: crates/kw-app/src/backup.rs::RETRY=60_000 -->
 - The settings say why it failed. A line above the terminals says it, too, unless only the network is missing.
 - The key is in the keychain of the system, never the password, and neither is ever in a file of ours. Without a keychain only "Back up now" works. <!-- sync: crates/kw-vault/src/keychain.rs::SystemKeychain -->
+- The entry has the name of the data folder. That of `~/.killerwhale` counts for `~/.seiren` until another key is kept, and forgetting takes out both. <!-- sync: crates/kw-vault/src/keychain.rs::SystemKeychain -->
 - While backups move to another repository or get another password, the keychain has the old key and the new one. One is left once that is done, so a computer that dies meanwhile goes on with the backups that it had. Both stay when a backup fails, because it may have arrived, and until the user gives a password the next time: backups by themselves read the keychain and never write to it.
 - A daemon that ends waits for a backup as it does for a worktree, up to eight seconds. Then its git is asked to end, which takes its locks away, and ended by force after two seconds. The backup comes after the next start. <!-- sync: crates/kw-app/src/backup.rs::LAST_WORDS -->
 - The system is never made to ask for its own password while nobody has asked for a backup. A locked keychain is an error that is shown.

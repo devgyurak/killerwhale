@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kw_core::moving::{DATA, OLD_DATA};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 /// In the folder while it is being moved, so that the next start finishes what was cut off.
 const MARK: &str = "moving";
@@ -63,7 +64,7 @@ impl DataFolder {
             None => {}
         }
         // An empty folder, or that of somebody else, must not hide the data of the user.
-        let has_data = !is_gone(&new.join("state.db")) || !is_gone(&self.mark());
+        let has_data = !self.is_begun() && (!is_gone(&new.join("state.db")) || !is_gone(&self.mark()));
         if has_data || is_gone(&old) || self.is_linked() { new } else { old }
     }
 
@@ -73,21 +74,32 @@ impl DataFolder {
             return false;
         }
         let is_folder = self.old_place().symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        !is_gone(&self.mark()) || (is_folder && is_gone(&self.new_place()))
+        !is_gone(&self.mark()) || (is_folder && (is_gone(&self.new_place()) || self.is_begun()))
     }
 
-    /// Gives the folder its new name. Whoever calls has made sure that nobody uses it, and finishes the rest until it
-    /// removes the mark.
+    /// The new name has only the link that will stay in the old place. Something has stopped the move just before it.
+    fn is_begun(&self) -> bool {
+        std::fs::read_link(self.new_place()).is_ok_and(|to| to == Path::new(DATA))
+    }
+
+    /// Gives the folder its new name. The folder and a link to it change places in one step: at no time is there nothing
+    /// under the old name, where git would find worktrees missing, and somebody else could begin a new folder. Whoever
+    /// calls has made sure that nobody uses it, and finishes the rest until it removes the mark.
     pub fn rename(&self) -> std::io::Result<()> {
-        let mark = self.old_place().join(MARK);
+        let (new, old) = (self.new_place(), self.old_place());
+        let mark = old.join(MARK);
         std::fs::File::create(&mark)?.sync_all()?;
-        std::fs::rename(self.old_place(), self.new_place()).inspect_err(|_| {
-            // It says nothing in the old place, and the next move writes it again.
+        let put_link = || if self.is_begun() { Ok(()) } else { std::os::unix::fs::symlink(DATA, &new) };
+        let exchange = || renameat_with(CWD, &old, CWD, &new, RenameFlags::EXCHANGE).map_err(std::io::Error::from);
+        put_link().and_then(|()| exchange()).inspect_err(|_| {
+            // What is left of them says nothing, and the next move begins with them.
             let _ = std::fs::remove_file(&mark);
+            let _ = if self.is_begun() { std::fs::remove_file(&new) } else { Ok(()) };
         })
     }
 
-    /// Leaves a link in the old place: programs that run, repositories, and the history of shells know that one.
+    /// The link in the old place, should somebody have removed it before the move was finished: programs that run,
+    /// repositories, and the history of shells know that one.
     pub fn link(&self) -> std::io::Result<()> {
         if is_gone(&self.old_place()) { std::os::unix::fs::symlink(DATA, self.old_place()) } else { Ok(()) }
     }
@@ -151,7 +163,6 @@ mod tests {
         let home = home(&[".killerwhale/state.db"]);
         let data = DataFolder::new(home.path(), None);
         data.rename().unwrap();
-        data.link().unwrap();
 
         // When
         let asked = DataFolder::new(home.path(), Some(home.path().join(".killerwhale")));
@@ -172,5 +183,52 @@ mod tests {
 
         // Then
         assert_eq!((data.now(), data.is_due()), (home.path().join(".killerwhale"), false));
+    }
+
+    #[test]
+    fn given_folder_with_data_when_it_gets_its_new_name_then_the_old_one_leads_there_at_once() {
+        // Given
+        let home = home(&[".killerwhale/state.db"]);
+        let data = DataFolder::new(home.path(), None);
+
+        // When
+        data.rename().unwrap();
+
+        // Then
+        assert!(home.path().join(".seiren").symlink_metadata().unwrap().is_dir());
+        assert_eq!(std::fs::read_link(home.path().join(".killerwhale")).unwrap(), Path::new(".seiren"));
+        assert_eq!((data.now(), data.is_due()), (home.path().join(".seiren"), true));
+    }
+
+    #[test]
+    fn given_move_that_was_stopped_before_the_new_name_when_moving_again_then_it_is_moved() {
+        // Given
+        let home = home(&[".killerwhale/state.db", ".killerwhale/moving"]);
+        std::os::unix::fs::symlink(".seiren", home.path().join(".seiren")).unwrap();
+        let data = DataFolder::new(home.path(), None);
+        let before = (data.now(), data.is_due());
+
+        // When
+        data.rename().unwrap();
+
+        // Then
+        assert_eq!(before, (home.path().join(".killerwhale"), true));
+        assert_eq!(data.now(), home.path().join(".seiren"));
+        assert!(home.path().join(".seiren/state.db").is_file());
+    }
+
+    #[test]
+    fn given_name_that_is_taken_when_moving_then_both_folders_stay_as_they_are() {
+        // Given
+        let home = home(&[".killerwhale/state.db", ".seiren/song.txt"]);
+        let data = DataFolder::new(home.path(), None);
+
+        // When
+        let moved = data.rename();
+
+        // Then
+        assert!(moved.is_err());
+        assert!(home.path().join(".seiren/song.txt").is_file() && home.path().join(".killerwhale/state.db").is_file());
+        assert!(!home.path().join(".killerwhale/moving").exists());
     }
 }

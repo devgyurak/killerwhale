@@ -5,6 +5,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use support::{git, git_adapter, write};
 
@@ -113,4 +114,50 @@ fn given_worktree_whose_repository_is_gone_when_following_then_it_is_left_as_it_
     // Then
     let web = world.at("new/trees/fix/packages/web/main.ts");
     assert_eq!(std::fs::read_to_string(web).unwrap(), "two\n");
+}
+
+#[test]
+fn given_somebody_who_reads_the_link_of_git_all_the_time_when_following_then_it_is_never_empty() {
+    // Given
+    let world = world();
+    let (old, new, tree) = (world.at("old"), world.at("new"), world.at("new/trees/fix"));
+    std::fs::rename(&old, &new).unwrap();
+    std::os::unix::fs::symlink("new", &old).unwrap();
+    let app = world.at("app");
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    let link = app.join(".git/worktrees/fix/gitdir");
+
+    // When
+    let is_whole = std::thread::scope(|scope| {
+        let looking = scope.spawn(|| {
+            let look = || !std::fs::read(&link).unwrap_or_default().is_empty();
+            std::iter::repeat_with(look).take_while(|_| !is_done.load(Ordering::Relaxed)).all(|is_whole| is_whole)
+        });
+        (0..200).for_each(|_| {
+            std::fs::write(app.join("before"), format!("{}/trees/fix/.git\n", old.display())).unwrap();
+            std::fs::rename(app.join("before"), &link).unwrap();
+            git_adapter().follow_worktree(&tree, &[&old], &new).unwrap();
+        });
+        is_done.store(true, Ordering::Relaxed);
+        looking.join().unwrap()
+    });
+
+    // Then
+    assert!(is_whole);
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), format!("{}/.git\n", tree.display()));
+}
+
+#[test]
+fn given_worktree_with_relative_links_when_its_folder_has_moved_then_they_stay_relative() {
+    // Given
+    let world = world();
+    let link = world.at("app/.git/worktrees/fix/gitdir");
+    write(&link, "../../../../old/trees/fix/.git\n");
+    std::fs::rename(world.at("old"), world.at("new")).unwrap();
+
+    // When
+    world.follow("new/trees/fix");
+
+    // Then
+    assert_eq!(std::fs::read_to_string(link).unwrap(), "../../../../new/trees/fix/.git\n");
 }

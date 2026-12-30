@@ -17,10 +17,12 @@ In short:
 Before 0.2.0 it was `~/.killerwhale`. The first start with no daemon and no window on it moves it, with the worktrees in it. <!-- sync: crates/kw/src/moving.rs::settle -->
 
 1. Both locks are taken, so nobody uses it meanwhile. When a daemon or a window runs, the old folder stays in use until a later start. `kw hook` never moves anything.
-2. The folder gets its new name in one step, with a mark in it. When something stops the move after that, the next start sees the mark and does the rest.
-3. A link stays at `~/.killerwhale`. Terminals and agents that outlived their daemon, build folders, and repositories still know that name, and because of it `git worktree prune` never finds a worktree missing.
-4. Paths in the database change, in one transaction for each spelling of the folder.
-5. git is told the new place of each worktree, and of the submodules in it, which `git worktree repair` leaves out. A folder whose entry in the repository belongs to another worktree is left alone. <!-- sync: crates/kw-git/src/moved.rs::follow_worktree -->
+2. A mark is written into the folder. Then the folder and a link to it change places in one step of the system, so at no time is there nothing under the old name: `git worktree prune` never finds a worktree missing, and nobody can begin a new folder there. A disk that cannot do that keeps the old name. When something stops the move, the next start sees the mark and does the rest. <!-- sync: crates/kw-ipc/src/folder.rs::rename -->
+3. The link stays at `~/.killerwhale`. Terminals and agents that outlived their daemon, build folders, and repositories still know that name.
+4. Paths in the database change, in one transaction for each spelling of the folder. Only fields that have a path do, never what somebody has written. <!-- sync: crates/kw-core/src/moving.rs::FIELDS -->
+5. git is told the new place of each worktree, and of the submodules in it. `git worktree repair` is not used: it leaves the submodules out, and empties a file in place, at which moment a `git gc` would forget the worktree. A folder whose entry in the repository belongs to another worktree is left alone. <!-- sync: crates/kw-git/src/moved.rs::follow_worktree -->
+
+The key of automatic backups is found under the old name until another one is kept.
 
 A step that fails is written to `daemon.log` and tried again at the next start, and the daemon starts all the same. A `~/.seiren` without our data does not hide the old folder, and one that `KILLERWHALE_HOME` names is never moved.
 

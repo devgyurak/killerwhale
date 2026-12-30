@@ -6,6 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kw_app::ports::Keychain;
 use kw_core::backup::{Key, Recipe, Secret};
+use kw_core::moving::{DATA, OLD_DATA};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -58,6 +59,8 @@ pub struct SystemKeychain {
     which: Which,
     /// One entry for each data folder.
     account: String,
+    /// That of the usual data folder before it was moved. Its key counts until another one is kept.
+    older: Option<String>,
 }
 
 impl SystemKeychain {
@@ -68,21 +71,31 @@ impl SystemKeychain {
             Some(path) if cfg!(target_os = "macos") && path.starts_with('/') => Which::File(path.into()),
             Some(_) => Which::None,
         };
-        Self { which, account: home.to_string_lossy().into_owned() }
+        let name = |home: &Path| home.to_string_lossy().into_owned();
+        let older = home.ends_with(DATA).then(|| name(&home.with_file_name(OLD_DATA)));
+        Self { which, account: name(home), older }
     }
 }
 
 impl Keychain for SystemKeychain {
     fn keep(&self, keys: &[Key]) -> Result<(), String> {
-        system::keep(&self.which, &self.account, &written(keys)?)
+        system::keep(&self.which, &self.account, &written(keys)?)?;
+        // The new one is found first, so one that stays does no harm.
+        let _ = self.older.as_ref().map(|older| system::forget(&self.which, older));
+        Ok(())
     }
 
     fn keys(&self) -> Result<Vec<Key>, String> {
-        system::key(&self.which, &self.account)?.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
+        let mut found = system::key(&self.which, &self.account)?;
+        if let (None, Some(older)) = (&found, &self.older) {
+            found = system::key(&self.which, older)?;
+        }
+        found.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
     }
 
     fn forget(&self) -> Result<(), String> {
-        system::forget(&self.which, &self.account)
+        // The older one first: when the other one is gone it would count again.
+        self.older.iter().chain([&self.account]).try_for_each(|account| system::forget(&self.which, account))
     }
 }
 

@@ -47,7 +47,9 @@ fn given_documents_of_several_kinds_when_the_data_folder_is_moved_then_only_path
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
     let session = Change::Put { kind: "session", id: "s".into(), json: r#"{"cwd":"/h/.old/worktrees/w"}"#.into() };
-    store.commit(&[put("a", r#"{"root":"/h/app"}"#), session]).unwrap();
+    let mail = r#"{"body":"/h/.old/worktrees/w was the place"}"#;
+    let written = Change::Put { kind: "mail", id: "m".into(), json: mail.into() };
+    store.commit(&[put("a", r#"{"root":"/h/app"}"#), session, written]).unwrap();
 
     // When
     store.relocate(Path::new("/h/.old"), Path::new("/h/.new")).unwrap();
@@ -55,4 +57,5 @@ fn given_documents_of_several_kinds_when_the_data_folder_is_moved_then_only_path
     // Then
     assert_eq!(store.load("session").unwrap(), [("s".to_owned(), r#"{"cwd":"/h/.new/worktrees/w"}"#.to_owned())]);
     assert_eq!(store.load("project").unwrap(), [("a".to_owned(), r#"{"root":"/h/app"}"#.to_owned())]);
+    assert_eq!(store.load("mail").unwrap(), [("m".to_owned(), mail.to_owned())]);
 }

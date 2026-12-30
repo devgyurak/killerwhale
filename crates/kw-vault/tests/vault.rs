@@ -198,6 +198,32 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     assert_eq!((one.keys(), other.keys()), (Ok(vec![]), Ok(vec![some_key(3)])));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn given_key_of_the_old_data_folder_when_that_was_moved_then_it_is_found_until_another_one_takes_its_place() {
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("test.keychain");
+    let _open = CreateOptions::new().password("test").create(&file).unwrap();
+    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), file.to_str());
+    let (old, new) = (of(".killerwhale"), of(".seiren"));
+    old.keep(&[some_key(1)]).unwrap();
+
+    // When
+    let after_the_move = new.keys();
+    new.keep(&[some_key(2)]).unwrap();
+    let after_a_change = (old.keys(), new.keys());
+    old.keep(&[some_key(1)]).unwrap();
+    new.forget().unwrap();
+
+    // Then
+    assert_eq!(after_the_move, Ok(vec![some_key(1)]));
+    assert_eq!(after_a_change, (Ok(vec![]), Ok(vec![some_key(2)])));
+    assert_eq!((old.keys(), new.keys()), (Ok(vec![]), Ok(vec![])));
+}
+
 #[test]
 fn given_password_with_an_accent_when_another_system_writes_it_in_two_signs_then_the_key_is_the_same() {
     // Given

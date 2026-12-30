@@ -18,43 +18,43 @@ pub fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
-/// A stored document with every path in `from` changed to the one in `to`. None when it has no such path. Only a text that
-/// begins with the path counts: in the middle of what somebody has written it may be anything.
+/// Fields of stored documents that have a whole path. Everything else may be what somebody has written, and stays.
+const FIELDS: &[&str] = &["root", "start_dir", "path", "cwd", "repo"];
+
+/// A stored document with the paths in `from` changed to those in `to`. None when it has no such path.
 pub fn relocated(json: &str, from: &Path, to: &Path) -> Option<String> {
     let mut document = serde_json::from_str(json).ok()?;
     relocate(&mut document, from, to).then(|| document.to_string())
 }
 
 fn relocate(value: &mut Value, from: &Path, to: &Path) -> bool {
-    let text = |text: &str| rebased(Path::new(text), from, to)?.into_os_string().into_string().ok();
     match value {
-        Value::String(own) => text(own).map(|new| *own = new).is_some(),
-        Value::Array(items) => match bytes(items).and_then(|own| rebased(&own, from, to)) {
-            Some(new) => {
-                *items = new.as_os_str().as_bytes().iter().map(|byte| Value::from(*byte)).collect();
-                true
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| relocate(item, from, to) | changed),
+        Value::Object(fields) => fields.iter_mut().fold(false, |changed, (name, field)| {
+            let new = if FIELDS.contains(&name.as_str()) { moved(field, from, to) } else { None };
+            let is_moved = new.is_some();
+            if let Some(new) = new {
+                *field = new;
             }
-            None => items.iter_mut().fold(false, |changed, item| relocate(item, from, to) | changed),
-        },
-        Value::Object(fields) => {
-            let keys: Vec<_> = fields.keys().filter_map(|key| Some((key.clone(), text(key)?))).collect();
-            let has_keys = !keys.is_empty();
-            for (old, new) in keys {
-                if let Some(field) = fields.remove(&old) {
-                    fields.insert(new, field);
-                }
-            }
-            fields.values_mut().fold(has_keys, |changed, field| relocate(field, from, to) | changed)
-        }
+            is_moved | relocate(field, from, to) | changed
+        }),
         _ => false,
+    }
+}
+
+fn moved(path: &Value, from: &Path, to: &Path) -> Option<Value> {
+    match path {
+        Value::String(own) => rebased(Path::new(own), from, to)?.into_os_string().into_string().ok().map(Value::from),
+        Value::Array(items) => {
+            let new = rebased(&bytes(items)?, from, to)?;
+            Some(new.as_os_str().as_bytes().iter().copied().map(Value::from).collect())
+        }
+        _ => None,
     }
 }
 
 /// A path that is not UTF-8 is stored as its bytes (`any_path`).
 fn bytes(items: &[Value]) -> Option<PathBuf> {
-    if items.first().and_then(Value::as_u64) != Some(u64::from(b'/')) {
-        return None;
-    }
     let bytes: Option<Vec<u8>> = items.iter().map(|item| u8::try_from(item.as_u64()?).ok()).collect();
     Some(OsString::from_vec(bytes?).into())
 }
@@ -90,8 +90,7 @@ mod tests {
     #[rstest]
     #[case::the_folder_itself(r#"{"path":"/h/.old"}"#, r#"{"path":"/h/.new"}"#)]
     #[case::below_it(r#"{"a":[{"cwd":"/h/.old/worktrees/w/src"}]}"#, r#"{"a":[{"cwd":"/h/.new/worktrees/w/src"}]}"#)]
-    #[case::name_of_a_field(r#"{"/h/.old/w":1}"#, r#"{"/h/.new/w":1}"#)]
-    #[case::not_utf8("[47,104,47,46,111,108,100,47,255]", "[47,104,47,46,110,101,119,47,255]")]
+    #[case::not_utf8(r#"{"path":[47,104,47,46,111,108,100,47,255]}"#, r#"{"path":[47,104,47,46,110,101,119,47,255]}"#)]
     #[case::among_others(
         r#"{"cwd":"/h/.old/w","n":18446744073709551615}"#,
         r#"{"cwd":"/h/.new/w","n":18446744073709551615}"#
@@ -114,7 +113,8 @@ mod tests {
     #[case::longer_name(r#"{"path":"/h/.older/w"}"#)]
     #[case::in_a_sentence(r#"{"task":"look at /h/.old/w"}"#)]
     #[case::elsewhere(r#"{"path":"/w/.old"}"#)]
-    #[case::numbers("[47,1000]")]
+    #[case::numbers(r#"{"path":[47,1000]}"#)]
+    #[case::words_of_somebody(r#"{"body":"/h/.old/w was the place","task":"/h/.old/w"}"#)]
     #[case::broken("{")]
     fn given_document_without_such_a_path_when_relocating_then_it_is_left_alone(#[case] json: &str) {
         // Given

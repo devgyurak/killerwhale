@@ -1,11 +1,14 @@
 //! Puts right what git keeps about a worktree whose folder has moved with the folder around it.
 
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::GitError;
 use kw_core::moving::{plain, rebased, way};
 
 use crate::run::Invocation;
+use crate::snapshot::io_failed;
 use crate::{SystemGit, output_path, real, record_path};
 
 /// Submodules can be in folders, and have submodules themselves.
@@ -29,6 +32,25 @@ fn modules(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// `git worktree repair` empties the file before it writes it. A `git worktree prune` that looks at it just then, which
+/// also `git gc` runs, takes the worktree for broken and forgets it, however new it is.
+fn replace(file: &Path, link: &Path) -> std::io::Result<()> {
+    let new = file.with_extension(format!("new-{}", std::process::id()));
+    let mut line = link.as_os_str().as_bytes().to_vec();
+    line.push(b'\n');
+    let write = || {
+        let mut written = std::fs::File::create(&new)?;
+        written.set_permissions(file.metadata()?.permissions())?;
+        written.write_all(&line)?;
+        written.sync_all()?;
+        std::fs::rename(&new, file)
+    };
+    write().inspect_err(|_| {
+        // Git does not look at it.
+        let _ = std::fs::remove_file(&new);
+    })
+}
+
 impl SystemGit {
     /// `worktree` was in one of the folders `from`, which is `to` now. Changes nothing when git knows it already, when its
     /// repository is not there, or when that has another worktree under the same name.
@@ -41,10 +63,11 @@ impl SystemGit {
         let entry = entry.as_path();
         let now = |path: &Path| from.iter().find_map(|from| rebased(path, from, to));
         let Ok(back) = std::fs::read(entry.join("gitdir")) else { return Ok(()) };
-        let back = plain(&entry.join(output_path(&back)));
-        let is_own = now(&back).as_deref() == Some(&worktree.join(".git"));
-        if is_own {
-            self.ok(Invocation::write(worktree, &["worktree", "repair", "--"]).arg(worktree))?;
+        let back = output_path(&back);
+        let own = worktree.join(".git");
+        if now(&plain(&entry.join(&back))).as_ref() == Some(&own) {
+            let own = if back.is_absolute() { own } else { way(entry, &own) };
+            replace(&entry.join("gitdir"), &own).map_err(|e| io_failed("tell git where a worktree is", e))?;
         }
         let mut submodules = Vec::new();
         modules(&entry.join("modules"), DEEPEST, &mut submodules);
@@ -54,7 +77,7 @@ impl SystemGit {
         Ok(())
     }
 
-    /// `git worktree repair` leaves them out, and then git finds no working tree for them. In their own folder it does not
+    /// Without this git finds no working tree for them. In their own folder it does not
     /// even start, so it is asked in the `worktree`.
     fn follow_submodule(
         &self,

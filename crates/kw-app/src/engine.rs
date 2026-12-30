@@ -557,6 +557,27 @@ impl Engine {
         )
     }
 
+    /// Where something starts that somebody asks for.
+    fn folder_for(
+        &self,
+        caller: &Caller,
+        dir: Option<PathBuf>,
+        workspace: Option<&Workspace>,
+    ) -> Result<PathBuf, Failure> {
+        match (dir, workspace) {
+            (Some(dir), _) if dir.is_absolute() => Ok(dir),
+            (Some(dir), _) => {
+                caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
+                    Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
+                })
+            }
+            (None, Some(workspace)) => Ok(self.start_dir(workspace)),
+            (None, None) => {
+                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))
+            }
+        }
+    }
+
     /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
     fn create_session(
         &self,
@@ -566,16 +587,7 @@ impl Engine {
         id: Option<SessionId>,
     ) -> Result<Session, Failure> {
         let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
-        let dir = match (new.dir, &given) {
-            (Some(dir), _) if dir.is_absolute() => dir,
-            (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
-                Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
-            })?,
-            (None, Some(workspace)) => self.start_dir(workspace),
-            (None, None) => {
-                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))?
-            }
-        };
+        let dir = self.folder_for(caller, new.dir, given.as_ref())?;
         let dir = self.real(&dir)?;
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
@@ -613,16 +625,14 @@ impl Engine {
         if let Some(left) = left {
             return Err(still_runs(left));
         }
-        let of_workspace = || {
-            let view = self.view();
-            let own = view.workspaces.iter().find(|w| Some(&w.id) == new.workspace.as_ref());
-            own.map(|w| w.path.as_path().to_path_buf())
+        let resume = match new.resume {
+            Some(talk) => {
+                let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
+                let dir = self.folder_for(caller, new.dir.clone(), given.as_ref())?;
+                Some(self.programs.resuming(new.kind, &talk, &dir))
+            }
+            None => None,
         };
-        let dir = new.dir.clone().or_else(of_workspace);
-        let resume = new.resume.map(|talk| match &dir {
-            Some(dir) => self.programs.resuming(new.kind, &talk, dir),
-            None => talk,
-        });
         let options =
             LaunchOptions { prompt: new.prompt, model: new.model, resume, extra: self.programs.reporting(new.kind) };
         let command = new.kind.launch(&options);

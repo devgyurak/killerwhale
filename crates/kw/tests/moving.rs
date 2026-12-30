@@ -231,3 +231,31 @@ fn given_agent_in_a_worktree_when_the_folder_was_moved_then_its_conversation_goe
     assert!(resumed.contains("--killerwhale-worktrees-app-fix/talk-1.jsonl"), "{told}");
     assert!(Path::new(resumed).is_file(), "{told}");
 }
+
+#[test]
+fn given_project_that_starts_in_a_subfolder_when_an_agent_goes_on_in_a_worktree_then_its_talk_is_found_from_there() {
+    // Given
+    let home = Home::new();
+    home.world.tool("claude", CLAUDE);
+    home.kw("", &["project", "rm", "app"]);
+    home.kw("app/packages/web", &["project", "add"]);
+    let folder = |dir: &Path| dir.to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let root = home.world.path(&home.tree());
+    let (near, far) = (folder(&root), folder(Path::new("/w/before/packages/web")));
+    let write = |project: &str| {
+        let project = home.world.path(".claude").join("projects").join(project);
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("talk-1.jsonl"), "{}\n").unwrap();
+    };
+    write(&near);
+    write(&far);
+
+    // When
+    home.kw("", &["agent", "start", "claude", "--worktree", "fix", "--resume", "talk-1"]);
+
+    // Then
+    let file = home.world.path("claude.txt");
+    home.world.until("the agent runs", || file.exists());
+    let told = std::fs::read_to_string(file).unwrap();
+    assert!(told.contains("/talk-1.jsonl\n"), "{told}");
+}
