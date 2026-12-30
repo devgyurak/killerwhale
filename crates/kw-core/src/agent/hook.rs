@@ -323,6 +323,7 @@ const CONTINUATION: &str = "this session is being continued from a previous conv
 const OWN_BEGINNINGS: &[&str] = &[
     "<channel source=",
     "[request interrupted",
+    "[system notification - not user input]",
     "a message arrived from ",
     "another claude session sent a message",
     "no response requested.",
@@ -776,7 +777,7 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
                 if !block.starts_with("<task-notification>") {
                     continue;
                 }
-                if block.contains("</result>") && !block.contains("<result>") {
+                if block.contains("</result>") != block.contains("<result>") {
                     continue;
                 }
                 let Some((id, ended)) = notification_task(block) else { continue };
@@ -1549,7 +1550,39 @@ mod tests {
         let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
 
         // Then
+        assert_eq!(report.signal, Some(Signal::OwnTurn));
+        assert!(report.task.is_none());
         assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_two_quoted_notifications_before_prose_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes <task-notification><task-id>b1</task-id><status>completed</status></task-notification><task-notification><task-id>b2</task-id><status>completed</status></task-notification> then prose</result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_quoted_notification_before_prose_and_real_block_when_read_then_both_real_ids_count() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes <task-notification><task-id>b1</task-id><status>completed</status></task-notification> then prose</result></task-notification><task-notification><task-id>c</task-id><status>completed</status><summary>c</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "c"]);
     }
 
     #[test]

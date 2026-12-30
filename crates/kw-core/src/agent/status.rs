@@ -255,6 +255,9 @@ pub struct Status {
     /// Grok completion messages that matched no running id, so a late start can be ignored.
     #[serde(skip)]
     grok_finished: Vec<String>,
+    /// Tracked background subagents that ended and whose notification is still owed.
+    #[serde(default)]
+    owed_notifications: Vec<String>,
     /// Number of finished turns, to notice a whole turn between two glances.
     #[serde(default)]
     finishes: u64,
@@ -313,6 +316,7 @@ impl Status {
             grok_shells: Vec::new(),
             grok_unknown: false,
             grok_finished: Vec::new(),
+            owed_notifications: Vec::new(),
             finishes: 0,
             before_ask: None,
             title_worked: false,
@@ -633,6 +637,9 @@ impl Status {
             saved_done = saved.background_done;
         }
         changed |= removed_saved;
+        let before_owed = self.owed_notifications.len();
+        self.owed_notifications.retain(|known| known != id);
+        changed |= self.owed_notifications.len() != before_owed;
         if saved_done {
             self.saved = None;
         }
@@ -1257,6 +1264,7 @@ impl Status {
                 self.grok_shells.clear();
                 self.grok_unknown = false;
                 self.grok_finished.clear();
+                self.owed_notifications.clear();
                 self.waiting_on_subagents = false;
                 self.enter(Activity::Idle, now);
                 if had_background {
@@ -1370,6 +1378,11 @@ impl Status {
                                 }
                             }
                         }
+                        for id in std::mem::take(&mut self.owed_notifications) {
+                            if !owed.contains(&id) {
+                                owed.push(id);
+                            }
+                        }
                     }
                     if !background && outcome == Outcome::Completed && !owed.is_empty() {
                         self.saved = None;
@@ -1422,7 +1435,13 @@ impl Status {
             }
             Signal::ChildFinished { background } => {
                 if let Some(id) = call.agent.as_deref() {
+                    let tracked = self.started_background.iter().any(|known| known == id)
+                        || self.waiting_tasks.iter().any(|known| known == id)
+                        || self.saved.as_ref().is_some_and(|saved| saved.tasks.iter().any(|known| known == id));
                     self.background_ended(Some(id));
+                    if tracked && !self.owed_notifications.iter().any(|known| known == id) {
+                        self.owed_notifications.push(id.to_owned());
+                    }
                     if self.background_done {
                         self.background_done_at.get_or_insert(now);
                     }
@@ -3893,6 +3912,42 @@ mod tests {
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
         assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_started_background_subagent_when_it_stops_before_empty_stop_then_grace_wait_owes_notification() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("a1"));
+
+        // When
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 2);
+        let stopped = (status.started_background.clone(), status.owed_notifications.clone());
+        status.apply(DONE, Source::Hook, 3);
+
+        // Then
+        assert_eq!(stopped, (Vec::new(), vec!["a1".to_owned()]));
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+        assert!(status.grace);
+        assert_eq!(status.waiting_tasks, ["a1"]);
+    }
+
+    #[test]
+    fn given_saved_tracked_subagent_when_it_stops_before_empty_stop_then_grace_wait_owes_notification() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("a1"));
+        status.apply(DONE, Source::Hook, 2);
+        status.apply(Signal::NewTurn, Source::Hook, 3);
+
+        // When
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 4);
+        status.apply(DONE, Source::Hook, 5);
+
+        // Then
+        assert_eq!((status.activity, status.pending), (Activity::Background, Some(Outcome::Completed)));
+        assert!(status.grace);
+        assert_eq!(status.waiting_tasks, ["a1"]);
     }
 
     #[test]
