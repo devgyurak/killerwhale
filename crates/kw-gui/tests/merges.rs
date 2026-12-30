@@ -215,6 +215,7 @@ fn given_conflict_comparison_when_choosing_classes_then_the_saved_preference_sta
     desk.settle();
 
     // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
     assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 

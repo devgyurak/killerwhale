@@ -257,6 +257,10 @@ fn retry_branch(
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
         }
+        Request::Look { look: Look::ChangeAt { path, .. }, .. } => {
+            let files: Vec<_> = (path == Path::new(LATER_FILE)).then(|| changed(LATER_FILE)).into_iter().collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
         Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
             Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
         }
@@ -734,7 +738,7 @@ fn given_delayed_file_list_when_clicking_a_class_member_then_its_lines_open_when
 }
 
 #[test]
-fn given_outdated_list_when_a_member_is_waiting_then_the_queued_refresh_still_opens_it() {
+fn given_outdated_list_when_a_member_is_chosen_then_the_queued_refresh_keeps_it_open() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
     let settings = Settings { review, ..Settings::default() };

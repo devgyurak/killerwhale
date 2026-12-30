@@ -997,6 +997,7 @@ fn given_capped_hidden_list_when_conflicts_cannot_be_checked_then_the_blind_note
     let mut desk = desk_with(selected("ws_2"), crowd(), capped_blind_conflict);
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
+    assert!(listed(&desk).contains(&"z.txt: ws_2 (unknown)".to_owned()));
 
     // When
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);

@@ -98,6 +98,11 @@ pub struct Review {
     listed: Vec<(ChangedFile, Comparison)>,
     /// Which pinned refresh round is newest.
     refresh_id: u64,
+    /// Whether this review is in the visible tab.
+    in_view: bool,
+    /// Whether a pinned refresh is already running, and whether another one was asked for.
+    refresh_in_flight: bool,
+    refresh_again: bool,
     /// A selected destination could not be opened.
     open_error: Option<String>,
     /// A queued member destination should switch to lines once it resolves.
@@ -221,6 +226,9 @@ impl Review {
             extra: Vec::new(),
             listed: Vec::new(),
             refresh_id: 0,
+            in_view: true,
+            refresh_in_flight: false,
+            refresh_again: false,
             open_error: None,
             awaited_lines: false,
             navigation: 0,
@@ -242,10 +250,20 @@ impl Review {
         self
     }
 
+    /// Tells whether this review is in the visible tab, so hidden ones do not poll pinned files.
+    pub fn set_in_view(&mut self, is_in_view: bool, cx: &mut Context<Self>) {
+        if self.in_view != is_in_view {
+            self.in_view = is_in_view;
+            if is_in_view && !self.extra.is_empty() {
+                self.refresh_pinned(cx);
+            }
+        }
+    }
+
     /// The working tree is like this now.
     pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
         if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
-            if !self.extra.is_empty() {
+            if !self.extra.is_empty() && self.in_view {
                 self.refresh_pinned(cx);
             }
             return;
@@ -348,11 +366,23 @@ impl Review {
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
             let is_shown = self.show_place(&path, line, is_gone, cx);
-            if is_shown {
+            let staged_only = is_shown
+                && self.scope == Scope::Uncommitted
+                && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+                && !self
+                    .sheet
+                    .sections()
+                    .iter()
+                    .any(|section| section.file.area == Area::Changes && section.file.path == path);
+            if is_shown && !staged_only {
+                self.navigation = self.navigation.wrapping_add(1);
                 self.open_error = None;
                 if std::mem::take(&mut self.awaited_lines) {
                     self.show_lines(cx);
                 }
+            } else if is_shown && staged_only {
+                self.awaited = Some((path.clone(), line, is_gone));
+                self.resolve_uncommitted(path, line, is_gone, cx);
             } else if self.is_outdated {
                 self.awaited = Some((path, line, is_gone));
             } else if self.scope == Scope::Uncommitted {
@@ -366,9 +396,14 @@ impl Review {
     }
 
     fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
-        if self.extra.is_empty() {
+        if self.extra.is_empty() || !self.in_view {
             return;
         }
+        if self.refresh_in_flight {
+            self.refresh_again = true;
+            return;
+        }
+        self.refresh_in_flight = true;
         self.refresh_id = self.refresh_id.wrapping_add(1);
         let token = self.refresh_id;
         let mut paths: Vec<PathBuf> = Vec::new();
@@ -385,8 +420,17 @@ impl Review {
         };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
         cx.spawn(async move |review, cx| {
-            let Ok(reply) = reply.recv().await else { return };
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    review.refresh_in_flight = false;
+                    review.refresh_again = false;
+                    review.error = Some(t!("The file could not be read").to_owned());
+                    cx.notify();
+                });
+                return;
+            };
             let _ = review.update(cx, |review, cx| {
+                review.refresh_in_flight = false;
                 if review.refresh_id != token {
                     return;
                 }
@@ -410,8 +454,14 @@ impl Review {
                         .filter(|file| file.area != Area::Conflicts && matches(file))
                         .map(|file| (file, set.comparison.clone()))
                         .collect(),
-                    _ => return,
+                    _ => {
+                        review.refresh_again = false;
+                        review.error = Some(t!("The file could not be read").to_owned());
+                        cx.notify();
+                        return;
+                    }
                 };
+                review.error = None;
                 let old = review.extra.clone();
                 let changed_keys: Vec<Key> = replacements
                     .iter()
@@ -446,6 +496,10 @@ impl Review {
                     {
                         review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
                     }
+                }
+                let again = std::mem::take(&mut review.refresh_again);
+                if again && !review.extra.is_empty() && review.in_view {
+                    review.refresh_pinned(cx);
                 }
                 cx.notify();
             });
@@ -584,7 +638,17 @@ impl Review {
         let look = Look::ChangeAt { scope, path: path.clone() };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
         cx.spawn(async move |review, cx| {
-            let Ok(reply) = reply.recv().await else { return };
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.navigation != token {
+                        return;
+                    }
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
+                    cx.notify();
+                });
+                return;
+            };
             let _ = review.update(cx, |review, cx| {
                 if review.navigation != token {
                     return;
@@ -631,12 +695,27 @@ impl Review {
         let look = Look::ChangesAt { path: path.clone() };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
         cx.spawn(async move |review, cx| {
-            let Ok(reply) = reply.recv().await else { return };
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.navigation != token {
+                        return;
+                    }
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
+                    cx.notify();
+                });
+                return;
+            };
             let _ = review.update(cx, |review, cx| {
                 if review.navigation != token {
                     return;
                 }
-                let Ok(Reply::WorkingTree(tree)) = reply else { return };
+                let Ok(Reply::WorkingTree(tree)) = reply else {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = false;
+                    cx.notify();
+                    return;
+                };
                 let files: Vec<_> = tree
                     .files
                     .into_iter()
@@ -833,11 +912,19 @@ impl Review {
     /// A switch or the command for classes, which changes the saved preference.
     pub fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
         if self.only.is_some() {
+            self.clear_destination();
+            let before = self.shows_classes();
+            self.preview_lines = false;
+            self.local_classes = shows;
+            if before != self.shows_classes() {
+                cx.notify();
+            }
             return;
         }
         if !self.store.read(cx).may_change_settings() {
             return;
         }
+        self.clear_destination();
         if self.store.read(cx).settings.review.shows_classes != shows {
             self.store.update(cx, |store, cx| {
                 store.change_settings(|settings| settings.review.shows_classes = shows, cx);

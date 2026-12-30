@@ -574,6 +574,7 @@ impl Shell {
         let (shows_merges, shows_all) = (shown.contains(&&Content::Merges), shown.contains(&&Content::Overlay));
         self.merges.update(cx, |merges, cx| merges.show(shows_merges, cx));
         self.overlay.update(cx, |all, cx| all.show(shows_all, cx));
+        self.mark_review_views(cx);
         // A view without a tab is not kept in memory.
         let layouts = &self.store.read(cx).ui.layouts;
         let has_tab = |open: &OpenReview| {
@@ -860,9 +861,29 @@ impl Shell {
         selected.is_some_and(|it| outcomes.digest(&it.id).is_some() && outcomes.pull(&it.id).is_some())
     }
 
+    fn mark_review_views(&mut self, cx: &mut Context<Self>) {
+        let (selected, shown) = {
+            let store = self.store.read(cx);
+            let selected = store.selected().map(|workspace| workspace.id.clone());
+            let shown: Vec<_> = store
+                .layout()
+                .into_iter()
+                .flat_map(Layout::groups)
+                .filter_map(|group| Some(group.visible()?.content.clone()))
+                .collect();
+            (selected, shown)
+        };
+        for open in &self.reviews {
+            let in_view = selected.as_ref() == Some(&open.workspace)
+                && shown.iter().any(|content| matches!(content, Content::Review(scope) if *scope == open.scope));
+            open.view.update(cx, |view, cx| view.set_in_view(in_view, cx));
+        }
+    }
+
     /// Hands the newest state of the working tree to the views of its changes.
     fn follow_tree(&mut self, cx: &mut Context<Self>) {
         self.tell_changes(cx);
+        self.mark_review_views(cx);
         for open in &self.reviews {
             let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
             if let Some(tree) = tree {
@@ -990,11 +1011,37 @@ impl Shell {
     pub fn shows_classes(&self, cx: &App) -> bool {
         let store = self.store.read(cx);
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        if matches!(front, Some(Content::Merges))
+            && let Some(side) = self.clash.as_ref().and_then(|clash| clash.reviews().next())
+        {
+            return side.read(cx).shows_classes();
+        }
         let (Some(Content::Review(scope)), Some(workspace)) = (front, store.selected()) else { return false };
         let is_it = |open: &&OpenReview| open.workspace == workspace.id && open.scope == *scope;
         let open = self.reviews.iter().find(is_it);
         // One that is not made yet begins with the settings.
         open.map_or(store.settings.review.shows_classes, |open| open.view.read(cx).shows_classes())
+    }
+
+    /// Switches the class diagram of a conflict comparison locally, away from the saved preference.
+    fn toggle_clash_classes(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.store.read(cx).layout().and_then(Layout::current).map(|tab| &tab.content),
+            Some(Content::Merges)
+        ) {
+            return;
+        }
+        let Some(shows) =
+            self.clash.as_ref().and_then(|clash| clash.reviews().next()).map(|review| !review.read(cx).shows_classes())
+        else {
+            return;
+        };
+        if let Some(clash) = self.clash.as_ref() {
+            for review in clash.reviews() {
+                review.update(cx, |review, cx| review.choose_classes(shows, cx));
+            }
+        }
+        cx.notify();
     }
 
     pub fn overlay(&self) -> &Entity<Overlay> {
@@ -1847,6 +1894,17 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewClasses, window, cx| shell.review_classes(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewBranch, window, cx| {
                 shell.review_branch(window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &crate::review::ToggleClasses, _, cx| {
+                if matches!(
+                    shell.store.read(cx).layout().and_then(Layout::current).map(|tab| &tab.content),
+                    Some(Content::Merges)
+                ) {
+                    shell.toggle_clash_classes(cx);
+                } else if let Some(view) = shell.review_shown(cx) {
+                    let shows = !view.read(cx).shows_classes();
+                    view.update(cx, |view, cx| view.choose_classes(shows, cx));
+                }
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))

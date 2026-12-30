@@ -315,6 +315,17 @@ pub fn lay_files_with_caps<'a>(
                 }
             }
         }
+        if workspaces.len() > 1 && !capped.is_empty() {
+            let unverified = match clashes.findings {
+                None => true,
+                Some(findings) => capped.iter().any(|id| {
+                    workspaces.contains(id) && (!findings.looked_at.contains(id) || findings.blind_to(id).is_some())
+                }),
+            };
+            if unverified {
+                unknown = true;
+            }
+        }
         if !pairs.is_empty() {
             fit = Fit::Conflicts(pairs);
         } else if unknown {
