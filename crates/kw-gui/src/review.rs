@@ -317,6 +317,11 @@ impl Review {
         self
     }
 
+    /// Whether this review is in the visible tab.
+    pub fn is_in_view(&self) -> bool {
+        self.in_view
+    }
+
     /// Tells whether this review is in the visible tab, so hidden ones do not poll pinned files.
     pub fn set_in_view(&mut self, is_in_view: bool, cx: &mut Context<Self>) {
         if self.in_view != is_in_view {
@@ -672,7 +677,9 @@ impl Review {
     }
 
     fn clear_destination(&mut self) {
-        self.preview_before = self.preview_lines;
+        if !self.preview_lines {
+            self.preview_before = self.preview_lines;
+        }
         self.awaited = None;
         self.wanted = None;
         self.goal = None;
@@ -1139,6 +1146,9 @@ impl Review {
     /// A switch or the command for classes, which changes the saved preference.
     pub fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
         if self.only.is_some() {
+            if self.shows_classes() == shows {
+                return;
+            }
             self.clear_destination();
             let before = self.shows_classes();
             self.preview_lines = false;
@@ -1158,10 +1168,12 @@ impl Review {
             self.awaited_lines = false;
             if shows {
                 self.preview_lines = false;
+                self.preview_before = false;
                 self.local_classes = !self.style.shows_classes;
             } else {
                 self.local_classes = false;
                 self.preview_lines = self.style.shows_classes;
+                self.preview_before = self.preview_lines;
             }
             self.store.update(cx, |store, cx| store.change_settings(|_| {}, cx));
             if before != self.shows_classes() {

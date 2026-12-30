@@ -918,6 +918,9 @@ impl Shell {
             .flat_map(|clash| clash.sides().map(|(workspace, review)| (workspace.clone(), review.clone())))
             .collect();
         for (workspace, review) in sides {
+            if !review.read(cx).is_in_view() {
+                continue;
+            }
             let tree = self.trees.read(cx).of(&workspace).and_then(|known| known.tree.clone());
             if let Some(tree) = tree {
                 review.update(cx, |view, cx| view.follow(&tree, cx));

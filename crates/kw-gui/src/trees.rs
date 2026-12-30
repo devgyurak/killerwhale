@@ -54,7 +54,9 @@ impl Trees {
     }
 
     /// Follows these workspaces from now on, or none.
-    pub fn watch(&mut self, workspaces: Vec<WorkspaceId>, cx: &mut Context<Self>) {
+    pub fn watch(&mut self, mut workspaces: Vec<WorkspaceId>, cx: &mut Context<Self>) {
+        workspaces.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+        workspaces.dedup();
         if self.watched == workspaces {
             return;
         }
