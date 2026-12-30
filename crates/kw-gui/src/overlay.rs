@@ -80,6 +80,7 @@ pub struct Overlay {
     is_shown: bool,
     is_window_active: bool,
     shows_classes: bool,
+    saved_classes: bool,
     project: Option<ProjectId>,
     /// What each is compared with, from where it left this.
     base: Option<String>,
@@ -149,6 +150,7 @@ impl Overlay {
             is_shown: false,
             is_window_active: true,
             shows_classes,
+            saved_classes: shows_classes,
             project: None,
             base: None,
             error: None,
@@ -590,6 +592,15 @@ impl Overlay {
         self.shows_classes = shows_classes;
         self.wake(cx);
         cx.notify();
+    }
+
+    /// Applies a saved preference change without discarding a local choice made while it was unreadable.
+    pub fn sync_shows_classes(&mut self, shows_classes: bool, cx: &mut Context<Self>) {
+        if self.saved_classes == shows_classes {
+            return;
+        }
+        self.saved_classes = shows_classes;
+        self.set_shows_classes(shows_classes, cx);
     }
 
     fn switch_classes(&mut self, shows_classes: bool, cx: &mut Context<Self>) {

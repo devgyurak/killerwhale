@@ -80,10 +80,13 @@ impl<'a> Clashes<'a> {
 }
 
 fn fit(name: &Path, by: &[FileShare], clashes: &Clashes<'_>) -> Fit {
-    fit_with(name, by, clashes, None, None, None, None)
+    fit_with(name, by, clashes, None, None, None, None, None)
 }
 
+type Visible<'a> = &'a dyn Fn(&WorkspaceId, &Path) -> bool;
+
 /// `findings` are those of the last look for conflicts. None when nobody has looked.
+#[expect(clippy::too_many_arguments, reason = "the optional views shared by the full and isolated overlays")]
 fn fit_with(
     name: &Path,
     by: &[FileShare],
@@ -92,6 +95,7 @@ fn fit_with(
     originals: Option<&[PathBuf]>,
     hidden: Option<&HashSet<&WorkspaceId>>,
     capped: Option<&HashSet<&WorkspaceId>>,
+    visible: Option<Visible<'_>>,
 ) -> Fit {
     let (mut conflicts, mut is_unknown) = (Vec::new(), false);
     let mut check = |at: usize, other_at: usize| -> bool {
@@ -168,14 +172,23 @@ fn fit_with(
                 if !known {
                     conflicts.push(pair);
                 }
-            } else if capped.is_some_and(|capped| capped.contains(other))
-                || by.iter().any(|share| share.workspace == *other)
-                    && clash.conflict.count as usize > clash.conflict.files.len()
-            {
-                is_unknown = true;
+            } else {
+                let truncated = clash.conflict.count as usize > clash.conflict.files.len();
+                let file_shown = clash
+                    .conflict
+                    .files
+                    .iter()
+                    .any(|file| visible.is_some_and(|visible| visible(other, file.0.as_path())));
+                let capped_other = capped.is_some_and(|capped| capped.contains(other));
+                if (capped_other && (!file_shown || truncated))
+                    || (by.iter().any(|share| share.workspace == *other) && truncated)
+                {
+                    is_unknown = true;
+                }
             }
         }
     }
+    let mut may_share = false;
     if let Some(capped) = capped
         && !capped.is_empty()
     {
@@ -187,6 +200,10 @@ fn fit_with(
                 || by.iter().any(|share| unverified(&share.workspace))
             {
                 is_unknown = true;
+            } else if by.iter().all(|share| share.workspace == by[0].workspace)
+                && capped.iter().any(|workspace| !by.iter().any(|share| &share.workspace == *workspace))
+            {
+                may_share = true;
             }
         } else {
             is_unknown = true;
@@ -195,7 +212,7 @@ fn fit_with(
     match () {
         () if !conflicts.is_empty() => Fit::Conflicts(conflicts),
         () if is_unknown => Fit::Unknown,
-        () if by.iter().all(|share| share.workspace == by[0].workspace) => Fit::Alone,
+        () if by.iter().all(|share| share.workspace == by[0].workspace) && !may_share => Fit::Alone,
         () => Fit::Fits,
     }
 }
@@ -289,6 +306,16 @@ pub fn lay_files_with_caps<'a>(
 ) -> Vec<SharedFile> {
     let layers: Vec<_> = layers.into_iter().collect();
     let workspaces: HashSet<&WorkspaceId> = layers.iter().map(|(id, _)| *id).collect();
+    let visible: HashMap<&WorkspaceId, HashSet<&Path>> = layers
+        .iter()
+        .map(|(id, files)| {
+            let paths = files
+                .iter()
+                .flat_map(|file| [Some(file.path.as_path()), file.original.as_deref()].into_iter().flatten())
+                .collect();
+            (*id, paths)
+        })
+        .collect();
     let clashes = Clashes::new(findings);
     let shared = |(name, by): (&Path, Vec<FileShare>)| {
         let is_agreed = by.iter().all(|share| share.path == by[0].path);
@@ -319,32 +346,48 @@ pub fn lay_files_with_caps<'a>(
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else if capped.contains(other)
-                    || by.iter().any(|own| own.workspace == *other)
-                        && clash.conflict.count as usize > clash.conflict.files.len()
-                {
-                    unknown = true;
+                } else {
+                    let truncated = clash.conflict.count as usize > clash.conflict.files.len();
+                    let file_shown = clash
+                        .conflict
+                        .files
+                        .iter()
+                        .any(|file| visible.get(other).is_some_and(|paths| paths.contains(file.0.as_path())));
+                    if (capped.contains(other) && (!file_shown || truncated))
+                        || (by.iter().any(|own| own.workspace == *other) && truncated)
+                    {
+                        unknown = true;
+                    }
                 }
             }
         }
+        let mut additional = false;
         if workspaces.len() > 1 && !capped.is_empty() {
-            let unverified = match clashes.findings {
-                None => true,
+            match clashes.findings {
+                None => unknown = true,
                 Some(findings) => {
                     let is_unverified =
                         |id: &WorkspaceId| !findings.looked_at.contains(id) || findings.blind_to(id).is_some();
-                    capped.iter().any(|id| workspaces.contains(id) && is_unverified(id))
+                    if capped.iter().any(|id| workspaces.contains(id) && is_unverified(id))
                         || by.iter().any(|share| is_unverified(&share.workspace))
+                    {
+                        unknown = true;
+                    } else if by.iter().all(|share| share.workspace == by[0].workspace)
+                        && capped
+                            .iter()
+                            .any(|id| workspaces.contains(id) && !by.iter().any(|share| &share.workspace == id))
+                    {
+                        additional = true;
+                    }
                 }
-            };
-            if unverified {
-                unknown = true;
             }
         }
         if !pairs.is_empty() {
             fit = Fit::Conflicts(pairs);
         } else if unknown {
             fit = Fit::Unknown;
+        } else if additional {
+            fit = Fit::Fits;
         }
         SharedFile { path, fit, by }
     };
@@ -385,6 +428,18 @@ pub fn lay_files_isolated<'a>(
             by_path.entry(file.path.clone()).or_default().push(index);
         }
     }
+    let visible: HashMap<&WorkspaceId, HashSet<&Path>> = layers
+        .iter()
+        .map(|(id, files)| {
+            let paths = files
+                .iter()
+                .flat_map(|file| [Some(file.path.as_path()), file.original.as_deref()].into_iter().flatten())
+                .collect();
+            (*id, paths)
+        })
+        .collect();
+    let is_visible =
+        |workspace: &WorkspaceId, path: &Path| visible.get(workspace).is_some_and(|paths| paths.contains(path));
     let mut files = Vec::new();
     for &(workspace, own) in layers.iter().filter(|&&(id, _)| id == isolated) {
         for file in own {
@@ -423,6 +478,7 @@ pub fn lay_files_isolated<'a>(
                     Some(&originals),
                     Some(&hidden_ids),
                     Some(&capped_ids),
+                    Some(&is_visible),
                 ),
             });
         }
@@ -854,7 +910,38 @@ mod tests {
     }
 
     #[test]
-    fn given_verified_capped_peer_when_only_one_share_is_listed_then_both_stay_alone() {
+    fn given_capped_peer_with_named_conflict_elsewhere_when_another_row_touches_nothing_then_it_is_not_unknown() {
+        // Given
+        let login = [file("z.rs", None)];
+        let cart = [file("other.rs", None)];
+        let mut findings = findings(&["other.rs"], 1, &[]);
+        findings.clashes.clear();
+        let clash = Clash {
+            one: id("login"),
+            other: Some(id("cart")),
+            conflict: Conflict { files: vec![FileName("other.rs".into())], count: 1 },
+            since: 0,
+        };
+        findings.clashes.push(clash);
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let full =
+            lay_files_with_caps([(&id("login"), &login[..]), (&id("cart"), &cart[..])], Some(&findings), &capped);
+        let isolated = lay_files_isolated(
+            [(&id("login"), &login[..]), (&id("cart"), &cart[..])],
+            Some(&findings),
+            &id("login"),
+            &capped,
+        );
+        let row = |files: &[SharedFile]| files.iter().find(|file| file.path == Path::new("z.rs")).unwrap().fit.clone();
+
+        // Then
+        assert_eq!((row(&full), row(&isolated)), (Fit::Fits, Fit::Fits));
+    }
+
+    #[test]
+    fn given_verified_capped_peer_when_only_one_share_is_listed_then_both_fit_without_conflict() {
         // Given
         let login = [file("z.rs", None)];
         let empty: [ChangedFile; 0] = [];
@@ -873,7 +960,7 @@ mod tests {
         );
 
         // Then
-        assert_eq!((full[0].fit.clone(), isolated[0].fit.clone()), (Fit::Alone, Fit::Alone));
+        assert_eq!((full[0].fit.clone(), isolated[0].fit.clone()), (Fit::Fits, Fit::Fits));
     }
 
     #[test]

@@ -398,6 +398,9 @@ impl Render for ClassView {
         let empty = match (&self.report, &self.error) {
             (None, None) => Some(t!("Reading the classes\u{2026}")),
             (None, Some(_)) => Some(t!("The classes could not be read")),
+            (Some(_), _) if self.drawing.cards.is_empty() && self.only.is_some() => {
+                Some(t!("No class changed in the conflicting files."))
+            }
             (Some(_), _) if self.drawing.cards.is_empty() => {
                 Some(t!("No class changed. Pick one with \u{201c}Find class\u{201d} to see what is around it."))
             }

@@ -190,7 +190,10 @@ fn linked<'t>(texts: impl Iterator<Item = &'t Text>) -> ClassMap {
 }
 
 fn find(question: &Question) -> Result<ClassAnswer> {
-    let git = SystemGit::default();
+    find_with(&SystemGit::default(), question)
+}
+
+fn find_with(git: &SystemGit, question: &Question) -> Result<ClassAnswer> {
     let scope = match &question.query {
         ClassQuery::Changes(scope) | ClassQuery::ChangesIn { scope, .. } => Some(scope),
         ClassQuery::Around(_) | ClassQuery::Names => None,
@@ -204,7 +207,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
     // What stayed the same is parsed only once.
     let changed = files.iter().filter(|file| file.is_changed());
     let before: Vec<_> = changed.filter_map(|file| Some((file.path.as_path(), file.before.as_ref()?))).collect();
-    let texts = parsed(&git, &question.worktree, &[&after[..], &before[..]].concat())?;
+    let texts = parsed(git, &question.worktree, &[&after[..], &before[..]].concat())?;
     let (new, old) = texts.split_at(after.len());
     let map = linked(new.iter().flatten());
 
@@ -370,20 +373,33 @@ mod tests {
         assert_eq!((kept, left_out), (vec!["b/c/changed.py", "b/c/near.py", "b/other/close.py"], 2));
     }
 
+    fn isolated_git(root: &Path, home: &Path, args: &[&str]) {
+        let mut command = Command::new("git");
+        for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_")) {
+            command.env_remove(key);
+        }
+        let output = command
+            .current_dir(root)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
     #[test]
     fn given_two_changed_files_when_asking_for_one_then_the_other_class_is_not_shown() {
         // Given
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .current_dir(root)
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-        };
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let git = |args: &[&str]| isolated_git(root, &home, args);
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(root.join("old.ts"), "export class Order { total() { return 1; } }\n").unwrap();
         std::fs::write(root.join("other.ts"), "export class Other { other() { return 1; } }\n").unwrap();
@@ -396,7 +412,14 @@ mod tests {
         let query = ClassQuery::ChangesIn { scope: Scope::Uncommitted, paths: vec![PathBuf::from("new.ts")] };
 
         // When
-        let answer = find(&Question { worktree, query }).unwrap();
+        let git = SystemGit::with_env(vec![
+            ("HOME".into(), home.clone().into_os_string()),
+            ("XDG_CONFIG_HOME".into(), home.clone().into_os_string()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]);
+        let answer = find_with(&git, &Question { worktree, query }).unwrap();
 
         // Then
         let ClassAnswer::Report(report) = answer else { panic!("expected a class report") };

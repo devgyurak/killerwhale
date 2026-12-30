@@ -1,7 +1,5 @@
 //! What two sides do to the files they conflict in, next to each other, and the agent that puts them together.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::FluentBuilder;
@@ -17,7 +15,7 @@ use kw_core::source_control::{Scope, short_ref};
 use kw_core::ui::ReviewStyle;
 
 use crate::dialogs::Modal;
-use crate::review::{Review, ReviewSignal};
+use crate::review::{OnlySet, Review, ReviewSignal};
 use crate::shell::Shell;
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
@@ -64,8 +62,8 @@ impl Shell {
             Some(None) => sides.push((short_ref(base).to_owned(), own.clone(), Scope::Incoming(base.to_owned()))),
             None => {}
         }
-        let only: Arc<Mutex<BTreeSet<PathBuf>>> =
-            Arc::new(Mutex::new(files.iter().map(|file| file.0.clone()).collect()));
+        let only: Arc<Mutex<OnlySet>> =
+            Arc::new(Mutex::new(OnlySet::new(files.iter().map(|file| file.0.clone()).collect())));
         let (store, style) = (self.store.clone(), narrow(self.store.read(cx).settings.review));
         let font = terminal::font(&self.settings, cx);
         let mut signals = Vec::new();

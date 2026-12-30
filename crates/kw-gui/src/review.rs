@@ -48,6 +48,52 @@ const BEFORE_LINE: f32 = 84.0;
 
 actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses, AddNote]);
 
+/// The files a conflict comparison may show, plus rename aliases found on any side.
+#[derive(Default)]
+pub(crate) struct OnlySet {
+    pub(crate) paths: BTreeSet<PathBuf>,
+    pairs: Vec<(PathBuf, PathBuf)>,
+}
+
+impl OnlySet {
+    pub(crate) fn new(paths: BTreeSet<PathBuf>) -> Self {
+        Self { paths, pairs: Vec::new() }
+    }
+
+    fn alias(&mut self, path: &Path, original: &Path) -> bool {
+        let mut grew = self.paths.insert(path.to_path_buf()) | self.paths.insert(original.to_path_buf());
+        if !self.pairs.iter().any(|(a, b)| {
+            (a.as_path() == path && b.as_path() == original) || (a.as_path() == original && b.as_path() == path)
+        }) {
+            self.pairs.push((path.to_path_buf(), original.to_path_buf()));
+            grew = true;
+        }
+        grew
+    }
+
+    fn matches(&self, file: &ChangedFile) -> bool {
+        self.paths.contains(&file.path) || file.original.as_ref().is_some_and(|before| self.paths.contains(before))
+    }
+
+    fn targets(&self, first: &Path) -> BTreeSet<PathBuf> {
+        let mut targets = BTreeSet::from([first.to_path_buf()]);
+        loop {
+            let mut grew = false;
+            for (path, original) in &self.pairs {
+                if targets.contains(path) {
+                    grew |= targets.insert(original.clone());
+                }
+                if targets.contains(original) {
+                    grew |= targets.insert(path.clone());
+                }
+            }
+            if !grew {
+                return targets;
+            }
+        }
+    }
+}
+
 /// What another part of the window has to do.
 pub enum ReviewSignal {
     Styled(ReviewStyle),
@@ -118,7 +164,7 @@ pub struct Review {
     /// Changes whenever a newer destination supersedes an asynchronous lookup.
     navigation: u64,
     /// None is all.
-    only: Option<(Arc<Mutex<BTreeSet<PathBuf>>>, PathBuf)>,
+    only: Option<(Arc<Mutex<OnlySet>>, PathBuf)>,
     is_listing: bool,
     /// Something changed while the list was on its way.
     is_outdated: bool,
@@ -256,11 +302,11 @@ impl Review {
 
     /// Shows only these files, and one of them first. There is no room for more than the lines.
     pub fn only(self, files: BTreeSet<PathBuf>, first: PathBuf) -> Self {
-        self.only_shared(Arc::new(Mutex::new(files)), first)
+        self.only_shared(Arc::new(Mutex::new(OnlySet::new(files))), first)
     }
 
     /// Shows only these files, sharing rename aliases found by any side of a conflict comparison.
-    pub fn only_shared(mut self, files: Arc<Mutex<BTreeSet<PathBuf>>>, first: PathBuf) -> Self {
+    pub(crate) fn only_shared(mut self, files: Arc<Mutex<OnlySet>>, first: PathBuf) -> Self {
         self.only = Some((files, first));
         self
     }
@@ -370,34 +416,27 @@ impl Review {
             let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (file, _) in &files {
                 if let Some(before) = &file.original
-                    && (allowed.contains(&file.path) || allowed.contains(before))
+                    && allowed.matches(file)
                 {
-                    let was = allowed.len();
-                    allowed.insert(file.path.clone());
-                    allowed.insert(before.clone());
-                    expanded |= allowed.len() > was;
+                    expanded |= allowed.alias(&file.path, before);
                 }
             }
-            let shown = if is_first {
+            let targets = allowed.targets(&first);
+            let shown = if is_first || expanded {
                 files
                     .iter()
-                    .find(|(file, _)| file.path == first || file.original.as_deref() == Some(first.as_path()))
-                    .or_else(|| {
-                        files.iter().find(|(file, _)| {
-                            allowed.contains(&file.path)
-                                || file.original.as_ref().is_some_and(|before| allowed.contains(before))
-                        })
+                    .find(|(file, _)| {
+                        targets.contains(&file.path)
+                            || file.original.as_ref().is_some_and(|before| targets.contains(before))
                     })
                     .map(|(file, _)| (file.area, file.path.clone()))
             } else {
                 None
             };
-            if is_first {
-                self.goal = shown.or(self.goal.take());
+            if (is_first || expanded) && shown.is_some() {
+                self.goal = shown;
             }
-            files.retain(|(file, _)| {
-                allowed.contains(&file.path) || file.original.as_ref().is_some_and(|before| allowed.contains(before))
-            });
+            files.retain(|(file, _)| allowed.matches(file));
         }
         if expanded {
             cx.emit(ReviewSignal::OnlyChanged);
@@ -494,7 +533,7 @@ impl Review {
                 let only = review
                     .only
                     .as_ref()
-                    .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+                    .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
                 let is_allowed = |file: &ChangedFile| match &only {
                     None => true,
                     Some(only) => {
@@ -621,25 +660,25 @@ impl Review {
     /// Whether a file belongs to this view: a conflict comparison keeps only the files it opened with.
     fn is_allowed_file(&self, file: &ChangedFile) -> bool {
         let Some((only, _)) = &self.only else { return true };
-        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
+        only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).matches(file)
     }
 
     /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
     fn is_allowed(&self, path: &Path) -> bool {
         let Some((only, _)) = &self.only else { return true };
         let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        only.contains(path)
-            || self.listed.iter().chain(self.extra.iter()).any(|(file, _)| {
-                (only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before)))
-                    && (file.path == path || file.original.as_deref() == Some(path))
-            })
+        only.paths.contains(path)
+            || self
+                .listed
+                .iter()
+                .chain(self.extra.iter())
+                .any(|(file, _)| only.matches(file) && (file.path == path || file.original.as_deref() == Some(path)))
     }
 
     /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
     pub fn only_changed(&mut self, cx: &mut Context<Self>) {
         let Some((only, _)) = &self.only else { return };
-        let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone();
         if let Some((view, _)) = &self.classes {
             view.update(cx, |view, cx| view.set_only(paths, cx));
         }
@@ -674,8 +713,10 @@ impl Review {
         }
         let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
         let ground = self.ground.clone();
-        let only =
-            self.only.as_ref().map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        let only = self
+            .only
+            .as_ref()
+            .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
         let view = cx.new(|cx| ClassView::new(workspace, scope, only, backend, ground, cx));
         let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
             review.show_line(path, *line, *is_gone, cx);
@@ -1081,8 +1122,12 @@ impl Review {
             }
             return;
         }
+        let may_change = self.store.read(cx).may_change_settings();
+        if !may_change && self.shows_classes() == shows {
+            return;
+        }
         self.clear_destination();
-        if !self.store.read(cx).may_change_settings() {
+        if !may_change {
             let before = self.shows_classes();
             self.awaited_lines = false;
             if shows {
