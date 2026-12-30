@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::assets::Assets;
 use crate::faces::from_github;
@@ -18,10 +18,12 @@ use gpui::{App, WindowingRequest};
 use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
-use kw_ipc::{DataFolder, Endpoint};
+use kw_ipc::DataFolder;
 
 /// The window opens after this time also when the daemon does not answer.
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
+/// How long the window waits while a `kw` moves the data folder.
+const LONGEST_MOVE: Duration = Duration::from_secs(30);
 
 /// Beside us in a package and in a build folder.
 fn kw_program() -> PathBuf {
@@ -111,11 +113,15 @@ pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), 
         // `kw` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
         let _ = Command::new(kw_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
     }
-    let endpoint = Endpoint::new(data.now());
-    let _only_window = match endpoint.lock_window() {
-        Ok(Some(lock)) => lock,
+    let until = Instant::now() + LONGEST_MOVE;
+    let wait = || {
+        std::thread::sleep(Duration::from_millis(20));
+        Instant::now() < until
+    };
+    let (endpoint, _only_window) = match data.lock_window(wait) {
+        Ok(Some(locked)) => locked,
         Ok(None) => return Err(t!("its window is open already").to_owned()),
-        Err(error) => return Err(t!("cannot use {home}: {error}", home = endpoint.home().display(), error = error)),
+        Err(error) => return Err(t!("cannot use {home}: {error}", home = data.now().display(), error = error)),
     };
     let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));

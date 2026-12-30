@@ -165,7 +165,7 @@ fn given_move_that_was_cut_off_after_the_new_name_when_starting_then_the_rest_is
     let home = Home::new();
     home.kw("", &["daemon", "stop", "--force"]);
     std::fs::rename(home.world.path(OLD), home.world.path("").join(NEW)).unwrap();
-    std::fs::write(home.world.path(NEW).join("moving"), "").unwrap();
+    std::fs::write(home.world.path(NEW).join("moving"), "killerwhale\n").unwrap();
 
     // When
     home.kw("", &["daemon", "start"]);

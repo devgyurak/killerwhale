@@ -79,6 +79,27 @@ def srcinfo(version: str, sums: dict[str, str]) -> str:
     return f"pkgbase = killerwhale-bin\n{lines}\npkgname = killerwhale-bin\n"
 
 
+# What we keep, except the worktrees, the locks and the socket.
+DATA = (
+    "avatars",
+    "backup.git",
+    "backups",
+    "bench",
+    "checkpoints",
+    "computer",
+    "daemon.log",
+    "extensions",
+    "moved-from-killerwhale",
+    "release-limit",
+    "screens",
+    "settings.toml",
+    "state.db*",
+)
+# The second one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
+FOLDERS = ("~/.seiren", "~/.killerwhale")
+ZAP = "\n".join(f'    "{folder}/{name}",' for folder in FOLDERS for name in DATA)
+
+
 def cask(version: str, sums: dict[str, str], releases: str) -> str:
     arm, intel = (sums[f"killerwhale-{version}-macos-{computer}.dmg"] for computer in ("arm64", "x86_64"))
     return f"""# Written by the release of killerwhale: scripts/listings.py in its repository.
@@ -101,18 +122,7 @@ cask "killerwhale" do
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap trash: [
-    "~/.seiren/avatars",
-    "~/.seiren/backup.git",
-    "~/.seiren/backups",
-    "~/.seiren/bench",
-    "~/.seiren/checkpoints",
-    "~/.seiren/computer",
-    "~/.seiren/daemon.log",
-    "~/.seiren/extensions",
-    "~/.seiren/release-limit",
-    "~/.seiren/screens",
-    "~/.seiren/settings.toml",
-    "~/.seiren/state.db*",
+{ZAP}
   ]
 
   caveats <<~EOS

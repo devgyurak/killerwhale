@@ -164,7 +164,7 @@ fn some_key(byte: u8) -> Key {
 fn given_no_keychain_when_keeping_a_key_then_it_is_refused() {
     // Given
     let folder = tempfile::tempdir().unwrap();
-    let keychain = SystemKeychain::new(folder.path(), Some("none"));
+    let keychain = SystemKeychain::new(folder.path(), None, Some("none"));
 
     // When
     let kept = keychain.keep(&[some_key(1)]);
@@ -183,7 +183,7 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("test.keychain");
     let _open = CreateOptions::new().password("test").create(&file).unwrap();
-    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), file.to_str());
+    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), None, file.to_str());
     let (one, other) = (of("one"), of("other"));
 
     // When
@@ -207,8 +207,10 @@ fn given_key_of_the_old_data_folder_when_that_was_moved_then_it_is_found_until_a
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("test.keychain");
     let _open = CreateOptions::new().password("test").create(&file).unwrap();
-    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), file.to_str());
-    let (old, new) = (of(".killerwhale"), of(".seiren"));
+    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), None, file.to_str());
+    let old = of(".killerwhale");
+    let before = folder.path().join(".killerwhale");
+    let new = SystemKeychain::new(&folder.path().join(".seiren"), Some(&before), file.to_str());
     old.keep(&[some_key(1)]).unwrap();
 
     // When

@@ -117,7 +117,11 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         store: store.clone(),
         clock: Arc::new(SystemClock),
         vault: Arc::new(PasswordVault::default()),
-        keychain: Arc::new(SystemKeychain::new(home, std::env::var(KEYCHAIN).ok().as_deref())),
+        keychain: Arc::new(SystemKeychain::new(
+            home,
+            DataFolder::before(home).as_deref(),
+            std::env::var(KEYCHAIN).ok().as_deref(),
+        )),
         place: Arc::new(BackupRepository::new(SystemGit::default(), home.join("backup.git"))),
         audience: github.clone(),
         computer: rustix::system::uname().nodename().to_string_lossy().into_owned(),

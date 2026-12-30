@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs::File;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,9 +32,16 @@ fn hold(endpoint: &Endpoint) -> Option<(Lock, Lock)> {
 }
 
 /// Worktrees we have made: `worktrees/<project>/<name>`.
-fn worktrees(folder: &Path) -> Vec<PathBuf> {
-    let below = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    below(folder.join("worktrees")).flat_map(below).filter(|tree| tree.join(".git").is_file()).collect()
+fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    // What cannot be looked at is not the same as nothing.
+    let below = |folder: &Path| match std::fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>(),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
+    let projects = below(&folder.join("worktrees"))?;
+    let trees = projects.iter().map(|project| below(project)).collect::<std::io::Result<Vec<_>>>()?;
+    Ok(trees.into_iter().flatten().filter(|tree| tree.join(".git").is_file()).collect())
 }
 
 /// Everything after the new name. Can be done again.
@@ -51,7 +58,7 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     }
     let git = SystemGit::default();
     let mut failed = Vec::new();
-    for tree in worktrees(&real) {
+    for tree in worktrees(&real)? {
         if let Err(error) = git.follow_worktree(&tree, &[&real_old, &old], &real) {
             failed.push(format!("{}: {error}", tree.display()));
         }
@@ -59,8 +66,7 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     if !failed.is_empty() {
         return Err(format!("git could not be told about {}", failed.join("; ")).into());
     }
-    std::fs::remove_file(data.mark())?;
-    Ok(())
+    Ok(data.finished()?)
 }
 
 /// The folder to start a daemon in. It is moved now when that is due and nobody uses it, and otherwise at a later start.
@@ -71,7 +77,7 @@ pub fn settle(data: &DataFolder) -> PathBuf {
     let Some(_locks) = hold(&Endpoint::new(data.now())) else { return data.now() };
     // Somebody else may have done it while we waited.
     if data.is_due() {
-        let is_named = data.mark().exists() || data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok();
+        let is_named = data.is_named() || data.rename().inspect_err(|e| note(data, "not moved", e)).is_ok();
         if is_named {
             match finish(data) {
                 Ok(()) => note(data, "moved here", &data.old_place().display()),

@@ -102,18 +102,68 @@ fn given_left_over_folder_whose_entry_is_that_of_another_worktree_when_following
 }
 
 #[test]
-fn given_worktree_whose_repository_is_gone_when_following_then_it_is_left_as_it_is() {
+fn given_repository_on_a_disk_that_is_away_when_following_then_it_is_an_error_until_the_disk_is_back() {
     // Given
     let world = world();
     std::fs::rename(world.at("old"), world.at("new")).unwrap();
     std::fs::rename(world.at("app"), world.at("away")).unwrap();
+    let (old, new, tree) = (world.at("old"), world.at("new"), world.at("new/trees/fix"));
+
+    // When
+    let without = git_adapter().follow_worktree(&tree, &[&old], &new);
+    std::fs::rename(world.at("away"), world.at("app")).unwrap();
+    let with = git_adapter().follow_worktree(&tree, &[&old], &new);
+
+    // Then
+    assert!(without.is_err() && with.is_ok());
+    assert_eq!(git(&world.at("app"), &["worktree", "prune", "-n", "-v", "--expire=now"]), "");
+}
+
+#[test]
+fn given_folder_that_its_repository_has_forgotten_when_following_then_there_is_nothing_to_do() {
+    // Given
+    let world = world();
+    std::fs::rename(world.at("old"), world.at("new")).unwrap();
+    git(&world.at("app"), &["worktree", "prune", "--expire=now"]);
+    let (old, new, tree) = (world.at("old"), world.at("new"), world.at("new/trees/fix"));
+
+    // When
+    let followed = git_adapter().follow_worktree(&tree, &[&old], &new);
+
+    // Then
+    assert!(followed.is_ok());
+    assert_eq!(std::fs::read_to_string(tree.join("packages/web/main.ts")).unwrap(), "two\n");
+}
+
+#[test]
+fn given_worktree_inside_of_another_one_when_the_folder_has_moved_then_git_knows_both() {
+    // Given
+    let world = world();
+    git(&world.at("old/trees/fix"), &["worktree", "add", "-q", "-b", "inner", ".claude/worktrees/inner"]);
+    std::fs::rename(world.at("old"), world.at("new")).unwrap();
 
     // When
     world.follow("new/trees/fix");
 
     // Then
-    let web = world.at("new/trees/fix/packages/web/main.ts");
-    assert_eq!(std::fs::read_to_string(web).unwrap(), "two\n");
+    let app = world.at("app");
+    assert_eq!(git(&app, &["worktree", "prune", "-n", "-v", "--expire=now"]), "");
+    let list = git(&app, &["worktree", "list", "--porcelain"]);
+    assert!(list.contains("/new/trees/fix/.claude/worktrees/inner\n"), "{list}");
+}
+
+#[test]
+fn given_submodule_that_is_checked_out_in_part_when_its_folder_has_moved_then_git_works_in_it() {
+    // Given
+    let world = world();
+    git(&world.at("old/trees/fix/libs/shared"), &["sparse-checkout", "set", "--no-cone", "/lib.ts"]);
+    std::fs::rename(world.at("old"), world.at("new")).unwrap();
+
+    // When
+    world.follow("new/trees/fix");
+
+    // Then
+    assert_eq!(git(&world.at("new/trees/fix/libs/shared"), &["status", "--porcelain"]), "?? new.ts");
 }
 
 #[test]

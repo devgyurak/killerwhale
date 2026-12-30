@@ -234,17 +234,20 @@ fn all_files(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Vec<PathBuf> {
     if is_name(id) { folders.files(kind, id) } else { Vec::new() }
 }
 
-/// The file of a conversation of Claude Code that it does not find by its id from `dir`. None when it does, or when there
-/// is no such conversation.
+/// The file of a conversation of Claude Code that it does not find by its id from `dir`: it is elsewhere, or went on
+/// elsewhere later. None when it does find it, or when there is no such conversation.
 pub(crate) fn away(folders: &Folders<'_>, id: &str, dir: &Path) -> Option<PathBuf> {
     let letter = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
     // It takes the real folder. A long name gets another end, and is then not found here; its file does as well.
     let dir = dir.canonicalize().ok()?;
     let own: String = dir.to_string_lossy().chars().map(letter).collect();
-    if !is_name(id) || folders.claude().join("projects").join(own).join(format!("{id}.jsonl")).is_file() {
+    if !is_name(id) {
         return None;
     }
-    folders.files(AgentKind::Claude, id).into_iter().next()
+    let own = folders.claude().join("projects").join(own).join(format!("{id}.jsonl"));
+    let newest = folders.files(AgentKind::Claude, id).into_iter().next()?;
+    let time = |path: &Path| path.metadata().and_then(|meta| meta.modified()).ok();
+    (time(&own) < time(&newest)).then_some(newest)
 }
 
 /// Changes when something is written. None when nothing is there.

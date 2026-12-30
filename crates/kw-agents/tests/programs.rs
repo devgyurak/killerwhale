@@ -624,6 +624,25 @@ fn given_conversation_of_claude_when_it_goes_on_in_a_folder_then_it_is_named_so_
 }
 
 #[test]
+fn given_conversation_that_went_on_elsewhere_later_when_going_on_in_its_first_folder_then_the_newest_file_is_named() {
+    // Given
+    let home = Home::new();
+    let first = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let (old, new) = (format!(".claude/projects/{first}/talk-1.jsonl"), ".claude/projects/-elsewhere/talk-1.jsonl");
+    home.write("w/main.ts", "");
+    home.write(&old, "{}\n");
+    home.write(new, "{}\n{}\n");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(home.path(&old)).unwrap().set_modified(an_hour_ago).unwrap();
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(named, home.path(new).to_str().unwrap());
+}
+
+#[test]
 fn given_conversation_that_went_on_in_another_folder_when_reading_it_then_the_newest_file_is_read() {
     // Given
     let home = Home::new();

@@ -49,5 +49,5 @@ sleeper=$(pgrep -u someone -x sleep) || fail "nothing runs in the terminal"
 pac -R killerwhale-bin
 [ ! -e /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
-[ -d /home/someone/.killerwhale ] || fail "the data of the user is gone"
+[ -d /home/someone/.seiren ] || fail "the data of the user is gone"
 say "It works"

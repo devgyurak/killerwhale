@@ -91,5 +91,5 @@ say "Remove it"
 remove
 [ ! -e /usr/bin/kw ] || fail "it is still there"
 [ "$(pgrep -u someone -x sleep)" = "$sleeper" ] || fail "removing has ended what ran in the terminal"
-[ -d "$home/.killerwhale" ] || fail "the data of the user is gone"
+[ -d "$home/.seiren" ] || fail "the data of the user is gone"
 say "It works"

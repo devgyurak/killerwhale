@@ -6,7 +6,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kw_app::ports::Keychain;
 use kw_core::backup::{Key, Recipe, Secret};
-use kw_core::moving::{DATA, OLD_DATA};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -59,21 +58,20 @@ pub struct SystemKeychain {
     which: Which,
     /// One entry for each data folder.
     account: String,
-    /// That of the usual data folder before it was moved. Its key counts until another one is kept.
+    /// That of the same folder before it was moved. Its key counts until another one is kept.
     older: Option<String>,
 }
 
 impl SystemKeychain {
-    /// `instead`: the file of another keychain, or `none`.
-    pub fn new(home: &Path, instead: Option<&str>) -> Self {
+    /// `before`: where the folder `home` was until it was moved. `instead`: the file of another keychain, or `none`.
+    pub fn new(home: &Path, before: Option<&Path>, instead: Option<&str>) -> Self {
         let which = match instead {
             None => Which::Usual,
             Some(path) if cfg!(target_os = "macos") && path.starts_with('/') => Which::File(path.into()),
             Some(_) => Which::None,
         };
         let name = |home: &Path| home.to_string_lossy().into_owned();
-        let older = home.ends_with(DATA).then(|| name(&home.with_file_name(OLD_DATA)));
-        Self { which, account: name(home), older }
+        Self { which, account: name(home), older: before.map(name) }
     }
 }
 
