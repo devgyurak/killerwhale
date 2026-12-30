@@ -72,10 +72,10 @@ You have to agree to a check for each project, because it runs the code of the r
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
+- **macOS**: open the disk image and drag the app into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
 
   ```bash
-  brew install --cask devgyurak/tap/killerwhale
+  brew install --cask devgyurak/tap/seiren
   ```
 
 - **Linux**: let the package manager of your system install it. It gets new versions together with everything else.

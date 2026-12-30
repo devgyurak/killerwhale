@@ -74,10 +74,10 @@
 | macOS | 15 (Sequoia) | Apple 실리콘은 `arm64`, 인텔은 `x86_64` |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed나 Leap 16, 또는 그 이후 버전 | `x86_64`와 `aarch64` |
 
-- **macOS**: 디스크 이미지를 열어 killerwhale을 응용 프로그램 폴더로 옮긴 뒤 거기서 실행하세요. 서명되어 있고 Apple의 공증도 받았습니다. [Homebrew](https://brew.sh)로도 설치할 수 있으며, 이때는 `kw`도 `PATH`에 추가됩니다.
+- **macOS**: 디스크 이미지를 열어 앱을 응용 프로그램 폴더로 옮긴 뒤 거기서 실행하세요. 서명되어 있고 Apple의 공증도 받았습니다. [Homebrew](https://brew.sh)로도 설치할 수 있으며, 이때는 `kw`도 `PATH`에 추가됩니다.
 
   ```bash
-  brew install --cask devgyurak/tap/killerwhale
+  brew install --cask devgyurak/tap/seiren
   ```
 
 - **Linux**: 시스템의 패키지 관리자로 설치하세요. 새 버전도 다른 패키지와 함께 업데이트됩니다.

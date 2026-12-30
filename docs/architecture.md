@@ -3,7 +3,7 @@
 killerwhale is a daemon that owns terminals and data, and clients that talk to it: the `kw` command and the window, `killerwhale`. Closing a client never ends an agent. The daemon is the only writer of stored data.
 
 ```text
- window (killerwhale)      kw command      agents, through hooks and kw
+ window                    kw command      agents, through hooks and kw
           \                    |                    /
            +-------- Unix socket (kw-ipc) ---------+
                                |
@@ -79,7 +79,7 @@ Inner layers do not know outer ones. Each crate declares its layer with `[packag
 - `npm run sync` in `site/` copies its documentation from `README.md`, `docs/`, and `crates/kw/src/guide.md`, so every page has one source. Do not edit the copies: git ignores them. `dev`, `build`, and `check` run it first.
 - `site/scripts/sync-docs.mjs` finds the sections of `README.md` by their headings. When one is renamed there, rename it here too. It stops at pictures and links it cannot take along.
 - The window on the landing page is a demo written by hand in `site/src/components/Window.astro` and `site/src/scripts/window.ts`. It runs nothing, and does not follow the real window by itself.
-- The site and `README.md` call the product Seiren, while the program, its packages, `kw`, and the pages in `docs/` still say killerwhale. Both say so beside the download. Commands, addresses, and messages that the program really shows keep the old name.
+- The site and `README.md` call the product Seiren, while the program, its packages, `kw`, and the pages in `docs/` still say `killerwhale`. Both say so beside the download. `npm run sync` puts the new name into the pages that it copies from there, except in code and addresses. The demos show the new name as well, also in the message about a conflict, which the program still begins with the old one. Commands, addresses, and folders keep the old name everywhere, because only that works. The one exception is the command for Homebrew, which names the cask `seiren`: `scripts/listings.py` still writes `killerwhale`, and has to write the new one before a release puts this site online.
 - The buttons for the download lead straight to the packages of the version in `Cargo.toml` (`site/src/release.ts`). The names of the files stand in `Landing.astro`, and the release puts the site online only when all of them are there. Older versions are on the page of the releases on GitHub.
 - The logo on the site is the one in `assets/logo/seiren`, black and white. `Logo.astro` and the documentation read it from there, and `npm run sync` copies the icons for browsers, so there is no second drawing to change.
 - The board of issues (`Board.astro`, #112) and the preview of what agents publish (`Preview.astro`, #48) are not in the program. Each is marked as planned on the page. Take the mark away only when the feature is in a release.

@@ -41,6 +41,14 @@ function assertCarried(text, from) {
   if (lost) throw new Error(`${from}: the site cannot take along ${JSON.stringify(lost[0])}`);
 }
 
+// These pages say killerwhale until the program has its new name, too. What one types keeps the old one: code and addresses.
+function renamed(text) {
+  return text
+    .split(/(^```[\s\S]*?^```)/m)
+    .map((part, at) => (at % 2 === 1 ? part : part.replace(/`[^`\n]*`|\]\([^)]*\)|https?:\S+|\bkillerwhale\b/g, (found) => (found === "killerwhale" ? "Seiren" : found))))
+    .join("");
+}
+
 function page(title, body, from) {
   const text = body
     .split(/(^```[\s\S]*?^```)/m)
@@ -80,7 +88,7 @@ for (const [heading, name] of Object.entries(SECTIONS)) {
   await writeFile(path.join(CONTENT, `${name}.md`), page(heading, body, "README.md"));
 }
 for (const [file, name] of Object.entries(FILES)) {
-  const text = await readFile(path.join(REPO, file), "utf8");
+  const text = renamed(await readFile(path.join(REPO, file), "utf8"));
   const title = text.match(/^# (.+)$/m);
   if (!title) throw new Error(`${file} has no title`);
   await writeFile(path.join(CONTENT, `${name}.md`), page(title[1], text.replace(title[0], ""), file));
