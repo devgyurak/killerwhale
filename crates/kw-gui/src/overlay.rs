@@ -19,7 +19,7 @@ use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::overlay::{FileShare, Fit, Share, SharedClass, SharedFile, SharedRelation, lay_classes, lay_files};
 use kw_core::path::FileName;
 use kw_core::radar::Findings;
-use kw_core::source_control::{ChangeSet, Scope, short_ref};
+use kw_core::source_control::{ChangeSet, Scope, by_number, short_ref};
 
 use crate::classes::gaps_of;
 use crate::diagram::{By, Card, Clicked, Drawing, Line, Row};
@@ -362,6 +362,10 @@ impl Overlay {
         &self.files
     }
 
+    pub fn shows_classes(&self) -> bool {
+        self.shows_classes
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.drawing.cards
     }
@@ -440,13 +444,27 @@ impl Overlay {
             .flat_map(|file| file.by.iter().map(|share| share.workspace.clone()))
             .collect();
         let files = if self.isolated.is_some() {
-            all_files
-                .into_iter()
-                .filter_map(|mut file| {
-                    file.by.retain(|share| self.is_shown(&share.workspace));
-                    (!file.by.is_empty()).then_some(file)
-                })
-                .collect()
+            let visible = || {
+                self.layers
+                    .iter()
+                    .filter(|(id, _)| self.is_shown(id))
+                    .filter_map(|(id, layer)| Some((id, &layer.set.as_ref()?.files[..])))
+            };
+            let mut files = lay_files(visible(), findings);
+            for file in &mut files {
+                if let Some(full) = all_files.iter().find(|full| file.by.iter().any(|own| full.by.contains(own))) {
+                    file.fit.clone_from(&full.fit);
+                }
+            }
+            files.sort_by(|a, b| {
+                let rank = |file: &SharedFile| match file.fit {
+                    Fit::Conflicts(_) => 0,
+                    Fit::Fits | Fit::Unknown => 1,
+                    Fit::Alone => 2,
+                };
+                rank(a).cmp(&rank(b)).then_with(|| by_number(&a.path, &b.path))
+            });
+            files
         } else {
             all_files
         };
@@ -514,7 +532,6 @@ impl Overlay {
     }
 
     fn switch_classes(&mut self, shows_classes: bool, cx: &mut Context<Self>) {
-        self.set_shows_classes(shows_classes, cx);
         self.store.update(cx, |store, cx| {
             store.change_settings(|settings| settings.review.shows_classes = shows_classes, cx);
         });

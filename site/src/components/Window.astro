@@ -314,15 +314,15 @@ const nodes = [
               <div class="card changed" style="left:160px;top:0;width:260px;height:96px">
                 <p><b>~ Login</b><small data-all-names>fix-login · checkout</small></p><p class="sub">packages/web</p>
                 <ul>
-                  <li data-all-by="shop/fix-login">~ redirect(wanted?: string): string <small>fix-login</small></li>
-                  <li data-all-by="shop/checkout">~ redirect(wanted?: string): string <small>checkout</small></li>
-                  <li class="added" data-all-by="shop/fix-login"><ins>+</ins> leave(): void <small>fix-login</small></li>
+                  <li data-all-by="shop/fix-login"><button data-all-open="shop/fix-login" data-all-path="packages/web/login.ts" data-all-line="6">~ redirect(wanted?: string): string <small>fix-login</small></button></li>
+                  <li data-all-by="shop/checkout"><button data-all-open="shop/checkout" data-all-path="packages/web/login.ts" data-all-line="6">~ redirect(wanted?: string): string <small>checkout</small></button></li>
+                  <li class="added" data-all-by="shop/fix-login"><button data-all-open="shop/fix-login" data-all-path="packages/web/login.ts" data-all-line="11"><ins>+</ins> leave(): void <small>fix-login</small></button></li>
                 </ul>
               </div>
               <div class="card" style="left:44px;top:190px;width:150px"><p><b>Session</b><small>links</small></p><p class="sub">packages/web</p></div>
               <div class="card" style="left:350px;top:190px;width:160px"><p><b>Rule</b><small>links</small></p><p class="sub">packages/web</p></div>
             </div>
-            <p class="none" data-all-empty hidden>The shop worktrees have no changed classes.</p>
+            <p class="none" data-all-empty hidden>No class has changed since the worktrees left origin/main.</p>
           </div>
         </div>
       </div>
@@ -577,7 +577,7 @@ const nodes = [
     .card { position: absolute; border: 1px solid var(--line); background: var(--panel); font-size: 11px; line-height: 14px; padding: 5px 8px; }
     .card p { display: flex; justify-content: space-between; } .card b { font-size: 12px; font-weight: 600; } .card :is(small, .sub) { font-size: 10px; color: var(--dim); }
     .card.changed { border-color: var(--text); background: var(--selected); padding-bottom: 0; }
-    .card ul { margin: 5px -8px 0; padding: 3px 0; background: var(--ground); line-height: 17px; } .card li { padding: 0 8px; white-space: nowrap; } .card li.added { background: var(--added-ground); }
+    .card ul { margin: 5px -8px 0; padding: 3px 0; background: var(--ground); line-height: 17px; } .card li { white-space: nowrap; } .card li.added { background: var(--added-ground); } .card li button { display: block; width: 100%; padding: 0 8px; font: inherit; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; } .card li button:hover { background: var(--hover); } .card li button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
     .zoom { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 30px; padding: 0 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--dim); }
     .zoom button { display: grid; place-items: center; width: 24px; height: 24px; } .zoom span[data-percent] { min-width: 30px; text-align: center; }
 

@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::sync::{Mutex, mpsc};
+
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
 use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::classes::{
@@ -12,9 +14,9 @@ use kw_core::classes::{
 };
 use kw_core::git::ChangeKind;
 use kw_core::settings::Settings;
-use kw_core::source_control::{Area, ChangedFile, Content, Versions, WorkingTree};
+use kw_core::source_control::{Area, ChangeSet, ChangedFile, Comparison, Content, Versions, WorkingTree};
 use kw_core::ui::ReviewStyle;
-use kw_gui::shell::ReviewChanges;
+use kw_gui::shell::{ReviewBranch, ReviewChanges};
 use rstest::rstest;
 use support::desk::{Desk, busy, chosen, desk_with, selected};
 use support::shot;
@@ -169,6 +171,38 @@ fn answering(
     }
 }
 
+fn delayed_branch(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    let file = ChangedFile {
+        path: FILE.into(),
+        original: None,
+        area: Area::Changes,
+        kind: ChangeKind::Modified,
+        conflict: None,
+        submodule: None,
+        lines: None,
+        stamp: 1,
+        on_disk: 0,
+    };
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            told.lock().unwrap().recv().unwrap();
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![file]);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report.clone())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn window(report: ClassReport) -> Desk {
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
     let settings = Settings { review, ..Settings::default() };
@@ -263,6 +297,34 @@ fn given_diagram_when_clicking_a_member_then_its_lines_are_shown_and_the_setting
     // Then
     assert!(shows_classes(&desk));
     assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
+fn given_delayed_file_list_when_clicking_a_class_member_then_its_lines_open_when_the_list_arrives() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report();
+    let own = report.clone();
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| delayed_branch(request, &told, &own));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+
+    // When
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    let preview = desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx));
+    tell.send(()).unwrap();
+    desk.asked("the file", |request| matches!(request, Request::Look { look: Look::Versions { .. }, .. }));
+    desk.settle();
+
+    // Then
+    assert!(!preview);
+    assert!(shows_classes(&desk));
 }
 
 #[test]

@@ -387,7 +387,9 @@ impl Review {
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
         self.show_lines(cx);
-        self.show_place(path, Some(line), is_gone, cx);
+        if !self.show_place(path, Some(line), is_gone, cx) {
+            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+        }
     }
 
     /// Leaves the classes for the lines of a file. False when the file is not in the list.

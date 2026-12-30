@@ -371,14 +371,12 @@ function showWorktrees(project: string) {
   for (const sheet of all("[data-worktree-sheet]")) sheet.hidden = (sheet.dataset.worktreeSheet === "classes") !== showsClasses;
   const rows = all("[data-all-by]");
   const classTrees = [...new Set(rows.map((row) => row.dataset.allBy!).filter((tree) => hasShop && isChanged(tree, LOGIN_FILE)))];
-  one("[data-all-diagram]").hidden = classTrees.length === 0;
-  one("[data-all-empty]").hidden = !hasShop || classTrees.length > 0;
-  for (const row of rows) {
-    const tree = row.dataset.allBy!;
-    row.hidden = !classTrees.includes(tree) || (isolatedLayer !== null && tree !== isolatedLayer);
-  }
+  const shownClassTrees = isolatedLayer === null ? classTrees : classTrees.filter((tree) => tree === isolatedLayer);
+  one("[data-all-diagram]").hidden = shownClassTrees.length === 0;
+  one("[data-all-empty]").hidden = shownClassTrees.length > 0;
+  for (const row of rows) row.hidden = !shownClassTrees.includes(row.dataset.allBy!);
   const allBy = one("[data-all-names]");
-  allBy.textContent = isolatedLayer ? nameOf(isolatedLayer) : classTrees.map(nameOf).join(" · ");
+  allBy.textContent = shownClassTrees.map(nameOf).join(" · ");
   one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
   one("[data-unshared]").textContent = shares.some(isShown) ? "All changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
@@ -623,12 +621,13 @@ for (const button of all("[data-view], [data-entry-of]")) {
     if (button.dataset.entryFile) showFile(button.dataset.entryFile);
   });
 }
-function showFile(path: string) {
+function showFile(path: string, line?: number) {
   const file = one(`[data-file="${path}"][data-of="${chosen}"]`);
   heading(file).ariaExpanded = "true";
   show();
   const sheet = file.parentElement!;
-  sheet.scrollTop += file.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
+  const target = line === undefined ? file : file.querySelector<HTMLElement>(`[data-line="${line}"]`) ?? file;
+  sheet.scrollTop += target.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
 }
 // All changes: a name shows only its worktree, a second click shows all, and a line goes to where it was changed.
 for (const layer of all("[data-layer]")) {
@@ -642,6 +641,14 @@ for (const share of all("[data-share]")) {
     openTree(share.dataset.share!, "changes");
     reviewPreview.add(chosen);
     showFile(share.dataset.path!);
+    focusTab();
+  });
+}
+for (const member of all("[data-all-open]")) {
+  member.addEventListener("click", () => {
+    openTree(member.dataset.allOpen!, "changes");
+    reviewPreview.add(chosen);
+    showFile(member.dataset.allPath!, Number(member.dataset.allLine));
     focusTab();
   });
 }

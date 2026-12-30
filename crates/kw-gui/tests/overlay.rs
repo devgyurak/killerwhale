@@ -243,6 +243,33 @@ fn fail_once_after_base_change(
     answer(request, 1)
 }
 
+fn renamed_files(request: &Request) -> Option<Result<Reply, Failure>> {
+    let file = |path: &str, original: Option<&str>, kind: &str| {
+        json!({
+            "path": path, "original": original, "area": "changes", "kind": kind, "on_disk": 0, "stamp": 1,
+            "lines": {"added": 1, "removed": 1},
+        })
+    };
+    match request {
+        Request::DefaultBranch { .. } => Some(Ok(Reply::DefaultBranch(BASE.to_owned()))),
+        Request::FindConflicts { .. } => Some(Ok(Reply::Conflicts(findings()))),
+        Request::Look { workspace, look: Look::Since { .. } } => {
+            let files = match workspace.as_str() {
+                "ws_1" => vec![file("README.md", None, "modified")],
+                "ws_2" => vec![
+                    file("src/shared", Some("src/alpha"), "renamed"),
+                    file("src/other", Some("src/beta"), "renamed"),
+                ],
+                "ws_3" => vec![file("src/shared", Some("src/beta"), "renamed")],
+                _ => Vec::new(),
+            };
+            let files = files.into_iter().map(|file| serde_json::from_value(file).unwrap()).collect();
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(Comparison::Since("a".repeat(40)), files)))))
+        }
+        _ => None,
+    }
+}
+
 #[test]
 fn given_five_worktrees_when_looking_at_all_of_them_then_their_changes_are_in_one_list() {
     // Given
@@ -307,7 +334,7 @@ fn given_classes_of_all_when_one_worktree_changes_then_only_that_one_is_read_aga
 }
 
 #[test]
-fn given_settings_that_cannot_be_read_when_clicking_a_worktree_of_the_list_then_its_lines_are_shown_all_the_same() {
+fn given_settings_that_cannot_be_read_when_choosing_files_in_all_changes_then_it_stays_classes() {
     // Given
     let mut settings = Settings::default();
     settings.review.shows_classes = true;
@@ -315,11 +342,29 @@ fn given_settings_that_cannot_be_read_when_clicking_a_worktree_of_the_list_then_
     value["settings"]["is_readable"] = json!(false);
     value["settings"]["problems"] = json!(["line 2: invalid table header"]);
     let (mut desk, _) = with_tab(value);
+
+    // When
     desk.click(MouseButton::Left, FILES.0, FILES.1 + STRIP);
     settle(&mut desk);
 
+    // Then
+    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+    assert!(overlay.read_with(&desk.cx, |all, _| all.shows_classes()));
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
+fn given_settings_that_cannot_be_read_when_clicking_a_member_then_its_lines_are_shown() {
+    // Given
+    let mut settings = Settings::default();
+    settings.review.shows_classes = true;
+    let mut value = chosen(settings, crowd());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let (mut desk, _) = with_tab(value);
+
     // When
-    desk.click(MouseButton::Left, SECOND_SHARE.0, SECOND_SHARE.1 + STRIP);
+    desk.click(MouseButton::Left, MEMBER.0, MEMBER.1 + STRIP);
     settle(&mut desk);
 
     // Then
@@ -388,8 +433,7 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
     base.store(true, Ordering::SeqCst);
 
     // When
-    desk.pass(130_000);
-    settle(&mut desk);
+    desk.pass_until_up_to("the failed comparison", 200_000, |_| failed.load(Ordering::SeqCst));
     let after_failure = listed(&desk);
     desk.pass(130_000);
     settle(&mut desk);
@@ -397,8 +441,23 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
 
     // Then
     assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_2")), "{alone:?}");
-    assert!(after_failure.iter().all(|line| line.contains("ws_2")), "{after_failure:?}");
+    // The base changed, so the old files are gone; the failed comparison must still keep other worktrees out.
+    assert!(after_failure.is_empty(), "{after_failure:?}");
     assert_eq!(after_recovery, alone);
+}
+
+#[test]
+fn given_isolated_worktree_with_two_renames_when_another_shares_one_name_then_both_files_stay_separate() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), crowd(), renamed_files);
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
+
+    // Then
+    assert_eq!(listed(&desk), ["src/other: ws_2 (fits)", "src/shared: ws_2 (fits)"]);
 }
 
 /// `check_out()` of the class picture.
@@ -716,6 +775,25 @@ fn until_empty(request: &Request, empty: &AtomicBool) -> Option<Result<Reply, Fa
         return Some(Ok(Reply::ChangeSet(Box::new(none))));
     }
     answer(request, 1)
+}
+
+#[test]
+fn given_settings_that_cannot_be_read_when_choosing_classes_in_all_changes_then_it_stays_files() {
+    // Given
+    let mut value = chosen(Settings::default(), crowd());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut desk = desk_with(selected("ws_2"), value, |request| answer(request, 1));
+    desk.does(ShowAllWorktrees);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1 + STRIP);
+    settle(&mut desk);
+
+    // Then
+    assert!(drawn(&desk).is_empty());
+    assert!(!desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
 }
 
 #[test]
