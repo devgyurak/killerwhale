@@ -13,7 +13,8 @@ use std::time::SystemTime;
 
 use kw_core::agent::{
     Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, folder_matches, is_script,
-    looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once, summary_with, title_has_own_mark,
+    looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once, summary_with,
+    title_has_distinct_mark, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -52,6 +53,13 @@ type Early = (Signal, Option<u32>, Millis, Option<AgentId>, bool);
 struct ShellLeader {
     seen_at: Millis,
     title: String,
+}
+
+/// Which sampled group an unstable title is tried for, and the other group that was sampled with it.
+#[derive(Clone, Copy)]
+pub enum TitleTry {
+    First,
+    After { before: Option<u32> },
 }
 
 #[derive(Clone)]
@@ -211,7 +219,7 @@ fn title_front_matches(
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
         || live
-            && (title_has_own_mark(agent.kind, title) && front_belongs_to(processes, front, agent)
+            && (title_has_distinct_mark(agent.kind, title) && front_belongs_to(processes, front, agent)
                 || proxy_descendant(processes, snapshot, agent, front))
 }
 
@@ -351,6 +359,11 @@ fn agent_folders(agent: &Agent) -> Vec<String> {
     } else {
         agent.folders.clone()
     }
+}
+
+fn title_matches_folder(agent: &Agent, title: &str) -> bool {
+    let title = title.trim();
+    agent_folders(agent).iter().any(|folder| folder_matches(title, folder))
 }
 
 fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
@@ -722,7 +735,8 @@ impl Table {
                     now >= start.saturating_add(OWN_TITLE_DELAY)
                         && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
                         && !title_has_own_mark(agent.kind, &held.title)
-                        && !looks_like_shell_title(agent.kind, &held.title)
+                        && (!looks_like_shell_title(agent.kind, &held.title)
+                            || title_matches_folder(agent, &held.title))
                         && matched
                 })
                 .max_by_key(|agent| agent.started_at)
@@ -2156,7 +2170,7 @@ impl Agents {
                         .pid
                         .is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
                     !title_has_own_mark(agent.kind, title)
-                        && !looks_like_shell_title(agent.kind, title)
+                        && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
                         && live
                         && title_front_matches(
                             processes,
@@ -2251,10 +2265,14 @@ impl Agents {
         session: &SessionId,
         title: &str,
         front: u32,
+        trying: TitleTry,
         now: Millis,
         title_at: Millis,
-        allow_unmarked: bool,
     ) -> bool {
+        let (allow_unmarked, before) = match trying {
+            TitleTry::First => (false, None),
+            TitleTry::After { before } => (true, before),
+        };
         let cached = self.cached(session);
         let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
         let processes = &view as &dyn Processes;
@@ -2281,8 +2299,19 @@ impl Agents {
             .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
             .filter(|agent| {
                 !title_has_own_mark(agent.kind, title)
-                    && !looks_like_shell_title(agent.kind, title)
+                    && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
                     && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
+                    && before.is_none_or(|before| {
+                        !leader_readable(processes, before)
+                            || title_front_matches(
+                                processes,
+                                &table.last_processes,
+                                &table.last_groups,
+                                agent,
+                                before,
+                                title,
+                            )
+                    })
             })
             .max_by_key(|agent| agent.started_at)
             .map(|agent| agent.id.clone());
@@ -2352,6 +2381,7 @@ impl Agents {
                             && (title_at >= start.saturating_add(OWN_TITLE_DELAY) || known_content || folder_match)
                             && (title_has_own_mark(agent.kind, title)
                                 || known_content
+                                || folder_match
                                 || agent.in_front && !looks_like_shell_title(agent.kind, title))
                             && title_front_matches(processes, last_processes, last_groups, agent, front, title)
                     })

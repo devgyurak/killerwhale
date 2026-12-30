@@ -118,6 +118,10 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
     {
         return Some((info.pbi_pgid, info.e_tpgid, path));
     }
+    // A program that has ended cannot be in `ps` any more, and starting it for every question would only cost time.
+    if matches!(about(pid), Ok(None)) {
+        return None;
+    }
     let mut ps = std::process::Command::new("/bin/ps");
     ps.args(["-o", "pgid=,tpgid=,tty=", "-p", &pid.to_string()]).env_clear();
     let output = output_of(&mut ps, std::time::Duration::from_secs(5)).ok()?;

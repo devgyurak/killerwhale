@@ -13,7 +13,7 @@ use kw_core::session::{
     Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell, program,
 };
 
-use crate::agents::{AgentPorts, Agents, Place};
+use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
@@ -499,7 +499,10 @@ impl Sessions {
                         .into_iter()
                         .enumerate()
                         .filter_map(|(index, front)| front.map(|front| (index == 1, front)))
-                        .find(|(after, front)| self.agents.titled_after(id, &title, *front, now, at, *after))
+                        .find(|(after, front)| {
+                            let trying = if *after { TitleTry::After { before: foreground } } else { TitleTry::First };
+                            self.agents.titled_after(id, &title, *front, trying, now, at)
+                        })
                         .map(|(_, front)| front);
                     if let Some(front) = recovered {
                         session.title_front = Some(front);
@@ -597,7 +600,6 @@ impl Sessions {
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
         let front = terminal.foreground();
-        self.agents.prefetch_terminals(id, front);
         let target = self.agents.id_at(id, front);
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.

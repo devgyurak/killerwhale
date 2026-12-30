@@ -280,6 +280,21 @@ pub fn title_has_own_mark(kind: AgentKind, title: &str) -> bool {
     }
 }
 
+/// Marks that belong to one kind of agent alone, without the shared spinner that a child program also writes.
+pub fn title_has_distinct_mark(kind: AgentKind, title: &str) -> bool {
+    let text = title.trim_start();
+    let first = text.chars().next();
+    match kind {
+        AgentKind::Claude => matches!(first, Some('✳' | '✓' | '⏳' | '⚠' | '▲')),
+        AgentKind::Codex => codex_state(text).is_some(),
+        AgentKind::Grok => grok_frame(text).is_some(),
+        AgentKind::Pi => pi_marker_status(text).is_some(),
+        AgentKind::Gemini => matches!(first, Some('✦' | '✋' | '◇' | '⏲' | '▲')),
+        AgentKind::Opencode => matches!(first, Some('▣')) || opencode_native(text),
+        _ => false,
+    }
+}
+
 /// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
 pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     let text = title.trim();

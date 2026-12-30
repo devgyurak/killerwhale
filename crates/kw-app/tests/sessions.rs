@@ -942,6 +942,84 @@ fn given_unstable_title_with_marked_before_group_when_it_arrives_then_ownership_
 }
 
 #[test]
+fn given_unstable_unmarked_title_with_the_shell_in_front_before_when_it_arrives_then_the_agent_does_not_get_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    send_title(&s, "⠹ Fix login");
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "./start.sh --fast".into(),
+            foreground: Some(LEADER),
+            after: Some(200),
+            stable: false,
+            at: 100_000,
+        },
+    );
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(!after.title_owner);
+    assert_eq!(after.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_unmarked_title_in_a_folder_named_like_a_shell_word_when_it_returns_then_it_is_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/wait");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
+
+    // When
+    send_title(&s, "wait");
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Idle);
+}
+
+#[test]
+fn given_child_program_spinner_title_when_it_is_in_front_then_it_does_not_name_the_agent() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(300, 200, LEADER, "npm run dev", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(300, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // When
+    send_title(&s, "⠋ Installing packages");
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(!after.title_owner);
+    assert_eq!(after.title_applied_at, 0);
+}
+
+#[test]
 fn given_unmarked_title_after_returning_to_the_foreground_when_scanned_later_then_it_is_claimed() {
     // Given
     let s = setup();
