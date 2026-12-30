@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use kw_core::agent::{
     Agent, AgentKind, Crew, Origin, Program, Signal, Source, Status, cut_off_in, is_script, looks_like_shell_title,
-    read_hook, read_title_in_folders, recognize, runs_once, title_has_own_mark,
+    read_hook, read_title_in_folders, recognize, runs_once, summary_with, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -324,9 +324,22 @@ struct Lookup<'a> {
     relays: HashMap<u32, Place>,
 }
 
+fn agent_folders(agent: &Agent) -> Vec<&str> {
+    agent.cwd.ancestors().filter_map(|path| path.file_name()?.to_str()).collect()
+}
+
 fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
-    let folders: Vec<&str> = agent.cwd.ancestors().filter_map(|path| path.file_name()?.to_str()).collect();
+    let folders = agent_folders(agent);
     read_title_in_folders(agent.kind, title, &folders)
+}
+
+fn marked_title(agent: &Agent, title: &str) -> Option<(AgentId, String)> {
+    if !title_has_own_mark(agent.kind, title) {
+        return None;
+    }
+    let folders = agent_folders(agent);
+    let text = summary_with(agent.kind, title, &folders).unwrap_or_else(|| title.trim().to_owned());
+    Some((agent.id.clone(), text))
 }
 
 struct TitleClaim<'a> {
@@ -484,6 +497,8 @@ struct Table {
     held_titles: HashMap<SessionId, HeldTitle>,
     /// Agents attached through a transparent relay.
     proxied: HashSet<AgentId>,
+    /// The agent and stripped text of the last marked title per session, to keep a resting title with the same name.
+    marked_titles: HashMap<SessionId, (AgentId, String)>,
     /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
     title_versions: HashMap<SessionId, u64>,
     /// Status a program sent before its agent was found, with its group, time and possible sender.
@@ -588,15 +603,22 @@ impl Table {
                 .title_front
                 .is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front, &place.title))
         };
+        let known_content = self
+            .marked_titles
+            .get(&place.session)
+            .is_some_and(|(id, text)| *id == agent.id && text == place.title.trim());
         let owns_title = !place.title.is_empty()
             && (title_is_owned(
                 agent.kind,
-                &place.title,
-                place.title_at,
-                title_in_front,
-                agent.began_at,
-                false,
-                agent.pid_since.is_some(),
+                &TitleCheck {
+                    title: &place.title,
+                    title_at: place.title_at,
+                    in_front: title_in_front,
+                    began_at: agent.began_at,
+                    fresh: false,
+                    known_start: agent.pid_since.is_some(),
+                    known_content,
+                },
             ) || agent.pid_since.is_none() && title_has_own_mark(agent.kind, &place.title) && title_in_front);
         if owns_title {
             self.records
@@ -612,6 +634,9 @@ impl Table {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_agent_title(agent, &place.title) {
                 agent.status.apply(signal, Source::Title, now);
+            }
+            if let Some(entry) = marked_title(agent, &place.title) {
+                self.marked_titles.insert(place.session.clone(), entry);
             }
         }
         if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
@@ -777,20 +802,23 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
 /// A title written in the first moments after the process began may still be the shell's launch line.
 const OWN_TITLE_DELAY: Millis = 100;
 
-fn title_is_owned(
-    kind: AgentKind,
-    title: &str,
+struct TitleCheck<'a> {
+    title: &'a str,
     title_at: Millis,
     in_front: bool,
     began_at: Millis,
     fresh: bool,
     known_start: bool,
-) -> bool {
-    let marked = title_has_own_mark(kind, title);
-    let matches = in_front && (title_at >= began_at || marked && (fresh || !known_start));
+    known_content: bool,
+}
+
+fn title_is_owned(kind: AgentKind, check: &TitleCheck<'_>) -> bool {
+    let marked = title_has_own_mark(kind, check.title);
+    let matches = check.in_front
+        && (check.title_at >= check.began_at || marked && (check.fresh || !check.known_start) || check.known_content);
     matches
-        && !(!marked && looks_like_shell_title(kind, title))
-        && (marked || title_at >= began_at.saturating_add(OWN_TITLE_DELAY))
+        && (check.known_content || !(!marked && looks_like_shell_title(kind, check.title)))
+        && (marked || check.known_content || check.title_at >= check.began_at.saturating_add(OWN_TITLE_DELAY))
 }
 
 /// Without the prompts, which stay in memory.
@@ -1984,6 +2012,7 @@ impl Agents {
         let snapshot = &table.last_processes;
         let groups = &table.last_groups;
         let front_since = &table.front_since;
+        let known_marked = table.marked_titles.get(session).cloned();
         let chosen = table
             .records
             .values()
@@ -1991,15 +2020,20 @@ impl Agents {
             .filter(|agent| {
                 claim.front.is_some_and(|front| {
                     let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                    let known_content =
+                        known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == claim.title.trim());
                     title_front_matches(processes, snapshot, groups, agent, front, claim.title)
                         && title_is_owned(
                             agent.kind,
-                            claim.title,
-                            claim.title_at,
-                            true,
-                            start,
-                            claim.fresh,
-                            agent.pid_since.is_some(),
+                            &TitleCheck {
+                                title: claim.title,
+                                title_at: claim.title_at,
+                                in_front: true,
+                                began_at: start,
+                                fresh: claim.fresh,
+                                known_start: agent.pid_since.is_some(),
+                                known_content,
+                            },
                         )
                 })
             })
@@ -2045,9 +2079,11 @@ impl Agents {
                 agent.in_front = in_front;
             }
         }
+        let known_marked = table.marked_titles.get(session).cloned();
         let claim = TitleClaim { title, title_at, front, fresh: true };
         let (chosen, _) = self.choose_title_owner(&mut table, session, &claim, processes);
         let mut applied = chosen.is_some();
+        let mut applied_id = chosen.clone();
         let mut held = false;
         if chosen.is_none()
             && let Some(front) = front
@@ -2107,6 +2143,7 @@ impl Agents {
                 agent.title_applied_at = title_at;
                 agent.status.apply(signal, Source::Title, now);
                 applied = true;
+                applied_id = Some(agent.id.clone());
             }
         } else {
             // Without a foreground group, as when the terminal cannot say, trust the title as before.
@@ -2120,7 +2157,20 @@ impl Agents {
             {
                 agent.status.apply(signal, Source::Title, now);
                 applied = true;
+                applied_id = Some(agent.id.clone());
             }
+        }
+        if let Some(id) = applied_id {
+            let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            if marked {
+                if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
+                    table.marked_titles.insert(session.clone(), entry);
+                }
+            } else if !known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim()) {
+                table.marked_titles.remove(session);
+            }
+        } else if !held {
+            table.marked_titles.remove(session);
         }
         if !applied && !held {
             for agent in table.records.values_mut().filter(|agent| {
@@ -2166,6 +2216,7 @@ impl Agents {
         let mut table = self.table();
         *table.title_versions.entry(session.clone()).or_default() += 1;
         table.held_titles.remove(session);
+        table.marked_titles.remove(session);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.title_owner = false;
             if agent.status.source == Source::Title {
@@ -2188,8 +2239,10 @@ impl Agents {
             return false;
         }
         let now = self.ports.clock.now();
+        let known_marked = table.marked_titles.get(session).cloned();
         let claim = TitleClaim { title, title_at, front: title_front, fresh: false };
         let (chosen, mut changed) = self.choose_title_owner(&mut table, session, &claim, processes);
+        let mut applied_id = chosen.clone();
         if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
             if agent.title_applied_at != title_at {
                 if let Some(signal) = read_agent_title(agent, title) {
@@ -2204,13 +2257,18 @@ impl Agents {
                     .values_mut()
                     .filter(|agent| {
                         let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                        let known_content =
+                            known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == title.trim());
                         agent.is_alive()
                             && agent.session.as_ref() == Some(session)
                             && agent.title_applied_at != title_at
                             && title_at >= start
                             && (title_at >= start.saturating_add(OWN_TITLE_DELAY)
-                                || now >= start.saturating_add(OWN_TITLE_DELAY))
-                            && (title_has_own_mark(agent.kind, title) || !looks_like_shell_title(agent.kind, title))
+                                || now >= start.saturating_add(OWN_TITLE_DELAY)
+                                || known_content)
+                            && (title_has_own_mark(agent.kind, title)
+                                || known_content
+                                || !looks_like_shell_title(agent.kind, title))
                             && title_front_matches(processes, last_processes, last_groups, agent, front, title)
                     })
                     .max_by_key(|agent| agent.started_at)
@@ -2228,6 +2286,17 @@ impl Agents {
                     }
                     agent.title_applied_at = title_at;
                 }
+                applied_id = Some(id);
+            }
+        }
+        if let Some(id) = applied_id {
+            let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            if marked {
+                if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
+                    table.marked_titles.insert(session.clone(), entry);
+                }
+            } else if !known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim()) {
+                table.marked_titles.remove(session);
             }
         }
         changed
@@ -2277,6 +2346,8 @@ impl Agents {
         table.early.remove(session);
         table.title_versions.remove(session);
         table.held_titles.remove(session);
+        table.marked_titles.remove(session);
+        lock(&self.terminals).remove(session);
         let (mut changes, mut lost) = (Vec::new(), Vec::new());
         table.records.retain(|id, agent| {
             let theirs = agent.session.as_ref() == Some(session);

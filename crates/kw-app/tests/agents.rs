@@ -2275,3 +2275,33 @@ fn given_in_front_agent_when_a_report_comes_from_an_unreadable_group_without_mem
     // Then
     assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
 }
+
+#[test]
+fn given_marked_title_when_same_unmarked_resting_title_arrives_then_it_keeps_ownership() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| place("⠋ codex exec crash", 100_000), &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex exec crash", Some(200), Some(LEADER), 100_200);
+    let agent = s.only();
+
+    // Then
+    assert_eq!(working, Activity::Working);
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
+}

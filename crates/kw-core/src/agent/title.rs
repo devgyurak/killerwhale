@@ -39,7 +39,8 @@ fn pi_maintenance(title: &str) -> bool {
 }
 
 fn pi_marker_status(title: &str) -> Option<Signal> {
-    let tokens: Vec<&str> = title.split_whitespace().collect();
+    let spaced = title.replace('|', " | ");
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
     for (at, pair) in tokens.windows(2).enumerate() {
         let [brand, marker] = pair else { continue };
         if at > 0 && tokens[at - 1] != "|" {
@@ -161,6 +162,9 @@ pub fn read_title_in_folders(kind: AgentKind, title: &str, folders: &[&str]) -> 
         return Some(Signal::Working);
     }
     if kind == AgentKind::Codex {
+        if folders.iter().any(|folder| folder_matches(title, folder)) {
+            return Some(Signal::Resting);
+        }
         if is_codex_action_required(title) {
             return Some(Signal::NeedsYou(Need::Permission));
         }
@@ -212,11 +216,21 @@ fn codex_state_in(title: &str, folders: &[&str]) -> Option<CodexState> {
     if !title.contains('|') {
         return None;
     }
-    let states: Vec<_> = title
-        .split('|')
-        .filter(|segment| !folders.iter().any(|folder| folder_matches(segment.trim(), folder)))
-        .filter_map(codex_state_of)
-        .collect();
+    let segments: Vec<_> = title.split('|').map(str::trim).filter(|segment| !segment.is_empty()).collect();
+    let is_folder = |segment: &&str| folders.iter().any(|folder| folder_matches(segment, folder));
+    let remaining: Vec<_> = segments.iter().copied().filter(|segment| !is_folder(segment)).collect();
+    let states: Vec<_> = remaining.iter().filter_map(|segment| codex_state_of(segment)).collect();
+    if !states.is_empty() {
+        if states.contains(&CodexState::Permission) {
+            return Some(CodexState::Permission);
+        }
+        return states.first().copied();
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    // Every segment matches a folder name; a state word still wins when no other text is left.
+    let states: Vec<_> = segments.iter().filter_map(|segment| codex_state_of(segment)).collect();
     if states.contains(&CodexState::Permission) {
         return Some(CodexState::Permission);
     }
@@ -805,6 +819,44 @@ mod tests {
 
         // Then
         assert!(shell);
+    }
+
+    #[test]
+    fn given_folder_and_state_with_ancestor_named_working_when_reading_then_state_wins() {
+        // Given
+        let folders = ["app", "working"];
+
+        // When
+        let state = read_title_in_folders(AgentKind::Codex, "Working | app", &folders);
+
+        // Then
+        assert_eq!(state, Some(Signal::Working));
+    }
+
+    #[test]
+    fn given_bare_folder_named_like_permission_when_reading_codex_title_then_it_rests() {
+        // Given
+        let folders = ["upload-permission", "waiting"];
+
+        // When
+        let permission = read_title_in_folders(AgentKind::Codex, "upload-permission", &folders);
+        let waiting = read_title_in_folders(AgentKind::Codex, "waiting", &folders);
+
+        // Then
+        assert_eq!(permission, Some(Signal::Resting));
+        assert_eq!(waiting, Some(Signal::Resting));
+    }
+
+    #[test]
+    fn given_pi_wrapper_without_spaces_before_separator_when_reading_then_marker_counts() {
+        // Given
+        let title = "devbox|π : fix-auth - web";
+
+        // When
+        let state = read_title(AgentKind::Pi, title);
+
+        // Then
+        assert_eq!(state, Some(Signal::Working));
     }
 
     #[test]

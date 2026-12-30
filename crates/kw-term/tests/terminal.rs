@@ -390,9 +390,9 @@ fn given_program_when_it_runs_and_ends_then_its_leader_is_known_only_while_it_ru
     assert!(leader.is_some_and(|pid| pid > 1));
 }
 
-fn title_at(notice: TerminalNotice) -> (String, bool, Option<u32>) {
+fn title_at(notice: TerminalNotice) -> (String, bool, Option<u32>, u64) {
     match notice {
-        TerminalNotice::TitleAt { title, foreground, stable, .. } => (title, stable, foreground),
+        TerminalNotice::TitleAt { title, foreground, stable, at, .. } => (title, stable, foreground, at),
         other => panic!("unexpected notice: {other:?}"),
     }
 }
@@ -437,14 +437,20 @@ fn given_program_that_reports_its_status_when_reading_then_only_reports_about_al
 #[test]
 fn given_title_written_by_the_program_when_read_then_its_group_is_the_program() {
     // Given
+    let before =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().try_into().unwrap();
     let (terminal, notices) = start("printf '\\033]2;hello\\007'; sleep 30");
 
     // When
     let leader = terminal.leader();
     let notice = notices.recv_timeout(PATIENCE).expect("a title notice");
+    let after: u64 =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().try_into().unwrap();
     terminal.terminate();
     kw_term::wait_for_terminations(Duration::from_secs(2));
 
     // Then
-    assert_eq!(title_at(notice), ("hello".to_owned(), true, leader));
+    let (title, stable, foreground, at) = title_at(notice);
+    assert_eq!((title.as_str(), stable, foreground), ("hello", true, leader));
+    assert!(at >= before && at <= after, "at={at} before={before} after={after}");
 }
