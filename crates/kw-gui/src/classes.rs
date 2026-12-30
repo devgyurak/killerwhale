@@ -61,6 +61,10 @@ pub struct ClassView {
     finder: Option<Finder>,
     ground: Ground,
     is_asking: bool,
+    /// The answer arrived and the view rests before asking again.
+    is_resting: bool,
+    /// Invalidates a rest that a newer fixed file set bypassed.
+    rest_token: u64,
     /// A newer fixed file set supersedes an answer still on its way.
     generation: u64,
     /// Something changed after the question.
@@ -150,6 +154,8 @@ impl ClassView {
             finder: None,
             ground,
             is_asking: false,
+            is_resting: false,
+            rest_token: 0,
             generation: 0,
             is_outdated: false,
             error: None,
@@ -183,16 +189,33 @@ impl ClassView {
         self.generation = self.generation.wrapping_add(1);
         self.nearby = None;
         self.arrange();
-        self.refresh(cx);
+        self.refresh_now(cx);
     }
 
     /// The files are others now.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        // One that is under way may have missed the last change, so it is followed by another.
-        if std::mem::replace(&mut self.is_asking, true) {
-            self.is_outdated = true;
-            return;
+        self.refresh_after_rest(false, cx);
+    }
+
+    /// A widened fixed set is asked for at once, even during the rest after an answer.
+    fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.refresh_after_rest(true, cx);
+    }
+
+    fn refresh_after_rest(&mut self, now: bool, cx: &mut Context<Self>) {
+        if self.is_asking {
+            if now && self.is_resting {
+                self.rest_token = self.rest_token.wrapping_add(1);
+                self.is_asking = false;
+                self.is_resting = false;
+                self.is_outdated = false;
+            } else {
+                self.is_outdated = true;
+                return;
+            }
         }
+        self.is_asking = true;
+        self.is_resting = false;
         let asked = Instant::now();
         let generation = self.generation;
         let query = match &self.only {
@@ -202,6 +225,7 @@ impl ClassView {
         self.ask(query, cx, move |view, answer, cx| {
             if view.generation != generation {
                 view.is_asking = false;
+                view.is_resting = false;
                 view.is_outdated = false;
                 view.refresh(cx);
                 cx.notify();
@@ -220,10 +244,17 @@ impl ClassView {
             cx.notify();
             // Reading takes several cores for a moment, so it rests while an agent keeps writing.
             let pause = PAUSE.max(asked.elapsed() * 5);
+            let token = view.rest_token.wrapping_add(1);
+            view.rest_token = token;
+            view.is_resting = true;
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(pause).await;
                 let _ = view.update(cx, |view, cx| {
+                    if view.rest_token != token {
+                        return;
+                    }
                     view.is_asking = false;
+                    view.is_resting = false;
                     if std::mem::take(&mut view.is_outdated) {
                         view.refresh(cx);
                     }

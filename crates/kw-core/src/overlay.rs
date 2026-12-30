@@ -61,6 +61,13 @@ struct Clashes<'a> {
     named: HashMap<&'a Path, Vec<&'a Clash>>,
 }
 
+struct ClashCheck<'a> {
+    clash: &'a Clash,
+    other: &'a WorkspaceId,
+    truncated: bool,
+    file_shown: bool,
+}
+
 impl<'a> Clashes<'a> {
     fn new(findings: Option<&'a Findings>) -> Self {
         let mut pairs: HashMap<&'a str, HashMap<&'a str, &'a Clash>> = HashMap::new();
@@ -341,6 +348,35 @@ pub fn lay_files_with_caps<'a>(
         })
         .collect();
     let clashes = Clashes::new(findings);
+    let mut involving: HashMap<&WorkspaceId, Vec<ClashCheck>> = HashMap::new();
+    if let Some(findings) = findings {
+        for clash in &findings.clashes {
+            let Some(other) = clash.other.as_ref() else { continue };
+            if clash.one == *other || !workspaces.contains(&clash.one) || !workspaces.contains(other) {
+                continue;
+            }
+            let truncated = clash.conflict.count as usize > clash.conflict.files.len();
+            let shown_in = |workspace: &WorkspaceId| {
+                clash
+                    .conflict
+                    .files
+                    .iter()
+                    .any(|file| visible.get(workspace).is_some_and(|paths| paths.contains(file.0.as_path())))
+            };
+            involving.entry(&clash.one).or_default().push(ClashCheck {
+                clash,
+                other,
+                truncated,
+                file_shown: shown_in(other),
+            });
+            involving.entry(other).or_default().push(ClashCheck {
+                clash,
+                other: &clash.one,
+                truncated,
+                file_shown: shown_in(&clash.one),
+            });
+        }
+    }
     let shared = |(name, by): (&Path, Vec<FileShare>)| {
         let is_agreed = by.iter().all(|share| share.path == by[0].path);
         let path = if is_agreed { by[0].path.clone() } else { name.to_owned() };
@@ -350,64 +386,46 @@ pub fn lay_files_with_caps<'a>(
             _ => Vec::new(),
         };
         let mut unknown = matches!(fit, Fit::Unknown);
+        let mut names: Vec<&Path> = vec![name];
+        names.extend(by.iter().map(|share| share.path.as_path()));
+        let named_clashes: HashSet<*const Clash> = names
+            .iter()
+            .filter_map(|file| clashes.named.get(*file))
+            .flatten()
+            .map(|clash| std::ptr::from_ref(*clash))
+            .collect();
         for share in &by {
-            let Some(findings) = clashes.findings else { continue };
-            for clash in &findings.clashes {
-                let other = if clash.one == share.workspace {
-                    clash.other.as_ref()
-                } else if clash.other.as_ref() == Some(&share.workspace) {
-                    Some(&clash.one)
-                } else {
-                    None
-                };
-                let Some(other) = other.filter(|other| *other != &share.workspace) else { continue };
-                if !workspaces.contains(other) {
-                    continue;
-                }
-                let named = clash
-                    .conflict
-                    .files
-                    .iter()
-                    .any(|file| file.0.as_path() == name || by.iter().any(|own| own.path == file.0));
-                if named {
+            let Some(checks) = involving.get(&share.workspace) else { continue };
+            for check in checks {
+                let clash = check.clash;
+                let other = check.other;
+                if named_clashes.contains(&std::ptr::from_ref(clash)) {
                     let known = pairs.iter().any(|(one, two)| {
                         (one == &share.workspace && two == other) || (two == &share.workspace && one == other)
                     });
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else {
-                    let truncated = clash.conflict.count as usize > clash.conflict.files.len();
-                    let file_shown = clash
-                        .conflict
-                        .files
-                        .iter()
-                        .any(|file| visible.get(other).is_some_and(|paths| paths.contains(file.0.as_path())));
-                    if (capped.contains(other) && (!file_shown || truncated))
-                        || (by.iter().any(|own| own.workspace == *other) && truncated)
-                    {
-                        unknown = true;
-                    }
+                } else if (capped.contains(other) && (!check.file_shown || check.truncated))
+                    || (by.iter().any(|own| own.workspace == *other) && check.truncated)
+                {
+                    unknown = true;
                 }
             }
         }
-        if clashes.findings.is_some() {
-            let mut names: Vec<&Path> = vec![name];
-            names.extend(by.iter().map(|share| share.path.as_path()));
-            for file in names {
-                let Some(clashing) = clashes.named.get(file) else { continue };
-                for clash in clashing {
-                    let Some(other) = clash.other.as_ref() else { continue };
-                    if !workspaces.contains(&clash.one) || !workspaces.contains(other) {
-                        continue;
-                    }
-                    let pair = (clash.one.clone(), other.clone());
-                    let known = pairs
-                        .iter()
-                        .any(|(one, two)| (one == &pair.0 && two == &pair.1) || (one == &pair.1 && two == &pair.0));
-                    if !known {
-                        pairs.push(pair);
-                    }
+        for file in &names {
+            let Some(clashing) = clashes.named.get(*file) else { continue };
+            for clash in clashing {
+                let Some(other) = clash.other.as_ref() else { continue };
+                if !workspaces.contains(&clash.one) || !workspaces.contains(other) {
+                    continue;
+                }
+                let pair = (clash.one.clone(), other.clone());
+                let known = pairs
+                    .iter()
+                    .any(|(one, two)| (one == &pair.0 && two == &pair.1) || (one == &pair.1 && two == &pair.0));
+                if !known {
+                    pairs.push(pair);
                 }
             }
         }
@@ -530,7 +548,23 @@ pub fn lay_files_isolated<'a>(
                 });
                 for (hidden_share, hidden_name) in entries {
                     let direct = hidden_name.as_path() == name || hidden_share.path == file.path;
-                    if !direct && (!has_split || own_paths.contains(hidden_share.path.as_path())) {
+                    let named_by_clash = clashes.findings.is_some_and(|findings| {
+                        findings.clashes.iter().any(|clash| {
+                            let other = if &clash.one == isolated {
+                                clash.other.as_ref()
+                            } else if clash.other.as_ref() == Some(isolated) {
+                                Some(&clash.one)
+                            } else {
+                                None
+                            };
+                            other == Some(&hidden_share.workspace)
+                                && clash.conflict.files.iter().any(|file| {
+                                    file.0.as_path() == hidden_share.path.as_path()
+                                        || file.0.as_path() == hidden_name.as_path()
+                                })
+                        })
+                    });
+                    if !direct && (own_paths.contains(hidden_share.path.as_path()) || (!has_split && !named_by_clash)) {
                         continue;
                     }
                     let original = if direct { hidden_name.clone() } else { name.to_path_buf() };
@@ -1059,6 +1093,32 @@ mod tests {
 
         // Then
         assert_eq!(isolated[0].fit, Fit::Conflicts(vec![(id("login"), id("docs"))]));
+    }
+
+    #[test]
+    fn given_hidden_rename_bridge_when_isolating_old_name_then_the_conflict_is_not_lost() {
+        // Given
+        let a = [file("old.rs", None)];
+        let b = [file("new.rs", Some("old.rs"))];
+        let c = [file("new.rs", None)];
+        let mut findings = findings(&["new.rs"], 1, &[]);
+        findings.clashes = vec![Clash {
+            one: id("login"),
+            other: Some(id("docs")),
+            conflict: Conflict { files: vec![FileName("new.rs".into())], count: 1 },
+            since: 0,
+        }];
+        findings.looked_at = [id("login"), id("cart"), id("docs")].to_vec();
+        let capped = HashSet::new();
+
+        // When
+        let layers = [(&id("login"), &a[..]), (&id("cart"), &b[..]), (&id("docs"), &c[..])];
+        let full = lay_files_with_caps(layers, Some(&findings), &capped);
+        let isolated = lay_files_isolated(layers, Some(&findings), &id("login"), &capped);
+
+        // Then
+        let expected = Fit::Conflicts(vec![(id("login"), id("docs"))]);
+        assert_eq!((&full[0].fit, &isolated[0].fit), (&expected, &expected));
     }
 
     #[test]

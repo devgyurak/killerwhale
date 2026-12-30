@@ -818,9 +818,7 @@ impl Review {
             self.resolve_change(path.clone(), line, is_gone, cx);
         }
         // Nobody asks for the list of what is not committed, because it comes by itself.
-        self.awaited = (is_shown && self.scope != Scope::Uncommitted
-            || !is_shown && (!self.is_listed || self.scope == Scope::Uncommitted))
-            .then_some((path, line, is_gone));
+        self.awaited = (self.scope != Scope::Uncommitted || !is_shown).then_some((path, line, is_gone));
         // This list may be older than what was seen, and so may be the lines of the file.
         if self.is_listed {
             self.ask_files(cx);
@@ -877,9 +875,11 @@ impl Review {
                     if review.navigation != token {
                         return;
                     }
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = review.preview_before;
-                    cx.notify();
+                    if review.awaited.is_none() {
+                        review.open_error = Some(t!("The file could not be read").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                    }
                 });
                 return;
             };
@@ -890,15 +890,19 @@ impl Review {
                 let set = match reply {
                     Ok(Reply::ChangeSet(set)) => *set,
                     Err(failure) => {
-                        review.open_error = Some(failure.message);
-                        review.preview_lines = review.preview_before;
-                        cx.notify();
+                        if review.awaited.is_none() {
+                            review.open_error = Some(failure.message);
+                            review.preview_lines = review.preview_before;
+                            cx.notify();
+                        }
                         return;
                     }
                     Ok(_) => {
-                        review.open_error = Some(t!("the daemon gave another answer").to_owned());
-                        review.preview_lines = review.preview_before;
-                        cx.notify();
+                        if review.awaited.is_none() {
+                            review.open_error = Some(t!("the daemon gave another answer").to_owned());
+                            review.preview_lines = review.preview_before;
+                            cx.notify();
+                        }
                         return;
                     }
                 };
@@ -912,11 +916,12 @@ impl Review {
                     })
                     .min_by_key(|file| file.area == Area::Staged);
                 let Some(file) = file else {
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = review.preview_before;
-                    review.awaited = None;
-                    review.awaited_lines = false;
-                    cx.notify();
+                    if review.awaited.is_none() {
+                        review.open_error = Some(t!("The file could not be read").to_owned());
+                        review.preview_lines = review.preview_before;
+                        review.awaited_lines = false;
+                        cx.notify();
+                    }
                     return;
                 };
                 if review.add_pinned(file, set.comparison, cx) && review.show_place(&path, line, is_gone, cx) {
@@ -926,7 +931,7 @@ impl Review {
                         review.show_lines(cx);
                     }
                     review.preview_before = review.preview_lines;
-                } else {
+                } else if review.awaited.is_none() {
                     review.open_error = Some(t!("The file could not be read").to_owned());
                     review.preview_lines = review.preview_before;
                 }

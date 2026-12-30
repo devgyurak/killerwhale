@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
-use kw_app::api::{Failure, Look, Reply, Request};
+use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::classes::{
     Amount, Change, Class, ClassAnswer, ClassChange, ClassChanges, ClassKind, ClassName, ClassQuery, ClassReport,
     Doubt, Member, MemberChange, MemberKind, Place, Relation, RelationChange, RelationKind, Unresolved, Visibility,
@@ -476,6 +476,31 @@ fn blocking_branch(
     }
 }
 
+fn failed_direct_branch(request: &Request, calls: &AtomicU32) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Since { .. }, .. } => {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            let files = if call == 0 {
+                vec![changed("src/shop/zzz.py")]
+            } else {
+                let mut files = vec![changed(EARLY_FILE)];
+                files.extend((0..80).map(|at| changed(&format!("src/shop/dummy{at}.py"))));
+                files.push(changed("src/shop/zzz.py"));
+                files
+            };
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::ChangeAt { .. }, .. } => {
+            Some(Err(Failure::new(FailureKind::Invalid, "unreadable request")))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
 fn report_at(path: &str) -> ClassReport {
     let mut report = report();
     for class in &mut report.changes.classes {
@@ -875,6 +900,26 @@ fn given_pinned_file_when_the_list_refreshes_then_its_lines_are_read_again() {
 
     // Then
     assert!(versions(&desk, EARLY_FILE) > before);
+}
+
+#[test]
+fn given_failed_direct_lookup_when_the_list_brings_the_file_then_the_pending_jump_stays() {
+    // Given
+    let calls = Arc::new(AtomicU32::new(0));
+    let own_calls = calls.clone();
+    let mut desk = desk_with(selected("ws_2"), busy(), move |request| failed_direct_branch(request, &own_calls));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    desk.asked("the first list", |request| matches!(request, Request::Look { look: Look::Since { .. }, .. }));
+    desk.pass(200);
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(EARLY_FILE.into(), Some(1), false, cx));
+
+    // Then
+    desk.pass_until_up_to("the early lines", 1_800, |desk| versions(desk, EARLY_FILE) > 0);
 }
 
 #[test]

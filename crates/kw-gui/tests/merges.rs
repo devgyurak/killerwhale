@@ -473,6 +473,31 @@ fn given_hidden_conflict_comparison_when_an_alias_arrives_then_nothing_is_asked_
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
 }
 
+#[test]
+fn given_conflict_classes_showing_when_an_alias_arrives_then_the_widened_query_starts_at_once() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let held = AtomicBool::new(true);
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| held_rename(request, &told, &held));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.asked("the first side", asks_second_side);
+    desk.press("alt-c", "alt-c");
+    desk.asked("the first classes", |request| {
+        matches!(request, Request::Look { look: Look::Classes { query: ClassQuery::ChangesIn { .. } }, .. })
+    });
+    desk.settle();
+
+    // When
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert!(asks_classes_in(&desk, "packages/web/session.ts"));
+}
+
 fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { workspace, look: Look::Changes } if workspace.as_str() == "ws_3" => {
@@ -504,12 +529,13 @@ fn given_conflict_comparison_when_the_other_worktree_changes_then_its_side_lists
     desk.settle();
     desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
     desk.settle();
+    desk.pass(20_000);
     let before_third = since_asked(&desk, "ws_3");
     let before_selected = since_asked(&desk, "ws_2");
 
     // When
     *changed.lock().unwrap() = true;
-    desk.pass(2_200);
+    desk.pass(20_000);
 
     // Then
     assert!(since_asked(&desk, "ws_3") > before_third);
