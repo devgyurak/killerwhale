@@ -777,19 +777,25 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
                 if !block.starts_with("<task-notification>") {
                     continue;
                 }
-                if block.contains("</result>") != block.contains("<result>") {
+                let opens = block.matches("<result>").count();
+                let closes = block.matches("</result>").count();
+                if closes > opens || closes == 0 && opens > 0 {
                     continue;
                 }
                 let Some((id, ended)) = notification_task(block) else { continue };
                 let tail = &rest[end..];
                 let trimmed = tail.trim_start();
-                let suffix = if trimmed.is_empty() || !trimmed.starts_with('<') {
+                let suffix = if trimmed.is_empty() {
                     Some(Vec::new())
+                } else if trimmed.starts_with("</") {
+                    None
                 } else if trimmed.starts_with("<task-notification>") {
                     let next = end + tail.len() - trimmed.len();
                     solve(rest, next, ends, memo, depth + 1)
+                } else if let Some(at) = tail.find("<task-notification>") {
+                    solve(rest, end + at, ends, memo, depth + 1).or(Some(Vec::new()))
                 } else {
-                    continue;
+                    Some(Vec::new())
                 };
                 let Some(mut suffix) = suffix else { continue };
                 let mut ids = if ended { vec![id] } else { Vec::new() };
@@ -801,7 +807,14 @@ fn notification_tasks(prompt: &str) -> Vec<String> {
         memo.insert(start, found.clone());
         found
     }
-    solve(rest, 0, &ends, &mut memo, 0).unwrap_or_default()
+    if let Some(ids) = solve(rest, 0, &ends, &mut memo, 0) {
+        return ids;
+    }
+    rest.find("</task-notification>")
+        .and_then(|end| notification_task(&rest[..end]))
+        .filter(|(_, ended)| *ended)
+        .map(|(id, _)| vec![id])
+        .unwrap_or_default()
 }
 
 fn claude_stopped_task(payload: &Value) -> Option<String> {
@@ -1521,6 +1534,51 @@ mod tests {
 
         // Then
         assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_status_notification_followed_by_other_block_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>\n<system-reminder>other</system-reminder>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_status_notifications_with_text_between_when_read_then_both_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>done</summary></task-notification>\nplain text between\n<task-notification><task-id>b</task-id><status>completed</status><summary>done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_two_complete_notifications_quoted_in_result_when_read_then_only_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary><result>b</result></task-notification><task-notification><task-id>c</task-id><status>completed</status><summary>c</summary><result>c</result></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
     }
 
     #[test]

@@ -607,6 +607,10 @@ impl Status {
         true
     }
 
+    pub fn subagent_started(&mut self, id: &str) {
+        self.ended_subagents.retain(|known| known != id);
+    }
+
     pub fn note_background_started(&mut self, id: Option<&str>) {
         let id = id.unwrap_or_default().to_owned();
         if self.ended_subagents.iter().any(|known| known == &id) {
@@ -676,6 +680,14 @@ impl Status {
             for id in ids {
                 if !self.started_background.contains(id) {
                     self.started_background.push(id.clone());
+                }
+            }
+        } else if self.background_maybe
+            && matches!(self.activity, Activity::Done(_) | Activity::Idle | Activity::Unknown)
+        {
+            for id in ids {
+                if !self.waiting_tasks.contains(id) {
+                    self.waiting_tasks.push(id.clone());
                 }
             }
         }
@@ -1439,6 +1451,9 @@ impl Status {
             Signal::Unlisted { outcome } => self.unlisted(outcome, false, now),
             // Children work inside a turn and may outlive it. They never open a new one.
             Signal::ChildWorking => {
+                if let Some(id) = call.agent.as_deref() {
+                    self.subagent_started(id);
+                }
                 let matches_task =
                     call.agent.as_deref().is_some_and(|id| self.waiting_tasks.iter().any(|known| known == id));
                 if !self.grace && (self.waiting_tasks.is_empty() || matches_task) {
@@ -3932,6 +3947,46 @@ mod tests {
         assert_eq!(lost, (Activity::Done(Outcome::Interrupted), true));
         assert!(ended);
         assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_done_doubt_when_child_stops_listing_running_shell_then_doubt_stays() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.note_background_started(Some("a1"));
+        status.interrupt(2);
+        status.settle(2 + SETTLE, true);
+        status.settle(2 + 2 * SETTLE, true);
+
+        // When
+        status.set_background_tasks(&["s2".into()]);
+        status.apply_call(
+            Signal::ChildFinished { background: true },
+            &call("a1", "t1", "x"),
+            Source::Hook,
+            3 + 2 * SETTLE,
+        );
+
+        // Then
+        assert_eq!(status.activity, Activity::Done(Outcome::Interrupted));
+        assert_eq!(status.waiting_tasks, ["s2"]);
+        assert!(status.might_have_background());
+    }
+
+    #[test]
+    fn given_ended_subagent_when_it_starts_again_then_it_is_not_owed() {
+        // Given
+        let mut status = after(&[(1, Source::Hook, Signal::NewTurn)]);
+        status.apply_call(Signal::ChildFinished { background: true }, &call("a1", "t1", "x"), Source::Hook, 2);
+
+        // When
+        status.subagent_started("a1");
+        status.note_background_started(Some("a1"));
+
+        // Then
+        assert!(status.ended_subagents.is_empty());
+        assert_eq!(status.started_background, ["a1"]);
+        assert!(status.owed_notifications.is_empty());
     }
 
     #[test]

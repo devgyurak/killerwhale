@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use kw_core::agent::{
-    Activity, Agent, AgentKind, Crew, Origin, Outcome, Program, Signal, Source, Status, cut_off_in, is_script,
-    read_hook, read_title, recognize, runs_once,
+    Activity, Agent, AgentKind, Crew, CrewEvent, Origin, Outcome, Program, Signal, Source, Status, cut_off_in,
+    is_script, read_hook, read_title, recognize, runs_once,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -586,6 +586,9 @@ impl Agents {
             agent.limited = Some(agent.status.since);
         }
         if let Some(event) = report.crew {
+            if let CrewEvent::Started { id, .. } = &event {
+                agent.status.subagent_started(id);
+            }
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
             if agent.kind == AgentKind::Grok && agent.crew.has_subagents() && agent.crew.alive_subagents() == 0 {
                 changed |= agent.status.subagents_ended(now);
