@@ -66,14 +66,16 @@ impl Entry {
 #[serde(default)]
 pub struct Going {
     entries: Vec<Entry>,
-    at: usize,
+    /// Which entries were opened, or left behind when they were already over.
+    done: Vec<bool>,
     /// The current entry was already over when it was opened.
     is_over: bool,
 }
 
 impl Going {
     pub fn new(entries: Vec<Entry>) -> Self {
-        Self { entries, at: 0, is_over: false }
+        let done = vec![false; entries.len()];
+        Self { entries, done, is_over: false }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -88,13 +90,18 @@ impl Going {
         self.entries.is_empty()
     }
 
+    /// The first entry that was not opened or left behind yet.
+    fn outstanding(&self) -> Option<usize> {
+        (0..self.entries.len()).find(|at| !self.done.get(*at).copied().unwrap_or(false))
+    }
+
     /// The number of the entry that is next, from one.
     pub fn position(&self) -> Option<usize> {
-        (self.at < self.entries.len()).then_some(self.at + 1)
+        self.outstanding().map(|at| at + 1)
     }
 
     pub fn current(&self) -> Option<&Entry> {
-        self.entries.get(self.at)
+        self.entries.get(self.outstanding()?)
     }
 
     pub fn is_over(&self) -> bool {
@@ -103,7 +110,7 @@ impl Going {
 
     /// There is nothing left to go through.
     pub fn is_finished(&self) -> bool {
-        self.at >= self.entries.len()
+        self.outstanding().is_none()
     }
 
     /// The current entry was no longer there when it was opened. The next step goes on.
@@ -117,16 +124,22 @@ impl Going {
 
     /// The current entry was opened, or one that was over is left behind.
     pub fn advance(&mut self) {
-        if self.at < self.entries.len() {
-            self.at += 1;
+        if let Some(at) = self.outstanding() {
+            if self.done.len() < self.entries.len() {
+                self.done.resize(self.entries.len(), false);
+            }
+            self.done[at] = true;
         }
         self.is_over = false;
     }
 
-    /// An entry was opened from somewhere else. Going on starts after it.
+    /// An entry was opened from somewhere else. It counts as opened; going on continues at the first outstanding one.
     pub fn went_to(&mut self, entry: &Entry) {
         if let Some(at) = self.entries.iter().position(|own| own == entry) {
-            self.at = self.at.max(at + 1);
+            if self.done.len() < self.entries.len() {
+                self.done.resize(self.entries.len(), false);
+            }
+            self.done[at] = true;
             self.is_over = false;
         }
     }
@@ -139,6 +152,9 @@ pub struct Reminder {
     pub stage: Stage,
     /// What the return told and what was not looked at yet, while it is put off.
     pub told: Vec<Event>,
+    /// Pull requests that were told as not known yet, while it is put off.
+    #[serde(default)]
+    pub told_unknown: Vec<WorkspaceId>,
     pub going: Option<Going>,
 }
 
@@ -202,19 +218,37 @@ impl Attendance {
 
     /// Takes over what the window had kept when it was closed, and whether it still applies.
     pub fn restore(&mut self, saved: Reminder, events: &[Event], _now: Millis) {
-        if saved.stage != Stage::PutOff {
-            return;
-        }
         let fresh = self.news(events);
-        let has_new = fresh.iter().any(|event| !saved.told.contains(event));
-        if has_new || saved.told.is_empty() {
-            return;
+        match saved.stage {
+            Stage::PutOff => {
+                let has_new = fresh.iter().any(|event| !saved.told.contains(event));
+                if has_new || (saved.told.is_empty() && saved.told_unknown.is_empty()) {
+                    return;
+                }
+                self.reminder = Reminder {
+                    stage: Stage::PutOff,
+                    told: saved.told,
+                    told_unknown: saved.told_unknown,
+                    going: saved.going,
+                };
+                // As after "Later": GitHub asks again in its usual rests, not as after a return.
+                self.home = None;
+            }
+            Stage::Line => {
+                let Some(going) = saved.going else { return };
+                let in_snapshot = |event: &Event| {
+                    going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own == event))
+                };
+                if going.is_empty() || fresh.iter().any(|event| !in_snapshot(event)) {
+                    return;
+                }
+                self.reminder.stage = Stage::Line;
+                self.reminder.going = Some(going);
+                self.reminder.told = Vec::new();
+                self.reminder.told_unknown = Vec::new();
+            }
+            Stage::Idle | Stage::Card => {}
         }
-        self.reminder.stage = Stage::PutOff;
-        self.reminder.told = saved.told;
-        self.reminder.going = None;
-        // As after "Later": GitHub asks again in its usual rests, not as after a return.
-        self.home = None;
     }
 
     /// The user goes on typing, or does something else in the window. After a while the card gives way to the line.
@@ -284,6 +318,7 @@ impl Attendance {
         // An answered question, and a check that has passed since then, are no news any more.
         self.kept.retain(|event| events.contains(event));
         self.known.retain(|event| events.contains(event));
+        self.reminder.told_unknown.retain(|id| id != workspace);
         let is_new = |event: &&Event| {
             let is_own = event.workspace == *workspace && event.at <= until;
             is_own && self.is_unseen(event) && !self.kept.contains(event)
@@ -298,6 +333,7 @@ impl Attendance {
     pub fn open(&mut self, workspace: &WorkspaceId, now: Millis) {
         self.kept.retain(|event| event.workspace != *workspace);
         self.seen.insert(workspace.clone(), now);
+        self.reminder.told_unknown.retain(|id| id != workspace);
     }
 
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
@@ -332,15 +368,20 @@ impl Attendance {
     }
 
     /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
-    pub fn put_off(&mut self, events: &[Event]) {
+    pub fn put_off(&mut self, events: &[Event], unknown: &[WorkspaceId]) {
         let told = self.news(events);
-        if told.is_empty() {
+        if told.is_empty() && unknown.is_empty() {
             self.home = None;
             self.reminder = Reminder::default();
             return;
         }
         self.home = None;
-        self.reminder = Reminder { stage: Stage::PutOff, told, going: None };
+        self.reminder = Reminder { stage: Stage::PutOff, told, told_unknown: unknown.to_vec(), going: None };
+    }
+
+    /// Which pull requests were told as not known yet and are still put off.
+    pub fn put_off_unknown(&self) -> &[WorkspaceId] {
+        &self.reminder.told_unknown
     }
 
     /// GitHub has answered about a worktree.
@@ -602,7 +643,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::not_now(|user: &mut Attendance, events: &[Event]| user.put_off(events), 1)]
+    #[case::not_now(|user: &mut Attendance, events: &[Event]| user.put_off(events, &[]), 1)]
     #[case::nothing_of_it(|user: &mut Attendance, events: &[Event]| drop(user.see_all(events)), 0)]
     fn given_news_when_the_user_does_not_want_it_then_it_comes_again_unless_all_was_seen(
         #[case] answer: fn(&mut Attendance, &[Event]),
@@ -703,7 +744,7 @@ mod tests {
         let events = [check("ws_1", 10), check("ws_2", 12), check("ws_3", 31)];
 
         // When
-        user.put_off(&events);
+        user.put_off(&events, &[]);
         let after_put_off = (user.stage(), user.time_away(), user.news(&events).len());
         user.look_at(&Subject::Check, &events);
 
@@ -716,7 +757,7 @@ mod tests {
     fn given_news_put_off_when_another_return_comes_then_it_is_a_card_again() {
         // Given
         let (mut user, events) = (back(), [check("ws_1", 10)]);
-        user.put_off(&events);
+        user.put_off(&events, &[]);
 
         // When
         user.note(Sign::Locked, 40 * MINUTE);
@@ -731,7 +772,7 @@ mod tests {
         // Given
         let events = [check("ws_1", 10), check("ws_2", 12)];
         let mut user = back();
-        user.put_off(&events);
+        user.put_off(&events, &[]);
         let saved = user.reminder().clone();
         let mut opened = Attendance::default();
 
@@ -749,7 +790,7 @@ mod tests {
         // Given
         let mut user = back();
         let events = [check("ws_1", 10), check("ws_2", 12)];
-        user.put_off(&events[..1]);
+        user.put_off(&events[..1], &[]);
         let saved = user.reminder().clone();
         let mut opened = Attendance::default();
 
@@ -830,15 +871,93 @@ mod tests {
     }
 
     #[test]
-    fn given_going_when_an_entry_was_opened_from_the_list_then_going_continues_after_it() {
+    fn given_going_when_an_entry_was_opened_from_the_list_then_going_continues_at_the_first_outstanding() {
         // Given
         let entries: Vec<_> = (0..5).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
 
         // When
         let mut going = Going::new(entries.clone());
         going.went_to(&entries[2]);
+        let opened_out_of_order = (going.position(), going.current());
 
         // Then
+        assert_eq!(opened_out_of_order, (Some(1), Some(&entries[0])));
+        going.advance();
+        going.advance();
         assert_eq!((going.position(), going.current()), (Some(4), Some(&entries[3])));
+    }
+
+    #[test]
+    fn given_going_when_the_last_entry_was_opened_first_then_it_is_not_finished() {
+        // Given
+        let entries: Vec<_> = (0..3).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
+
+        // When
+        let mut going = Going::new(entries.clone());
+        going.went_to(&entries[2]);
+
+        // Then
+        assert_eq!((going.is_finished(), going.position()), (false, Some(1)));
+    }
+
+    #[test]
+    fn given_saved_going_when_the_window_opens_again_without_new_events_then_the_walk_continues_where_it_was() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        let mut user = back();
+        let entries = events.iter().cloned().map(Entry::Event).collect();
+        user.begin_going(entries);
+        user.going_mut().unwrap().advance();
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.going().map(Going::position)), (Stage::Line, Some(Some(2))));
+    }
+
+    #[test]
+    fn given_saved_walk_when_news_comes_while_the_window_is_closed_then_the_new_return_is_a_card() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        let mut user = back();
+        let entries = vec![Entry::Event(events[0].clone())];
+        user.begin_going(entries);
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!(opened.stage(), Stage::Card);
+    }
+
+    #[test]
+    fn given_unknown_pull_when_put_off_then_it_stays_in_the_reminder() {
+        // Given
+        let events = [check("ws_1", 10)];
+        let unknown = [WorkspaceId::new("ws_2")];
+        let mut user = back();
+
+        // When
+        user.put_off(&events, &unknown);
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!(
+            (opened.stage(), opened.put_off_unknown(), opened.news(&events).len()),
+            (Stage::PutOff, &unknown[..], 1)
+        );
     }
 }

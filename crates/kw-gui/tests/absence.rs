@@ -6,6 +6,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use gpui::MouseButton;
+
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::absence::{LookedAt, Sign};
 use kw_core::attendance::Stage;
@@ -780,11 +782,18 @@ fn given_narrow_window_when_news_is_put_off_then_the_count_stands_on_the_sidebar
 }
 
 fn saver(saved: Arc<Mutex<Option<Ui>>>) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    saver_with(saved, |_| None)
+}
+
+fn saver_with(
+    saved: Arc<Mutex<Option<Ui>>>,
+    answer: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
     move |request| {
         if let Request::SaveUi { ui } = request {
             *saved.lock().unwrap() = Some(ui.as_ref().clone());
         }
-        None
+        answer(request)
     }
 }
 
@@ -821,14 +830,25 @@ fn given_five_entries_when_going_through_them_then_all_five_are_seen_without_the
 
     // Then
     assert_eq!(second.as_deref(), Some("2 of 5 · The check has failed · fix-login"));
+    assert_eq!(desk.selected(), "ws_3");
+    assert!(desk.tabs().iter().any(|tab| tab == "se_3"), "{:?}", desk.tabs());
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("3 of 5 · New conflict with checkout · fix-login"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("4 of 5 · The check has passed · fix-login"));
+    assert_eq!(desk.selected(), "ws_2");
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("5 of 5 · The check has passed · main"));
+    assert_eq!(desk.selected(), "ws_2");
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert_eq!(desk.selected(), "ws_1");
+    let seen = seen(&desk);
+    assert!(seen.iter().any(|one| one == "ws_3"), "{seen:?}");
+    assert!(seen.iter().any(|one| one == "ws_2"), "{seen:?}");
+    assert!(seen.iter().any(|one| one == "ws_1"), "{seen:?}");
     assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
 }
 
@@ -924,4 +944,218 @@ fn given_finished_agent_without_changes_when_opened_then_its_terminal_is_shown()
     // Then
     assert!(!has_review(&desk));
     assert_eq!(desk.selected(), "ws_4");
+}
+
+fn card_region(picture: &image::RgbaImage) -> image::RgbaImage {
+    image::imageops::crop_imm(picture, 1600, 80, 700, 500).to_image()
+}
+
+fn title_region(picture: &image::RgbaImage) -> image::RgbaImage {
+    image::imageops::crop_imm(picture, 0, 0, 400, 68).to_image()
+}
+
+#[test]
+fn given_card_when_it_comes_then_it_is_drawn_over_the_upper_right_of_the_terminal() {
+    // Given
+    let mut desk = desk(selected("ws_2"), eventful());
+    desk.opened("se_1");
+    note(&mut desk, Sign::Input, 0);
+    note(&mut desk, Sign::Locked, 1);
+    desk.settle();
+    let before = card_region(&desk.cx.capture_screenshot(desk.window.into()).unwrap());
+
+    // When
+    note(&mut desk, Sign::Unlocked, 2);
+    desk.settle();
+
+    // Then
+    let after = card_region(&desk.cx.capture_screenshot(desk.window.into()).unwrap());
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(before != after);
+}
+
+#[test]
+fn given_news_put_off_when_clicking_its_row_in_the_sidebar_then_the_list_opens() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, 140.0, 48.0);
+
+    // Then
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+    // The click is a touch in the selected worktree, whose news counts as looked at then.
+    assert_eq!(unlooked(&desk), Some(2));
+}
+
+#[test]
+fn given_sidebar_hidden_when_news_is_put_off_then_the_badge_is_drawn_on_its_button() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.does(ToggleSidebar);
+    desk.settle();
+    let before = title_region(&desk.cx.capture_screenshot(desk.window.into()).unwrap());
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // Then
+    let after = title_region(&desk.cx.capture_screenshot(desk.window.into()).unwrap());
+    assert_eq!(badge(&mut desk), Some(3));
+    assert!(before != after);
+}
+
+#[test]
+fn given_news_put_off_with_unknown_pull_when_reopened_then_it_stays_in_the_sidebar() {
+    // Given
+    let value = with_pull();
+    let saved: Arc<Mutex<Option<Ui>>> = Arc::new(Mutex::new(None));
+    let answer = |request: &Request| {
+        matches!(request, Request::Look { look: Look::PullRequest, .. })
+            .then_some(Err(Failure::new(FailureKind::Unavailable, "no network")))
+    };
+    let mut first = desk_with(left(42), value.clone(), saver_with(saved.clone(), answer));
+    front(&mut first);
+    first.pass(60_000);
+    let shell = first.shell();
+    wait_for(&mut first.cx, "the line", |cx| shell.read_with(cx, |shell, cx| shell.news_words(cx).is_some()));
+
+    // When
+    first.shell().update(&mut first.cx, |shell, cx| shell.put_off_news(cx));
+    first.settle();
+    first.pass(600);
+    wait_for(&mut first.cx, "the saved look", |_| saved.lock().unwrap().is_some());
+    let ui = saved.lock().unwrap().clone().unwrap();
+    let mut reopened = desk_with(ui, value, |_| None);
+    reopened.settle();
+
+    // Then
+    assert_eq!(unlooked(&first), Some(1));
+    assert_eq!(listed(&first).len(), 1);
+    assert_eq!((stage(&reopened), unlooked(&reopened)), (Stage::PutOff, Some(1)));
+}
+
+#[test]
+fn given_answered_permission_when_going_through_then_it_says_it_is_over() {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!({"needs_you": "question"});
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"question": "claude"}), 10),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+
+    // When
+    value["agents"][1]["status"]["activity"] = json!("working");
+    value["news"] = json!({"events": []});
+    desk.learns(value);
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("2 of 2 · Codex asks for permission · checkout · no longer there"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_middle_entry_opened_from_the_list_when_going_through_then_earlier_ones_come_first() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    desk.does(ShowNews);
+
+    // When
+    desk.press("down", "down");
+    desk.press("down", "down");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 5 · Codex asks for permission · checkout"));
+}
+
+#[test]
+fn given_walk_in_progress_when_the_window_opens_again_then_the_line_continues_where_it_was() {
+    // Given
+    let value = five();
+    let saved: Arc<Mutex<Option<Ui>>> = Arc::new(Mutex::new(None));
+    let mut first = desk_with(left(42), value.clone(), saver(saved.clone()));
+    front(&mut first);
+    next(&mut first);
+    next(&mut first);
+    let before = words(&first);
+    first.settle();
+    first.pass(600);
+    wait_for(&mut first.cx, "the saved look", |_| saved.lock().unwrap().is_some());
+    let ui = saved.lock().unwrap().clone().unwrap();
+
+    // When
+    let mut reopened = desk(ui, value);
+    let reopened_words = words(&reopened);
+    next(&mut reopened);
+
+    // Then
+    assert_eq!(
+        (before.as_deref(), stage(&first)),
+        (Some("3 of 5 · New conflict with checkout · fix-login"), Stage::Line)
+    );
+    assert_eq!(
+        (reopened_words.as_deref(), stage(&reopened)),
+        (Some("3 of 5 · New conflict with checkout · fix-login"), Stage::Line)
+    );
+    assert_eq!(words(&reopened).as_deref(), Some("4 of 5 · The check has passed · fix-login"));
+}
+
+fn held_digest(
+    gate: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    digest: Digest,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| match request {
+        Request::Look { look: Look::Digest, workspace } if workspace.as_str() == "ws_4" => {
+            if let Some(gate) = gate.lock().unwrap().take() {
+                let _ = gate.recv();
+            }
+            Some(Ok(Reply::Digest(digest.clone())))
+        }
+        _ => None,
+    }
+}
+
+fn is_digest_of_ws4(request: &Request) -> bool {
+    matches!(request, Request::Look { look: Look::Digest, workspace } if workspace.as_str() == "ws_4")
+}
+
+#[test]
+fn given_finished_agent_when_the_user_moves_on_before_git_answers_then_the_late_answer_does_not_jump_back() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_2"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value, held_digest(gate, digest));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    drop(release);
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.pass(100);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
 }

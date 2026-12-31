@@ -10,7 +10,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, relative,
 };
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
@@ -340,6 +340,8 @@ pub struct Shell {
     brought_back: HashSet<(SessionId, Millis, u64)>,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
+    /// Counts how far the user moved through the return, so that late answers for an older step are ignored.
+    pub(crate) news_travel: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -555,6 +557,7 @@ impl Shell {
             is_chosen: false,
             brought_back: HashSet::new(),
             discarding: None,
+            news_travel: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -2137,7 +2140,17 @@ impl Render for Shell {
                                     .h_full()
                                     .relative()
                                     .child(content)
-                                    .children(self.news_card(cx)),
+                                    .children(self.news_card(cx))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right_0()
+                                            .w(dp(320.0))
+                                            .max_w(relative(0.9))
+                                            .h(dp(140.0))
+                                            .child(self.spots.mark(Stop::Away)),
+                                    ),
                             )
                             .children(self.side_panel(fits.side, cx))
                             .child(rounded_off(palette)),

@@ -9,6 +9,7 @@ use gpui::{
 };
 use kw_app::api::{Look, Reply, Request};
 use kw_core::absence::{Event, Group, LookedAt, Sign, Subject, What, summary, time_away};
+use kw_core::agent::{Activity, Need};
 use kw_core::attendance::{Entry, Going, Stage};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, WorkspaceId};
@@ -115,8 +116,7 @@ enum NewsAction {
     Output,
     MergeOrder,
     Review(Scope),
-    Terminal,
-    /// Checks the changes first, because nobody has asked git yet.
+    /// Checks the changes first, because the cached view can be stale.
     Finish,
 }
 
@@ -127,7 +127,6 @@ impl NewsAction {
             Self::Output => t!("Show output"),
             Self::MergeOrder => t!("Show merge order"),
             Self::Review(_) | Self::Finish => t!("Review changes"),
-            Self::Terminal => t!("Show terminal"),
         }
     }
 }
@@ -160,6 +159,19 @@ fn state_of(group: Group) -> NodeState {
 
 fn row_waits(row: &Row) -> bool {
     matches!(row, Row::Event(event) if event.what.group() == Group::Waits)
+}
+
+/// The painted child of the scroll container for the nth entry, counting the group headers before it.
+fn child_index(entries: &[Listed], at: usize) -> usize {
+    let mut headers = 0;
+    let mut last: Option<NewsGroup> = None;
+    for entry in entries.iter().take(at.saturating_add(1)) {
+        if last != Some(entry.group) {
+            headers += 1;
+            last = Some(entry.group);
+        }
+    }
+    at + headers
 }
 
 /// The store stays while the window is closed.
@@ -227,8 +239,13 @@ impl Store {
 
     /// Later: the card and the line go away, and what they told stays at the top of the sidebar.
     pub fn put_off_news(&mut self, cx: &mut Context<Self>) {
+        self.put_off_news_with(&[], cx);
+    }
+
+    /// The same, also keeping pull requests that were told as not known yet.
+    pub fn put_off_news_with(&mut self, unknown: &[WorkspaceId], cx: &mut Context<Self>) {
         let events = self.state.news.events.clone();
-        self.attendance.put_off(&events);
+        self.attendance.put_off(&events, unknown);
         self.save(cx);
         cx.notify();
     }
@@ -278,10 +295,24 @@ impl Shell {
     fn news_rows(&self, cx: &App) -> Vec<Row> {
         let store = self.store.read(cx);
         let outcomes = self.outcomes.read(cx);
-        let pulls = outcomes.pulls_to_hear_of(store);
-        let unknown = store.attendance.unheard(&pulls).into_iter();
-        let unknown = unknown.filter(|id| outcomes.trouble_with(id).is_some()).cloned().map(Row::Unknown);
-        let mut rows: Vec<_> = store.unseen_news().into_iter().map(Row::Event).chain(unknown).collect();
+        let stage = store.attendance.stage();
+        let unknown: Vec<WorkspaceId> = if stage == Stage::PutOff {
+            store.attendance.put_off_unknown().to_vec()
+        } else {
+            let pulls = outcomes.pulls_to_hear_of(store);
+            store.attendance.unheard(&pulls).into_iter().cloned().collect()
+        };
+        let unknown = unknown.into_iter().filter(|id| {
+            let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
+            let is_unknown = if stage == Stage::PutOff {
+                outcomes.trouble_with(id).is_some() || outcomes.pull(id).is_none()
+            } else {
+                outcomes.trouble_with(id).is_some()
+            };
+            is_there && is_unknown
+        });
+        let mut rows: Vec<_> =
+            store.unseen_news().into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
         // The groups of the list, in their order.
         rows.sort_by_key(NewsGroup::of_row);
         rows
@@ -372,11 +403,10 @@ impl Shell {
 
     /// What the user put off and has not looked at yet.
     pub fn news_left(&self, cx: &App) -> Option<usize> {
-        let store = self.store.read(cx);
-        if store.attendance.stage() != Stage::PutOff {
+        if self.store.read(cx).attendance.stage() != Stage::PutOff {
             return None;
         }
-        let count = store.attendance.news(&store.state.news.events).len();
+        let count = self.news_rows(cx).len();
         (count > 0).then_some(count)
     }
 
@@ -411,7 +441,7 @@ impl Shell {
         }
     }
 
-    fn action_of(&self, row: &Row, cx: &App) -> NewsAction {
+    fn action_of(&self, row: &Row) -> NewsAction {
         match row {
             Row::Unknown(_) => NewsAction::Review(Scope::Since(None)),
             Row::Event(event) => match &event.subject {
@@ -421,16 +451,7 @@ impl Shell {
                 Subject::Pull(_) => NewsAction::Review(Scope::Since(None)),
                 Subject::Agent(_) => match event.what {
                     What::Permission(_) | What::Question(_) => NewsAction::Answer,
-                    What::Done(_) | What::Failed(_) => {
-                        let outcomes = self.outcomes.read(cx);
-                        match outcomes.digest(&event.workspace) {
-                            Some(digest) => match digest.review_scope() {
-                                Some(scope) => NewsAction::Review(scope),
-                                None => NewsAction::Terminal,
-                            },
-                            None => NewsAction::Finish,
-                        }
-                    }
+                    What::Done(_) | What::Failed(_) => NewsAction::Finish,
                     _ => NewsAction::Answer,
                 },
             },
@@ -445,15 +466,25 @@ impl Shell {
                 let (state_of_row, what, since) = self.told(&row, cx);
                 let place = place(state, Some(row.workspace()));
                 let task = self.task_of(&row, cx);
-                let action = self.action_of(&row, cx);
+                let action = self.action_of(&row);
                 let group = NewsGroup::of_row(&row);
                 Listed { group, row, task, what, place, state: state_of_row, since, action }
             })
             .collect()
     }
 
-    fn put_off_news(&mut self, cx: &mut Context<Self>) {
-        self.store.update(cx, Store::put_off_news);
+    /// Later: keeps the events and the unknown pull requests that were told on return.
+    pub fn put_off_news(&mut self, cx: &mut Context<Self>) {
+        self.news_travel = self.news_travel.wrapping_add(1);
+        let unknown: Vec<_> = self
+            .news_rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Unknown(workspace) => Some(workspace),
+                Row::Event(_) => None,
+            })
+            .collect();
+        self.store.update(cx, |store, cx| store.put_off_news_with(&unknown, cx));
     }
 
     fn dismiss_reminder(&mut self, cx: &mut Context<Self>) {
@@ -475,6 +506,7 @@ impl Shell {
 
     /// Goes on to the next entry, or starts going through them.
     pub(crate) fn next_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_travel = self.news_travel.wrapping_add(1);
         let rows = self.news_rows(cx);
         if self.store.read(cx).attendance.going().is_none() {
             if rows.is_empty() {
@@ -532,7 +564,19 @@ impl Shell {
                     && self.outcomes.read(cx).trouble_with(workspace).is_some()
             }
             Entry::Event(event) => match &event.subject {
-                Subject::Agent(id) => store.state.agents.iter().any(|agent| agent.id == *id),
+                Subject::Agent(id) => {
+                    let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id) else {
+                        return false;
+                    };
+                    match event.what {
+                        What::Permission(_) => matches!(agent.status.activity, Activity::NeedsYou(Need::Permission)),
+                        What::Question(_) => {
+                            matches!(agent.status.activity, Activity::NeedsYou(_))
+                                && !matches!(agent.status.activity, Activity::NeedsYou(Need::Permission))
+                        }
+                        _ => true,
+                    }
+                }
                 Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
                 Subject::Check => store.state.checks.iter().any(|card| card.workspace == event.workspace),
                 Subject::Conflict(other) => {
@@ -563,17 +607,10 @@ impl Shell {
     }
 
     fn visit_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        match self.action_of(row, cx) {
+        self.news_travel = self.news_travel.wrapping_add(1);
+        match self.action_of(row) {
             NewsAction::Review(scope) => self.go_to_review(row, scope, window, cx),
             NewsAction::Finish => self.finish_agent(row, window, cx),
-            NewsAction::Terminal => {
-                if let Row::Event(Event { subject: Subject::Agent(id), .. }) = row
-                    && self.has_terminal(id, cx)
-                {
-                    return self.show_agent(id, window, cx);
-                }
-                self.select_row_workspace(row, window, cx);
-            }
             NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => {
                 self.go_to_news(row, window, cx);
             }
@@ -609,6 +646,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Acknowledge only when the destination opens, so news that came meanwhile stays for later.
+        let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == *id).cloned();
+        if let Some(agent) = agent {
+            self.see(&agent, cx);
+        }
+        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
         match scope {
             Some(scope) => {
                 self.store.update(cx, |store, cx| store.select(workspace, cx));
@@ -627,24 +670,21 @@ impl Shell {
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let Row::Event(Event { workspace, subject: Subject::Agent(id), .. }) = row else { return };
         let (workspace, id) = (workspace.clone(), id.clone());
-        let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == id).cloned();
-        if let Some(agent) = agent {
-            self.see(&agent, cx);
-        }
-        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
-        if let Some(digest) = self.outcomes.read(cx).digest(&workspace).cloned() {
-            self.open_after_agent(&workspace, &id, digest.review_scope(), window, cx);
-            return;
-        }
+        let token = self.news_travel;
+        let selection = self.store.read(cx).selection_turn;
+        let cached = self.outcomes.read(cx).digest(&workspace).and_then(|digest| digest.review_scope());
         let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
             let scope = match reply {
                 Ok(Reply::Digest(digest)) => digest.review_scope(),
-                _ => None,
+                _ => cached,
             };
-            // The window may be gone.
+            // The user may have gone elsewhere while git was asked, and the window may be gone.
             let _ = shell.update_in(cx, |shell, window, cx| {
+                if shell.news_travel != token || shell.store.read(cx).selection_turn != selection {
+                    return;
+                }
                 shell.open_after_agent(&workspace, &id, scope, window, cx);
             });
         })
@@ -683,12 +723,13 @@ impl Shell {
     }
 
     pub(crate) fn step_news(&mut self, step: isize, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.news_rows(cx).iter().map(Row::id).collect();
+        let news = self.listed(cx);
+        let ids: Vec<_> = news.iter().map(Listed::id).collect();
         let Some(Modal::News(list)) = &mut self.modal else { return };
         let at = ids.iter().position(|id| list.chosen.as_ref() == Some(id));
         let next = at.map_or(0, |at| at.saturating_add_signed(step).min(ids.len().saturating_sub(1)));
         list.chosen = ids.get(next).cloned();
-        list.scroll.scroll_to_item(next);
+        list.scroll.scroll_to_item(child_index(&news, next));
         cx.notify();
     }
 

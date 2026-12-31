@@ -30,7 +30,6 @@ use crate::shell::{Shell, gives_way};
 use crate::store::{HISTORY, Shelf, now, state_of};
 use crate::theme::{self, Palette, doing, dp};
 use crate::tool::tool;
-use crate::tour::Stop;
 
 /// From here on there is room for how long an agent has waited, beside what it waits for.
 const WIDE: f32 = 340.0;
@@ -127,8 +126,6 @@ impl Shell {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
         let news = self.news_left(cx).map(|count| self.news_top(count, cx).into_any_element());
-        // Where the tour points, without taking room when there is nothing to put off.
-        let tour_spot = div().absolute().top_0().left_0().w(dp(220.0)).h(dp(28.0)).child(self.spots.mark(Stop::Away));
         let mut rows: Vec<AnyElement> = Vec::new();
         for shelf in store.shelves() {
             if let Some(name) = shelf.name {
@@ -177,7 +174,6 @@ impl Shell {
             .child(t!("Add project"));
         div()
             .id("left-panel")
-            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -186,7 +182,6 @@ impl Shell {
                 shell.add_folders(files.paths().to_vec(), None, cx);
             }))
             .children(news)
-            .child(tour_spot)
             .child(
                 div()
                     .id("projects")

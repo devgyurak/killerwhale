@@ -2856,7 +2856,7 @@ fn given_sidebar_over_the_content_when_going_on_from_it_then_it_does_not_cover_t
     // Then
     assert_eq!((first, stop(&desk)), ("Your projects and agents", Some("Start an agent")));
     // The sidebar is not there any more.
-    assert_eq!(count, Some((1, 6)));
+    assert_eq!(count, Some((1, 7)));
 }
 
 #[test]
