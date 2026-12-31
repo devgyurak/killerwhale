@@ -548,6 +548,7 @@ impl Review {
         self.open_error = None;
         self.only_lookup = self.only_lookup.wrapping_add(1);
         self.only_extra_asked = false;
+        self.only_pending = false;
         let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
         if self.only.is_some() && !looking_for_only {
             self.only_fetched.clear();
@@ -754,7 +755,8 @@ impl Review {
             }
         }
         let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
-        let look = if scope == Scope::Uncommitted {
+        let is_uncommitted = scope == Scope::Uncommitted;
+        let look = if is_uncommitted {
             Look::ChangesAtMany { paths: paths.clone() }
         } else {
             Look::ChangeAtMany { scope, paths: paths.clone() }
@@ -789,8 +791,8 @@ impl Review {
                         only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
                     }
                 };
-                let replacements: Vec<(ChangedFile, Comparison)> = match reply {
-                    Ok(Reply::WorkingTree(tree)) => tree
+                let replacements: Vec<(ChangedFile, Comparison)> = match (is_uncommitted, reply) {
+                    (true, Ok(Reply::WorkingTree(tree))) => tree
                         .files
                         .into_iter()
                         .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
@@ -800,20 +802,20 @@ impl Review {
                             (file, comparison)
                         })
                         .collect(),
-                    Ok(Reply::ChangeSet(set)) => set
+                    (false, Ok(Reply::ChangeSet(set))) => set
                         .files
                         .into_iter()
                         .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
                         .map(|file| (file, set.comparison.clone()))
                         .collect(),
-                    Err(failure) => {
+                    (_, Err(failure)) => {
                         review.refresh_again = false;
                         review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                         review.pinned_error = Some(failure.message);
                         cx.notify();
                         return;
                     }
-                    Ok(_) => {
+                    (_, Ok(_)) => {
                         review.refresh_again = false;
                         review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                         review.pinned_error = Some(t!("the daemon gave another answer").to_owned());
@@ -1039,7 +1041,9 @@ impl Review {
                 self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             }
             self.show_lines(cx);
-            self.preview_before = self.preview_lines;
+            if !staged_only {
+                self.preview_before = self.preview_lines;
+            }
         } else if !self.is_listed {
             self.show_lines(cx);
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
