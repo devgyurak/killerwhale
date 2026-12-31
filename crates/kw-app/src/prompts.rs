@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Activity, Agent, Source, title_shows_questions, title_shows_rest};
+use kw_core::agent::{Activity, Agent, may_be_asking};
 use kw_core::id::{AgentId, SessionId};
 use kw_core::session::{Draft, paste, pasted};
 
@@ -91,24 +91,6 @@ struct Turn<'a> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.prompts.busy.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.session);
-    }
-}
-
-/// Can it be asking something without us knowing?
-fn may_be_asking(agent: &Agent) -> bool {
-    match agent.status.source {
-        Source::Hook => agent.status.activity == Activity::Unknown,
-        // Anything that is printed in the terminal can contain such a report.
-        Source::Program | Source::Process => true,
-        // Hooks are silent during a long tool call. A question would have ended the spinner, and they would have told.
-        Source::Title
-            if agent.status.hooked
-                && matches!(agent.status.activity, Activity::Working | Activity::Background)
-                && title_shows_rest(agent.kind) =>
-        {
-            false
-        }
-        Source::Title => !title_shows_questions(agent.kind),
     }
 }
 
