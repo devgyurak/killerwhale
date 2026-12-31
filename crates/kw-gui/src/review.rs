@@ -172,10 +172,16 @@ pub struct Review {
     navigation: u64,
     /// None is all.
     only: Option<(Arc<Mutex<OnlySet>>, PathBuf)>,
+    /// Rows fetched by path for a capped conflict list.
+    only_fetched: Vec<(ChangedFile, Comparison)>,
     /// Which capped-list path lookup for a conflict comparison is newest.
     only_lookup: u64,
     /// A capped conflict list already asked for its fixed paths.
     only_extra_asked: bool,
+    /// The capped fixed-path lookup is still on its way.
+    only_pending: bool,
+    /// Why the capped fixed-path lookup failed, if it did.
+    only_error: Option<String>,
     is_listing: bool,
     /// Something changed while the list was on its way.
     is_outdated: bool,
@@ -320,8 +326,11 @@ impl Review {
             awaited_lines: false,
             navigation: 0,
             only: None,
+            only_fetched: Vec::new(),
             only_lookup: 0,
             only_extra_asked: false,
+            only_pending: false,
+            only_error: None,
             is_listing: false,
             is_outdated: false,
             is_dark: Palette::get(cx).is_dark,
@@ -478,11 +487,18 @@ impl Review {
         self.only_lookup = self.only_lookup.wrapping_add(1);
         self.only_extra_asked = false;
         let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
+        if self.only.is_some() && !looking_for_only {
+            self.only_fetched.clear();
+            self.only_pending = false;
+            self.only_error = None;
+        }
         if looking_for_only {
             if !self.in_view {
                 self.only_stale = true;
             } else {
                 self.only_extra_asked = true;
+                self.only_pending = true;
+                self.only_error = None;
                 let token = self.only_lookup;
                 let paths: Vec<PathBuf> = self
                     .only
@@ -495,14 +511,36 @@ impl Review {
                 let look = Look::ChangeAtMany { scope, paths };
                 let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
                 cx.spawn(async move |review, cx| {
-                    let Ok(reply) = reply.recv().await else { return };
+                    let Ok(reply) = reply.recv().await else {
+                        let _ = review.update(cx, |review, cx| {
+                            if review.only_lookup != token {
+                                return;
+                            }
+                            review.only_pending = false;
+                            review.only_error = Some(t!("the daemon did not answer").to_owned());
+                            cx.notify();
+                        });
+                        return;
+                    };
                     let _ = review.update(cx, |review, cx| {
                         if review.only_lookup != token {
                             return;
                         }
-                        if let Ok(Reply::ChangeSet(set)) = reply {
-                            let set = *set;
-                            review.apply_only_extra(set.files, set.comparison, cx);
+                        match reply {
+                            Ok(Reply::ChangeSet(set)) => {
+                                let set = *set;
+                                review.apply_only_extra(set.files, set.comparison, cx);
+                            }
+                            Err(failure) => {
+                                review.only_pending = false;
+                                review.only_error = Some(failure.message);
+                                cx.notify();
+                            }
+                            Ok(_) => {
+                                review.only_pending = false;
+                                review.only_error = Some(t!("the daemon gave another answer").to_owned());
+                                cx.notify();
+                            }
                         }
                     });
                 })
@@ -537,14 +575,21 @@ impl Review {
             cx.emit(ReviewSignal::OnlyChanged);
         }
         self.listed = files.clone();
+        let mut display = files;
+        for (file, comparison) in &self.only_fetched {
+            let key = (file.area, file.path.clone());
+            if !display.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                display.push((file.clone(), comparison.clone()));
+            }
+        }
         for (file, comparison) in &self.extra {
             let key = (file.area, file.path.clone());
-            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
-                files.push((file.clone(), comparison.clone()));
+            if !display.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                display.push((file.clone(), comparison.clone()));
             }
         }
         self.keep_place(|sheet| {
-            sheet.update(files);
+            sheet.update(display);
         });
         self.refresh_pinned(cx);
         if let Some(goal) = self.goal.take() {
@@ -584,26 +629,33 @@ impl Review {
 
     /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
     fn apply_only_extra(&mut self, extra: Vec<ChangedFile>, comparison: Comparison, cx: &mut Context<Self>) {
-        let mut files = self.listed.clone();
-        let mut added = 0u32;
-        for file in extra {
-            if !files.iter().any(|(own, _)| own.area == file.area && own.path == file.path) {
-                files.push((file, comparison.clone()));
-                added += 1;
-            }
-        }
-        if added == 0 {
-            return;
-        }
-        self.left_out = self.left_out.saturating_sub(added);
+        let Some((only, first)) = self.only.clone() else { return };
         let mut expanded = false;
-        if let Some((only, first)) = self.only.clone() {
+        let mut fetched: Vec<(ChangedFile, Comparison)> =
+            extra.into_iter().map(|file| (file, comparison.clone())).collect();
+        let mut files = self.listed.clone();
+        {
             let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (file, _) in &files {
+            for (file, _) in &fetched {
                 if let Some(before) = &file.original
                     && allowed.matches(file)
                 {
                     expanded |= allowed.alias(&file.path, before);
+                }
+            }
+            fetched.retain(|(file, _)| allowed.matches(file));
+            let beyond = fetched
+                .iter()
+                .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
+                .count() as u32;
+            self.left_out = self.left_out.saturating_sub(beyond);
+            self.only_fetched = fetched;
+            self.only_pending = false;
+            self.only_error = None;
+            for (file, comparison) in &self.only_fetched {
+                let key = (file.area, file.path.clone());
+                if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                    files.push((file.clone(), comparison.clone()));
                 }
             }
             let targets = allowed.targets(&first);
@@ -616,12 +668,10 @@ impl Review {
                 self.goal = shown;
                 self.pending_target = false;
             }
-            files.retain(|(file, _)| allowed.matches(file));
         }
         if expanded {
             cx.emit(ReviewSignal::OnlyChanged);
         }
-        self.listed = files.clone();
         for (file, comparison) in &self.extra {
             let key = (file.area, file.path.clone());
             if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
@@ -635,13 +685,8 @@ impl Review {
             self.place_file(goal, cx);
         }
         if expanded && let Some((view, _)) = &self.classes {
-            let paths = self
-                .only
-                .as_ref()
-                .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
-            if let Some(paths) = paths {
-                view.update(cx, |view, cx| view.set_only(paths, cx));
-            }
+            let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone();
+            view.update(cx, |view, cx| view.set_only(paths, cx));
         }
         cx.notify();
     }
@@ -773,6 +818,12 @@ impl Review {
                 review.extra.retain(|(file, _)| !matches(file) && is_allowed(file));
                 review.extra.extend(replacements);
                 let mut files: Vec<_> = review.listed.iter().filter(|(file, _)| is_allowed(file)).cloned().collect();
+                for (file, comparison) in &review.only_fetched {
+                    let key = (file.area, file.path.clone());
+                    if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                        files.push((file.clone(), comparison.clone()));
+                    }
+                }
                 for (file, comparison) in &review.extra {
                     let key = (file.area, file.path.clone());
                     if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
@@ -851,6 +902,7 @@ impl Review {
             || self
                 .listed
                 .iter()
+                .chain(self.only_fetched.iter())
                 .chain(self.extra.iter())
                 .any(|(file, _)| only.matches(file) && (file.path == path || file.original.as_deref() == Some(path)))
     }
@@ -1196,6 +1248,11 @@ impl Review {
     /// Why a selected file could not be opened, while it stays open.
     pub fn open_error(&self) -> Option<&str> {
         self.open_error.as_deref()
+    }
+
+    /// Why the capped fixed-path lookup of a conflict comparison failed.
+    pub fn only_error(&self) -> Option<&str> {
+        self.only_error.as_deref()
     }
 
     fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1777,6 +1834,13 @@ impl Render for Review {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_pending => {
+                centered(t!("Looking for changes\u{2026}").to_owned())
+            }
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_error.is_some() => {
+                let why = self.only_error.as_deref().unwrap_or_default();
+                centered(t!("The changes could not be read: {why}", why = why))
+            }
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered(t!("Nothing changed").to_owned()),
             _ => {
                 let review = cx.entity();
@@ -1809,6 +1873,8 @@ impl Render for Review {
         let stale_pinned = self.pinned_error.as_ref().filter(|_| self.is_listed);
         let stale_pinned =
             stale_pinned.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let only_error = self.only_error.as_ref().filter(|_| self.is_listed);
+        let only_error = only_error.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
         let open_error = self.open_error.as_ref().map(|why| Self::strip(why.clone(), palette));
         let conflicts = (self.conflicts > 0).then(|| {
             let text = tn!(
@@ -1821,7 +1887,13 @@ impl Render for Review {
         let pinned_not_listed = self
             .extra
             .iter()
-            .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
+            .filter(|(file, _)| {
+                !self
+                    .listed
+                    .iter()
+                    .chain(self.only_fetched.iter())
+                    .any(|(own, _)| own.area == file.area && own.path == file.path)
+            })
             .count() as u32;
         let left_out = self.left_out.saturating_sub(pinned_not_listed);
         let left_out = (left_out > 0)
@@ -1854,6 +1926,7 @@ impl Render for Review {
             .child(self.toolbar(cx))
             .children(stale)
             .children(stale_pinned)
+            .children(only_error)
             .children(open_error)
             .children(conflicts)
             .children(left_out)

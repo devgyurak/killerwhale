@@ -699,7 +699,11 @@ impl Overlay {
                 .child(div().min_w_0().truncate().when(is_hidden, Styled::line_through).child(name))
                 .child(div().flex_none().text_color(palette.faint).child(count.to_string()))
         };
-        let chips = self.layers.iter().filter(|(_, layer)| layer.has_changes()).map(chip);
+        let chips = self
+            .layers
+            .iter()
+            .filter(|(id, layer)| layer.has_changes() || self.isolated.as_ref() == Some(id))
+            .map(chip);
         div().flex().flex_wrap().gap(dp(6.0)).text_size(theme::SMALL).children(chips)
     }
 
