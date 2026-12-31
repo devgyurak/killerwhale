@@ -7,7 +7,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ParentElement, ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
@@ -18,6 +19,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::TabId;
 use kw_core::notes::Note;
+use kw_core::outline::{Kind, Outline};
 use kw_core::project::{Millis, Workspace, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
@@ -30,7 +32,7 @@ use crate::changes::describe_discard;
 use crate::checks::CheckForm;
 use crate::commands::{COMMANDS, Command, Switches};
 use crate::costs::Costs;
-use crate::editor::{Goal, title};
+use crate::editor::{Goal, OutlineStatus, title};
 use crate::file_icons::file_icon;
 use crate::forms::{NewTree, OnEnter, PullForm, Text};
 use crate::handover::HandoverForm;
@@ -179,6 +181,21 @@ pub(crate) enum Modal {
     },
     /// Throws changes away.
     Discard(WorkspaceId, Vec<Discard>),
+    /// The declarations of the file in front, to go to one by its name.
+    Outline(Box<OutlineDialog>),
+}
+
+pub(crate) struct OutlineDialog {
+    query: Field,
+    workspace: WorkspaceId,
+    path: PathBuf,
+    outline: Option<Arc<Outline>>,
+    snapshot_version: u64,
+    status: OutlineStatus,
+    found: Vec<usize>,
+    at: usize,
+    scroll: UniformListScrollHandle,
+    _watch: Subscription,
 }
 
 /// What an agent that is to start will be told.
@@ -246,6 +263,7 @@ impl Modal {
             Self::Costs(_) | Self::Look { .. } | Self::Tour(_) | Self::News(_) => true,
             Self::Forget(_) | Self::Stop(_) | Self::Paste { .. } => true,
             Self::Discard(..) | Self::Delete { .. } | Self::Leave => true,
+            Self::Outline(_) => true,
         }
     }
 }
@@ -369,6 +387,22 @@ fn urgency(agent: &Agent) -> (u8, Millis) {
         _ => 3,
     };
     (rank, agent.status.since)
+}
+
+fn kind_mark(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Function => "fn",
+        Kind::Method => "m",
+        Kind::Class => "C",
+        Kind::Interface => "I",
+        Kind::Enum => "E",
+        Kind::Struct => "S",
+        Kind::Type => "T",
+        Kind::Module => "M",
+        Kind::Property => "p",
+        Kind::Constant => "c",
+        Kind::Variable => "v",
+    }
 }
 
 /// What fits, best first. Without letters everything is there as it stands. A `>` in front leaves only commands.
@@ -701,6 +735,183 @@ impl Shell {
         cx.notify();
     }
 
+    /// Lists the declarations of the file in front, to go to one by name.
+    pub(crate) fn ask_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.file_shown(window, cx) else { return };
+        let (workspace, path, status, snapshot) = {
+            let view = view.read(cx);
+            (view.workspace.clone(), view.path.clone(), view.outline_status(), view.outline_snapshot())
+        };
+        let query = self.field(later!("Name of a declaration"), window, cx, |shell, _, cx| {
+            shell.find_outline(cx);
+        });
+        query.input.update(cx, |input, cx| input.focus(window, cx));
+        let (snapshot_version, outline) = match snapshot {
+            Some((version, outline)) => (version, Some(outline)),
+            None => (0, None),
+        };
+        let found = outline.as_ref().map(|outline| outline.search("")).unwrap_or_default();
+        let watch = cx.observe(&view, |shell, view, cx| {
+            let (path, workspace, status, snapshot) = {
+                let view = view.read(cx);
+                (view.path.clone(), view.workspace.clone(), view.outline_status(), view.outline_snapshot())
+            };
+            let Some(Modal::Outline(dialog)) = &mut shell.modal else { return };
+            if dialog.path != path || dialog.workspace != workspace {
+                return;
+            }
+            let mut changed = dialog.status != status;
+            dialog.status = status;
+            if let Some((version, outline)) = snapshot
+                && (dialog.outline.is_none() || dialog.snapshot_version != version)
+            {
+                dialog.snapshot_version = version;
+                dialog.outline = Some(outline);
+                let query = dialog.query.input.read(cx).value();
+                dialog.found = dialog.outline.as_ref().map(|outline| outline.search(&query)).unwrap_or_default();
+                dialog.at = 0;
+                dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+        self.show(
+            Modal::Outline(Box::new(OutlineDialog {
+                query,
+                workspace,
+                path,
+                outline,
+                snapshot_version,
+                status,
+                found: found.clone(),
+                at: 0,
+                scroll: UniformListScrollHandle::new(),
+                _watch: watch,
+            })),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn find_outline(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::Outline(dialog)) = &mut self.modal else { return };
+        let query = dialog.query.input.read(cx).value();
+        dialog.found = dialog.outline.as_ref().map(|outline| outline.search(&query)).unwrap_or_default();
+        dialog.at = 0;
+        dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn outline_list(&self, dialog: &OutlineDialog, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let field = div().px(dp(6.0)).py(dp(4.0)).border_b_1().border_color(palette.line);
+        let field = field.child(Input::new(&dialog.query.input).appearance(false).bordered(false));
+        let has_query = !dialog.query.input.read(cx).value().trim().is_empty();
+        let remark = match (dialog.status, dialog.outline.as_ref()) {
+            (OutlineStatus::Unsupported, _) => Some(t!("This language has no outline.").to_owned()),
+            (OutlineStatus::Pending, None) => Some(t!("Looking for declarations\u{2026}").to_owned()),
+            (OutlineStatus::Timeout, _) => {
+                Some(t!("The outline took too long to read, so it is not shown.").to_owned())
+            }
+            (OutlineStatus::Unavailable, _) => Some(t!("The outline of this file cannot be read.").to_owned()),
+            (_, Some(outline)) if outline.symbols.is_empty() => Some(t!("No declarations in this file").to_owned()),
+            (_, Some(_)) if dialog.found.is_empty() && has_query => Some(t!("No matching declarations").to_owned()),
+            (_, Some(_)) if dialog.found.is_empty() => Some(t!("No declarations in this file").to_owned()),
+            _ => None,
+        };
+        let remark = remark.map(|text| div().p(dp(14.0)).text_color(palette.dim).child(text));
+        let omitted = dialog.outline.as_ref().filter(|outline| outline.omitted > 0).map(|outline| {
+            let count = outline.omitted;
+            let row = div().px(dp(14.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.dim);
+            row.child(tn!(count, "{count} more declaration is not shown", "{count} more declarations are not shown"))
+        });
+        let list = dialog.outline.clone().filter(|_| !dialog.found.is_empty()).map(|outline| {
+            let shell = cx.entity();
+            let found: Arc<[usize]> = dialog.found.clone().into();
+            let chosen = dialog.at;
+            let count = found.len().min(14);
+            let list = uniform_list("outline", found.len(), move |range, _, cx| {
+                shell.update(cx, |shell, cx| {
+                    range.map(|at| shell.outline_row(&outline, &found, at, chosen, has_query, cx)).collect::<Vec<_>>()
+                })
+            });
+            list.track_scroll(&dialog.scroll).h(dp(ENTRY * count as f32))
+        });
+        div()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(field)
+            .children(list)
+            .children(remark)
+            .children(omitted)
+            .into_any_element()
+    }
+
+    fn outline_row(
+        &self,
+        outline: &Outline,
+        found: &[usize],
+        at: usize,
+        chosen: usize,
+        has_query: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = Palette::get(cx);
+        let Some(&index) = found.get(at) else { return div().into_any_element() };
+        let Some(symbol) = outline.symbols.get(index) else { return div().into_any_element() };
+        let depth = u16::try_from(symbol.depth.min(10)).unwrap_or(10);
+        let indent = f32::from(depth) * 12.0;
+        let path = outline
+            .ancestors(index)
+            .into_iter()
+            .filter_map(|at| outline.symbols.get(at))
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" \u{203a} ");
+        let row = div()
+            .id(("outline-row", at))
+            .flex()
+            .items_center()
+            .gap(dp(6.0))
+            .h(dp(ENTRY))
+            .w_full()
+            .pl(dp(14.0 + indent))
+            .pr(dp(14.0))
+            .rounded(theme::ROUND)
+            .cursor_pointer()
+            .when(at == chosen, |row| row.bg(palette.selected))
+            .hover(|row| row.bg(palette.hover))
+            .child(
+                div()
+                    .w(dp(16.0))
+                    .flex_none()
+                    .text_size(theme::SMALL)
+                    .text_color(palette.faint)
+                    .child(kind_mark(symbol.kind)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(symbol.name.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(dp(if has_query { 200.0 } else { 150.0 }))
+                    .truncate()
+                    .text_size(theme::SMALL)
+                    .text_color(palette.faint)
+                    .child(if has_query { path } else { String::new() }),
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                if let Some(Modal::Outline(dialog)) = &mut shell.modal {
+                    dialog.at = at;
+                }
+                shell.accept(window, cx);
+            }));
+        row.into_any_element()
+    }
+
     /// Enter, or the button that does it.
     pub(crate) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An agent may have begun there since the dialog was opened, which says so by now.
@@ -830,6 +1041,19 @@ impl Shell {
                 let goal = *goal;
                 self.modal = None;
                 self.open_file(path, true, goal, window, cx);
+            }
+            Some(Modal::Outline(dialog)) => {
+                let Some(outline) = dialog.outline.clone() else { return };
+                let Some(&index) = dialog.found.get(dialog.at) else { return };
+                let Some(identity) = outline.identity(index) else { return };
+                let (workspace, path) = (dialog.workspace.clone(), dialog.path.clone());
+                self.modal = None;
+                let Some(view) = self.view_ready(&workspace, &path, cx).cloned() else {
+                    self.focus_tab(window, cx);
+                    return;
+                };
+                view.update(cx, |view, cx| view.go_to_outline_identity(identity, window, cx));
+                cx.notify();
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Look { .. }) => self.dismiss(window, cx),
@@ -1073,6 +1297,7 @@ impl Shell {
             }
             Some(Modal::Palette { at, found, .. }) => (at, found.len()),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
+            Some(Modal::Outline(dialog)) => (&mut dialog.at, dialog.found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
             _ => return false,
         };
@@ -1081,6 +1306,9 @@ impl Shell {
         }
         if let Some(Modal::Palette { at, scroll, .. }) = &self.modal {
             scroll.scroll_to_item(*at);
+        }
+        if let Some(Modal::Outline(dialog)) = &self.modal {
+            dialog.scroll.scroll_to_item(dialog.at, ScrollStrategy::Center);
         }
         cx.notify();
         true
@@ -1143,6 +1371,7 @@ impl Shell {
             Modal::Files { query, names, found, at, error, .. } => {
                 self.names_list(query, names.is_some(), found, *at, error.as_deref(), cx)
             }
+            Modal::Outline(dialog) => self.outline_list(dialog, cx),
             Modal::Unsaved { path, is_busy, error, .. } => self.unsaved_question(path, *is_busy, error.as_deref(), cx),
             Modal::Delete { path, why, .. } => {
                 let text = t!(
@@ -1195,7 +1424,7 @@ impl Shell {
         let is_welcome = matches!(modal, Modal::Welcome(_));
         // Whoever changes the look wants to see the terminals meanwhile.
         let is_look = matches!(modal, Modal::Look { .. });
-        let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. });
+        let is_list = matches!(modal, Modal::Palette { .. } | Modal::Files { .. } | Modal::Outline(_));
         let above = theme::pixels(if is_welcome { 64.0 } else { ABOVE }, cx);
         let sheet = div()
             .id("modal")

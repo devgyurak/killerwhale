@@ -170,6 +170,7 @@ pub const COMMANDS: &[Command] = commands! {
     Go previous_worktree: "Previous worktree", Everywhere ["cmd+shift+up"] ["ctrl+shift+up"] => shell::PreviousWorkspace;
     Go find: "Find in the terminal", Terminal ["cmd+f"] ["ctrl+shift+f"] => terminal::Find;
     Go next_problem: "Next problem in the file", Editor ["f8"] ["f8"] => editor::NextProblem;
+    Go go_to_symbol: "Go to symbol in file\u{2026}", Editor ["cmd+shift+o"] ["ctrl+shift+o"] => shell::GoToSymbol;
     Go go_to_definition: "Go to definition", Editor ["f12"] ["f12"] => GoToDefinition;
     Agents all_agents: "Show all agents", Everywhere ["cmd+shift+a"] ["ctrl+alt+a"] => shell::ShowAgents;
     Agents next_waiting_agent: "Next agent that needs you", Everywhere ["cmd+shift+u"] ["ctrl+shift+u"] => shell::NextWaiting;

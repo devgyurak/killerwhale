@@ -47,6 +47,7 @@ fn registry_name(language: Language) -> &'static str {
 
 const TS_JS_PATTERNS: &str = r#"
 (function_declaration name: (identifier) @name) @decl
+(function_expression name: (identifier) @name) @decl
 (generator_function_declaration name: (identifier) @name) @decl
 (class_declaration name: [(type_identifier) (identifier)] @name) @decl
 (abstract_class_declaration name: (type_identifier) @name) @decl
@@ -79,6 +80,7 @@ const TS_JS_PATTERNS: &str = r#"
 
 const JS_PATTERNS: &str = r#"
 (function_declaration name: (identifier) @name) @decl
+(function_expression name: (identifier) @name) @decl
 (generator_function_declaration name: (identifier) @name) @decl
 (class_declaration name: (identifier) @name) @decl
 (method_definition name: (property_identifier) @name) @decl
@@ -408,8 +410,11 @@ impl OutlineReader {
 
 impl Drop for OutlineReader {
     fn drop(&mut self) {
+        // Take the lock so a worker that is about to wait cannot miss the closing.
+        let _state = self.feed.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.feed.closed.store(true, Ordering::Relaxed);
         self.feed.wake.notify_all();
+        drop(_state);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -721,19 +726,28 @@ fn collect(
                 name = format!("~{name}");
             }
             if decl.kind() == "impl_item" {
-                name = format!("impl {name}");
+                let mut shown = String::from("impl");
+                shown.push(' ');
+                shown.push_str(&name);
+                name = shown;
             }
             if language == Language::Swift
                 && decl.kind() == "class_declaration"
                 && field_text(rope, decl, "declaration_kind").as_deref() == Some("extension")
             {
-                name = format!("extension {name}");
+                let mut shown = String::from("extension");
+                shown.push(' ');
+                shown.push_str(&name);
+                name = shown;
             }
             if language == Language::TypeScript || language == Language::Tsx || language == Language::JavaScript {
                 if decl.kind() == "variable_declarator" && !include_js_variable(decl, rope) {
                     continue;
                 }
                 if decl.kind() == "function_signature" && is_overload_signature(decl) {
+                    continue;
+                }
+                if decl.kind() == "function_expression" && ancestor(decl, &["ERROR"]).is_none() {
                     continue;
                 }
             }
@@ -832,7 +846,9 @@ fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope) -> 
 
 fn classify_script(decl: Node<'_>, rope: &Rope) -> Kind {
     match decl.kind() {
-        "function_declaration" | "generator_function_declaration" | "function_signature" => Kind::Function,
+        "function_declaration" | "generator_function_declaration" | "function_signature" | "function_expression" => {
+            Kind::Function
+        }
         "class_declaration" | "abstract_class_declaration" => Kind::Class,
         "interface_declaration" => Kind::Interface,
         "enum_declaration" => Kind::Enum,
@@ -1061,9 +1077,7 @@ fn classify_kotlin(decl: Node<'_>, rope: &Rope) -> Kind {
                 Kind::Property
             } else {
                 let binding = decl.child_by_field_name("binding_pattern_kind");
-                let is_val = binding
-                    .map(|binding| node_text(rope, binding))
-                    .is_some_and(|text| text.trim() == "val" || node_text(rope, decl).contains("const val"));
+                let is_val = binding.map(|binding| node_text(rope, binding)).is_some_and(|text| text.trim() == "val");
                 if is_val { Kind::Constant } else { Kind::Variable }
             }
         }
@@ -1564,6 +1578,77 @@ mod tests {
 
         // Then
         assert_eq!(answer, Answer::Stopped { version: 0, why: Stuck::Timeout });
+    }
+
+    #[test]
+    fn given_unclosed_call_when_reading_then_declarations_after_it_are_still_shown() {
+        // Given
+        let code = "function broken( {\n}\nfunction after() {}\n";
+
+        // When
+        let outline = outline_of("broken.js", code);
+
+        // Then
+        assert!(outline.has_errors);
+        assert!(outline.symbols.iter().any(|symbol| symbol.name == "after"));
+    }
+
+    #[test]
+    fn given_half_typed_function_when_reading_then_earlier_and_later_declarations_are_still_shown() {
+        // Given
+        let code = "def first():\n    pass\n\ndef half(:\n    pass\n\ndef after():\n    pass\n";
+
+        // When
+        let outline = outline_of("half.py", code);
+
+        // Then
+        assert!(outline.has_errors);
+        assert!(outline.symbols.iter().any(|symbol| symbol.name == "first"));
+        assert!(outline.symbols.iter().any(|symbol| symbol.name == "half"));
+        assert!(outline.symbols.iter().any(|symbol| symbol.name == "after"));
+    }
+
+    fn type_five_times(reader: &Arc<OutlineReader>, code: &str) -> async_channel::Receiver<Answer> {
+        let answers = reader.answers();
+        let mut text = code.to_owned();
+        for _ in 0..5 {
+            let at = text.len();
+            let (edits, rope) = insertion(&text, at, "// x\n");
+            text.push_str("// x\n");
+            reader.changed(edits, rope);
+        }
+        answers
+    }
+
+    #[test]
+    fn given_many_edits_while_a_large_file_is_read_when_it_finishes_then_the_newest_version_arrives() {
+        // Given
+        let code = "fn f() {}\n".repeat(80_000);
+        let reader =
+            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10)));
+        assert!(wait_until("the first read to begin", || reader.is_parsing()));
+
+        // When
+        let answers = type_five_times(&reader, &code);
+        let answer = wait_for_version(&answers, 5);
+
+        // Then
+        assert_eq!(version_of(&answer), 5);
+    }
+
+    #[test]
+    fn given_ten_megabytes_of_text_when_reading_begins_then_it_returns_without_parsing_it_first() {
+        // Given
+        let code = "fn f() {}\n".repeat(1_000_000);
+
+        // When
+        let began = Instant::now();
+        let reader = OutlineReader::start_within(Language::Rust, Rope::from(code), Duration::from_secs(10));
+        let spent = began.elapsed();
+
+        // Then
+        assert!(spent < Duration::from_millis(250), "starting took {spent:?}");
+        drop(reader);
     }
 
     #[test]

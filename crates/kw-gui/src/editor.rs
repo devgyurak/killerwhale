@@ -26,7 +26,7 @@ use kw_core::closed::Cursor;
 use kw_core::diff::{Row, Text, Whitespace, compare, rows};
 use kw_core::id::WorkspaceId;
 use kw_core::markdown::{FileLink, Link, is_markdown, link};
-use kw_core::outline::{Language, Outline};
+use kw_core::outline::{Identity, Language, Outline};
 use kw_core::path::{FileName, one_line};
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
@@ -133,8 +133,11 @@ struct OutlineState {
     generation: u64,
     /// The version of the text, counted from zero.
     version: u64,
-    latest: Option<Arc<(u64, Outline)>>,
+    latest: Option<Arc<Outline>>,
+    latest_version: u64,
     status: OutlineStatus,
+    /// The declaration that waits for the text to be read before the view goes there.
+    pending: Option<Identity>,
 }
 
 impl Default for OutlineState {
@@ -145,7 +148,9 @@ impl Default for OutlineState {
             generation: 0,
             version: 0,
             latest: None,
+            latest_version: 0,
             status: OutlineStatus::Unsupported,
+            pending: None,
         }
     }
 }
@@ -360,12 +365,12 @@ impl FileView {
 
     /// The declarations that are known for the text as it is now.
     pub fn outline(&self) -> Option<&Outline> {
-        self.outline.latest.as_ref().and_then(|known| (known.0 == self.outline.version).then_some(&known.1))
+        if self.outline.latest_version == self.outline.version { self.outline.latest.as_deref() } else { None }
     }
 
     /// The last outline that was read, with the version of the text it belongs to.
     pub fn outline_snapshot(&self) -> Option<(u64, Arc<Outline>)> {
-        self.outline.latest.clone().map(|known| (known.0, Arc::new(known.1.clone())))
+        self.outline.latest.as_ref().map(|outline| (self.outline.latest_version, outline.clone()))
     }
 
     pub fn outline_status(&self) -> OutlineStatus {
@@ -378,6 +383,7 @@ impl FileView {
 
     fn start_outline(&mut self, text: Rope, cx: &mut Context<Self>) {
         let generation = self.outline.generation.wrapping_add(1);
+        let pending = self.outline.pending.take();
         let language = Language::of(&self.path);
         self.outline = OutlineState {
             language,
@@ -385,7 +391,9 @@ impl FileView {
             generation,
             version: 0,
             latest: None,
+            latest_version: 0,
             status: if language.is_some() { OutlineStatus::Pending } else { OutlineStatus::Unsupported },
+            pending,
         };
         let Some(language) = language else { return };
         let reader = OutlineReader::start(language, text);
@@ -420,7 +428,8 @@ impl FileView {
                 if version != self.outline.version {
                     return;
                 }
-                self.outline.latest = Some(Arc::new((version, outline)));
+                self.outline.latest = Some(Arc::new(outline));
+                self.outline.latest_version = version;
                 self.outline.status = OutlineStatus::Ready;
             }
             Answer::Stopped { version, why } => {
@@ -435,7 +444,67 @@ impl FileView {
                 };
             }
         }
+        self.land_pending(cx);
         cx.notify();
+    }
+
+    /// Goes to the declaration with this identity, or waits until the text that changed meanwhile has been read.
+    pub fn go_to_outline_identity(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_source(cx);
+        if let Some(goal) = self.outline_goal(&identity) {
+            self.outline.pending = None;
+            self.select(goal, cx);
+            window.focus(&self.focus_handle(cx), cx);
+            return;
+        }
+        if self.outline().is_some() {
+            self.outline.pending = None;
+            cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
+            return;
+        }
+        if self.outline.language.is_none() {
+            return;
+        }
+        if self.outline.status != OutlineStatus::Pending {
+            if let Shown::Text(open) = &self.shown {
+                let text = open.editor.read(cx).text().clone();
+                self.outline.pending = Some(identity);
+                self.start_outline(text, cx);
+            }
+        } else {
+            self.outline.pending = Some(identity);
+        }
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn outline_goal(&self, identity: &Identity) -> Option<Goal> {
+        let outline = self.outline()?;
+        let index = outline.find(identity)?;
+        let symbol = outline.symbols.get(index)?;
+        Some(Goal { line: symbol.line, part: Some((symbol.letter, symbol.letter)) })
+    }
+
+    fn land_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(identity) = self.outline.pending.clone() else { return };
+        match self.outline.status {
+            OutlineStatus::Ready => {
+                self.outline.pending = None;
+                match self.outline_goal(&identity) {
+                    Some(goal) => self.select(goal, cx),
+                    None => cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into())),
+                }
+            }
+            OutlineStatus::Timeout => {
+                self.outline.pending = None;
+                cx.emit(EditorSignal::Trouble(t!("The outline took too long to read, so it is not shown.").into()));
+            }
+            OutlineStatus::Unavailable => {
+                self.outline.pending = None;
+                cx.emit(EditorSignal::Trouble(t!("The outline of this file cannot be read.").into()));
+            }
+            OutlineStatus::Unsupported | OutlineStatus::Pending => {}
+        }
     }
 
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1476,6 +1545,70 @@ impl FileView {
     }
 }
 
+impl FileView {
+    /// The names of the declarations around the cursor, above the text.
+    fn breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.outline.language?;
+        let palette = Palette::get(cx);
+        let row = |cx: &App| {
+            div()
+                .id("outline-breadcrumb")
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(dp(22.0))
+                .w_full()
+                .overflow_hidden()
+                .px(dp(12.0))
+                .text_size(theme::SMALL)
+                .border_b_1()
+                .border_color(Palette::get(cx).line)
+        };
+        let reason = match self.outline.status {
+            OutlineStatus::Timeout => Some(t!("The outline took too long to read, so it is not shown.")),
+            OutlineStatus::Unavailable => Some(t!("The outline of this file cannot be read.")),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Some(row(cx).text_color(palette.dim).child(reason).into_any_element());
+        }
+        let Some((_, outline)) = self.outline_snapshot() else {
+            return Some(row(cx).into_any_element());
+        };
+        let offset = match &self.shown {
+            Shown::Text(open) => open.editor.read(cx).selected_range().start,
+            _ => 0,
+        };
+        let chain = outline.breadcrumb(offset);
+        let reversed = chain.iter().enumerate().rev();
+        let mut row = row(cx).flex_row_reverse().gap(dp(4.0));
+        let last = chain.len().saturating_sub(1);
+        for (position, &index) in reversed {
+            let Some(symbol) = outline.symbols.get(index) else { continue };
+            let identity = outline.identity(index);
+            let mut segment = div()
+                .id(("crumb", position))
+                .flex_none()
+                .px(dp(2.0))
+                .rounded(theme::ROUND)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .text_color(if position == last { palette.text } else { palette.dim })
+                .child(symbol.name.clone());
+            if let Some(identity) = identity {
+                segment = segment.on_click(cx.listener(move |view, _, window, cx| {
+                    view.go_to_outline_identity(identity.clone(), window, cx);
+                }));
+            }
+            row = row.child(segment);
+            if position > 0 {
+                row = row.child(div().flex_none().text_color(palette.faint).child("\u{203a}"));
+            }
+        }
+        Some(row.into_any_element())
+    }
+}
+
 /// The text with these edits, whose places are all those of the old text.
 fn formatted(text: &Rope, mut edits: Vec<TextEdit>) -> String {
     // Two at the same place keep their order.
@@ -1543,6 +1676,8 @@ impl Render for FileView {
             }
             _ => (None, None),
         };
+        let breadcrumb =
+            (matches!(self.shown, Shown::Text(_)) && self.compared.is_none()).then(|| self.breadcrumb(cx)).flatten();
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|view, _: &FormatFile, window, cx| view.format(window, cx)))
@@ -1571,6 +1706,7 @@ impl Render for FileView {
             .bg(palette.ground)
             .children(self.banner(cx))
             .children(readings)
+            .children(breadcrumb)
             .child(div().flex_1().min_h_0().child(content))
             .children(advice)
             .children(footer)
