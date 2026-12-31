@@ -172,6 +172,10 @@ pub struct Review {
     navigation: u64,
     /// None is all.
     only: Option<(Arc<Mutex<OnlySet>>, PathBuf)>,
+    /// Which capped-list path lookup for a conflict comparison is newest.
+    only_lookup: u64,
+    /// A capped conflict list already asked for its fixed paths.
+    only_extra_asked: bool,
     is_listing: bool,
     /// Something changed while the list was on its way.
     is_outdated: bool,
@@ -316,6 +320,8 @@ impl Review {
             awaited_lines: false,
             navigation: 0,
             only: None,
+            only_lookup: 0,
+            only_extra_asked: false,
             is_listing: false,
             is_outdated: false,
             is_dark: Palette::get(cx).is_dark,
@@ -410,7 +416,7 @@ impl Review {
                 let files = own.map(|file| (file.clone(), comparison(file.area))).collect();
                 self.conflicts = tree.of(Area::Conflicts).count();
                 self.left_out = tree.left_out;
-                self.receive(files, cx);
+                self.receive(files, false, cx);
             }
             // The first tree arrives together with the list that `new` asked for, unless that list is already old.
             Scope::Since(_) if !is_first || self.is_listed => self.ask_files(cx),
@@ -437,7 +443,7 @@ impl Review {
                     let set = *set;
                     review.left_out = set.left_out;
                     let files = set.files.into_iter().map(|file| (file, set.comparison.clone())).collect();
-                    review.receive(files, cx);
+                    review.receive(files, false, cx);
                 }
                 Ok(_) => {}
                 Err(failure) => {
@@ -466,9 +472,64 @@ impl Review {
         .detach();
     }
 
-    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
+    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, is_extra: bool, cx: &mut Context<Self>) {
         self.error = None;
         self.open_error = None;
+        if !is_extra {
+            self.only_lookup = self.only_lookup.wrapping_add(1);
+            self.only_extra_asked = false;
+        }
+        if self.only.is_some()
+            && self.left_out > 0
+            && !self.only_extra_asked
+            && !matches!(self.scope, Scope::Uncommitted)
+        {
+            if !self.in_view {
+                self.only_stale = true;
+            } else {
+                self.only_extra_asked = true;
+                let token = self.only_lookup;
+                let paths: Vec<PathBuf> = self
+                    .only
+                    .as_ref()
+                    .map(|(only, _)| {
+                        only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.iter().cloned().collect()
+                    })
+                    .unwrap_or_default();
+                let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+                let look = Look::ChangeAtMany { scope, paths };
+                let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+                cx.spawn(async move |review, cx| {
+                    let Ok(reply) = reply.recv().await else { return };
+                    let _ = review.update(cx, |review, cx| {
+                        if review.only_lookup != token {
+                            return;
+                        }
+                        match reply {
+                            Ok(Reply::ChangeSet(set)) => {
+                                let set = *set;
+                                let mut merged = review.listed.clone();
+                                for file in set.files {
+                                    if !merged.iter().any(|(own, _)| own.area == file.area && own.path == file.path) {
+                                        merged.push((file, set.comparison.clone()));
+                                    }
+                                }
+                                review.receive(merged, true, cx);
+                            }
+                            Err(failure) => {
+                                review.open_error = Some(failure.message);
+                                cx.notify();
+                            }
+                            Ok(_) => {
+                                review.open_error = Some(t!("the daemon gave another answer").to_owned());
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
         let _ = std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
         let mut expanded = false;
@@ -1317,6 +1378,7 @@ impl Review {
     fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
         self.pending_target = false;
         self.clear_destination();
+        self.preview_before = self.preview_lines;
         let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
         let next = if is_forward { self.sheet.next_change(Some(from)) } else { self.sheet.previous_change(from) };
         if let Some(at) = next {
@@ -1330,6 +1392,7 @@ impl Review {
     fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.pending_target = false;
         self.clear_destination();
+        self.preview_before = self.preview_lines;
         let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;

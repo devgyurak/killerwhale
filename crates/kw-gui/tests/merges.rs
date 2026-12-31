@@ -498,6 +498,60 @@ fn given_conflict_classes_showing_when_an_alias_arrives_then_the_widened_query_s
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
 }
 
+fn capped_third(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let mut files: Vec<_> = (0..1000).map(|at| changed_file(&format!("a/d{at:04}.rs"), None)).collect();
+            files.push(changed_file("packages/web/login.ts", None));
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { workspace, look: Look::ChangeAtMany { paths, .. } } if workspace.as_str() == "ws_3" => {
+            let files = paths
+                .iter()
+                .map(|path| {
+                    if path == std::path::Path::new("packages/web/login.ts") {
+                        changed_file("packages/web/session.ts", Some("packages/web/login.ts"))
+                    } else {
+                        changed_file(&path.to_string_lossy(), None)
+                    }
+                })
+                .collect();
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        _ => compares(request),
+    }
+}
+
+fn asks_capped_side(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Look { workspace, look: Look::ChangeAtMany { paths, .. } }
+            if workspace.as_str() == "ws_3"
+                && paths.iter().any(|path| path == std::path::Path::new("packages/web/login.ts"))
+    )
+}
+
+#[test]
+fn given_capped_conflict_side_when_clicking_a_file_then_its_path_is_read_and_widens_aliases() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), capped_third);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+
+    // Then
+    assert!(desk.daemon.asked(asks_capped_side));
+    desk.press("alt-c", "alt-c");
+    desk.settle();
+    assert!(asks_classes_in(&desk, "packages/web/session.ts"));
+}
+
 fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { workspace, look: Look::Changes } if workspace.as_str() == "ws_3" => {
