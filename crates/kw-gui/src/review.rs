@@ -414,6 +414,11 @@ impl Review {
                             return;
                         }
                         review.only_pending = false;
+                        if !review.in_view {
+                            review.only_stale = true;
+                            cx.notify();
+                            return;
+                        }
                         review.only_lookup = review.only_lookup.wrapping_add(1);
                         review.request_only_lookup(cx);
                     });
@@ -513,6 +518,10 @@ impl Review {
 
     fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
         if self.only.is_none() || self.only_pending {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
             return;
         }
         self.only_extra_asked = true;
@@ -954,19 +963,6 @@ impl Review {
         only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).matches(file)
     }
 
-    /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
-    fn is_allowed(&self, path: &Path) -> bool {
-        let Some((only, _)) = &self.only else { return true };
-        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        only.paths.contains(path)
-            || self
-                .listed
-                .iter()
-                .chain(self.only_fetched.iter())
-                .chain(self.extra.iter())
-                .any(|(file, _)| only.matches(file) && (file.path == path || file.original.as_deref() == Some(path)))
-    }
-
     /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
     pub fn only_changed(&mut self, cx: &mut Context<Self>) {
         if self.only.is_none() {
@@ -1030,9 +1026,6 @@ impl Review {
 
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        if !self.is_allowed(&path) {
-            return;
-        }
         self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
@@ -1059,9 +1052,6 @@ impl Review {
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
-        if !self.is_allowed(path) {
-            return;
-        }
         self.pending_target = false;
         self.clear_destination();
         self.open_error = None;

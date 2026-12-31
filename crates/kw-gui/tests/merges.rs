@@ -575,6 +575,73 @@ fn given_capped_conflict_side_when_clicking_a_file_then_its_path_is_read_and_wid
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
 }
 
+fn held_capped_third(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    held: &AtomicBool,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let mut files: Vec<_> = (0..1002).map(|at| changed_file(&format!("a/d{at:04}.rs"), None)).collect();
+            files.push(changed_file("packages/web/login.ts", None));
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { workspace, look: Look::ChangeAtMany { .. } } if workspace.as_str() == "ws_3" => {
+            if held.swap(false, Ordering::SeqCst) {
+                told.lock().unwrap().recv().unwrap();
+            }
+            let files = vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))];
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        _ => compares(request),
+    }
+}
+
+fn asks_third_capped_lookup(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Look { workspace, look: Look::ChangeAtMany { .. } } if workspace.as_str() == "ws_3"
+    )
+}
+
+#[test]
+fn given_capped_lookup_in_flight_when_side_hides_then_reply_waits_until_visible() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let held = AtomicBool::new(true);
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| held_capped_third(request, &told, &held));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.asked("the capped lookup", asks_third_capped_lookup);
+    desk.press("alt-c", "alt-c");
+    desk.settle();
+
+    // When
+    desk.does(ReviewChanges);
+    let classes_before = classes_asked(&desk);
+    tell.send(()).unwrap();
+    desk.settle();
+    let side = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_3"))).unwrap();
+    let hidden_paths = side.read_with(&desk.cx, |view, _| view.shown_paths());
+    let hidden_pending = side.read_with(&desk.cx, |view, _| view.only_pending());
+    let hidden_classes = classes_asked(&desk);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // Then
+    assert!(!hidden_paths.contains(&std::path::PathBuf::from("packages/web/session.ts")));
+    assert!(!hidden_pending);
+    assert_eq!(hidden_classes, classes_before);
+    assert!(side.read_with(&desk.cx, |view, _| {
+        view.shown_paths().contains(&std::path::PathBuf::from("packages/web/session.ts"))
+    }));
+}
+
 fn capped_third_then_fail(request: &Request, calls: &AtomicU32) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { workspace, look: Look::ChangeAtMany { .. } } if workspace.as_str() == "ws_3" => {
