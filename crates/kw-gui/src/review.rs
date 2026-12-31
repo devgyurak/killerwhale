@@ -186,6 +186,22 @@ struct Half {
     is_change: bool,
 }
 
+fn chosen_target<'a>(
+    files: &'a [(ChangedFile, Comparison)],
+    first: &Path,
+    targets: &BTreeSet<PathBuf>,
+) -> Option<&'a (ChangedFile, Comparison)> {
+    files
+        .iter()
+        .find(|(file, _)| file.path.as_path() == first)
+        .or_else(|| files.iter().find(|(file, _)| file.original.as_deref() == Some(first)))
+        .or_else(|| {
+            files.iter().find(|(file, _)| {
+                targets.contains(&file.path) || file.original.as_ref().is_some_and(|before| targets.contains(before))
+            })
+        })
+}
+
 pub fn name_of(scope: &Scope) -> String {
     match scope {
         Scope::Uncommitted => t!("Changes").to_owned(),
@@ -467,13 +483,7 @@ impl Review {
             }
             let targets = allowed.targets(&first);
             let shown = if self.pending_target {
-                files
-                    .iter()
-                    .find(|(file, _)| {
-                        targets.contains(&file.path)
-                            || file.original.as_ref().is_some_and(|before| targets.contains(before))
-                    })
-                    .map(|(file, _)| (file.area, file.path.clone()))
+                chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
             } else {
                 None
             };
@@ -703,7 +713,7 @@ impl Review {
     }
 
     /// Shows lines in this view while the setting for how changes open stays as it is.
-    pub(crate) fn show_lines(&mut self, cx: &mut Context<Self>) {
+    pub fn show_lines(&mut self, cx: &mut Context<Self>) {
         if self.shows_classes() {
             self.preview_before = false;
             self.preview_lines = true;
@@ -765,6 +775,7 @@ impl Review {
         self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
+        self.preview_before = self.preview_lines;
         self.place_file(file, cx);
     }
 
@@ -1701,8 +1712,14 @@ impl Render for Review {
             );
             Self::strip(text, palette)
         });
-        let left_out = (self.left_out > 0)
-            .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = self.left_out), palette));
+        let pinned_not_listed = self
+            .extra
+            .iter()
+            .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
+            .count() as u32;
+        let left_out = self.left_out.saturating_sub(pinned_not_listed);
+        let left_out = (left_out > 0)
+            .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = left_out), palette));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1769,5 +1786,46 @@ mod tests {
             BTreeSet::from([PathBuf::from("old.ts"), PathBuf::from("new.ts")])
         );
         assert!(set.matches(&file));
+    }
+
+    #[test]
+    fn given_clicked_file_and_its_alias_when_choosing_target_then_the_clicked_file_wins() {
+        // Given
+        let renamed = (
+            ChangedFile {
+                path: "a.rs".into(),
+                original: Some("z.rs".into()),
+                area: Area::Changes,
+                kind: ChangeKind::Renamed,
+                conflict: None,
+                submodule: None,
+                lines: None,
+                stamp: 0,
+                on_disk: 0,
+            },
+            Comparison::Since("a".repeat(40)),
+        );
+        let modified = (
+            ChangedFile {
+                path: "z.rs".into(),
+                original: None,
+                area: Area::Changes,
+                kind: ChangeKind::Modified,
+                conflict: None,
+                submodule: None,
+                lines: None,
+                stamp: 0,
+                on_disk: 0,
+            },
+            Comparison::Since("a".repeat(40)),
+        );
+        let files = vec![renamed, modified];
+        let targets = BTreeSet::from([PathBuf::from("a.rs"), PathBuf::from("z.rs")]);
+
+        // When
+        let chosen = chosen_target(&files, Path::new("z.rs"), &targets).map(|(file, _)| file.path.clone());
+
+        // Then
+        assert_eq!(chosen, Some(PathBuf::from("z.rs")));
     }
 }

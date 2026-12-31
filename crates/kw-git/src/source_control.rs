@@ -414,6 +414,7 @@ impl SystemGit {
         &self,
         worktree: &CanonicalPath,
         base: &str,
+        paths: Option<&[PathBuf]>,
     ) -> Result<(Comparison, Vec<ChangedFile>), GitError> {
         let dir = worktree.as_path();
         let from = self.fork_point(worktree, base)?;
@@ -422,6 +423,11 @@ impl SystemGit {
         let files = parse_raw_diff(&raw, &counts).ok_or_else(|| failed("diff", "its list cannot be read"))?;
         let status = self.status_of_new(worktree)?;
         let mut files: Vec<_> = files.into_iter().chain(status).collect();
+        if let Some(paths) = paths {
+            files.retain(|file| {
+                paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
+            });
+        }
         self.count_new_lines(worktree, &mut files);
         stamp_disk(worktree, files.iter_mut());
         Ok((Comparison::Since(from), files))
@@ -592,7 +598,7 @@ impl SourceControl for SystemGit {
     }
 
     fn changes_since(&self, worktree: &CanonicalPath, base: &str) -> Result<ChangeSet, GitError> {
-        let (comparison, files) = self.changes_since_files(worktree, base)?;
+        let (comparison, files) = self.changes_since_files(worktree, base, None)?;
         Ok(ChangeSet::new(comparison, files))
     }
 
@@ -603,7 +609,7 @@ impl SourceControl for SystemGit {
         paths: &[PathBuf],
     ) -> Result<ChangeSet, GitError> {
         let (comparison, files) = match scope {
-            Scope::Since(Some(base)) => self.changes_since_files(worktree, base)?,
+            Scope::Since(Some(base)) => self.changes_since_files(worktree, base, Some(paths))?,
             Scope::Incoming(base) => {
                 let from = self.fork_point(worktree, base)?;
                 let to = self.existing_commit(worktree, base)?;

@@ -881,6 +881,41 @@ fn given_stale_class_destination_when_clicked_then_the_diagram_stays_with_an_err
 }
 
 #[test]
+fn given_file_opened_in_lines_when_a_later_jump_fails_then_lines_stay_with_an_error() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| plain_branch(request, &own, true));
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewBranch), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    view.update(&mut desk.cx, |view, cx| {
+        view.show_lines(cx);
+        view.show((Area::Changes, FILE.into()), cx);
+    });
+    desk.settle();
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(EARLY_FILE.into(), Some(1), false, cx));
+    desk.asked("the check", is_early_change);
+    desk.settle();
+
+    // Then
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    assert_eq!(
+        view.read_with(&desk.cx, |review, _| review.open_error().map(str::to_owned)),
+        Some("The file could not be read".to_owned())
+    );
+}
+
+#[test]
 fn given_pinned_file_when_the_list_refreshes_then_its_lines_are_read_again() {
     // Given
     let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
