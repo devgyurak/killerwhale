@@ -111,9 +111,11 @@ fn opencode_native(title: &str) -> bool {
 /// Orca: `GROK_FRAME_RE`. Returns whether action is required and the session label when present.
 fn grok_frame(title: &str) -> Option<(bool, Option<&str>)> {
     let text = title.trim();
-    let (permission, rest) = if let Some(rest) =
-        text.strip_prefix("⚠ Action required").or_else(|| text.strip_prefix("! Action required"))
-    {
+    let asked = text.strip_prefix("⚠ ").or_else(|| text.strip_prefix("! ")).and_then(|rest| {
+        let (words, rest) = rest.split_at_checked("Action required".len())?;
+        words.eq_ignore_ascii_case("Action required").then_some(rest)
+    });
+    let (permission, rest) = if let Some(rest) = asked {
         let rest = rest.trim_start().strip_prefix('-')?.trim_start();
         (true, rest)
     } else {
@@ -1144,6 +1146,11 @@ mod tests {
     #[case::omp_works(AgentKind::Pi, "⠋ OMP - action required", Some(Signal::Working))]
     #[case::omp_is_ready(AgentKind::Pi, "OMP ready", Some(Signal::Resting))]
     #[case::pi_session_about_asking(AgentKind::Pi, "Pi - fix action required - web", Some(Signal::Resting))]
+    #[case::grok_asks_in_other_letters(
+        AgentKind::Grok,
+        "! ACTION required - ⠋ - Bash - Fix login - grok",
+        Some(Signal::NeedsYou(Need::Permission))
+    )]
     #[case::pi_after_a_host(AgentKind::Pi, "host π ! fix - web", Some(Signal::NeedsYou(Need::Permission)))]
     #[case::pi_works_after_a_host(AgentKind::Pi, "host π : fix - web", Some(Signal::Working))]
     #[case::pi_after_a_host_with_a_word_in_session(

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use kw_app::agents::{AgentPorts, Agents, Place};
+use kw_app::agents::{AgentPorts, Agents, Place, TitleTry};
 use kw_app::changes::Changes;
 use kw_app::sessions::Move;
 use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Parent, Signal};
@@ -2424,6 +2424,50 @@ fn given_relayed_agent_when_another_look_finds_no_relay_in_front_then_a_title_re
 
     // Then
     assert_eq!((s.only().title_owner, s.only().status.activity), (true, Activity::Working));
+}
+
+#[test]
+fn given_shell_behind_a_relay_that_execs_an_agent_when_its_old_title_is_seen_then_it_is_not_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null zsh", "/w/app");
+    s.processes.run(400, 300, 400, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("shop (main)", 100_000, 300, 300), &owner);
+
+    // When
+    s.processes.become_program(400, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("shop (main)", 100_000, 300, 300), &owner);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.session, agent.title_owner, agent.status.activity), (Some(session()), false, Activity::Unknown));
+}
+
+#[test]
+fn given_agent_that_returns_during_a_look_when_its_title_was_read_in_the_change_then_a_later_look_gives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, LEADER, LEADER), &owner);
+    let suspended = s.only().in_front;
+
+    // When
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    let returning = || {
+        let trying = TitleTry::After { before: None };
+        assert!(s.agents.titled_after(&session(), "Fix login", 200, trying, 200_000, 200_000));
+        place_with("", 0, 200, 200)
+    };
+    s.agents.scan(&returning, &owner);
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 200), &owner);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((suspended, agent.title_owner, agent.status.activity), (false, true, Activity::Idle));
 }
 
 #[test]

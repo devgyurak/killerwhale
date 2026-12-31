@@ -1884,12 +1884,8 @@ impl Agents {
                 && leader.started == shell_starts.get(pid).copied().flatten()
         });
         for process in processes.iter().filter(|process| is_shell(&process.arguments)) {
-            let place = self
-                .ports
-                .processes
-                .session_of(process.pid)
-                .and_then(|leader| places.iter().find(|place| place.leader == leader));
-            if let Some(place) = place {
+            // Also one behind a relay, which can become an agent as well.
+            if let Some(place) = attached_place(self.ports.processes.as_ref(), &lookup, process.pid) {
                 let known = shell_leaders.get(&process.pid).map(|leader| leader.title.clone());
                 let title = if place.title_at <= listed_at { place.title.clone() } else { known.unwrap_or_default() };
                 shell_leaders.insert(
@@ -2438,8 +2434,15 @@ impl Agents {
             .map(|agent| agent.id.clone());
         let Some(owner) = owner else { return false };
         *table.title_versions.entry(session.clone()).or_default() += 1;
-        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+        let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
+        for agent in records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.title_owner = false;
+            // A look that runs now leaves this to the title, and drops a title whose agent is not in front.
+            let in_front = in_front_with_groups(processes, last_processes, last_groups, agent, front);
+            if in_front && !agent.in_front {
+                front_since.insert(agent.id.clone(), title_at);
+            }
+            agent.in_front = in_front;
         }
         table.held_titles.insert(session.clone(), HeldTitle { title: title.to_owned(), title_at, front, owner });
         true
