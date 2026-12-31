@@ -70,6 +70,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
+    /// The declaration heading without its body, to tell overloads apart.
+    pub signature: String,
     pub kind: Kind,
     /// Where the name is, in lines and characters.
     pub line: u32,
@@ -103,11 +105,11 @@ pub const MOST: usize = 500;
 pub struct Identity {
     pub name: String,
     pub kind: Kind,
+    /// The heading of the declaration, to tell overloads apart.
+    pub signature: String,
     /// The declarations around it, from the outermost to its parent.
     pub path: Vec<(Kind, String)>,
-    /// How many declarations before it have the same path, kind, and name.
-    pub ordinal: usize,
-    /// Where it was, to choose between several that still have the same path and name.
+    /// Where it was, to choose between several with the same path and signature.
     pub line: u32,
 }
 
@@ -149,27 +151,41 @@ impl Outline {
     /// What tells one declaration from another that has the same name.
     pub fn identity(&self, index: usize) -> Option<Identity> {
         let symbol = self.symbols.get(index)?;
-        let path = self.path_of(index);
-        let key = (path.as_slice(), symbol.kind, symbol.name.as_str());
-        let ordinal = (0..index).filter(|at| same_key(self, *at, key)).count();
-        Some(Identity { name: symbol.name.clone(), kind: symbol.kind, path, ordinal, line: symbol.line })
+        Some(Identity {
+            name: symbol.name.clone(),
+            kind: symbol.kind,
+            signature: symbol.signature.clone(),
+            path: self.path_of(index),
+            line: symbol.line,
+        })
     }
 
-    /// The declaration that [`Identity`] meant, also after the text changed around it.
+    /// The declaration that [`Identity`] meant, also after the text changed around it. When several declarations
+    /// still look alike, the nearest line is taken; an equal choice is not a match.
     pub fn find(&self, wanted: &Identity) -> Option<usize> {
         let mut matches = Vec::new();
         for (at, symbol) in self.symbols.iter().enumerate() {
-            if symbol.kind != wanted.kind || symbol.name != wanted.name {
+            if symbol.kind != wanted.kind || symbol.name != wanted.name || symbol.signature != wanted.signature {
                 continue;
             }
             if self.path_of(at) == wanted.path {
                 matches.push(at);
             }
         }
-        if let Some(at) = matches.get(wanted.ordinal) {
-            return Some(*at);
+        let mut best: Option<(u32, usize)> = None;
+        let mut is_tied = false;
+        for at in matches {
+            let distance = self.symbols[at].line.abs_diff(wanted.line);
+            match best {
+                Some((near, _)) if distance > near => {}
+                Some((near, _)) if distance == near => is_tied = true,
+                _ => {
+                    best = Some((distance, at));
+                    is_tied = false;
+                }
+            }
         }
-        matches.into_iter().min_by_key(|at| self.symbols[*at].line.abs_diff(wanted.line))
+        if is_tied { None } else { best.map(|(_, at)| at) }
     }
 
     /// The declarations around this one, from the outermost to its parent.
@@ -187,11 +203,6 @@ impl Outline {
     fn path_of(&self, index: usize) -> Vec<(Kind, String)> {
         self.ancestors(index).into_iter().map(|at| (self.symbols[at].kind, self.symbols[at].name.clone())).collect()
     }
-}
-
-fn same_key(outline: &Outline, at: usize, key: (&[(Kind, String)], Kind, &str)) -> bool {
-    let Some(symbol) = outline.symbols.get(at) else { return false };
-    symbol.kind == key.1 && symbol.name == key.2 && outline.path_of(at) == key.0
 }
 
 /// How well the letters fit, in their order. None when some are missing. More is better.
@@ -220,6 +231,7 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub name: String,
+    pub signature: String,
     pub kind: Kind,
     pub line: u32,
     pub letter: u32,
@@ -276,6 +288,7 @@ fn nested(kept: Vec<Found>, omitted: usize, has_errors: bool) -> Outline {
         let index = symbols.len();
         symbols.push(Symbol {
             name: item.name.clone(),
+            signature: item.signature.clone(),
             kind: item.kind,
             line: item.line,
             letter: item.letter,
@@ -299,6 +312,7 @@ mod tests {
     fn leaf(name: &str, kind: Kind, line: u32, start: usize, end: usize, parent: Option<usize>) -> Symbol {
         Symbol {
             name: name.to_owned(),
+            signature: name.to_owned(),
             kind,
             line,
             letter: 0,
@@ -432,11 +446,87 @@ mod tests {
     }
 
     #[test]
+    fn given_an_overload_inserted_above_when_finding_by_identity_then_the_chosen_signature_is_used() {
+        // Given
+        let mut before = Outline {
+            symbols: vec![
+                leaf("A", Kind::Class, 1, 0, 200, None),
+                leaf("run", Kind::Method, 2, 10, 30, Some(0)),
+                leaf("run", Kind::Method, 3, 31, 60, Some(0)),
+            ],
+            ..Outline::default()
+        };
+        before.symbols[1].signature = "void run(int x)".to_owned();
+        before.symbols[2].signature = "void run(String s)".to_owned();
+        let wanted = before.identity(2).unwrap();
+        let mut after = Outline {
+            symbols: vec![
+                leaf("A", Kind::Class, 1, 0, 200, None),
+                leaf("run", Kind::Method, 2, 10, 30, Some(0)),
+                leaf("run", Kind::Method, 3, 31, 50, Some(0)),
+                leaf("run", Kind::Method, 4, 51, 80, Some(0)),
+            ],
+            ..Outline::default()
+        };
+        after.symbols[1].signature = "void run(int x)".to_owned();
+        after.symbols[2].signature = "void run(boolean b)".to_owned();
+        after.symbols[3].signature = "void run(String s)".to_owned();
+
+        // When
+        let found = after.find(&wanted);
+
+        // Then
+        assert_eq!(found, Some(3));
+    }
+
+    #[test]
+    fn given_a_same_signature_declaration_deleted_above_when_finding_by_identity_then_the_nearest_line_is_used() {
+        // Given
+        let before = Outline {
+            symbols: vec![
+                leaf("run", Kind::Method, 1, 0, 10, None),
+                leaf("run", Kind::Method, 10, 20, 30, None),
+                leaf("run", Kind::Method, 20, 40, 50, None),
+            ],
+            ..Outline::default()
+        };
+        let wanted = before.identity(1).unwrap();
+        let after = Outline {
+            symbols: vec![leaf("run", Kind::Method, 9, 20, 30, None), leaf("run", Kind::Method, 19, 40, 50, None)],
+            ..Outline::default()
+        };
+
+        // When
+        let found = after.find(&wanted);
+
+        // Then
+        assert_eq!(found, Some(0));
+    }
+
+    #[test]
+    fn given_two_equally_near_same_signature_declarations_when_finding_by_identity_then_no_choice_is_made() {
+        // Given
+        let before = Outline { symbols: vec![leaf("run", Kind::Method, 10, 0, 10, None)], ..Outline::default() };
+        let wanted = before.identity(0).unwrap();
+        let after = Outline {
+            symbols: vec![leaf("run", Kind::Method, 8, 0, 10, None), leaf("run", Kind::Method, 12, 20, 30, None)],
+            ..Outline::default()
+        };
+
+        // When
+        let found = after.find(&wanted);
+
+        // Then
+        assert_eq!(found, None);
+    }
+
+    #[test]
     fn given_many_fields_and_a_function_when_building_then_the_function_stays() {
         // Given
         let mut found: Vec<_> = (0..MOST + 20)
             .map(|at| Found {
                 name: format!("f{at}"),
+                signature: format!("p{at}"),
                 kind: Kind::Property,
                 line: 1,
                 letter: 0,
@@ -448,6 +538,7 @@ mod tests {
             .collect();
         found.push(Found {
             name: "save".to_owned(),
+            signature: "fn save".to_owned(),
             kind: Kind::Method,
             line: 1,
             letter: 0,
@@ -472,6 +563,7 @@ mod tests {
         let found: Vec<_> = (0..2000)
             .map(|at| Found {
                 name: format!("n{at}"),
+                signature: format!("n{at}"),
                 kind: Kind::Function,
                 line: u32::try_from(at + 1).unwrap(),
                 letter: 0,

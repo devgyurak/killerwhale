@@ -190,6 +190,7 @@ pub(crate) struct OutlineDialog {
     workspace: WorkspaceId,
     path: PathBuf,
     outline: Option<Arc<Outline>>,
+    snapshot_generation: u64,
     snapshot_version: u64,
     status: OutlineStatus,
     found: Vec<usize>,
@@ -387,6 +388,24 @@ fn urgency(agent: &Agent) -> (u8, Millis) {
         _ => 3,
     };
     (rank, agent.status.since)
+}
+
+fn outline_remark(
+    status: OutlineStatus,
+    outline: Option<&Outline>,
+    found_empty: bool,
+    has_query: bool,
+) -> Option<&'static str> {
+    match (status, outline) {
+        (OutlineStatus::Unsupported, _) => Some(t!("This language has no outline.")),
+        (OutlineStatus::Pending, None) => Some(t!("Looking for declarations\u{2026}")),
+        (OutlineStatus::Timeout, _) => Some(t!("The outline took too long to read, so it is not shown.")),
+        (OutlineStatus::Unavailable, _) => Some(t!("The outline of this file cannot be read.")),
+        (_, Some(outline)) if outline.symbols.is_empty() => Some(t!("No declarations in this file")),
+        (_, Some(_)) if found_empty && has_query => Some(t!("No matching declarations")),
+        (_, Some(_)) if found_empty => Some(t!("No declarations in this file")),
+        _ => None,
+    }
 }
 
 fn kind_mark(kind: Kind) -> &'static str {
@@ -746,9 +765,9 @@ impl Shell {
             shell.find_outline(cx);
         });
         query.input.update(cx, |input, cx| input.focus(window, cx));
-        let (snapshot_version, outline) = match snapshot {
-            Some((version, outline)) => (version, Some(outline)),
-            None => (0, None),
+        let (snapshot_generation, snapshot_version, outline) = match snapshot {
+            Some((generation, version, outline)) => (generation, version, Some(outline)),
+            None => (0, 0, None),
         };
         let found = outline.as_ref().map(|outline| outline.search("")).unwrap_or_default();
         let watch = cx.observe(&view, |shell, view, cx| {
@@ -766,12 +785,16 @@ impl Shell {
                 dialog.outline = None;
                 dialog.found.clear();
                 dialog.at = 0;
+                dialog.snapshot_generation = 0;
                 dialog.snapshot_version = 0;
                 changed = true;
             }
-            if let Some((version, outline)) = snapshot
-                && (dialog.outline.is_none() || dialog.snapshot_version != version)
+            if let Some((generation, version, outline)) = snapshot
+                && (dialog.outline.is_none()
+                    || dialog.snapshot_generation != generation
+                    || dialog.snapshot_version != version)
             {
+                dialog.snapshot_generation = generation;
                 dialog.snapshot_version = version;
                 dialog.outline = Some(outline);
                 let query = dialog.query.input.read(cx).value();
@@ -790,6 +813,7 @@ impl Shell {
                 workspace,
                 path,
                 outline,
+                snapshot_generation,
                 snapshot_version,
                 status,
                 found: found.clone(),
@@ -817,18 +841,7 @@ impl Shell {
         let field = div().px(dp(6.0)).py(dp(4.0)).border_b_1().border_color(palette.line);
         let field = field.child(Input::new(&dialog.query.input).appearance(false).bordered(false));
         let has_query = !dialog.query.input.read(cx).value().trim().is_empty();
-        let remark = match (dialog.status, dialog.outline.as_ref()) {
-            (OutlineStatus::Unsupported, _) => Some(t!("This language has no outline.").to_owned()),
-            (OutlineStatus::Pending, None) => Some(t!("Looking for declarations\u{2026}").to_owned()),
-            (OutlineStatus::Timeout, _) => {
-                Some(t!("The outline took too long to read, so it is not shown.").to_owned())
-            }
-            (OutlineStatus::Unavailable, _) => Some(t!("The outline of this file cannot be read.").to_owned()),
-            (_, Some(outline)) if outline.symbols.is_empty() => Some(t!("No declarations in this file").to_owned()),
-            (_, Some(_)) if dialog.found.is_empty() && has_query => Some(t!("No matching declarations").to_owned()),
-            (_, Some(_)) if dialog.found.is_empty() => Some(t!("No declarations in this file").to_owned()),
-            _ => None,
-        };
+        let remark = outline_remark(dialog.status, dialog.outline.as_deref(), dialog.found.is_empty(), has_query);
         let remark = remark.map(|text| div().p(dp(14.0)).text_color(palette.dim).child(text));
         let omitted = dialog.outline.as_ref().filter(|outline| outline.omitted > 0).map(|outline| {
             let count = outline.omitted;
@@ -1943,5 +1956,55 @@ impl Shell {
             self.discarding = Some(archive.clone());
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_unsupported_file_when_choosing_the_outline_remark_then_it_names_the_language() {
+        // Given
+        let status = OutlineStatus::Unsupported;
+
+        // When
+        let remark = outline_remark(status, None, true, false);
+
+        // Then
+        assert_eq!(remark, Some("This language has no outline."));
+    }
+
+    #[test]
+    fn given_pending_and_broken_outline_states_when_choosing_the_remark_then_each_says_its_reason() {
+        // Given
+        let empty = Outline::default();
+        let mut filled = Outline::default();
+        filled.symbols.push(kw_core::outline::Symbol {
+            name: "run".to_owned(),
+            signature: "fn run()".to_owned(),
+            kind: Kind::Function,
+            line: 1,
+            letter: 0,
+            letters: 3,
+            span: 0..10,
+            at: 3,
+            depth: 0,
+            parent: None,
+        });
+
+        // When
+        let pending = outline_remark(OutlineStatus::Pending, None, true, false);
+        let timeout = outline_remark(OutlineStatus::Timeout, Some(&empty), true, false);
+        let unavailable = outline_remark(OutlineStatus::Unavailable, Some(&empty), true, false);
+        let no_declarations = outline_remark(OutlineStatus::Ready, Some(&empty), true, false);
+        let missing = outline_remark(OutlineStatus::Ready, Some(&filled), true, true);
+
+        // Then
+        assert_eq!(pending, Some("Looking for declarations\u{2026}"));
+        assert_eq!(timeout, Some("The outline took too long to read, so it is not shown."));
+        assert_eq!(unavailable, Some("The outline of this file cannot be read."));
+        assert_eq!(no_declarations, Some("No declarations in this file"));
+        assert_eq!(missing, Some("No matching declarations"));
     }
 }

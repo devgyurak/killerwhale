@@ -108,7 +108,7 @@ const GO: &str = r#"
 (type_spec name: (type_identifier) @name) @decl
 (const_spec name: (identifier) @name) @decl
 (var_spec name: (identifier) @name) @decl
-(field_declaration name: (field_identifier) @field) @decl
+(type_spec type: (struct_type (field_declaration_list (field_declaration name: (field_identifier) @field) @decl)))
 "#;
 
 const RUST: &str = r#"
@@ -360,22 +360,30 @@ impl OutlineReader {
         #[cfg(test)]
         let parsing = Arc::new(AtomicBool::new(false));
         let own = feed.clone();
+        let worker_sender = sender.clone();
         #[cfg(test)]
         let own_parsing = parsing.clone();
         let thread = std::thread::Builder::new().name("outline".to_owned()).spawn(move || {
             work(
                 own,
-                sender,
+                worker_sender,
                 language,
                 patience,
                 #[cfg(test)]
                 own_parsing,
             );
         });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(_) => {
+                let _ = sender.try_send(Answer::Stopped { version: 0, why: Stuck::Unavailable });
+                None
+            }
+        };
         Self {
             feed,
             answers,
-            thread: thread.ok(),
+            thread,
             #[cfg(test)]
             parsing,
         }
@@ -605,9 +613,16 @@ fn parse_tree(
         parser.parse_with_options(&mut read_input, old_tree, Some(options))
     };
     if let Some(why) = limit.reason() {
+        parser.reset();
         return Err(why);
     }
-    tree.ok_or(Stuck::Unavailable)
+    match tree {
+        Some(tree) => Ok(tree),
+        None => {
+            parser.reset();
+            Err(Stuck::Unavailable)
+        }
+    }
 }
 
 fn extract(language: Language, query: &Query, tree: &Tree, text: &Rope, limit: &Limit<'_>) -> Result<Outline, Stuck> {
@@ -650,7 +665,10 @@ fn macro_blanks(rope: &Rope) -> Vec<Range<usize>> {
             let in_head = matches!(before.text.as_str(), "class" | "struct" | "union");
             let is_marked = ["_EXPORT", "_API", "_DLL", "_PUBLIC"].iter().any(|end| middle.text.ends_with(end));
             let is_followed = word.text != "final";
-            if middle.gap_before && word.gap_before && is_followed && (in_head || is_marked) && word_macro(&middle.text)
+            if word.gap_before
+                && is_followed
+                && ((in_head && middle.gap_before) || is_marked)
+                && word_macro(&middle.text)
             {
                 blanks.push(middle.start..middle.end);
             }
@@ -723,13 +741,25 @@ fn collect(
                 continue;
             }
         }
-        let full = if is_field { field_count >= core_outline::MOST } else { primary_count >= core_outline::MOST };
-        if full {
-            omitted += 1;
+        if language == Language::Kotlin && decl.kind() == "property_declaration" && !kotlin_property(decl) {
+            continue;
+        }
+        if language == Language::Swift && decl.kind() == "property_declaration" && !swift_property(decl) {
+            continue;
+        }
+        if language == Language::Go
+            && matches!(decl.kind(), "var_spec" | "const_spec")
+            && ancestor(decl, &["block"]).is_some()
+        {
             continue;
         }
         let range = node.byte_range();
         if !seen.insert((range.start, range.end)) {
+            continue;
+        }
+        let full = if is_field { field_count >= core_outline::MOST } else { primary_count >= core_outline::MOST };
+        if full {
+            omitted += 1;
             continue;
         }
         let mut name = text_of(rope, range);
@@ -755,7 +785,8 @@ fn collect(
             name = shown;
         }
         let (kind, is_field) = classify(language, decl, is_field, rope);
-        let owner = owner(language, decl);
+        let span = span_of(language, decl, node);
+        let signature = signature_of(rope, decl);
         let position = rope.offset_to_position(node.start_byte());
         let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
         if is_field {
@@ -765,11 +796,12 @@ fn collect(
         }
         found.push(Found {
             name,
+            signature,
             kind,
             line: position.line.saturating_add(1),
             letter: position.character,
             letters,
-            span: owner.byte_range(),
+            span,
             at: node.start_byte(),
             is_field,
         });
@@ -878,12 +910,6 @@ fn classify_script(decl: Node<'_>, rope: &Rope) -> Kind {
 }
 
 fn include_js_variable(decl: Node<'_>) -> bool {
-    if let Some(value) = decl.child_by_field_name("value") {
-        let kind = value.kind();
-        if kind.contains("function") || kind.contains("arrow") || kind.contains("class") {
-            return true;
-        }
-    }
     let Some(statement) = decl.parent() else { return false };
     let Some(scope) = statement.parent() else { return false };
     matches!(scope.kind(), "program" | "export_statement" | "module" | "internal_module" | "ambient_declaration")
@@ -891,6 +917,84 @@ fn include_js_variable(decl: Node<'_>) -> bool {
             && scope
                 .parent()
                 .is_some_and(|parent| matches!(parent.kind(), "internal_module" | "module" | "ambient_declaration"))
+}
+
+fn kotlin_property(decl: Node<'_>) -> bool {
+    decl.parent().is_some_and(|parent| matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body"))
+}
+
+fn swift_property(decl: Node<'_>) -> bool {
+    decl.parent().is_some_and(|parent| {
+        matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body" | "protocol_body")
+    })
+}
+
+fn is_body_node(kind: &str) -> bool {
+    kind.ends_with("_body")
+        || matches!(
+            kind,
+            "block"
+                | "statement_block"
+                | "compound_statement"
+                | "declaration_list"
+                | "field_declaration_list"
+                | "enum_variant_list"
+                | "method_spec_list"
+                | "body_statement"
+                | "accessor_list"
+                | "computed_property"
+        )
+}
+
+/// Where the heading of a declaration ends, before its body.
+fn heading_end(decl: Node<'_>) -> usize {
+    let mut cursor = decl.walk();
+    let children: Vec<Node<'_>> = decl.children(&mut cursor).collect();
+    for child in &children {
+        if is_body_node(child.kind()) {
+            return child.start_byte();
+        }
+    }
+    for child in &children {
+        let mut inner = child.walk();
+        for grandchild in child.children(&mut inner) {
+            if is_body_node(grandchild.kind()) {
+                return grandchild.start_byte();
+            }
+        }
+    }
+    decl.end_byte()
+}
+
+/// The declaration's heading with whitespace made one, up to a limit, so that overloads differ.
+fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
+    const MOST: usize = 512;
+    let start = decl.start_byte();
+    let end = heading_end(decl).min(rope.len());
+    if start >= end {
+        return String::new();
+    }
+    let raw = rope.slice(start..end).to_string();
+    let mut shown = String::new();
+    let mut count = 0usize;
+    let mut had_space = false;
+    for letter in raw.chars() {
+        if letter.is_whitespace() {
+            had_space = true;
+            continue;
+        }
+        if had_space && !shown.is_empty() {
+            shown.push(' ');
+            count += 1;
+        }
+        had_space = false;
+        shown.push(letter);
+        count += 1;
+        if count >= MOST {
+            break;
+        }
+    }
+    shown
 }
 
 fn is_overload_signature(decl: Node<'_>) -> bool {
@@ -941,7 +1045,16 @@ fn classify_go(decl: Node<'_>) -> Kind {
         "method_declaration" => Kind::Method,
         "const_spec" => Kind::Constant,
         "var_spec" => Kind::Variable,
-        "type_spec" => match decl.child_by_field_name("type").map(|of| of.kind()) {
+        "type_spec" => match decl.child_by_field_name("type").map(|mut of| {
+            while of.kind() == "parenthesized_type" {
+                let mut cursor = of.walk();
+                let Some(inner) = of.named_children(&mut cursor).find(|child| child.kind() != "comment") else {
+                    break;
+                };
+                of = inner;
+            }
+            of.kind()
+        }) {
             Some("struct_type") => Kind::Struct,
             Some("interface_type") => Kind::Interface,
             _ => Kind::Type,
@@ -1054,7 +1167,8 @@ fn classify_php(decl: Node<'_>) -> Kind {
         "interface_declaration" => Kind::Interface,
         "trait_declaration" => Kind::Module,
         "enum_declaration" => Kind::Enum,
-        "function_definition" | "method_declaration" => Kind::Method,
+        "function_definition" => Kind::Function,
+        "method_declaration" => Kind::Method,
         "const_element" => Kind::Constant,
         "namespace_definition" => Kind::Module,
         _ => Kind::Variable,
@@ -1064,14 +1178,27 @@ fn classify_php(decl: Node<'_>) -> Kind {
 fn classify_kotlin(decl: Node<'_>, rope: &Rope) -> Kind {
     match decl.kind() {
         "class_declaration" => {
-            let head = node_text(rope, decl);
-            let head = head.split('{').next().unwrap_or(&head);
-            let head = head.split('(').next().unwrap_or(head);
-            if head.contains("interface") {
+            let (mut is_interface, mut is_enum, mut is_data) = (false, false, false);
+            let mut cursor = decl.walk();
+            for child in decl.children(&mut cursor) {
+                if child.kind() == "interface" {
+                    is_interface = true;
+                } else if child.kind() == "enum" {
+                    is_enum = true;
+                } else if child.kind() == "modifiers" {
+                    let mut inner = child.walk();
+                    for modifier in child.children(&mut inner) {
+                        if modifier.kind() == "class_modifier" && node_text(rope, modifier).trim() == "data" {
+                            is_data = true;
+                        }
+                    }
+                }
+            }
+            if is_interface {
                 Kind::Interface
-            } else if head.contains("enum") {
+            } else if is_enum {
                 Kind::Enum
-            } else if head.contains("data") {
+            } else if is_data {
                 Kind::Struct
             } else {
                 Kind::Class
@@ -1131,6 +1258,21 @@ fn classify_swift(decl: Node<'_>, rope: &Rope) -> Kind {
         "typealias_declaration" => Kind::Type,
         _ => Kind::Variable,
     }
+}
+
+fn span_of(language: Language, decl: Node<'_>, node: Node<'_>) -> Range<usize> {
+    if language == Language::Cpp && decl.kind() == "field_declaration" {
+        // Several declarators can share one field declaration; each has its own range in the breadcrumb.
+        let mut current = node;
+        while let Some(parent) = current.parent() {
+            if parent.id() == decl.id() {
+                return current.byte_range();
+            }
+            current = parent;
+        }
+        return node.byte_range();
+    }
+    owner(language, decl).byte_range()
 }
 
 fn owner(language: Language, decl: Node<'_>) -> Node<'_> {
@@ -1706,5 +1848,183 @@ mod tests {
 
         // Then
         assert_eq!(result, Err(Stuck::Timeout));
+    }
+
+    fn kotlin_with_locals(count: usize) -> String {
+        let mut code = String::from("class Settings {\n    fun boot() {\n");
+        for at in 0..count {
+            code.push_str(&format!("        val local{at} = {at}\n"));
+        }
+        code.push_str("    }\n    val port = 8080\n}\n");
+        code
+    }
+
+    fn swift_with_locals(count: usize) -> String {
+        let mut code = String::from("struct Settings {\n    func boot() {\n");
+        for at in 0..count {
+            code.push_str(&format!("        let local{at} = {at}\n"));
+        }
+        code.push_str("    }\n    let port = 8080\n}\n");
+        code
+    }
+
+    fn cpp_blank_words(text: &str) -> Vec<String> {
+        let rope = Rope::from(text);
+        macro_blanks(&rope).into_iter().map(|range| rope.slice(range).to_string()).collect()
+    }
+
+    #[test]
+    fn given_kotlin_and_swift_locals_when_reading_then_members_stay_and_locals_fill_nothing() {
+        // Given
+        let kotlin = kotlin_with_locals(500);
+        let swift = swift_with_locals(500);
+
+        // When
+        let kotlin_outline = outline_of("Settings.kt", &kotlin);
+        let swift_outline = outline_of("Settings.swift", &swift);
+
+        // Then
+        assert_eq!(names(&kotlin_outline), ["Settings:Class", " boot:Method", " port:Property"]);
+        assert_eq!(names(&swift_outline), ["Settings:Struct", " boot:Method", " port:Property"]);
+        assert_eq!((kotlin_outline.omitted, swift_outline.omitted), (0, 0));
+    }
+
+    #[test]
+    fn given_javascript_local_function_binding_when_reading_then_it_is_left_out() {
+        // Given
+        let code = "const top = () => {};\nfunction outer() { const local = () => {}; return local; }\n";
+
+        // When
+        let outline = outline_of("app.js", code);
+
+        // Then
+        assert_eq!(names(&outline), ["top:Function", "outer:Function"]);
+    }
+
+    #[test]
+    fn given_go_local_anonymous_struct_and_local_declarations_when_reading_then_they_are_left_out() {
+        // Given
+        let code = "package p\ntype Server struct {\n  Name string\n}\nfunc (s *Server) Start() {\n  cases := []struct{ name string }{}\n  var local int\n  const inner = 2\n  _ = cases\n}\nconst LIMIT = 1\n";
+
+        // When
+        let outline = outline_of("server.go", code);
+
+        // Then
+        assert_eq!(names(&outline), ["Server:Struct", " Name:Property", "Start:Method", "LIMIT:Constant"]);
+    }
+
+    #[test]
+    fn given_go_parenthesized_struct_when_reading_then_it_is_a_struct() {
+        // Given
+        let code = "package p\ntype Config (struct { Port int })\n";
+
+        // When
+        let outline = outline_of("config.go", code);
+
+        // Then
+        assert_eq!(names(&outline), ["Config:Struct"]);
+    }
+
+    #[test]
+    fn given_kotlin_class_names_with_modifier_words_when_reading_then_only_real_modifiers_change_the_kind() {
+        // Given
+        let code =
+            "class Metadata {}\nclass Myenum {}\ndata class Row(val id: Int)\nenum class Color {}\ninterface Api {}\n";
+
+        // When
+        let outline = outline_of("Kinds.kt", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["Metadata:Class", "Myenum:Class", "Row:Struct", " id:Property", "Color:Enum", "Api:Interface"]
+        );
+    }
+
+    #[test]
+    fn given_many_duplicate_kotlin_constructor_captures_when_reading_then_omitted_counts_each_declaration_once() {
+        // Given
+        let parameters: Vec<String> = (0..501).map(|at| format!("val p{at}: Int")).collect();
+        let code = format!("class Many({})\n", parameters.join(", "));
+
+        // When
+        let outline = outline_of("Many.kt", &code);
+
+        // Then
+        assert_eq!((outline.symbols.len(), outline.omitted), (500, 2));
+    }
+
+    #[test]
+    fn given_php_top_level_function_when_reading_then_it_is_a_function_and_a_method_stays_a_method() {
+        // Given
+        let code = "<?php\nfunction helper() {}\nclass Repo { public function find() {} }\n";
+
+        // When
+        let outline = outline_of("repo.php", code);
+
+        // Then
+        assert_eq!(names(&outline), ["helper:Function", "Repo:Class", " find:Method"]);
+    }
+
+    #[test]
+    fn given_cpp_macros_after_punctuation_when_reading_then_they_are_blanked_as_in_the_class_diagram() {
+        // Given
+        let text = "class SHOP_EXPORT Order {\npublic:\n    SHOP_API void draw();\n};\n";
+
+        // When
+        let blanked = cpp_blank_words(text);
+
+        // Then
+        assert_eq!(blanked, ["SHOP_EXPORT", "SHOP_API"]);
+    }
+
+    #[test]
+    fn given_two_cpp_fields_in_one_declaration_when_looking_at_each_name_then_each_has_its_own_breadcrumb() {
+        // Given
+        let code = "class W {\n  int x, y;\n};\n";
+        let outline = outline_of("w.hpp", code);
+        let x = code.find("x,").unwrap();
+        let y = code.find("y;").unwrap();
+        let at = |offset| -> Vec<String> {
+            outline
+                .breadcrumb(offset)
+                .into_iter()
+                .filter_map(|index| outline.symbols.get(index).map(|symbol| symbol.name.clone()))
+                .collect()
+        };
+
+        // When
+        let at_x = at(x);
+        let at_y = at(y);
+
+        // Then
+        assert_eq!(at_x, ["W", "x"]);
+        assert_eq!(at_y, ["W", "y"]);
+    }
+
+    #[test]
+    fn given_aborted_parse_when_the_same_parser_reads_a_changed_prefix_then_the_new_declarations_are_read() {
+        // Given
+        let language = Language::Rust;
+        let (grammar, query) = compile(language).unwrap();
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let old = Rope::from("fn old() {}\n".repeat(20_000));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancel = || calls.fetch_add(1, Ordering::Relaxed) >= 1;
+        let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &cancel };
+        let aborted = parse_tree(&mut parser, language, &old, None, &limit);
+        let fresh = Rope::from("fn fresh() {}\n".repeat(20_000));
+        let never = || false;
+        let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &never };
+
+        // When
+        let tree = parse_tree(&mut parser, language, &fresh, None, &limit).unwrap();
+        let outline = extract(language, &query, &tree, &fresh, &limit).unwrap();
+
+        // Then
+        assert!(matches!(aborted, Err(Stuck::Cancelled)));
+        assert_eq!(outline.symbols.first().map(|symbol| symbol.name.as_str()), Some("fresh"));
+        assert!(!outline.symbols.iter().any(|symbol| symbol.name == "old"));
     }
 }

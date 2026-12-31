@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui::{App, Entity, Focusable, MouseButton, Window};
@@ -27,6 +28,7 @@ type Disk = Arc<Mutex<BTreeMap<PathBuf, String>>>;
 struct Shop {
     desk: Desk,
     disk: Disk,
+    lossy: Arc<AtomicBool>,
 }
 
 fn number(text: &str) -> u64 {
@@ -44,7 +46,8 @@ fn state_of(disk: &Disk, seen: &Seen, is_lossy: bool) -> FileState {
     FileState::Text { mark, document: Box::new(document) }
 }
 
-fn answer(disk: &Disk, is_lossy: bool, ask: &FileAsk) -> Option<FileAnswer> {
+fn answer(disk: &Disk, lossy: &AtomicBool, ask: &FileAsk) -> Option<FileAnswer> {
+    let is_lossy = lossy.load(Ordering::Relaxed);
     match ask {
         FileAsk::Look { files, .. } => Some(FileAnswer::Look {
             folders: Vec::new(),
@@ -78,9 +81,11 @@ impl Shop {
         let disk: Disk =
             Arc::new(Mutex::new(files.iter().map(|(path, text)| (PathBuf::from(path), (*text).to_owned())).collect()));
         let own = disk.clone();
+        let lossy = Arc::new(AtomicBool::new(is_lossy));
+        let own_lossy = lossy.clone();
         let ui = Ui { side: None, ..selected("ws_2") };
         let answer = move |request: &Request| match request {
-            Request::Files { ask, .. } => answer(&own, is_lossy, ask).map(|answer| Ok(Reply::Files(answer))),
+            Request::Files { ask, .. } => answer(&own, &own_lossy, ask).map(|answer| Ok(Reply::Files(answer))),
             _ => None,
         };
         let mut desk = match size {
@@ -88,7 +93,7 @@ impl Shop {
             None => desk_with(ui, quiet_state(), answer),
         };
         desk.opened("se_1");
-        Self { desk, disk }
+        Self { desk, disk, lossy }
     }
 
     fn open(&mut self, path: &str, goal: Option<Goal>) -> Entity<FileView> {
@@ -203,6 +208,44 @@ fn crumb_ink(picture: &image::RgbaImage, row: u32) -> (u32, u32) {
         })
         .collect();
     (xs.first().copied().unwrap_or(0), xs.last().copied().unwrap_or(0))
+}
+
+fn ink_apart(one: image::Rgba<u8>, other: image::Rgba<u8>) -> u32 {
+    (0..3).map(|at| u32::from(one[at]).abs_diff(u32::from(other[at]))).sum()
+}
+
+fn crumb_text_row(picture: &image::RgbaImage) -> u32 {
+    let right = picture.width();
+    let left = right.saturating_sub(600);
+    (120..220)
+        .find(|y| {
+            let ground = picture.get_pixel(right / 2, *y);
+            let count =
+                (left..right).step_by(2).filter(|x| ink_apart(*picture.get_pixel(*x, *y), *ground) > 80).count();
+            (4..120).contains(&count)
+        })
+        .unwrap_or(120)
+}
+
+fn crumb_text_span(picture: &image::RgbaImage, row: u32) -> (u32, u32) {
+    let right = picture.width();
+    let left = right.saturating_sub(600);
+    let ground = picture.get_pixel(right / 2, row);
+    let xs: Vec<u32> =
+        (left..right).step_by(2).filter(|x| ink_apart(*picture.get_pixel(*x, row), *ground) > 80).collect();
+    (xs.first().copied().unwrap_or(0), xs.last().copied().unwrap_or(0))
+}
+
+fn trouble(desk: &Desk) -> Option<String> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().map(ToString::to_string))
+}
+
+fn large_rust_file(count: usize) -> String {
+    let mut code = String::from("fn alpha() {}\n");
+    for at in 0..count {
+        code.push_str(&format!("fn filler{at}() {{}}\n"));
+    }
+    code
 }
 
 fn has_orange(picture: &image::RgbaImage) -> bool {
@@ -391,8 +434,14 @@ fn given_cursor_inside_a_method_when_the_window_changes_between_light_and_dark_t
     let dark = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-dark");
 
     // Then
+    let light_row = crumb_text_row(&light);
+    let dark_row = crumb_text_row(&dark);
+    let (light_left, light_right) = crumb_text_span(&light, light_row);
+    let (dark_left, dark_right) = crumb_text_span(&dark, dark_row);
     assert_eq!(cursor(&shop.desk, &view), (1, 9));
     assert!(light != dark);
+    assert!(light_right > light_left + 20, "light crumb {light_left}..{light_right}");
+    assert!(dark_right > dark_left + 20, "dark crumb {dark_left}..{dark_right}");
     assert!(!has_orange(&light) && !has_orange(&dark));
 }
 
@@ -503,4 +552,138 @@ fn given_the_outline_list_when_clicking_a_row_then_the_file_goes_there() {
 
     // Then
     assert_eq!((is_asking(&shop.desk), cursor(&shop.desk, &view)), (false, (2, 9)));
+}
+
+#[test]
+fn given_cursor_in_a_method_when_clicking_the_crumb_then_the_cursor_goes_to_its_name() {
+    // Given
+    let mut shop = Shop::new(&[("src/Login.java", CODE)]);
+    let view = shop.open("src/Login.java", Some(Goal { line: 2, part: Some((20, 20)) }));
+    shop.wait_ready(&view);
+    let picture = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-crumb-click");
+    let row = crumb_text_row(&picture);
+    let (left, right) = crumb_text_span(&picture, row);
+
+    // When
+    shop.desk.click(MouseButton::Left, (right as f32 - 8.0) / 2.0, (row as f32 + 6.0) / 2.0);
+
+    // Then
+    assert!(right > left + 20);
+    assert_eq!(cursor(&shop.desk, &view), (1, 9));
+}
+
+#[test]
+fn given_an_overload_inserted_while_the_list_is_open_when_accepting_then_the_chosen_signature_is_used() {
+    // Given
+    let before = "class A {\n  void run(int x) {}\n  void run(String s) {}\n}\n";
+    let after = "class A {\n  void run(int x) {}\n  void run(boolean b) {}\n  void run(String s) {}\n}\n";
+    let mut shop = Shop::new(&[("src/A.java", before)]);
+    let view = shop.open("src/A.java", None);
+    shop.wait_ready(&view);
+    let wanted = view.read_with(&shop.desk.cx, |view, _| {
+        let outline = view.outline().unwrap();
+        let at = outline.symbols.iter().position(|symbol| symbol.name == "run" && symbol.line == 3).unwrap();
+        outline.identity(at).unwrap()
+    });
+    shop.others_write("src/A.java", after);
+    wait_for(&mut shop.desk.cx, "the new overloads", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline()
+                .is_some_and(|outline| outline.symbols.iter().any(|symbol| symbol.name == "run" && symbol.line == 4))
+        })
+    });
+
+    // When
+    let target = view.clone();
+    let window = shop.desk.window.into();
+    shop.desk
+        .cx
+        .update_window(window, move |_, window, cx| {
+            target.update(cx, |view, cx| view.go_to_outline_identity(wanted, window, cx));
+        })
+        .unwrap();
+    shop.desk.settle();
+
+    // Then
+    assert_eq!(cursor(&shop.desk, &view), (3, 7));
+}
+
+#[test]
+fn given_a_lossy_file_reloaded_as_utf8_while_the_list_is_open_when_searching_then_the_new_declarations_are_used() {
+    // Given
+    let mut shop = Shop::with_lossy(&[("src/lib.rs", "fn caf\u{fffd}() {}\n")], true);
+    let view = shop.open("src/lib.rs", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.lossy.store(false, Ordering::Relaxed);
+    shop.others_write("src/lib.rs", "fn fresh() {}\n");
+    wait_for(&mut shop.desk.cx, "the reloaded outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().is_some_and(|outline| outline.symbols.iter().any(|symbol| symbol.name == "fresh"))
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.write("fresh");
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(cursor(&shop.desk, &view), (0, 3));
+}
+
+#[test]
+fn given_a_declaration_gone_from_the_file_when_going_to_it_then_it_says_so_and_focuses_the_text() {
+    // Given
+    let mut shop = Shop::new(&[("src/lib.rs", "fn target() {}\n")]);
+    let view = shop.open("src/lib.rs", None);
+    shop.wait_ready(&view);
+    let wanted = view.read_with(&shop.desk.cx, |view, _| {
+        let outline = view.outline().unwrap();
+        let at = outline.symbols.iter().position(|symbol| symbol.name == "target").unwrap();
+        outline.identity(at).unwrap()
+    });
+    open_outline(&mut shop.desk);
+    shop.others_write("src/lib.rs", "fn other() {}\n");
+    wait_for(&mut shop.desk.cx, "the replacement declaration", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().is_some_and(|outline| outline.symbols.iter().any(|symbol| symbol.name == "other"))
+        })
+    });
+
+    // When
+    let target = view.clone();
+    let window = shop.desk.window.into();
+    shop.desk
+        .cx
+        .update_window(window, move |_, window, cx| {
+            target.update(cx, |view, cx| view.go_to_outline_identity(wanted, window, cx));
+        })
+        .unwrap();
+    shop.desk.settle();
+
+    // Then
+    assert_eq!(trouble(&shop.desk).as_deref(), Some("That declaration is not there any more"));
+    assert!(is_focused(&mut shop.desk, &view));
+}
+
+#[test]
+fn given_a_large_file_being_read_after_an_edit_when_the_old_outline_is_stale_then_the_crumb_is_empty_until_ready() {
+    // Given
+    let code = large_rust_file(40_000);
+    let mut shop = Shop::new(&[("src/large.rs", &code)]);
+    let view = shop.open("src/large.rs", Some(Goal { line: 1, part: Some((3, 3)) }));
+    shop.wait_ready(&view);
+    let before = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-crumb-large");
+    let row = crumb_text_row(&before);
+    let (left, right) = crumb_text_span(&before, row);
+
+    // When
+    shop.desk.write("x");
+    let after = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-crumb-pending");
+    let (new_left, new_right) = crumb_text_span(&after, row);
+
+    // Then
+    assert!(right > left + 20, "crumb before {left}..{right}");
+    assert_eq!((new_left, new_right), (0, 0));
 }

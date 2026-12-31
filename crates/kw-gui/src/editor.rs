@@ -368,9 +368,12 @@ impl FileView {
         if self.outline.latest_version == self.outline.version { self.outline.latest.as_deref() } else { None }
     }
 
-    /// The last outline that was read, with the version of the text it belongs to.
-    pub fn outline_snapshot(&self) -> Option<(u64, Arc<Outline>)> {
-        self.outline.latest.as_ref().map(|outline| (self.outline.latest_version, outline.clone()))
+    /// The last outline that was read, with the generation of the file and the version of the text it belongs to.
+    pub fn outline_snapshot(&self) -> Option<(u64, u64, Arc<Outline>)> {
+        self.outline
+            .latest
+            .as_ref()
+            .map(|outline| (self.outline.generation, self.outline.latest_version, outline.clone()))
     }
 
     pub fn outline_status(&self) -> OutlineStatus {
@@ -434,6 +437,8 @@ impl FileView {
             }
             Answer::Stopped { version, why } => {
                 if why == Stuck::Unavailable {
+                    // The worker cannot answer again, so later edits must not wait for it.
+                    self.outline.reader = None;
                     self.outline.latest = None;
                     self.outline.status = OutlineStatus::Unavailable;
                 } else {
@@ -465,9 +470,13 @@ impl FileView {
         if self.outline().is_some() {
             self.outline.pending = None;
             cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
             return;
         }
         if self.outline.language.is_none() {
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
             return;
         }
         if self.outline.status != OutlineStatus::Pending {
@@ -1577,7 +1586,7 @@ impl FileView {
         if let Some(reason) = reason {
             return Some(row(cx).text_color(palette.dim).child(reason).into_any_element());
         }
-        let Some((_, outline)) = self.outline_snapshot() else {
+        let Some(outline) = self.outline() else {
             return Some(row(cx).into_any_element());
         };
         let offset = match &self.shown {
