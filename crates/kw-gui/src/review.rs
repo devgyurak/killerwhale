@@ -524,6 +524,13 @@ impl Review {
                 }
                 match reply {
                     Ok(Reply::ChangeSet(set)) => {
+                        if !review.in_view {
+                            review.only_pending = false;
+                            review.only_error = None;
+                            review.only_stale = true;
+                            cx.notify();
+                            return;
+                        }
                         let set = *set;
                         review.apply_only_extra(set.files, set.comparison, cx);
                     }
@@ -644,6 +651,12 @@ impl Review {
 
     /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
     fn apply_only_extra(&mut self, extra: Vec<ChangedFile>, comparison: Comparison, cx: &mut Context<Self>) {
+        if !self.in_view {
+            self.only_pending = false;
+            self.only_stale = true;
+            cx.notify();
+            return;
+        }
         let Some((only, first)) = self.only.clone() else { return };
         let mut expanded = false;
         let mut fetched: Vec<(ChangedFile, Comparison)> =
