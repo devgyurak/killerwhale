@@ -4,9 +4,10 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+use kw_core::moving::rebased;
 use support::{git, git_adapter, write};
 
 struct World {
@@ -44,7 +45,7 @@ impl World {
 
     fn follow(&self, worktree: &str) {
         let (old, new) = (self.at("old"), self.at("new"));
-        git_adapter().follow_worktree(&self.at(worktree), &[Path::new("/elsewhere"), &old], &new).unwrap();
+        git_adapter().follow_worktree(&self.at(worktree), &|path| rebased(path, &old, &new)).unwrap();
     }
 }
 
@@ -110,9 +111,9 @@ fn given_repository_on_a_disk_that_is_away_when_following_then_it_is_an_error_un
     let (old, new, tree) = (world.at("old"), world.at("new"), world.at("new/trees/fix"));
 
     // When
-    let without = git_adapter().follow_worktree(&tree, &[&old], &new);
+    let without = git_adapter().follow_worktree(&tree, &|path| rebased(path, &old, &new));
     std::fs::rename(world.at("away"), world.at("app")).unwrap();
-    let with = git_adapter().follow_worktree(&tree, &[&old], &new);
+    let with = git_adapter().follow_worktree(&tree, &|path| rebased(path, &old, &new));
 
     // Then
     assert!(without.is_err() && with.is_ok());
@@ -128,7 +129,7 @@ fn given_folder_that_its_repository_has_forgotten_when_following_then_there_is_n
     let (old, new, tree) = (world.at("old"), world.at("new"), world.at("new/trees/fix"));
 
     // When
-    let followed = git_adapter().follow_worktree(&tree, &[&old], &new);
+    let followed = git_adapter().follow_worktree(&tree, &|path| rebased(path, &old, &new));
 
     // Then
     assert!(followed.is_ok());
@@ -186,7 +187,7 @@ fn given_somebody_who_reads_the_link_of_git_all_the_time_when_following_then_it_
         (0..200).for_each(|_| {
             std::fs::write(app.join("before"), format!("{}/trees/fix/.git\n", old.display())).unwrap();
             std::fs::rename(app.join("before"), &link).unwrap();
-            git_adapter().follow_worktree(&tree, &[&old], &new).unwrap();
+            git_adapter().follow_worktree(&tree, &|path| rebased(path, &old, &new)).unwrap();
         });
         is_done.store(true, Ordering::Relaxed);
         looking.join().unwrap()

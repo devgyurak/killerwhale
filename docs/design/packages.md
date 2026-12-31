@@ -25,7 +25,7 @@ An archive to unpack over `~/.local` or `/usr/local`, with an entry for the menu
 - A version to try, such as `1.0.0-rc.1`, is `1.0.0~rc.1` there, which comes before `1.0.0`.
 - An update and a removal end nothing: the daemon goes on with its terminals, and `~/.seiren` stays.
 - Whoever has unpacked the archive before still starts that one, because `~/.local/bin` and `/usr/local/bin` are looked at first. The package says so while it is installed, for everybody who has a home on that computer, and touches nothing there. <!-- sync: assets/linux/installed.sh -->
-- `surfraw`, a program of Debian and Ubuntu, has a `sr` in `/usr/bin`, too. The two cannot be installed together, and apt asks before it takes the other away. An `apt upgrade` leaves both as they are.
+- `surfraw`, which most systems have a package of, has a `sr` in `/usr/bin`, too. The two cannot be installed together, and every package says so. Then apt asks before it takes the other away, and an update of the whole system leaves both as they are and goes on with the rest. Without that, dnf would update nothing at all.
 - From the packages called `killerwhale` an update leads here. There is an empty one of that name, which needs `seiren` and can be removed. `seiren` also says that it replaces the older ones, for whoever installs only that. The lists for apt keep `killerwhale` as their origin, because apt refuses one that has changed it. <!-- sync: scripts/package.py -->
 
 The repository:

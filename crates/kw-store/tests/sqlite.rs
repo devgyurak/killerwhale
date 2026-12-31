@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use kw_app::ports::{Change, Store, StoreError};
+use kw_core::moving::rebased;
 use kw_store::SqliteStore;
 
 fn put(id: &str, json: &str) -> Change {
@@ -52,7 +53,7 @@ fn given_documents_of_several_kinds_when_the_data_folder_is_moved_then_only_path
     store.commit(&[put("a", r#"{"root":"/h/app"}"#), session, written]).unwrap();
 
     // When
-    store.relocate(Path::new("/h/.old"), Path::new("/h/.new")).unwrap();
+    store.relocate(&|path| rebased(path, Path::new("/h/.old"), Path::new("/h/.new"))).unwrap();
 
     // Then
     assert_eq!(store.load("session").unwrap(), [("s".to_owned(), r#"{"cwd":"/h/.new/worktrees/w"}"#.to_owned())]);

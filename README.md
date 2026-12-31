@@ -130,7 +130,7 @@ Update as always with Homebrew, apt, dnf, or zypper: that brings Seiren in place
 - Terminals and agents that run go on. On macOS, agents of the old version stop reporting what they do until you let the window start the daemon again.
 - Your projects, settings, and worktrees move from `~/.killerwhale` to `~/.seiren` the first time Seiren starts while nothing of the old version runs. A link stays in the old place.
 - The command is `sr` now. `kw` still works until version 0.3.0, and so do the variables that begin with `KILLERWHALE_`. New ones begin with `SEIREN_`. Only `KILLERWHALE_HOME` is no longer set in terminals: use `SEIREN_HOME` there.
-- On Debian and Ubuntu, `surfraw` also has a command `sr`, so apt cannot keep both installed.
+- On Linux, the package `surfraw` also has a command `sr`, so the two cannot be installed together. Remove `surfraw` first, or Seiren stays at the old version.
 - Backups of your settings can be restored as before.
 
 ### Build it yourself

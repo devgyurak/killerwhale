@@ -70,16 +70,20 @@ class ListingsTest(unittest.TestCase):
         cask = (self.out / "Casks/seiren.rb").read_text()
         self.assertIn(f'sha256 arm:   "{"c" * 64}",\n         intel: "{"d" * 64}"\n', cask)
 
-    def zapped(self, home: str, files: dict[str, str]) -> list[str]:
+    def zapped(self, home: str, files: dict[str, str], trash: str = "rm -r", link: str | None = None) -> list[str]:
         """What is left in ~/.seiren after the script of the cask, which removes here in place of the Trash of the user."""
         folder = self.folder / home / ".seiren"
+        folder.mkdir(parents=True)
+        if link:
+            (self.folder / "words").write_text("killerwhale\n")
+            (folder / link).symlink_to(self.folder / "words")
         for name, text in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(text)
         cask = (self.out / "Casks/seiren.rb").read_text()
-        script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("        SH\n")[0]).replace("/usr/bin/trash", "rm -r")
+        script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("        SH\n")[0]).replace("/usr/bin/trash", trash)
         environment = {**os.environ, "HOME": str(self.folder / home)}
-        subprocess.run(["/bin/sh", "-c", script], env=environment, check=True)
+        subprocess.run(["/bin/sh", "-c", script], env=environment, check=trash == "rm -r")
         return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
 
     def test_given_folder_of_another_program_when_removing_everything_then_only_ours_is_emptied(self) -> None:
@@ -91,11 +95,24 @@ class ListingsTest(unittest.TestCase):
         ours = self.zapped("ours", {**files, "usual": "killerwhale\n"})
         theirs = self.zapped("theirs", {**files, "usual": "something else\n"})
         unmarked = self.zapped("unmarked", files)
+        longer = self.zapped("longer", {**files, "usual": "killerwhale\n\n"})
+        linked = self.zapped("linked", files, link="usual")
 
         # Then
         self.assertEqual(ours, ["daemon.lock", "worktrees/app/fix/main.ts"])
         self.assertEqual(theirs, sorted([*files, "usual"]))
         self.assertEqual(unmarked, sorted(files))
+        self.assertEqual((longer, linked), (sorted([*files, "usual"]),) * 2)
+
+    def test_given_file_that_cannot_be_removed_when_removing_everything_then_the_folder_is_still_known_as_ours(self) -> None:
+        # Given
+        self.make("homebrew")
+
+        # When
+        left = self.zapped("home", {"state.db": "", "usual": "killerwhale\n"}, trash="false")
+
+        # Then
+        self.assertEqual(left, ["state.db", "usual"])
 
     def test_given_a_tap_with_the_old_name_when_publishing_then_the_cask_has_only_the_new_one(self) -> None:
         # Given

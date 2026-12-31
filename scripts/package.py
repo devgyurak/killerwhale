@@ -428,6 +428,8 @@ URL: {HOMEPAGE}
 # With both, the package that had the old name is replaced, also when somebody installs only this one.
 Provides: {OLD_PACKAGE} = {ordered(named)}
 Obsoletes: {OLD_PACKAGE} < {ordered(named)}
+# It has a /usr/bin/sr as well. Without this, an update of the whole system would fail, and not only leave this one out.
+Conflicts: surfraw
 Requires: libvulkan.so.1()(64bit)
 Requires: fontconfig
 Requires: git-core

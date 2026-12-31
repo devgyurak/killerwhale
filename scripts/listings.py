@@ -56,7 +56,8 @@ depends=(
 {needs}
 )
 provides=(seiren)
-conflicts=(seiren killerwhale)
+# The last one has a /usr/bin/sr as well.
+conflicts=(seiren killerwhale surfraw)
 # They are as they were built.
 options=(!strip !debug)
 {sources}
@@ -73,7 +74,7 @@ def srcinfo(version: str, sums: dict[str, str]) -> str:
     fields = [("pkgdesc", SUMMARY), ("pkgver", version), ("pkgrel", "1"), ("url", HOMEPAGE)]
     fields += [("arch", computer) for computer in ARCH_COMPUTERS] + [("license", "MIT")]
     fields += [("depends", name) for name in ARCH_NEEDS]
-    fields += [("provides", "seiren"), ("conflicts", "seiren"), ("conflicts", "killerwhale"), ("options", "!strip"), ("options", "!debug")]
+    fields += [("provides", "seiren"), ("conflicts", "seiren"), ("conflicts", "killerwhale"), ("conflicts", "surfraw"), ("options", "!strip"), ("options", "!debug")]
     for computer in ARCH_COMPUTERS:
         name = archive(version, computer)
         fields += [(f"source_{computer}", f"{RELEASES}/v{version}/{name}"), (f"sha256sums_{computer}", sums[name])]
@@ -97,21 +98,20 @@ DATA = (
     "settings.toml",
     "state.db*",
     "worktrees-to-follow",
-    *MARKS,
 )
 # Another program may have a folder with the new name, which kw_ipc::DataFolder finds out by the same marks.
 SCRIPT = f"""\
 cd "$HOME/.seiren" 2>/dev/null || exit 0
 for mark in {" ".join(MARKS)}; do
-  [ "$(cat "$mark" 2>/dev/null)" = killerwhale ] || continue
-  for name in {" ".join(DATA)}; do
-    [ ! -e "$name" ] || /usr/bin/trash "$name"
+  [ -f "$mark" ] && [ ! -L "$mark" ] && echo killerwhale | cmp -s - "$mark" || continue
+  for name in {" ".join((*DATA, *MARKS))}; do
+    [ ! -e "$name" ] || /usr/bin/trash "$name" || exit 1
   done
-  break
+  exit 0
 done
 """
 # The old one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
-ZAP = "\n".join(f'        "~/.killerwhale/{name}",' for name in sorted(DATA))
+ZAP = "\n".join(f'        "~/.killerwhale/{name}",' for name in sorted((*DATA, *MARKS)))
 
 
 def cask(version: str, sums: dict[str, str], releases: str) -> str:

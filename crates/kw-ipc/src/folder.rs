@@ -117,16 +117,11 @@ impl DataFolder {
         self.home.join(OLD_DATA)
     }
 
-    /// The old place, and that in other letter case when the disk takes both for the same: what is stored has the spelling
-    /// that the user has given it.
-    pub fn old_places(&self) -> Vec<PathBuf> {
-        let old = self.old_place();
-        let own = |place: &Path| place.symlink_metadata().ok().map(|meta| (meta.dev(), meta.ino()));
-        let known = own(&old);
-        let others = std::fs::read_dir(&self.home).into_iter().flatten().flatten();
-        let others = others.filter(|entry| entry.file_name().eq_ignore_ascii_case(OLD_DATA)).map(|entry| entry.path());
-        let others = others.filter(|other| *other != old && known.is_some() && own(other) == known);
-        others.chain([old.clone()]).collect()
+    /// Does the disk take the folder in other letter case for the same one? For after the move.
+    pub fn ignores_case(&self) -> bool {
+        let own = |place: PathBuf| place.symlink_metadata().ok().map(|meta| (meta.dev(), meta.ino()));
+        let new = own(self.new_place());
+        new.is_some() && own(self.home.join(DATA.to_uppercase())) == new
     }
 
     fn mark(&self) -> PathBuf {

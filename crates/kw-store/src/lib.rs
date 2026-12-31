@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kw_app::ports::{Change, Store, StoreError};
-use kw_core::moving::relocated;
+use kw_core::moving::{Now, relocated};
 use rusqlite::{Connection, TransactionBehavior};
 
 pub use text::TextFile;
@@ -46,8 +46,8 @@ impl SqliteStore {
         Ok(Self { connection: Mutex::new(connection) })
     }
 
-    /// Changes every stored path in `from` to the one in `to`, all of them or none. For before anything is loaded.
-    pub fn relocate(&self, from: &Path, to: &Path) -> Result<(), StoreError> {
+    /// Changes every stored path to where it is now, all of them or none. For before anything is loaded.
+    pub fn relocate(&self, now: Now<'_>) -> Result<(), StoreError> {
         let mut connection = self.lock();
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
         let all: Vec<(String, String, String)> = {
@@ -56,7 +56,7 @@ impl SqliteStore {
             rows.collect::<Result<_, _>>().map_err(unavailable)?
         };
         for (kind, id, json) in &all {
-            if let Some(new) = relocated(json, from, to) {
+            if let Some(new) = relocated(json, now) {
                 tx.execute("UPDATE document SET json = ?3 WHERE kind = ?1 AND id = ?2", (kind, id, new))
                     .map_err(unavailable)?;
             }

@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use kw_app::ports::GitError;
-use kw_core::moving::{plain, rebased, way};
+use kw_core::moving::{Now, plain, way};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 use crate::run::Invocation;
@@ -92,7 +92,7 @@ fn replace(file: &Path, known: &Path, link: &Path) -> std::io::Result<()> {
         written.set_permissions(file.metadata()?.permissions())?;
         written.write_all(&line)?;
         written.sync_all()?;
-        exchange_if(&new, file, |now| std::fs::read(now).map(|now| output_path(&now) == known))
+        exchange_if(&new, file, exchange, |now| std::fs::read(now).map(|now| output_path(&now) == known))
     };
     let result = write();
     // The one that we have made, or what was in its place before. Git does not look at it.
@@ -103,24 +103,32 @@ fn replace(file: &Path, known: &Path, link: &Path) -> std::io::Result<()> {
 /// Puts `new` in the place of `file` when `is_known` says so about what was there. That is looked at when it is out, so a
 /// change right before is not lost: it goes back. An error on a disk that cannot exchange files, where such a change would be
 /// lost: git goes on finding the worktree through the link in the old place.
-fn exchange_if(new: &Path, file: &Path, is_known: impl Fn(&Path) -> std::io::Result<bool>) -> std::io::Result<()> {
+fn exchange_if(
+    new: &Path,
+    file: &Path,
+    exchange: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    is_known: impl Fn(&Path) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     if !is_known(file)? {
         return Ok(());
     }
-    let exchange = || renameat_with(CWD, new, CWD, file, RenameFlags::EXCHANGE);
-    exchange()?;
-    if is_known(new)? { Ok(()) } else { Ok(exchange()?) }
+    exchange(new, file)?;
+    if is_known(new)? { Ok(()) } else { exchange(new, file) }
+}
+
+fn exchange(one: &Path, other: &Path) -> std::io::Result<()> {
+    Ok(renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE)?)
 }
 
 impl SystemGit {
-    /// `worktree` was in one of the folders `from`, which is `to` now. So may others of its repository be, deeper in there.
+    /// `worktree` was in a folder that has moved: `now` tells where a path in there leads. Others of its repository may have
+    /// been in it too, deeper in there.
     /// Changes nothing that git knows already, and nothing when the entry is that of another worktree. An error when it is
     /// not certain that all is done.
-    pub fn follow_worktree(&self, worktree: &Path, from: &[&Path], to: &Path) -> Result<(), GitError> {
+    pub fn follow_worktree(&self, worktree: &Path, now: Now<'_>) -> Result<(), GitError> {
         let failed = |e| io_failed("look at what git knows about a worktree", e);
-        let now = |path: &Path| from.iter().find_map(|from| rebased(path, from, to));
         let Some(entry) = entry_of(worktree).map_err(failed)? else { return Ok(()) };
-        self.follow_entry(worktree, &entry, &now)?;
+        self.follow_entry(worktree, &entry, now)?;
         for other in entries(entry.parent().unwrap_or(&entry)).map_err(failed)? {
             let other = other.path();
             let Some((_, back)) = way_back(&other).map_err(failed)? else { continue };
@@ -130,17 +138,12 @@ impl SystemGit {
             else {
                 continue;
             };
-            self.follow_entry(&tree, &other, &now)?;
+            self.follow_entry(&tree, &other, now)?;
         }
         Ok(())
     }
 
-    fn follow_entry(
-        &self,
-        worktree: &Path,
-        entry: &Path,
-        now: &dyn Fn(&Path) -> Option<PathBuf>,
-    ) -> Result<(), GitError> {
+    fn follow_entry(&self, worktree: &Path, entry: &Path, now: Now<'_>) -> Result<(), GitError> {
         let failed = |e| io_failed("tell git where a worktree is", e);
         let own = worktree.join(".git");
         let is_own = |back: &Path| now(back).is_some_and(|back| back == own) || is_same(back, &own);
@@ -164,12 +167,7 @@ impl SystemGit {
 
     /// Without this git finds no working tree for them. In their own folder it does not
     /// even start, so it is asked in the `worktree`.
-    fn follow_submodule(
-        &self,
-        worktree: &Path,
-        folder: &Path,
-        now: &dyn Fn(&Path) -> Option<PathBuf>,
-    ) -> Result<(), GitError> {
+    fn follow_submodule(&self, worktree: &Path, folder: &Path, now: Now<'_>) -> Result<(), GitError> {
         // The second one has it when only a part of the submodule is checked out.
         for name in ["config", "config.worktree"] {
             let file = folder.join(name);
@@ -180,13 +178,7 @@ impl SystemGit {
         Ok(())
     }
 
-    fn follow_setting(
-        &self,
-        worktree: &Path,
-        folder: &Path,
-        file: &Path,
-        now: &dyn Fn(&Path) -> Option<PathBuf>,
-    ) -> Result<(), GitError> {
+    fn follow_setting(&self, worktree: &Path, folder: &Path, file: &Path, now: Now<'_>) -> Result<(), GitError> {
         let ask = Invocation::read(worktree, &["config", "--null", "--file"]).arg(file);
         let output = self.call(ask.args(&["--get", "core.worktree"]))?;
         if output.code == Some(UNSET) {
@@ -244,7 +236,7 @@ mod tests {
         };
 
         // When
-        exchange_if(&new, &file, is_known).unwrap();
+        exchange_if(&new, &file, exchange, is_known).unwrap();
 
         // Then
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "from git");
@@ -254,12 +246,12 @@ mod tests {
     fn given_disk_that_cannot_exchange_files_when_replacing_the_link_then_that_of_git_stays() {
         // Given
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("gitdir");
+        let (new, file) = (folder.path().join("new"), folder.path().join("gitdir"));
+        std::fs::write(&new, "ours").unwrap();
         std::fs::write(&file, "known").unwrap();
 
         // When
-        // Without the other file it fails as on such a disk.
-        let exchanged = exchange_if(&folder.path().join("gone"), &file, |_| Ok(true));
+        let exchanged = exchange_if(&new, &file, |_, _| Err(ErrorKind::Unsupported.into()), |_| Ok(true));
 
         // Then
         assert!(exchanged.is_err());

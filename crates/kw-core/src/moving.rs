@@ -18,35 +18,48 @@ pub fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
+/// The same for a folder that has another name now. `ignores_case` when its disk takes a name in other letter case for the
+/// same one: what is stored has the spelling that somebody has used.
+pub fn renamed(path: &Path, old: &Path, new: &Path, ignores_case: bool) -> Option<PathBuf> {
+    let name = old.file_name()?;
+    let mut below = path.strip_prefix(old.parent()?).ok()?.components();
+    let own = below.next()?.as_os_str();
+    let is_same = own == name || ignores_case && own.eq_ignore_ascii_case(name);
+    rebased(below.as_path(), Path::new(""), new).filter(|_| is_same)
+}
+
 /// Fields of stored documents that have a whole path. Everything else may be what somebody has written, and stays.
 const FIELDS: &[&str] = &["root", "start_dir", "path", "cwd", "repo"];
 
-/// A stored document with the paths in `from` changed to those in `to`. None when it has no such path.
-pub fn relocated(json: &str, from: &Path, to: &Path) -> Option<String> {
+/// Where a path leads now. None when it is still the same.
+pub type Now<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+
+/// A stored document with the paths as they are now. None when all are the same.
+pub fn relocated(json: &str, now: Now<'_>) -> Option<String> {
     let mut document = serde_json::from_str(json).ok()?;
-    relocate(&mut document, from, to).then(|| document.to_string())
+    relocate(&mut document, now).then(|| document.to_string())
 }
 
-fn relocate(value: &mut Value, from: &Path, to: &Path) -> bool {
+fn relocate(value: &mut Value, now: Now<'_>) -> bool {
     match value {
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| relocate(item, from, to) | changed),
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| relocate(item, now) | changed),
         Value::Object(fields) => fields.iter_mut().fold(false, |changed, (name, field)| {
-            let new = if FIELDS.contains(&name.as_str()) { moved(field, from, to) } else { None };
+            let new = if FIELDS.contains(&name.as_str()) { moved(field, now) } else { None };
             let is_moved = new.is_some();
             if let Some(new) = new {
                 *field = new;
             }
-            is_moved | relocate(field, from, to) | changed
+            is_moved | relocate(field, now) | changed
         }),
         _ => false,
     }
 }
 
-fn moved(path: &Value, from: &Path, to: &Path) -> Option<Value> {
+fn moved(path: &Value, now: Now<'_>) -> Option<Value> {
     match path {
-        Value::String(own) => rebased(Path::new(own), from, to)?.into_os_string().into_string().ok().map(Value::from),
+        Value::String(own) => now(Path::new(own))?.into_os_string().into_string().ok().map(Value::from),
         Value::Array(items) => {
-            let new = rebased(&bytes(items)?, from, to)?;
+            let new = now(&bytes(items)?)?;
             Some(new.as_os_str().as_bytes().iter().copied().map(Value::from).collect())
         }
         _ => None,
@@ -103,7 +116,7 @@ mod tests {
         let (from, to) = (Path::new("/h/.old"), Path::new("/h/.new"));
 
         // When
-        let new = relocated(json, from, to);
+        let new = relocated(json, &|path| rebased(path, from, to));
 
         // Then
         assert_eq!(new.as_deref(), Some(expected));
@@ -121,10 +134,33 @@ mod tests {
         let (from, to) = (Path::new("/h/.old"), Path::new("/h/.new"));
 
         // When
-        let new = relocated(json, from, to);
+        let new = relocated(json, &|path| rebased(path, from, to));
 
         // Then
         assert_eq!(new, None);
+    }
+
+    #[rstest]
+    #[case::as_we_call_it("/h/.old/w/src", false, Some("/h/.new/w/src"))]
+    #[case::the_folder_itself("/h/.old", false, Some("/h/.new"))]
+    #[case::other_letters_on_such_a_disk("/h/.Old/w", true, Some("/h/.new/w"))]
+    #[case::another_folder_on_other_disks("/h/.Old/w", false, None)]
+    #[case::other_letters_above_it("/H/.old/w", true, None)]
+    #[case::longer_name("/h/.older/w", true, None)]
+    #[case::above_it("/h", true, None)]
+    fn given_folder_with_a_new_name_when_asking_for_a_path_then_it_is_found_as_the_disk_would(
+        #[case] path: &str,
+        #[case] ignores_case: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let (old, new) = (Path::new("/h/.old"), Path::new("/h/.new"));
+
+        // When
+        let now = renamed(Path::new(path), old, new, ignores_case);
+
+        // Then
+        assert_eq!(now.as_deref(), expected.map(Path::new));
     }
 
     #[rstest]

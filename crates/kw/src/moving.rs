@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kw_app::api::Caller;
+use kw_core::moving::{OLD_DATA, renamed};
 use kw_git::SystemGit;
 use kw_ipc::{AllLocks, Client, ClientError, DataFolder, Endpoint, InUse};
 use kw_store::SqliteStore;
@@ -55,6 +56,14 @@ fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(trees.into_iter().flatten().filter(|tree| may_have_link(tree)).collect())
 }
 
+/// Where a path leads that was in the old folder. The home itself may be reached through a link, so that has two names.
+fn now(data: &DataFolder, real: &Path) -> impl Fn(&Path) -> Option<PathBuf> {
+    let (old, new, ignores_case) = (data.old_place(), data.new_place(), data.ignores_case());
+    let real_old = real.with_file_name(OLD_DATA);
+    let real = real.to_path_buf();
+    move |path| renamed(path, &real_old, &real, ignores_case).or_else(|| renamed(path, &old, &new, ignores_case))
+}
+
 /// Everything after the new name. Can be done again.
 fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     // From here on the old name leads to the new one, so nothing is lost when one of the next steps fails.
@@ -63,10 +72,7 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     let real = new.canonicalize()?;
     if new.join("state.db").try_exists()? {
         let store = SqliteStore::open(&new.join("state.db"))?;
-        for old in data.old_places() {
-            store.relocate(&real.with_file_name(old.file_name().unwrap_or_default()), &real)?;
-            store.relocate(&old, &new)?;
-        }
+        store.relocate(&now(data, &real))?;
     }
     // From here on it is moved. Git finds the worktrees through the link until it knows their new place.
     data.leave_worktrees()?;
@@ -76,14 +82,11 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
 /// Tells git where the worktrees are now. Can be done again, also while a daemon runs.
 fn follow(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     let real = data.new_place().canonicalize()?;
-    let old = data.old_places();
-    let real_old = old.iter().map(|old| real.with_file_name(old.file_name().unwrap_or_default()));
-    let from: Vec<_> = real_old.chain(old.iter().cloned()).collect();
-    let from: Vec<_> = from.iter().map(PathBuf::as_path).collect();
+    let now = now(data, &real);
     let git = SystemGit::default();
     let mut failed = Vec::new();
     for tree in worktrees(&real)? {
-        if let Err(error) = git.follow_worktree(&tree, &from, &real) {
+        if let Err(error) = git.follow_worktree(&tree, &now) {
             failed.push(format!("{}: {error}", tree.display()));
         }
     }

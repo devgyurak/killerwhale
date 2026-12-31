@@ -151,12 +151,17 @@ fn given_data_of_killerwhale_when_starting_then_everything_is_in_the_new_folder_
 
 /// The usual file system of macOS takes both names for the same folder, and says the one that the user has written.
 #[cfg(target_os = "macos")]
-#[test]
-fn given_data_folder_in_other_letter_case_when_it_is_moved_then_what_was_in_it_is_known_in_the_new_place() {
+#[rstest]
+#[case::still_so(".Killerwhale")]
+#[case::renamed_since(OLD)]
+fn given_data_folder_in_other_letter_case_when_it_is_moved_then_what_was_in_it_is_known_in_the_new_place(
+    #[case] by_now: &str,
+) {
     // Given
     let home = Home::spelled(".Killerwhale");
     let before = home.workspace();
     home.kw("", &["daemon", "stop", "--force"]);
+    std::fs::rename(home.world.path(".Killerwhale"), home.world.path("").join(by_now)).unwrap();
 
     // When
     let state = home.state();
