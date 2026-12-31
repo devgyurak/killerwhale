@@ -1181,7 +1181,20 @@ impl Shell {
                 Some(view) => view.focus_handle(cx),
                 None => match self.file_shown(window, cx) {
                     Some(view) => view.focus_handle(cx),
-                    None => self.focus.clone(),
+                    None => {
+                        let store = self.store.read(cx);
+                        let merges = matches!(
+                            store.layout().and_then(Layout::current).map(|tab| &tab.content),
+                            Some(Content::Merges)
+                        );
+                        let project = store.selected().map(|workspace| workspace.project.clone());
+                        let clash = merges
+                            .then(|| self.clash.as_ref().filter(|clash| Some(&clash.project) == project.as_ref()))
+                            .flatten()
+                            .and_then(|clash| clash.reviews().next())
+                            .map(|view| view.focus_handle(cx));
+                        clash.unwrap_or_else(|| self.focus.clone())
+                    }
                 },
             },
         };

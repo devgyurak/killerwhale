@@ -185,6 +185,9 @@ impl ClassView {
 
     /// A conflict comparison's fixed file set gained another name.
     pub fn set_only(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
+        if self.only.as_ref() == Some(&paths) {
+            return;
+        }
         self.only = Some(paths);
         self.generation = self.generation.wrapping_add(1);
         self.nearby = None;

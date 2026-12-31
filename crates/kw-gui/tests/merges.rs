@@ -468,7 +468,7 @@ fn given_hidden_conflict_comparison_when_an_alias_arrives_then_nothing_is_asked_
     assert_eq!(hidden_lists, before_lists);
     assert_eq!(hidden_classes, before_classes);
     assert!(since_asked(&desk, "ws_3") > before_lists[1]);
-    desk.does(kw_gui::review::ToggleClasses);
+    desk.press("alt-c", "alt-c");
     desk.settle();
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
 }
@@ -598,6 +598,45 @@ fn held_capped_third(
         Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
         _ => compares(request),
     }
+}
+
+fn capped_listed_then_fail(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let mut files = vec![changed_file("packages/web/login.ts", None)];
+            files.extend((0..1002).map(|at| changed_file(&format!("z/d{at:04}.rs"), None)));
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { workspace, look: Look::ChangeAtMany { .. } } if workspace.as_str() == "ws_3" => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "the daemon cannot read")))
+        }
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_failed_capped_lookup_when_the_clicked_file_is_listed_then_it_is_selected() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), capped_listed_then_fail);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+
+    // When
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+
+    // Then
+    let side = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_3"))).unwrap();
+    assert!(side.read_with(&desk.cx, |view, _| {
+        view.shown_paths().contains(&std::path::PathBuf::from("packages/web/login.ts"))
+    }));
+    assert_eq!(
+        side.read_with(&desk.cx, |view, _| view.only_error().map(str::to_owned)),
+        Some("the daemon cannot read".to_owned())
+    );
 }
 
 fn asks_third_capped_lookup(request: &Request) -> bool {

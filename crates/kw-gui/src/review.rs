@@ -703,7 +703,12 @@ impl Review {
             cx.emit(ReviewSignal::OnlyChanged);
         }
         self.listed = files.clone();
+        let before_extra = self.extra.len();
         self.extra.retain(|(file, _)| !files.iter().any(|(own, _)| own.area == file.area && own.path == file.path));
+        if self.extra.len() != before_extra || self.extra.is_empty() {
+            self.pinned_error = None;
+            self.refresh_ready = None;
+        }
         let mut display = files;
         for (file, comparison) in &self.only_fetched {
             let key = (file.area, file.path.clone());
@@ -1165,9 +1170,7 @@ impl Review {
                 self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             }
             self.show_lines(cx);
-            if !staged_only {
-                self.preview_before = self.preview_lines;
-            }
+            self.preview_before = self.preview_lines;
         } else if !self.is_listed {
             self.show_lines(cx);
             self.awaited = Some((path.to_path_buf(), Some(line), is_gone));

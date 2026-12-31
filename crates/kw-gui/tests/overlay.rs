@@ -745,6 +745,31 @@ fn given_settings_that_cannot_be_read_when_choosing_files_in_all_changes_then_it
 }
 
 #[test]
+fn given_local_choice_when_settings_are_repaired_and_clicked_again_then_it_is_saved() {
+    // Given
+    let mut value = chosen(Settings::default(), crowd());
+    value["settings"]["is_readable"] = json!(false);
+    value["settings"]["problems"] = json!(["line 2: invalid table header"]);
+    let mut repaired = value.clone();
+    repaired["settings"]["is_readable"] = json!(true);
+    repaired["settings"]["problems"] = json!([]);
+    let (mut desk, _) = with_tab(value);
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1 + STRIP);
+    settle(&mut desk);
+    desk.learns(repaired);
+    settle(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1 + STRIP);
+    settle(&mut desk);
+
+    // Then
+    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+    assert!(overlay.read_with(&desk.cx, |all, _| all.shows_classes()));
+    assert!(desk.store.read_with(&desk.cx, |store, _| store.settings.review.shows_classes));
+}
+
+#[test]
 fn given_settings_that_cannot_be_read_when_clicking_a_member_then_its_lines_are_shown() {
     // Given
     let mut settings = Settings::default();
@@ -967,18 +992,18 @@ fn given_capped_hidden_list_when_it_could_overlap_then_conflicts_are_looked_for_
 }
 
 #[test]
-fn given_capped_hidden_rename_when_the_conflict_names_it_then_the_row_is_unknown() {
+fn given_capped_hidden_rename_when_the_conflict_is_fully_named_then_the_other_row_fits() {
     // Given
     let mut desk = desk_with(selected("ws_2"), crowd(), capped_rename_conflict);
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
-    assert!(listed(&desk).contains(&"x: ws_2 (unknown)".to_owned()));
+    assert!(listed(&desk).contains(&"x: ws_2 (fits)".to_owned()), "{:?}", listed(&desk));
 
     // When
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
 
     // Then
-    assert_eq!(listed(&desk), ["x: ws_2 (unknown)"]);
+    assert_eq!(listed(&desk), ["x: ws_2 (fits)"]);
 }
 
 #[test]
