@@ -109,6 +109,7 @@ fn given_summary_that_names_the_worktree_folder_from_a_subfolder_when_named_then
 #[rstest]
 #[case::through_a_link("/link/shop-fix-login/packages/web")]
 #[case::in_other_letters("/W/Shop-Fix-Login/packages/web")]
+#[case::with_the_name_of_the_root_once_more("/link/shop-fix-login/packages/shop-fix-login")]
 fn given_terminal_folder_written_in_another_way_when_the_title_names_one_above_it_then_the_task_stays(
     #[case] folder: &str,
 ) {

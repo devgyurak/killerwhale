@@ -180,7 +180,9 @@ fn top_folder<'a>(path: &'a Path, root: &'a Path) -> Option<&'a Path> {
         return Some(root);
     }
     let name = root.file_name()?.to_string_lossy().to_lowercase();
-    path.ancestors().find(|folder| folder.file_name().is_some_and(|own| own.to_string_lossy().to_lowercase() == name))
+    let has_name = |folder: &&Path| folder.file_name().is_some_and(|own| own.to_string_lossy().to_lowercase() == name);
+    // A folder further in can have the same name.
+    path.ancestors().filter(has_name).last()
 }
 
 impl Store {

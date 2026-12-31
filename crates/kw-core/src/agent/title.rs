@@ -38,17 +38,32 @@ fn pi_maintenance(title: &str) -> bool {
     })
 }
 
+/// Orca: `getPiCompatibleSyntheticAgentStatus`, for the one title that asks.
+fn pi_asks(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    let rest = lower.strip_prefix("pi").or_else(|| lower.strip_prefix("omp"));
+    rest.is_some_and(|rest| {
+        rest.split_whitespace().eq(["-", "action", "required"]) && rest.starts_with(char::is_whitespace)
+    })
+}
+
 fn pi_marker_status(title: &str) -> Option<Signal> {
+    if pi_asks(title) {
+        return Some(Signal::NeedsYou(Need::Permission));
+    }
     let spaced = title.replace('|', " | ");
     let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    let mut is_named = false;
     for (at, pair) in tokens.windows(2).enumerate() {
         let [brand, marker] = pair else { continue };
-        if at > 0 && tokens[at - 1] != "|" {
-            continue;
-        }
         if !matches!(*brand, "π" | "Pi" | "OMP") {
             continue;
         }
+        // Behind the first brand comes the name of the session, which may be about Pi, too.
+        if is_named && tokens[at - 1] != "|" {
+            continue;
+        }
+        is_named = true;
         if marker.chars().next().is_some_and(is_spinner) {
             return Some(Signal::Working);
         }
@@ -158,7 +173,9 @@ pub fn read_title_in_folders(kind: AgentKind, title: &str, folders: &[&str]) -> 
     if kind == AgentKind::Opencode && opencode_native(title) {
         return Some(if title.chars().any(is_spinner) { Signal::Working } else { Signal::Resting });
     }
-    if title.chars().take(3).any(is_spinner) {
+    // A program around the agent may write its own name before the spinner. Claude at rest names its work, which may be
+    // about one.
+    if title.chars().any(is_spinner) && !(kind == AgentKind::Claude && first == '✳') {
         return Some(Signal::Working);
     }
     if kind == AgentKind::Codex {
@@ -1121,6 +1138,21 @@ mod tests {
     #[case::pi_wrapped_spinner(AgentKind::Pi, "devbox | π ⠋ fix-auth - web", Some(Signal::Working))]
     #[case::pi_marker_word_in_session(AgentKind::Pi, "π - Compare Pi : Claude - web", Some(Signal::Resting))]
     #[case::pi_bang_word_in_session(AgentKind::Pi, "π - Compare Pi ! Claude - web", Some(Signal::Resting))]
+    #[case::pi_asks(AgentKind::Pi, "Pi - action required", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case::omp_asks(AgentKind::Pi, "OMP - Action Required", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case::omp_works(AgentKind::Pi, "⠋ OMP - action required", Some(Signal::Working))]
+    #[case::omp_is_ready(AgentKind::Pi, "OMP ready", Some(Signal::Resting))]
+    #[case::pi_session_about_asking(AgentKind::Pi, "Pi - fix action required - web", Some(Signal::Resting))]
+    #[case::pi_after_a_host(AgentKind::Pi, "host π ! fix - web", Some(Signal::NeedsYou(Need::Permission)))]
+    #[case::pi_works_after_a_host(AgentKind::Pi, "host π : fix - web", Some(Signal::Working))]
+    #[case::pi_after_a_host_with_a_word_in_session(
+        AgentKind::Pi,
+        "host π - Compare Pi ! Claude",
+        Some(Signal::Resting)
+    )]
+    #[case::wrapped_opencode_spinner(AgentKind::Opencode, "devbox | ⠋ Fix login", Some(Signal::Working))]
+    #[case::wrapped_claude_spinner(AgentKind::Claude, "devbox | ⠋ Fix login", Some(Signal::Working))]
+    #[case::claude_rests_with_a_spinner_in_its_name(AgentKind::Claude, "✳ Fix the ⠋ spinner", Some(Signal::Resting))]
     #[case::opencode_working(AgentKind::Opencode, "OC | ⠋ Fix login", Some(Signal::Working))]
     #[case::opencode_idle(AgentKind::Opencode, "▣ OC | Fix login", Some(Signal::Resting))]
     #[case::grok_frame(AgentKind::Grok, "⠋ - Run tests - Fix login - grok", Some(Signal::Working))]
