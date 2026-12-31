@@ -56,7 +56,8 @@ impl Home {
 
     fn programs(&self, shell: &str) -> Programs {
         let shell = LoginShell::new(Some(shell.into()), self.path(""));
-        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: Theirs::default() }
+        let (home, usual) = (self.path("kw"), self.path(".seiren"));
+        Programs { cli: "/opt/kw".into(), home, usual, shell, theirs: Theirs::default() }
     }
 }
 
@@ -116,9 +117,10 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
 
 /// Codex and Gemini are installed. Grok runs.
 #[rstest]
-#[case::all_that_are_installed(".killerwhale", true, &["codex", "grok", "gemini"])]
-#[case::one_that_runs(".killerwhale", false, &["grok"])]
+#[case::all_that_are_installed(".seiren", true, &["codex", "grok", "gemini"])]
+#[case::one_that_runs(".seiren", false, &["grok"])]
 #[case::in_a_data_folder_for_a_try("kw", true, &[])]
+#[case::in_an_old_one_that_is_not_the_usual_any_more(".killerwhale", true, &[])]
 fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_data_folder(
     #[case] data: &str,
     #[case] with_installed: bool,
@@ -146,7 +148,7 @@ fn given_settings_in_a_form_we_do_not_touch_when_adding_hooks_unasked_then_the_o
     let home = Home::new();
     home.write(".profile", "unset CODEX_HOME\n");
     home.write(".gemini/settings.json", "{ // mine\n}");
-    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+    let programs = Programs { home: home.path(".seiren"), ..home.programs("/bin/sh") };
 
     // When
     let is_done = programs.add_hooks(&[AgentKind::Gemini, AgentKind::Codex], false);
@@ -161,7 +163,7 @@ fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_fi
     // Given
     let home = Home::new();
     home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
-    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+    let programs = Programs { home: home.path(".seiren"), ..home.programs("/bin/sh") };
 
     // When
     let is_done = programs.add_hooks(&[AgentKind::Codex], false);

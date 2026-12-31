@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use kw_app::api::Caller;
@@ -114,6 +115,18 @@ impl DataFolder {
 
     pub fn old_place(&self) -> PathBuf {
         self.home.join(OLD_DATA)
+    }
+
+    /// The old place, and that in other letter case when the disk takes both for the same: what is stored has the spelling
+    /// that the user has given it.
+    pub fn old_places(&self) -> Vec<PathBuf> {
+        let old = self.old_place();
+        let own = |place: &Path| place.symlink_metadata().ok().map(|meta| (meta.dev(), meta.ino()));
+        let known = own(&old);
+        let others = std::fs::read_dir(&self.home).into_iter().flatten().flatten();
+        let others = others.filter(|entry| entry.file_name().eq_ignore_ascii_case(OLD_DATA)).map(|entry| entry.path());
+        let others = others.filter(|other| *other != old && known.is_some() && own(other) == known);
+        others.chain([old.clone()]).collect()
     }
 
     fn mark(&self) -> PathBuf {

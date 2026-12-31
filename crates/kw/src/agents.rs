@@ -445,8 +445,8 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
-            Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
-                .installed()
+            let (data, shell) = (data.to_path_buf(), LoginShell::of_user());
+            Programs { cli, home: data.clone(), usual: data, shell, theirs: Theirs::default() }.installed()
         }
         None => Hooks::SUPPORTED.to_vec(),
     };

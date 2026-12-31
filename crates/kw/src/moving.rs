@@ -59,13 +59,14 @@ fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
 fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     // From here on the old name leads to the new one, so nothing is lost when one of the next steps fails.
     data.link()?;
-    let (old, new) = (data.old_place(), data.new_place());
+    let new = data.new_place();
     let real = new.canonicalize()?;
-    let real_old = real.with_file_name(old.file_name().unwrap_or_default());
     if new.join("state.db").try_exists()? {
         let store = SqliteStore::open(&new.join("state.db"))?;
-        store.relocate(&real_old, &real)?;
-        store.relocate(&old, &new)?;
+        for old in data.old_places() {
+            store.relocate(&real.with_file_name(old.file_name().unwrap_or_default()), &real)?;
+            store.relocate(&old, &new)?;
+        }
     }
     // From here on it is moved. Git finds the worktrees through the link until it knows their new place.
     data.leave_worktrees()?;
@@ -74,13 +75,15 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
 
 /// Tells git where the worktrees are now. Can be done again, also while a daemon runs.
 fn follow(data: &DataFolder) -> Result<(), Box<dyn Error>> {
-    let old = data.old_place();
     let real = data.new_place().canonicalize()?;
-    let real_old = real.with_file_name(old.file_name().unwrap_or_default());
+    let old = data.old_places();
+    let real_old = old.iter().map(|old| real.with_file_name(old.file_name().unwrap_or_default()));
+    let from: Vec<_> = real_old.chain(old.iter().cloned()).collect();
+    let from: Vec<_> = from.iter().map(PathBuf::as_path).collect();
     let git = SystemGit::default();
     let mut failed = Vec::new();
     for tree in worktrees(&real)? {
-        if let Err(error) = git.follow_worktree(&tree, &[&real_old, &old], &real) {
+        if let Err(error) = git.follow_worktree(&tree, &from, &real) {
             failed.push(format!("{}: {error}", tree.display()));
         }
     }

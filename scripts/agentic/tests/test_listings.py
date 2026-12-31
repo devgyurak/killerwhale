@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -68,6 +69,33 @@ class ListingsTest(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         cask = (self.out / "Casks/seiren.rb").read_text()
         self.assertIn(f'sha256 arm:   "{"c" * 64}",\n         intel: "{"d" * 64}"\n', cask)
+
+    def zapped(self, home: str, files: dict[str, str]) -> list[str]:
+        """What is left in ~/.seiren after the script of the cask, which removes here in place of the Trash of the user."""
+        folder = self.folder / home / ".seiren"
+        for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        cask = (self.out / "Casks/seiren.rb").read_text()
+        script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("        SH\n")[0]).replace("/usr/bin/trash", "rm -r")
+        environment = {**os.environ, "HOME": str(self.folder / home)}
+        subprocess.run(["/bin/sh", "-c", script], env=environment, check=True)
+        return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
+
+    def test_given_folder_of_another_program_when_removing_everything_then_only_ours_is_emptied(self) -> None:
+        # Given
+        self.make("homebrew")
+        files = {"state.db": "", "state.db-wal": "", "backups/one": "", "daemon.lock": "", "worktrees/app/fix/main.ts": ""}
+
+        # When
+        ours = self.zapped("ours", {**files, "usual": "killerwhale\n"})
+        theirs = self.zapped("theirs", {**files, "usual": "something else\n"})
+        unmarked = self.zapped("unmarked", files)
+
+        # Then
+        self.assertEqual(ours, ["daemon.lock", "worktrees/app/fix/main.ts"])
+        self.assertEqual(theirs, sorted([*files, "usual"]))
+        self.assertEqual(unmarked, sorted(files))
 
     def test_given_a_tap_with_the_old_name_when_publishing_then_the_cask_has_only_the_new_one(self) -> None:
         # Given

@@ -86,6 +86,13 @@ brew uninstall --cask --zap "$cask"
 more=$(find "$data" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.sock ! -name '*.lock')
 [ -z "$more" ] || fail "there is still more: $more"
 
+say "Leave the folder of another program alone"
+echo theirs > "$HOME/.seiren/state.db"
+brew install --cask "$cask"
+brew uninstall --cask --zap "$cask"
+[ "$(cat "$HOME/.seiren/state.db")" = theirs ] || fail "it was taken away"
+rm "$HOME/.seiren/state.db"
+
 say "Update from the last version under the old name"
 tapped=$(brew --repository "$tap")
 rm "$tapped/Casks/seiren.rb" "$tapped/cask_renames.json"

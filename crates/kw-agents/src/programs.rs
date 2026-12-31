@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime};
 use kw_app::ports::AgentPrograms;
 use kw_core::agent::{AgentHooks, AgentKind};
 use kw_core::limits::Limits;
-use kw_core::moving::{DATA, OLD_DATA};
 use kw_core::project::Millis;
 use kw_core::transcript::Record;
 use serde_json::json;
@@ -74,6 +73,8 @@ pub struct Programs {
     pub cli: PathBuf,
     /// Data folder of Seiren.
     pub home: PathBuf,
+    /// The one that is used when nobody asks for another.
+    pub usual: PathBuf,
     pub shell: LoginShell,
     /// What the user has set for their terminals, once somebody had to ask.
     pub theirs: Theirs,
@@ -170,8 +171,7 @@ impl AgentPrograms for Programs {
 
     fn adds_hooks(&self) -> bool {
         // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
-        // It has its old name until nobody uses it.
-        [DATA, OLD_DATA].iter().any(|name| resolved(&self.home) == resolved(&self.shell.home().join(name)))
+        resolved(&self.home) == resolved(&self.usual)
     }
 
     fn add_hooks(&self, running: &[AgentKind], with_installed: bool) -> bool {

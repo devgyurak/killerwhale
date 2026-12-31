@@ -148,6 +148,8 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
         // By one name, however it was started.
         cli: std::env::current_exe().and_then(|own| own.canonicalize().or(Ok(own)))?,
         home: home.to_path_buf(),
+        // With no home nobody has a usual one, and this is never the same.
+        usual: std::env::home_dir().map(|home| DataFolder::new(home, None).now()).unwrap_or_default(),
         shell: LoginShell::of_user(),
         theirs: Theirs::default(),
     });

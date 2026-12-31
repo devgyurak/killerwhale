@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 RELEASES = "https://github.com/devgyurak/seiren/releases/download"
@@ -80,7 +81,8 @@ def srcinfo(version: str, sums: dict[str, str]) -> str:
     return f"pkgbase = seiren-bin\n{lines}\npkgname = seiren-bin\n"
 
 
-# What we keep, except the worktrees, the locks and the socket.
+# What we keep, except the worktrees, the locks and the socket. The marks come last: they tell that the folder is ours.
+MARKS = ("moving", "moved-from-killerwhale", "usual")
 DATA = (
     "avatars",
     "backup.git",
@@ -90,19 +92,26 @@ DATA = (
     "computer",
     "daemon.log",
     "extensions",
-    "moved-from-killerwhale",
-    "moving",
     "release-limit",
     "screens",
     "settings.toml",
     "state.db*",
-    "usual",
     "worktrees-to-follow",
+    *MARKS,
 )
-# The second one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
-FOLDERS = ("~/.seiren", "~/.killerwhale")
-# Homebrew keeps what this says at the installation, so it cannot depend on what is there.
-ZAP = "\n".join(f'    "{folder}/{name}",' for folder in FOLDERS for name in DATA)
+# Another program may have a folder with the new name, which kw_ipc::DataFolder finds out by the same marks.
+SCRIPT = f"""\
+cd "$HOME/.seiren" 2>/dev/null || exit 0
+for mark in {" ".join(MARKS)}; do
+  [ "$(cat "$mark" 2>/dev/null)" = killerwhale ] || continue
+  for name in {" ".join(DATA)}; do
+    [ ! -e "$name" ] || /usr/bin/trash "$name"
+  done
+  break
+done
+"""
+# The old one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
+ZAP = "\n".join(f'        "~/.killerwhale/{name}",' for name in sorted(DATA))
 
 
 def cask(version: str, sums: dict[str, str], releases: str) -> str:
@@ -127,9 +136,14 @@ cask "seiren" do
   binary "#{{appdir}}/Seiren.app/Contents/MacOS/kw"
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
-  zap trash: [
+  zap script: {{
+        executable: "/bin/sh",
+        args:       ["-c", <<~SH],
+{textwrap.indent(SCRIPT, " " * 10)}        SH
+      }},
+      trash:  [
 {ZAP}
-  ]
+      ]
 
   caveats <<~EOS
     Terminals and agents go on after an update, and after Seiren is removed.

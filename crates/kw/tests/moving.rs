@@ -5,6 +5,7 @@
 mod support;
 
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -46,7 +47,12 @@ impl Drop for Home {
 impl Home {
     /// Has the data of an older version: a project, a worktree with work in it, and a terminal in a subfolder of that.
     fn new() -> Self {
+        Self::spelled(OLD)
+    }
+
+    fn spelled(name: &str) -> Self {
         let world = World::new();
+        std::fs::DirBuilder::new().mode(0o700).create(world.path("").join(name)).unwrap();
         let mut guard = Command::new("/bin/sh");
         isolated(&mut guard, &world.path(""));
         guard.env_remove("SEIREN_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).process_group(0);
@@ -138,6 +144,29 @@ fn given_data_of_killerwhale_when_starting_then_everything_is_in_the_new_folder_
     assert_eq!(state["sessions"][0]["cwd"], web.to_str().unwrap());
     assert_eq!(state["sessions"][0]["workspace"], before["id"]);
     // A program started in the subfolder still belongs to the worktree.
+    home.kw(".seiren/worktrees/app/fix/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    let owners: Vec<_> = home.state()["sessions"].as_array().unwrap().iter().map(|s| s["workspace"].clone()).collect();
+    assert_eq!(owners, [before["id"].clone(), before["id"].clone()]);
+}
+
+/// The usual file system of macOS takes both names for the same folder, and says the one that the user has written.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_data_folder_in_other_letter_case_when_it_is_moved_then_what_was_in_it_is_known_in_the_new_place() {
+    // Given
+    let home = Home::spelled(".Killerwhale");
+    let before = home.workspace();
+    home.kw("", &["daemon", "stop", "--force"]);
+
+    // When
+    let state = home.state();
+
+    // Then
+    home.assert_whole();
+    assert_eq!(
+        state["sessions"][0]["cwd"],
+        home.world.path(".seiren/worktrees/app/fix/packages/web").to_str().unwrap()
+    );
     home.kw(".seiren/worktrees/app/fix/packages/web", &["terminal", "create", "--", "sleep", "600"]);
     let owners: Vec<_> = home.state()["sessions"].as_array().unwrap().iter().map(|s| s["workspace"].clone()).collect();
     assert_eq!(owners, [before["id"].clone(), before["id"].clone()]);

@@ -101,16 +101,14 @@ fn replace(file: &Path, known: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 /// Puts `new` in the place of `file` when `is_known` says so about what was there. That is looked at when it is out, so a
-/// change right before is not lost: it goes back.
+/// change right before is not lost: it goes back. An error on a disk that cannot exchange files, where such a change would be
+/// lost: git goes on finding the worktree through the link in the old place.
 fn exchange_if(new: &Path, file: &Path, is_known: impl Fn(&Path) -> std::io::Result<bool>) -> std::io::Result<()> {
     if !is_known(file)? {
         return Ok(());
     }
     let exchange = || renameat_with(CWD, new, CWD, file, RenameFlags::EXCHANGE);
-    if exchange().is_err() {
-        // Not every disk can do that.
-        return std::fs::rename(new, file);
-    }
+    exchange()?;
     if is_known(new)? { Ok(()) } else { Ok(exchange()?) }
 }
 
@@ -250,6 +248,22 @@ mod tests {
 
         // Then
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "from git");
+    }
+
+    #[test]
+    fn given_disk_that_cannot_exchange_files_when_replacing_the_link_then_that_of_git_stays() {
+        // Given
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("gitdir");
+        std::fs::write(&file, "known").unwrap();
+
+        // When
+        // Without the other file it fails as on such a disk.
+        let exchanged = exchange_if(&folder.path().join("gone"), &file, |_| Ok(true));
+
+        // Then
+        assert!(exchanged.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "known");
     }
 
     #[test]

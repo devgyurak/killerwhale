@@ -41,6 +41,15 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is not on main."
             exit 1
           fi
+      # The jobs that try an update from 0.1.2 can only fail otherwise, after an hour of building.
+      - name: The version comes after 0.1.2
+        run: |
+          python3 - << 'END'
+          import tomllib
+          version = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          if tuple(map(int, version.split("-")[0].split("."))) <= (0, 1, 2):
+              raise SystemExit(f"::error::Seiren begins after 0.1.2, and the version in Cargo.toml is {version}.")
+          END
       # Not after an hour of building.
       - name: The key for the packages is there
         if: github.ref_type == 'tag'
