@@ -1562,8 +1562,8 @@ impl Review {
             self.pending_target = false;
             self.clear_destination();
             let before = self.shows_classes();
-            self.preview_lines = false;
-            self.local_classes = shows;
+            self.preview_lines = !shows && self.style.shows_classes;
+            self.local_classes = shows && !self.style.shows_classes;
             if before != self.shows_classes() {
                 cx.notify();
             }
@@ -1671,10 +1671,13 @@ impl Review {
     }
 
     fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
+        if delta.x == px(0.0) && delta.y == px(0.0) {
+            return;
+        }
         self.pending_target = false;
         self.clear_destination();
         self.preview_before = self.preview_lines;
-        let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
         }

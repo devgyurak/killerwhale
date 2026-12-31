@@ -992,18 +992,18 @@ fn given_capped_hidden_list_when_it_could_overlap_then_conflicts_are_looked_for_
 }
 
 #[test]
-fn given_capped_hidden_rename_when_the_conflict_is_fully_named_then_the_other_row_fits() {
+fn given_capped_hidden_rename_when_the_conflict_names_it_then_the_row_is_unknown() {
     // Given
     let mut desk = desk_with(selected("ws_2"), crowd(), capped_rename_conflict);
     desk.does(ShowAllWorktrees);
     settle(&mut desk);
-    assert!(listed(&desk).contains(&"x: ws_2 (fits)".to_owned()), "{:?}", listed(&desk));
+    assert!(listed(&desk).contains(&"x: ws_2 (unknown)".to_owned()));
 
     // When
     desk.click(MouseButton::Left, SECOND_CHIP.0, SECOND_CHIP.1);
 
     // Then
-    assert_eq!(listed(&desk), ["x: ws_2 (fits)"]);
+    assert_eq!(listed(&desk), ["x: ws_2 (unknown)"]);
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub struct FileShare {
 pub enum Fit {
     /// Only one has changed it.
     Alone,
+    /// A checked trial merge found no conflict among the listed worktrees or with capped ones that may share it.
     Fits,
     /// These could not be merged with each other.
     Conflicts(Vec<(WorkspaceId, WorkspaceId)>),
@@ -65,6 +66,7 @@ struct ClashCheck<'a> {
     clash: &'a Clash,
     other: &'a WorkspaceId,
     truncated: bool,
+    file_shown: bool,
 }
 
 impl<'a> Clashes<'a> {
@@ -106,7 +108,7 @@ fn fit_with(
     originals: Option<&[PathBuf]>,
     hidden: Option<&HashSet<&WorkspaceId>>,
     capped: Option<&HashSet<&WorkspaceId>>,
-    _visible: Option<Visible<'_>>,
+    visible: Option<Visible<'_>>,
 ) -> Fit {
     let (mut conflicts, mut is_unknown) = (Vec::new(), false);
     let mut check = |at: usize, other_at: usize| -> bool {
@@ -191,8 +193,15 @@ fn fit_with(
                 }
             } else {
                 let truncated = clash.conflict.count as usize > clash.conflict.files.len();
+                let file_shown = clash
+                    .conflict
+                    .files
+                    .iter()
+                    .all(|file| visible.is_some_and(|visible| visible(other, file.0.as_path())));
                 let capped_other = capped.is_some_and(|capped| capped.contains(other));
-                if truncated && (capped_other || by.iter().any(|share| share.workspace == *other)) {
+                if (capped_other && (!file_shown || truncated))
+                    || (by.iter().any(|share| share.workspace == *other) && truncated)
+                {
                     is_unknown = true;
                 }
             }
@@ -329,6 +338,16 @@ pub fn lay_files_with_caps<'a>(
     let workspaces: HashSet<&WorkspaceId> = layers.iter().map(|(id, _)| *id).collect();
     let changed: HashSet<&WorkspaceId> =
         layers.iter().filter(|(id, files)| !files.is_empty() || capped.contains(*id)).map(|(id, _)| *id).collect();
+    let visible: HashMap<&WorkspaceId, HashSet<&Path>> = layers
+        .iter()
+        .map(|(id, files)| {
+            let paths = files
+                .iter()
+                .flat_map(|file| [Some(file.path.as_path()), file.original.as_deref()].into_iter().flatten())
+                .collect();
+            (*id, paths)
+        })
+        .collect();
     let clashes = Clashes::new(findings);
     let mut involving: HashMap<&WorkspaceId, Vec<ClashCheck>> = HashMap::new();
     if let Some(findings) = findings {
@@ -338,8 +357,25 @@ pub fn lay_files_with_caps<'a>(
                 continue;
             }
             let truncated = clash.conflict.count as usize > clash.conflict.files.len();
-            involving.entry(&clash.one).or_default().push(ClashCheck { clash, other, truncated });
-            involving.entry(other).or_default().push(ClashCheck { clash, other: &clash.one, truncated });
+            let shown_in = |workspace: &WorkspaceId| {
+                clash
+                    .conflict
+                    .files
+                    .iter()
+                    .all(|file| visible.get(workspace).is_some_and(|paths| paths.contains(file.0.as_path())))
+            };
+            involving.entry(&clash.one).or_default().push(ClashCheck {
+                clash,
+                other,
+                truncated,
+                file_shown: shown_in(other),
+            });
+            involving.entry(other).or_default().push(ClashCheck {
+                clash,
+                other: &clash.one,
+                truncated,
+                file_shown: shown_in(&clash.one),
+            });
         }
     }
     let shared = |(name, by): (&Path, Vec<FileShare>)| {
@@ -371,7 +407,9 @@ pub fn lay_files_with_caps<'a>(
                     if !known {
                         pairs.push((share.workspace.clone(), other.clone()));
                     }
-                } else if check.truncated && (capped.contains(other) || by.iter().any(|own| own.workspace == *other)) {
+                } else if (capped.contains(other) && (!check.file_shown || check.truncated))
+                    || (by.iter().any(|own| own.workspace == *other) && check.truncated)
+                {
                     unknown = true;
                 }
             }
@@ -1044,6 +1082,30 @@ mod tests {
 
         // Then
         assert_eq!(files[0].fit, Fit::Conflicts(vec![(id("login"), id("cart"))]));
+    }
+
+    #[test]
+    fn given_capped_peer_with_one_conflict_file_shown_and_one_omitted_when_looking_at_another_then_it_is_unknown() {
+        // Given
+        let login = [file("z.rs", None), file("a.rs", None)];
+        let cart = [file("a.rs", None)];
+        let mut findings = findings(&["a.rs"], 2, &[]);
+        findings.clashes = vec![Clash {
+            one: id("login"),
+            other: Some(id("cart")),
+            conflict: Conflict { files: vec![FileName("a.rs".into()), FileName("b.rs".into())], count: 2 },
+            since: 0,
+        }];
+        findings.looked_at = [id("login"), id("cart")].to_vec();
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let files =
+            lay_files_with_caps([(&id("login"), &login[..]), (&id("cart"), &cart[..])], Some(&findings), &capped);
+
+        // Then
+        let row = files.iter().find(|file| file.path == Path::new("z.rs")).unwrap();
+        assert_eq!(row.fit, Fit::Unknown);
     }
 
     #[test]
