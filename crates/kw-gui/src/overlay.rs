@@ -604,16 +604,19 @@ impl Overlay {
     }
 
     fn switch_classes(&mut self, shows_classes: bool, cx: &mut Context<Self>) {
-        if self.shows_classes == shows_classes {
-            return;
-        }
         let store = self.store.read(cx);
         if !store.may_change_settings() {
-            self.set_shows_classes(shows_classes, cx);
-            self.store.update(cx, |store, cx| store.change_settings(|_| {}, cx));
+            if self.shows_classes != shows_classes {
+                self.set_shows_classes(shows_classes, cx);
+                self.store.update(cx, |store, cx| store.change_settings(|_| {}, cx));
+            }
             return;
         }
-        if store.settings.review.shows_classes == shows_classes {
+        let saved = store.settings.review.shows_classes;
+        if self.shows_classes == shows_classes && saved == shows_classes {
+            return;
+        }
+        if saved == shows_classes {
             self.set_shows_classes(shows_classes, cx);
             return;
         }

@@ -200,6 +200,10 @@ struct Half {
     is_change: bool,
 }
 
+fn exact_target<'a>(files: &'a [(ChangedFile, Comparison)], first: &Path) -> Option<&'a (ChangedFile, Comparison)> {
+    files.iter().find(|(file, _)| file.path.as_path() == first)
+}
+
 fn chosen_target<'a>(
     files: &'a [(ChangedFile, Comparison)],
     first: &Path,
@@ -540,6 +544,26 @@ impl Review {
         self.request_only_lookup(cx);
     }
 
+    fn fallback_pending_target(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_target || !self.in_view {
+            return;
+        }
+        let Some((only, first)) = self.only.clone() else { return };
+        let mut files = self.listed.clone();
+        for (file, comparison) in &self.only_fetched {
+            let key = (file.area, file.path.clone());
+            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                files.push((file.clone(), comparison.clone()));
+            }
+        }
+        let targets = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).targets(&first);
+        if let Some((file, _)) = chosen_target(&files, &first, &targets) {
+            let goal = (file.area, file.path.clone());
+            self.pending_target = false;
+            self.place_file(goal, cx);
+        }
+    }
+
     fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
         if self.only.is_none() || self.only_in_flight {
             return;
@@ -575,6 +599,7 @@ impl Review {
                     review.only_pending = false;
                     review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
                     review.only_error = Some(t!("the daemon did not answer").to_owned());
+                    review.fallback_pending_target(cx);
                     let again = std::mem::take(&mut review.only_again);
                     cx.notify();
                     if again {
@@ -607,6 +632,7 @@ impl Review {
                     }
                     Err(failure) => {
                         review.only_error = Some(failure.message);
+                        review.fallback_pending_target(cx);
                         cx.notify();
                         if again {
                             review.schedule_only_lookup(cx);
@@ -614,6 +640,7 @@ impl Review {
                     }
                     Ok(_) => {
                         review.only_error = Some(t!("the daemon gave another answer").to_owned());
+                        review.fallback_pending_target(cx);
                         cx.notify();
                         if again {
                             review.schedule_only_lookup(cx);
@@ -657,8 +684,12 @@ impl Review {
                 }
             }
             let targets = allowed.targets(&first);
-            let shown = if self.pending_target && !looking_for_only {
-                chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
+            let shown = if self.pending_target {
+                if looking_for_only {
+                    exact_target(&files, &first).map(|(file, _)| (file.area, file.path.clone()))
+                } else {
+                    chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
+                }
             } else {
                 None
             };
@@ -672,6 +703,7 @@ impl Review {
             cx.emit(ReviewSignal::OnlyChanged);
         }
         self.listed = files.clone();
+        self.extra.retain(|(file, _)| !files.iter().any(|(own, _)| own.area == file.area && own.path == file.path));
         let mut display = files;
         for (file, comparison) in &self.only_fetched {
             let key = (file.area, file.path.clone());
