@@ -4,6 +4,7 @@
 
 mod support;
 
+use rstest::rstest;
 use serde_json::json;
 use support::desk::{desk, selected};
 
@@ -121,11 +122,16 @@ fn given_summary_that_only_names_the_program_when_named_then_it_keeps_the_task()
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
 }
 
-#[test]
-fn given_title_written_before_the_agent_started_when_named_then_it_is_ignored() {
+#[rstest]
+#[case::by_somebody_else("An old title", "Fix the login redirect")]
+#[case::with_the_mark_of_the_agent("⠂ An old title", "An old title")]
+fn given_title_written_before_the_agent_started_when_named_then_it_counts_only_with_the_mark_of_the_agent(
+    #[case] title: &str,
+    #[case] expected: &str,
+) {
     // Given
     let mut value = support::desk::busy();
-    value["sessions"][0]["title"] = json!("⠂ An old title");
+    value["sessions"][0]["title"] = json!(title);
     value["sessions"][0]["title_at"] = json!(0);
     value["agents"][0]["task"] = json!("Fix the login redirect");
     value["agents"][0]["title_owner"] = json!(true);
@@ -134,7 +140,7 @@ fn given_title_written_before_the_agent_started_when_named_then_it_is_ignored() 
     let (row, tab) = labels(value);
 
     // Then
-    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+    assert_eq!((row.as_str(), tab.as_str()), (expected, expected));
 }
 
 #[test]

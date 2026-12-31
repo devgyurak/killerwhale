@@ -1632,8 +1632,15 @@ fn given_program_report_from_another_group_when_the_agent_returns_then_it_is_not
     assert_eq!(s.only().status.activity, Activity::Unknown);
 }
 
-#[test]
-fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_look_then_it_is_not_the_agents() {
+#[rstest]
+#[case::it_tells_nothing_about_the_agent("cc", 150_000, (false, Activity::Unknown))]
+#[case::it_names_the_folder_of_the_agent("app", 150_000, (true, Activity::Idle))]
+#[case::it_named_the_folder_while_the_shell_was_there("app", 100_000, (false, Activity::Unknown))]
+fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_look_then_only_its_folder_counts(
+    #[case] seen: &str,
+    #[case] seen_at: u64,
+    #[case] expected: (bool, Activity),
+) {
     // Given
     let s = setup();
     s.processes.run(200, 1, 200, "-zsh", "/w/app");
@@ -1653,10 +1660,10 @@ fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_l
     s.clock.0.store(200_000, Ordering::SeqCst);
 
     // When
-    s.agents.scan(&|| title("cc", 150_000), &owner);
+    s.agents.scan(&|| title(seen, seen_at), &owner);
 
     // Then
-    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
 }
 
 #[test]

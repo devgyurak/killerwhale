@@ -97,6 +97,10 @@ fn split_arguments<'a>(texts: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
     arguments
 }
 
+/// What macOS tells instead of the terminal of a program that has none.
+#[cfg(target_os = "macos")]
+const NO_DEVICE: u32 = u32::MAX;
+
 /// Process group, the one that has the terminal, and the terminal itself.
 #[cfg(target_os = "linux")]
 fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
@@ -113,10 +117,13 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
-    if let Some(info) = details(pid)
-        && let Some(path) = device_path(info.e_tdev)
-    {
-        return Some((info.pbi_pgid, info.e_tpgid, path));
+    if let Some(info) = details(pid) {
+        if info.e_tdev == NO_DEVICE {
+            return None;
+        }
+        if let Some(path) = device_path(info.e_tdev) {
+            return Some((info.pbi_pgid, info.e_tpgid, path));
+        }
     }
     // A program that has ended cannot be in `ps` any more, and starting it for every question would only cost time.
     if matches!(about(pid), Ok(None)) {
@@ -137,9 +144,6 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
 fn device_path(device: u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
-    if device == u32::MAX {
-        return None;
-    }
     static PATHS: LazyLock<Mutex<HashMap<u32, PathBuf>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
     if let Some(known) = PATHS.lock().unwrap_or_else(PoisonError::into_inner).get(&device) {
         return Some(known.clone());
@@ -347,7 +351,6 @@ fn about(pid: u32) -> Result<Option<libc::proc_bsdshortinfo>> {
 /// Only for programs of our own user. The others are believed.
 #[cfg(target_os = "macos")]
 fn has_lost_terminal(pid: u32) -> bool {
-    const NO_DEVICE: u32 = u32::MAX;
     details(pid).is_some_and(|info| info.e_tdev == NO_DEVICE)
 }
 

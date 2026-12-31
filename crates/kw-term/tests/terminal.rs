@@ -414,15 +414,17 @@ fn given_program_that_reports_its_status_when_reading_then_only_reports_about_al
         report("state=blocked:kind=permission"),
         report("state=clear:id=tests"),
         report("state=clear"),
+        // Linux names no group in front once the program has ended.
+        "sleep 30".to_owned(),
     ];
 
     // When
-    let (_terminal, notices) = start(&script.join("; "));
+    let (terminal, notices) = start(&script.join("; "));
+    let signals: Vec<_> = std::iter::from_fn(|| notices.recv_timeout(PATIENCE).ok()).take(3).collect();
+    terminal.terminate();
+    kw_term::wait_for_terminations(Duration::from_secs(2));
 
     // Then
-    let signals: Vec<_> = std::iter::from_fn(|| notices.recv_timeout(PATIENCE).ok())
-        .take_while(|notice| !matches!(notice, TerminalNotice::Exited { .. }))
-        .collect();
     let read: Vec<_> = signals.into_iter().map(program_signal).collect();
     assert_eq!(
         read,

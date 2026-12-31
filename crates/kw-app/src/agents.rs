@@ -1559,10 +1559,13 @@ impl Agents {
         {
             let (title, title_at) = (place.title.as_str(), place.title_at);
             let marked = title_has_own_mark(kind, title);
+            // Without a mark only the folder tells it from what the shell wrote right before.
+            let names_folder =
+                cwd.file_name().and_then(|name| name.to_str()).is_some_and(|name| folder_matches(title.trim(), name));
             let old = !marked
                 && (title == shell.title
                     || title_at <= shell.seen_at
-                    || title_at <= now
+                    || !names_folder
                     || looks_like_shell_title(kind, title));
             began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
@@ -1806,6 +1809,13 @@ impl Agents {
         let flat: TerminalCache =
             cached_all.values().flat_map(|cache| cache.iter().map(|(pid, entry)| (*pid, *entry))).collect();
         let all_view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &flat };
+        // Asked before the table is locked, because keys and titles wait for it.
+        let leaders: HashSet<u32> = self.table().shell_leaders.keys().copied().collect();
+        let shell_starts: HashMap<u32, Option<u64>> = processes
+            .iter()
+            .filter(|process| leaders.contains(&process.pid) || is_shell(&process.arguments))
+            .map(|process| (process.pid, self.ports.processes.started(process.pid)))
+            .collect();
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
@@ -1858,8 +1868,6 @@ impl Agents {
         let registered: HashSet<u32> =
             table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
         let mut shell_leaders = std::mem::take(&mut table.shell_leaders);
-        let shell_starts: HashMap<u32, Option<u64>> =
-            processes.iter().map(|process| (process.pid, self.ports.processes.started(process.pid))).collect();
         shell_leaders.retain(|pid, leader| {
             by_pid.contains_key(pid)
                 && !registered.contains(pid)
