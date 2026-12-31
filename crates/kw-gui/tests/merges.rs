@@ -418,6 +418,55 @@ fn given_conflict_comparison_when_one_side_finds_a_rename_then_the_other_side_li
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
 }
 
+/// The first side leaves out the file of the conflict, and tells only when asked for one path that it was renamed.
+fn renamed_beyond_the_cap(request: &Request) -> Option<Result<Reply, Failure>> {
+    let comparison = Comparison::Since("a".repeat(40));
+    let is_first = |workspace: &WorkspaceId| workspace.as_str() == "ws_2";
+    match request {
+        Request::Look { workspace, look: Look::Since { .. } } if is_first(workspace) => {
+            let files = vec![changed_file("README.md", None)];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet { left_out: 5, ..ChangeSet::new(comparison, files) }))))
+        }
+        Request::Look { workspace, look: Look::ChangeAt { .. } } if is_first(workspace) => {
+            let files = vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(comparison, files)))))
+        }
+        Request::Look { look: Look::ChangeAtMany { .. }, .. } => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "git was busy")))
+        }
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let files = vec![changed_file("packages/web/session.ts", None)];
+            Some(Ok(Reply::ChangeSet(Box::new(ChangeSet::new(comparison, files)))))
+        }
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_capped_side_when_a_jump_finds_a_rename_then_the_other_side_shows_the_file_too() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), renamed_beyond_the_cap);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    let side = |desk: &Desk, id: &str| {
+        desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new(id))).unwrap()
+    };
+    let (first, second) = (side(&desk, "ws_2"), side(&desk, "ws_3"));
+    let before = second.read_with(&desk.cx, |review, _| review.shown_paths());
+
+    // When
+    first.update(&mut desk.cx, |review, cx| review.go_to("packages/web/session.ts".into(), Some(1), false, cx));
+    desk.settle();
+    desk.settle();
+
+    // Then
+    let after = second.read_with(&desk.cx, |review, _| review.shown_paths());
+    assert_eq!((before, after), (vec![], vec!["packages/web/session.ts".into()]));
+}
+
 fn held_rename(
     request: &Request,
     told: &Mutex<mpsc::Receiver<()>>,

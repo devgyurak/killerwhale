@@ -998,6 +998,59 @@ fn given_uncommitted_member_before_first_list_when_list_omits_it_then_path_looku
     assert!(versions(&desk, EARLY_FILE) > 0);
 }
 
+/// A file beyond the cap is found by its path, and reading it again fails as soon as the test lets it.
+fn failed_refresh_of_pinned(
+    request: &Request,
+    told: &Mutex<mpsc::Receiver<()>>,
+    report: &ClassReport,
+) -> Option<Result<Reply, Failure>> {
+    if !matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }) {
+        return capped_uncommitted(request, report);
+    }
+    let _ = told.lock().unwrap().recv();
+    Some(Err(Failure::new(FailureKind::Unavailable, "git was busy")))
+}
+
+#[rstest]
+#[case::still_beyond_the_cap(&[FILE], Some("git was busy"))]
+#[case::listed_meanwhile(&[FILE, EARLY_FILE], None)]
+fn given_pinned_file_when_reading_it_again_fails_then_only_a_file_that_is_not_listed_is_called_old(
+    #[case] listed: &[&str],
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let own = report.clone();
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| {
+        failed_refresh_of_pinned(request, &told, &own)
+    });
+    desk.opened("se_1");
+    let handle = desk.window.into();
+    desk.cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the pinned file", is_early_file);
+    view.update(&mut desk.cx, |view, cx| view.poll_pinned(cx));
+    desk.asked("the pinned file again", |request| {
+        matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })
+    });
+
+    // When
+    let files = listed.iter().map(|path| changed(path)).collect();
+    let tree = Arc::new(WorkingTree { head: Some("a".repeat(40)), files, ..WorkingTree::default() });
+    view.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert_eq!(view.read_with(&desk.cx, |view, _| view.pinned_error().map(str::to_owned)).as_deref(), expected);
+}
+
 #[test]
 fn given_late_change_lookup_when_classes_are_chosen_then_the_choice_survives() {
     // Given

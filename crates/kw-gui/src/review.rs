@@ -840,6 +840,27 @@ impl Review {
         cx.notify();
     }
 
+    /// The pinned files could not be read again.
+    fn failed_pinned(&mut self, why: String, started: Instant, cx: &mut Context<Self>) {
+        self.refresh_again = false;
+        // The normal list has them all by now, so nothing on the screen is older because of this.
+        if self.extra.is_empty() {
+            return;
+        }
+        self.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
+        self.pinned_error = Some(why);
+        cx.notify();
+    }
+
+    /// Tells the other side of a conflict comparison about a rename that was found for a single path.
+    fn widen_only(&mut self, file: &ChangedFile, cx: &mut Context<Self>) {
+        let (Some((only, _)), Some(before)) = (&self.only, &file.original) else { return };
+        let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if allowed.matches(file) && allowed.alias(&file.path, before) {
+            cx.emit(ReviewSignal::OnlyChanged);
+        }
+    }
+
     fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
         if self.extra.is_empty() || !self.in_view {
             return;
@@ -894,10 +915,7 @@ impl Review {
             let Ok(reply) = reply.recv().await else {
                 let _ = review.update(cx, |review, cx| {
                     review.refresh_in_flight = false;
-                    review.refresh_again = false;
-                    review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
-                    review.pinned_error = Some(t!("The file could not be read").to_owned());
-                    cx.notify();
+                    review.failed_pinned(t!("The file could not be read").to_owned(), started, cx);
                 });
                 return;
             };
@@ -937,17 +955,11 @@ impl Review {
                         .map(|file| (file, set.comparison.clone()))
                         .collect(),
                     (_, Err(failure)) => {
-                        review.refresh_again = false;
-                        review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
-                        review.pinned_error = Some(failure.message);
-                        cx.notify();
+                        review.failed_pinned(failure.message, started, cx);
                         return;
                     }
                     (_, Ok(_)) => {
-                        review.refresh_again = false;
-                        review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
-                        review.pinned_error = Some(t!("the daemon gave another answer").to_owned());
-                        cx.notify();
+                        review.failed_pinned(t!("the daemon gave another answer").to_owned(), started, cx);
                         return;
                     }
                 };
@@ -958,6 +970,9 @@ impl Review {
                     })
                     .collect();
                 review.pinned_error = None;
+                for (file, _) in &replacements {
+                    review.widen_only(file, cx);
+                }
                 let old = review.extra.clone();
                 let changed_keys: Vec<Key> = replacements
                     .iter()
@@ -1352,6 +1367,7 @@ impl Review {
         if file.area == Area::Conflicts || !self.is_allowed_file(&file) {
             return false;
         }
+        self.widen_only(&file, cx);
         let key = (file.area, file.path.clone());
         if self.sheet.find(&key).is_some() {
             return true;
@@ -1411,6 +1427,11 @@ impl Review {
     /// Why the capped fixed-path lookup of a conflict comparison failed.
     pub fn only_error(&self) -> Option<&str> {
         self.only_error.as_deref()
+    }
+
+    /// Why files beyond the cap that stay open could not be read again.
+    pub fn pinned_error(&self) -> Option<&str> {
+        self.pinned_error.as_deref()
     }
 
     /// Whether the capped fixed-path lookup of a conflict comparison is on its way.
