@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -1248,6 +1248,90 @@ fn given_member_of_a_staged_file_in_a_capped_list_when_the_lookup_fails_then_its
     // Then
     let place = view.read_with(&desk.cx, |review, _| review.place().map(|(path, row)| (path.to_owned(), row)));
     assert_eq!(place, Some((FILE.into(), 2)));
+}
+
+/// The same, but without a first list until the test brings one.
+fn capped_staged_later(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::ChangesAt { .. }, .. } => {
+            Some(Err(Failure::new(FailureKind::Invalid, "restart the daemon")))
+        }
+        _ => first_delayed_uncommitted(request, &report()),
+    }
+}
+
+#[test]
+fn given_member_chosen_before_the_first_list_when_only_its_staged_row_is_found_then_its_lines_stay() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), capped_staged_later);
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+
+    // When
+    let files = vec![ChangedFile { area: Area::Staged, ..changed(FILE) }];
+    let head = Some("a".repeat(40));
+    let tree = Arc::new(WorkingTree { head, files, left_out: 5, ..WorkingTree::default() });
+    view.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
+    let failed = |desk: &Desk| view.read_with(&desk.cx, |review, _| review.open_error() == Some("restart the daemon"));
+    desk.pass_until("the failed lookup", failed);
+    desk.settle();
+
+    // Then
+    let place = view.read_with(&desk.cx, |review, _| review.place().map(|(path, row)| (path.to_owned(), row)));
+    let shows_classes = desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx));
+    // Two rows are above the third line of the file, and the member was on the fifth.
+    assert_eq!((shows_classes, place), (false, Some((FILE.into(), 4))));
+}
+
+/// Every path beyond the cap is found alone, and the pinned files come again only when told.
+fn held_refresh_of_pinned(request: &Request, told: &Mutex<mpsc::Receiver<()>>) -> Option<Result<Reply, Failure>> {
+    let found = |paths: &[PathBuf]| {
+        let files = paths.iter().map(|path| changed(&path.to_string_lossy())).collect();
+        let tree = WorkingTree { head: Some("a".repeat(40)), files, ..WorkingTree::default() };
+        Some(Ok(Reply::WorkingTree(Box::new(tree))))
+    };
+    match request {
+        Request::Look { look: Look::ChangesAtMany { paths }, .. } => {
+            let _ = told.lock().unwrap().recv();
+            found(paths)
+        }
+        Request::Look { look: Look::ChangesAt { path }, .. } => found(std::slice::from_ref(path)),
+        _ => capped_uncommitted(request, &report()),
+    }
+}
+
+#[test]
+fn given_pinned_files_on_their_way_when_another_one_is_pinned_then_the_answer_keeps_both() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk = desk_with(selected("ws_2"), busy(), move |request| held_refresh_of_pinned(request, &told));
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    desk.settle();
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    view.update(&mut desk.cx, |view, cx| view.go_to(EARLY_FILE.into(), Some(1), false, cx));
+    desk.asked("the first pinned file", is_early_file);
+    view.update(&mut desk.cx, |view, cx| view.poll_pinned(cx));
+    desk.asked("the pinned file again", |request| {
+        matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })
+    });
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(LATER_FILE.into(), Some(1), false, cx));
+    desk.settle();
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    let mut shown = view.read_with(&desk.cx, |view, _| view.shown_paths());
+    shown.sort();
+    assert_eq!(shown, [EARLY_FILE, LATER_FILE, FILE].map(PathBuf::from));
 }
 
 #[test]

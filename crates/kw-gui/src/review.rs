@@ -747,6 +747,11 @@ impl Review {
                 }
                 self.preview_before = self.preview_lines;
             } else if is_shown && staged_only {
+                // The staged row is there already, so its lines stay when the lookup of a newer one fails.
+                if self.awaited_lines {
+                    self.show_lines(cx);
+                }
+                self.preview_before = self.preview_lines;
                 self.awaited = Some((path.clone(), line, is_gone));
                 self.resolve_uncommitted(path, line, is_gone, cx);
             } else if self.is_outdated {
