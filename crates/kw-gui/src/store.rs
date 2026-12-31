@@ -15,7 +15,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::{Border, Layout};
 use kw_core::limits::Limits;
-use kw_core::notes::Note;
+use kw_core::notes::{Note, describe};
 use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
@@ -44,6 +44,10 @@ pub fn now() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(0))
 }
 
+/// Which of the notes of a workspace one is, while notes with the same words can stand beside each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NoteId(u64);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
     /// Nothing is known yet.
@@ -65,6 +69,13 @@ pub struct Store {
     pub state: State,
     pub connection: Connection,
     pub ui: Ui,
+    /// An id for every note, in the same order as its workspace's notes.
+    note_ids: HashMap<WorkspaceId, Vec<NoteId>>,
+    next_note_id: u64,
+    /// Notes on their way to an agent, so no other view sends them again.
+    sending_notes: HashMap<WorkspaceId, Vec<NoteId>>,
+    /// Why the last note could not be sent, and what was typed without being submitted.
+    note_errors: HashMap<WorkspaceId, String>,
     /// What the user has chosen, also what the daemon has not heard yet.
     pub settings: Settings,
     /// The settings the daemon has told, or taken from us.
@@ -223,6 +234,10 @@ impl Store {
             state: State::default(),
             connection: Connection::Opening,
             ui: Ui::default(),
+            note_ids: HashMap::new(),
+            next_note_id: 1,
+            sending_notes: HashMap::new(),
+            note_errors: HashMap::new(),
             settings: Settings::default(),
             settled: Settings::default(),
             settings_revision: 0,
@@ -348,6 +363,7 @@ impl Store {
                 }
                 let changed = ui.versions != before;
                 self.ui = ui;
+                self.sync_note_ids();
                 self.is_ready = true;
                 if changed {
                     self.save(cx);
@@ -473,18 +489,203 @@ impl Store {
         self.ui.notes.get(workspace).map_or(&[], Vec::as_slice)
     }
 
-    pub fn change_notes(
-        &mut self,
-        workspace: &WorkspaceId,
-        change: impl FnOnce(&mut Vec<Note>),
-        cx: &mut Context<Self>,
-    ) {
-        let notes = self.ui.notes.entry(workspace.clone()).or_default();
-        change(notes);
-        if notes.is_empty() {
-            self.ui.notes.remove(workspace);
+    /// Gives every note an id, keeping the ids that are there.
+    fn sync_note_ids(&mut self) {
+        let workspaces: Vec<WorkspaceId> = self.ui.notes.keys().cloned().collect();
+        self.note_ids.retain(|workspace, _| workspaces.contains(workspace));
+        for workspace in workspaces {
+            self.sync_workspace_ids(&workspace);
+        }
+    }
+
+    fn sync_workspace_ids(&mut self, workspace: &WorkspaceId) {
+        let count = self.ui.notes.get(workspace).map_or(0, Vec::len);
+        let ids = self.note_ids.entry(workspace.clone()).or_default();
+        while ids.len() < count {
+            ids.push(NoteId(self.next_note_id));
+            self.next_note_id += 1;
+        }
+        ids.truncate(count);
+        if ids.is_empty() {
+            self.note_ids.remove(workspace);
+        }
+    }
+
+    pub fn note_ids(&self, workspace: &WorkspaceId) -> &[NoteId] {
+        self.note_ids.get(workspace).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn note_id_at(&self, workspace: &WorkspaceId, index: usize) -> Option<NoteId> {
+        self.note_ids.get(workspace)?.get(index).copied()
+    }
+
+    /// Adds a note and says which one it is from now on.
+    pub fn add_note(&mut self, workspace: &WorkspaceId, note: Note, cx: &mut Context<Self>) -> NoteId {
+        self.sync_workspace_ids(workspace);
+        let id = NoteId(self.next_note_id);
+        self.next_note_id += 1;
+        self.ui.notes.entry(workspace.clone()).or_default().push(note);
+        self.note_ids.entry(workspace.clone()).or_default().push(id);
+        self.note_errors.remove(workspace);
+        self.save(cx);
+        id
+    }
+
+    /// Rewrites one note in its place.
+    pub fn update_note(&mut self, workspace: &WorkspaceId, id: NoteId, note: Note, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.note_ids.get(workspace).and_then(|ids| ids.iter().position(|own| *own == id)) else {
+            return false;
+        };
+        let Some(own) = self.ui.notes.get_mut(workspace).and_then(|notes| notes.get_mut(index)) else {
+            return false;
+        };
+        *own = note;
+        self.note_errors.remove(workspace);
+        self.save(cx);
+        true
+    }
+
+    /// Removes one note by its identity, and never another one with the same words.
+    pub fn remove_note(&mut self, workspace: &WorkspaceId, id: NoteId, cx: &mut Context<Self>) -> Option<Note> {
+        let index = self.note_ids.get(workspace)?.iter().position(|own| *own == id)?;
+        let note = self.remove_at(workspace, index)?;
+        if !self.ui.notes.contains_key(workspace) {
+            self.note_errors.remove(workspace);
         }
         self.save(cx);
+        Some(note)
+    }
+
+    fn remove_at(&mut self, workspace: &WorkspaceId, index: usize) -> Option<Note> {
+        let note = self.ui.notes.get_mut(workspace)?.remove(index);
+        if let Some(ids) = self.note_ids.get_mut(workspace) {
+            if index < ids.len() {
+                ids.remove(index);
+            }
+            if ids.is_empty() {
+                self.note_ids.remove(workspace);
+            }
+        }
+        if self.ui.notes.get(workspace).is_some_and(Vec::is_empty) {
+            self.ui.notes.remove(workspace);
+        }
+        Some(note)
+    }
+
+    /// Removes one copy of each of these notes, as after they were given to a new agent.
+    pub fn remove_notes(&mut self, workspace: &WorkspaceId, notes: &[Note], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for target in notes {
+            let Some(index) = self.ui.notes.get(workspace).and_then(|all| all.iter().position(|own| own == target))
+            else {
+                continue;
+            };
+            changed |= self.remove_at(workspace, index).is_some();
+        }
+        if changed {
+            self.save(cx);
+        }
+    }
+
+    /// Keeps the notes that are on their way, and forgets the rest.
+    pub fn clear_notes_except_sending(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        let sending = self.sending_notes.get(workspace).cloned().unwrap_or_default();
+        let Some(notes) = self.ui.notes.get(workspace) else { return };
+        let ids = self.note_ids.get(workspace).cloned().unwrap_or_default();
+        let kept: Vec<Note> =
+            notes.iter().zip(ids.iter()).filter(|(_, id)| sending.contains(id)).map(|(note, _)| note.clone()).collect();
+        let kept_ids: Vec<NoteId> = ids.into_iter().filter(|id| sending.contains(id)).collect();
+        if kept.is_empty() {
+            self.ui.notes.remove(workspace);
+            self.note_ids.remove(workspace);
+            self.note_errors.remove(workspace);
+        } else {
+            self.ui.notes.insert(workspace.clone(), kept);
+            self.note_ids.insert(workspace.clone(), kept_ids);
+        }
+        self.save(cx);
+    }
+
+    pub fn is_note_sending(&self, workspace: &WorkspaceId, id: NoteId) -> bool {
+        self.sending_notes.get(workspace).is_some_and(|ids| ids.contains(&id))
+    }
+
+    pub fn note_error(&self, workspace: &WorkspaceId) -> Option<&str> {
+        self.note_errors.get(workspace).map(String::as_str)
+    }
+
+    /// Sends exactly these notes to one agent, each marked on its way before the request leaves.
+    pub fn send_notes(
+        &mut self,
+        workspace: &WorkspaceId,
+        ids: &[NoteId],
+        agent: AgentId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_workspace_ids(workspace);
+        let sending = self.sending_notes.get(workspace).cloned().unwrap_or_default();
+        let own = self.ui.notes.get(workspace).cloned().unwrap_or_default();
+        let own_ids = self.note_ids.get(workspace).cloned().unwrap_or_default();
+        let chosen: Vec<(NoteId, Note)> = ids
+            .iter()
+            .filter(|id| !sending.contains(id))
+            .filter_map(|id| {
+                let index = own_ids.iter().position(|own| own == id)?;
+                Some((*id, own.get(index)?.clone()))
+            })
+            .collect();
+        if chosen.is_empty() {
+            return false;
+        }
+        let ids: Vec<NoteId> = chosen.iter().map(|(id, _)| *id).collect();
+        let notes: Vec<Note> = chosen.into_iter().map(|(_, note)| note).collect();
+        self.sending_notes.entry(workspace.clone()).or_default().extend(ids.iter().copied());
+        self.note_errors.remove(workspace);
+        let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false, is_review: true };
+        let reply = self.request(request, cx);
+        let (workspace, ids) = (workspace.clone(), ids);
+        cx.spawn(async move |store, cx| {
+            let reply = reply.await;
+            let _ = store.update(cx, |store, cx| {
+                store.finish_sending(&workspace, &ids);
+                match reply {
+                    Ok(_) => store.remove_by_ids(&workspace, &ids, cx),
+                    Err(failure) => {
+                        store.note_errors.insert(workspace.clone(), failure.message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    fn finish_sending(&mut self, workspace: &WorkspaceId, ids: &[NoteId]) {
+        let Some(sending) = self.sending_notes.get_mut(workspace) else { return };
+        sending.retain(|id| !ids.contains(id));
+        if sending.is_empty() {
+            self.sending_notes.remove(workspace);
+        }
+    }
+
+    fn remove_by_ids(&mut self, workspace: &WorkspaceId, ids: &[NoteId], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for id in ids {
+            let Some(index) = self.note_ids.get(workspace).and_then(|own| own.iter().position(|at| at == id)) else {
+                continue;
+            };
+            changed |= self.remove_at(workspace, index).is_some();
+        }
+        if changed {
+            self.save(cx);
+        }
+    }
+
+    /// The window has notes that somebody put there themselves, as a test does.
+    pub fn sync_notes(&mut self) {
+        self.sync_note_ids();
     }
 
     /// Is there a commit message or a remark that the daemon does not have as it is now?

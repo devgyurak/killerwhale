@@ -1,0 +1,1060 @@
+//! Choosing lines, writing notes, and sending them to agents.
+
+#![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
+
+mod support;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{
+    Entity, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    point, px,
+};
+use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
+use kw_core::git::ChangeKind;
+use kw_core::id::WorkspaceId;
+use kw_core::notes::Note;
+use kw_core::source_control::{Area, ChangedFile, Content, LineCount, Versions, WorkingTree};
+use kw_core::ui::{Side, Ui};
+use kw_gui::review::Review;
+use kw_gui::shell::ReviewChanges;
+use rstest::rstest;
+use serde_json::{Value, json};
+use support::desk::{Desk, busy, desk_with, selected};
+use support::{shot, wait_for};
+
+const PATH: &str = "crates/web/src/login.rs";
+const BEFORE: &str = "use crate::session::Session;\n\n/// Where to go after signing in.\npub fn redirect(session: &Session, wanted: Option<&str>) -> String {\n    match wanted {\n        Some(url) => url.to_owned(),\n        None => \"/\".to_owned(),\n    }\n}\n\npub fn sign_out(session: Session) {\n    drop(session);\n}\n";
+const AFTER: &str = "use crate::session::Session;\n\n/// Where to go after signing in. Never to another site.\npub fn redirect(session: &Session, wanted: Option<&str>) -> String {\n    match wanted.filter(|url| url.starts_with('/')) {\n        Some(path) => path.to_owned(),\n        None => \"/\".to_owned(),\n    }\n}\n\npub fn sign_out(session: Session) {\n    drop(session);\n}\n";
+
+fn file(path: &str, area: Area, kind: ChangeKind, added: u32, removed: u32) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        original: None,
+        area,
+        kind,
+        conflict: None,
+        submodule: None,
+        lines: Some(LineCount { added, removed }),
+        stamp: 1,
+        on_disk: 7,
+    }
+}
+
+fn tree(files: Vec<ChangedFile>) -> WorkingTree {
+    let (branch, upstream) = (Some("fix-login".to_owned()), Some("origin/fix-login".to_owned()));
+    WorkingTree { head: Some("a".repeat(40)), branch, upstream, ahead: 2, files, ..WorkingTree::default() }
+}
+
+fn versions(path: &Path) -> Versions {
+    let text = |text: &str| Content::Text(text.to_owned());
+    match path.extension().and_then(|end| end.to_str()) {
+        Some("rs") => Versions { before: text(BEFORE), after: text(AFTER) },
+        Some("md") => Versions { before: Content::Missing, after: text("# Sign in\n\nOnly paths of this site.\n") },
+        _ => Versions { before: Content::Missing, after: Content::Binary },
+    }
+}
+
+type Extra = Arc<dyn Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync>;
+
+/// A window beside whose terminals the changes are listed, with the given files, versions and extra answers.
+fn changed_with(
+    ui: Ui,
+    files: Vec<ChangedFile>,
+    versions: impl Fn(&Path) -> Versions + Send + Sync + 'static,
+    extra: Extra,
+) -> Desk {
+    let tree = tree(files);
+    let versions = Arc::new(versions);
+    let ui = Ui { side: Some(Side::Changes), ..ui };
+    let mut desk = desk_with(ui, busy(), move |request| match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(tree.clone())))),
+        Request::Look { look: Look::Versions { path, .. }, .. } => Some(Ok(Reply::Versions(Box::new(versions(path))))),
+        Request::Edit { .. } => Some(Ok(Reply::Done)),
+        other => extra(other),
+    });
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    desk.settle();
+    desk
+}
+
+fn standard_answers(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(tree(vec![
+            file(PATH, Area::Changes, ChangeKind::Modified, 3, 3),
+            file("docs/login.md", Area::Changes, ChangeKind::Untracked, 3, 0),
+            file("docs/logo.png", Area::Staged, ChangeKind::Added, 0, 0),
+        ]))))),
+        Request::Look { look: Look::Versions { path, .. }, .. } => Some(Ok(Reply::Versions(Box::new(versions(path))))),
+        _ => None,
+    }
+}
+
+fn with_value(value: Value) -> Desk {
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, value, standard_answers);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    desk.settle();
+    desk
+}
+
+fn held_prompt_answer(
+    request: &Request,
+    blocked: &Mutex<std::sync::mpsc::Receiver<()>>,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::PromptAgent { .. } => {
+            blocked.lock().unwrap().recv().unwrap();
+            Some(Ok(Reply::Done))
+        }
+        _ => None,
+    }
+}
+
+fn short_versions(path: &Path) -> Versions {
+    if path == Path::new("docs/short.md") {
+        Versions {
+            before: Content::Text("one\ntwo\nthree\n".to_owned()),
+            after: Content::Text("one\nthree\n".to_owned()),
+        }
+    } else {
+        versions(path)
+    }
+}
+
+fn apply_shape(desk: &mut Desk, is_split: bool, wraps: bool) {
+    if is_split {
+        desk.chooses(|settings| settings.review.is_split = true);
+    }
+    desk.chooses(|settings| settings.review.wraps = wraps);
+}
+
+fn several() -> Vec<ChangedFile> {
+    vec![
+        file(PATH, Area::Changes, ChangeKind::Modified, 3, 3),
+        file("docs/login.md", Area::Changes, ChangeKind::Untracked, 3, 0),
+        file("docs/logo.png", Area::Staged, ChangeKind::Added, 0, 0),
+    ]
+}
+
+fn changed(ui: Ui, files: Vec<ChangedFile>) -> Desk {
+    changed_with(ui, files, versions, Arc::new(|_| None))
+}
+
+fn review(desk: &mut Desk) {
+    let window = desk.window.into();
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(ReviewChanges), cx)).unwrap();
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the files", |cx| {
+        let review = shell.update(cx, |shell, cx| shell.review_shown(cx));
+        review.is_some_and(|review| !review.read_with(cx, |review, _| review.is_loading()))
+    });
+}
+
+fn shown(desk: &mut Desk) -> Entity<Review> {
+    let shell = desk.shell();
+    shell.update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap()
+}
+
+fn notes(desk: &Desk) -> Vec<Note> {
+    desk.store.read_with(&desk.cx, |store, _| store.notes(&WorkspaceId::new("ws_2")).to_vec())
+}
+
+fn note(first: u32, last: u32, text: &str) -> Note {
+    Note { path: PATH.into(), first, last, text: text.into() }
+}
+
+/// Where a line of the new version stands inside its number.
+fn place_when_ready(desk: &mut Desk, path: &str, line: u32) -> (f32, f32) {
+    let view = shown(desk);
+    let mut found = None;
+    wait_for(&mut desk.cx, "the line", |cx| {
+        found = view.read_with(cx, |review, _| review.line_place(Path::new(path), line));
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+/// A click on a line number, optionally with Shift held.
+fn click_at(desk: &mut Desk, place: (f32, f32), shift: bool) {
+    let window = desk.window.into();
+    let modifiers = Modifiers { shift, ..Modifiers::default() };
+    let position = point(px(place.0), px(place.1));
+    let down = MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false };
+    let up = MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 };
+    let over = MouseMoveEvent { position, pressed_button: None, modifiers };
+    desk.cx
+        .update_window(window, |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(over), cx);
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        })
+        .unwrap();
+    desk.cx.run_until_parked();
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx)).unwrap();
+    desk.cx.run_until_parked();
+}
+
+/// Moves with the button down through every place, then lets go at the last one.
+fn drag_through(desk: &mut Desk, from: (f32, f32), places: &[(f32, f32)]) {
+    let window = desk.window.into();
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let modifiers = Modifiers::default();
+    let down =
+        MouseDownEvent { button: MouseButton::Left, position: at(from), modifiers, click_count: 1, first_mouse: false };
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx)).unwrap();
+    desk.cx.run_until_parked();
+    let watch = desk.shell();
+    wait_for(&mut desk.cx, "the drag", |cx| {
+        let review = watch.update(cx, |shell, cx| shell.review_shown(cx)).unwrap();
+        review.read_with(cx, |review, _| review.has_drag())
+    });
+    for &to in places {
+        let moved = MouseMoveEvent { position: at(to), pressed_button: Some(MouseButton::Left), modifiers };
+        desk.cx
+            .update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(moved), cx))
+            .unwrap();
+        desk.cx.run_until_parked();
+    }
+    let last = *places.last().unwrap_or(&from);
+    let up = MouseUpEvent { button: MouseButton::Left, position: at(last), modifiers, click_count: 1 };
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx)).unwrap();
+    desk.cx.run_until_parked();
+}
+
+/// Keeps the button down and moves to the last place, without letting go.
+fn hold_drag_through(desk: &mut Desk, from: (f32, f32), places: &[(f32, f32)]) {
+    let window = desk.window.into();
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let modifiers = Modifiers::default();
+    let down =
+        MouseDownEvent { button: MouseButton::Left, position: at(from), modifiers, click_count: 1, first_mouse: false };
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx)).unwrap();
+    desk.cx.run_until_parked();
+    for &to in places {
+        let moved = MouseMoveEvent { position: at(to), pressed_button: Some(MouseButton::Left), modifiers };
+        desk.cx
+            .update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(moved), cx))
+            .unwrap();
+        desk.cx.run_until_parked();
+    }
+}
+
+fn release(desk: &mut Desk, at: (f32, f32)) {
+    let window = desk.window.into();
+    let position = point(px(at.0), px(at.1));
+    let modifiers = Modifiers::default();
+    let up = MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 };
+    desk.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx)).unwrap();
+    desk.cx.run_until_parked();
+}
+
+/// Picks "Collect" in the open card with the keyboard.
+fn collect(desk: &mut Desk) {
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+}
+
+fn open_note(desk: &mut Desk) {
+    desk.press("f7", "f7");
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+}
+
+fn prompts(desk: &Desk) -> Vec<(String, String)> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::PromptAgent { agent, text, unsure, is_review } => {
+                assert!(!unsure && *is_review);
+                Some((agent.to_string(), text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_of(note: &Note) -> String {
+    let lines = if note.first == note.last {
+        format!("Line: {}", note.last)
+    } else {
+        format!("Lines: {}-{}", note.first, note.last)
+    };
+    let text = note.text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    format!("File: {}\n{}\nUser comment: \"{}\"", note.path.display(), lines, text)
+}
+
+#[test]
+fn given_two_lines_when_dragging_upwards_then_the_note_is_about_both() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, PATH, 6);
+    let to = place_when_ready(&mut desk, PATH, 5);
+
+    // When
+    drag_through(&mut desk, from, &[to]);
+    desk.write("Both");
+    shot(&mut desk.cx, desk.window.into(), "note-range");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(5, 6, "Both")]);
+}
+
+#[test]
+fn given_open_field_when_shift_clicking_another_line_then_its_range_extends() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let (five, four) = (place_when_ready(&mut desk, PATH, 5), place_when_ready(&mut desk, PATH, 4));
+    click_at(&mut desk, five, false);
+
+    // When
+    click_at(&mut desk, four, true);
+    desk.write("Range");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(4, 5, "Range")]);
+}
+
+fn long_versions(path: &Path) -> Versions {
+    if path.extension().and_then(|end| end.to_str()) == Some("rs") {
+        let before: String = (1..=45).map(|line| format!("line {line}\n")).collect();
+        let after = before.replace("line 2\n", "changed two\n").replace("line 38\n", "changed thirty-eight\n");
+        return Versions { before: Content::Text(before), after: Content::Text(after) };
+    }
+    versions(path)
+}
+
+const LONG: &str = "crates/web/src/long.rs";
+
+fn long_changed() -> Desk {
+    changed_with(
+        selected("ws_2"),
+        vec![file(LONG, Area::Changes, ChangeKind::Modified, 2, 2)],
+        long_versions,
+        Arc::new(|_| None),
+    )
+}
+
+#[test]
+fn given_folded_lines_when_dragging_across_them_then_the_choice_stops_before_the_fold() {
+    // Given
+    let mut desk = long_changed();
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, LONG, 2);
+    let to = place_when_ready(&mut desk, LONG, 38);
+
+    // When
+    drag_through(&mut desk, from, &[to]);
+    desk.write("Up to the fold");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    let saved = notes(&desk);
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].first, saved[0].last, saved[0].text.as_str()), (2, 5, "Up to the fold"));
+}
+
+#[test]
+fn given_two_files_when_dragging_into_the_other_then_the_note_stays_in_the_first() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let (six, five, other) = (
+        place_when_ready(&mut desk, PATH, 6),
+        place_when_ready(&mut desk, PATH, 5),
+        place_when_ready(&mut desk, "docs/login.md", 1),
+    );
+
+    // When
+    hold_drag_through(&mut desk, five, &[six, other]);
+    release(&mut desk, other);
+    desk.write("Still here");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(5, 6, "Still here")]);
+}
+
+const BIG: &str = "crates/web/src/big.rs";
+
+fn big_versions(path: &Path) -> Versions {
+    if path.extension().and_then(|end| end.to_str()) == Some("rs") {
+        let before = "old\n".to_owned();
+        let after: String = (1..=120).map(|line| format!("new {line}\n")).collect();
+        return Versions { before: Content::Text(before), after: Content::Text(after) };
+    }
+    versions(path)
+}
+
+fn tick(desk: &mut Desk, frames: u32) {
+    for _ in 0..frames {
+        desk.cx.advance_clock(Duration::from_millis(16));
+        desk.cx.run_until_parked();
+    }
+}
+
+#[test]
+fn given_long_change_when_holding_at_the_bottom_edge_then_the_choice_scrolls_and_grows() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(BIG, Area::Changes, ChangeKind::Modified, 120, 1)],
+        big_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, BIG, 5);
+    let edge = (from.0, 715.0);
+
+    // When
+    hold_drag_through(&mut desk, from, &[edge]);
+    tick(&mut desk, 60);
+    release(&mut desk, edge);
+    desk.write("Long range");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    let saved = notes(&desk);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].first, 5);
+    assert!(saved[0].last > 25, "the range grew to {}", saved[0].last);
+}
+
+#[test]
+fn given_drag_when_a_move_arrives_without_a_button_then_the_drag_ends_and_keeps_its_lines() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let (five, six) = (place_when_ready(&mut desk, PATH, 5), place_when_ready(&mut desk, PATH, 6));
+    hold_drag_through(&mut desk, five, &[six]);
+
+    // When
+    desk.hovers_at((six.0 + 60.0, six.1));
+    desk.write("Lost release");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(5, 6, "Lost release")]);
+}
+
+#[test]
+fn given_drag_at_the_edge_when_escape_is_pressed_then_it_stops_and_no_note_is_made() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(BIG, Area::Changes, ChangeKind::Modified, 120, 1)],
+        big_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, BIG, 5);
+    hold_drag_through(&mut desk, from, &[(from.0, 715.0)]);
+    tick(&mut desk, 4);
+
+    // When
+    desk.press("escape", "escape");
+    tick(&mut desk, 4);
+    release(&mut desk, (from.0, 715.0));
+
+    // Then
+    let view = shown(&mut desk);
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_existing_note_when_sending_one_new_note_then_only_it_is_sent_and_the_other_stays() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("First");
+    collect(&mut desk);
+    desk.settle();
+
+    // When
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Second");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_1".to_owned(), text_of(&note(3, 3, "Second")))]);
+    assert_eq!(notes(&desk), [note(3, 3, "First")]);
+}
+
+#[rstest]
+#[case::refused("the agent is waiting for an answer in its terminal")]
+#[case::typed_not_submitted("the text was typed but not submitted: somebody is typing there, too")]
+fn given_agent_that_refuses_when_sending_the_field_then_the_note_stays_and_the_reason_is_shown(
+    #[case] reason: &'static str,
+) {
+    // Given
+    let reason = reason.to_owned();
+    let expected = reason.clone();
+    let mut desk = changed_with(
+        selected("ws_2"),
+        several(),
+        versions,
+        Arc::new(move |request| {
+            matches!(request, Request::PromptAgent { .. })
+                .then(|| Err(Failure::new(FailureKind::Conflict, reason.clone())))
+        }),
+    );
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Keep me");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+    desk.pass(500);
+
+    // Then
+    assert_eq!(notes(&desk), [note(3, 3, "Keep me")]);
+    assert_eq!(desk.daemon.count(|request| matches!(request, Request::PromptAgent { .. })), 1);
+    let said =
+        desk.store.read_with(&desk.cx, |store, _| store.note_error(&WorkspaceId::new("ws_2")).map(str::to_owned));
+    assert!(said.as_deref().is_some_and(|said| said.contains(&expected)), "{said:?}");
+}
+
+#[test]
+fn given_two_identical_notes_when_sending_one_then_only_one_is_gone() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Same");
+    collect(&mut desk);
+    desk.settle();
+
+    // When
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Same");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(3, 3, "Same")]);
+    assert_eq!(prompts(&desk).len(), 1);
+}
+
+#[test]
+fn given_note_on_its_way_when_another_view_sends_it_then_only_one_prompt_goes_out() {
+    // Given
+    let (gate, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let files = several();
+    let mut desk =
+        changed_with(selected("ws_2"), files, versions, Arc::new(move |request| held_prompt_answer(request, &blocked)));
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Once");
+    collect(&mut desk);
+    desk.settle();
+    let workspace = WorkspaceId::new("ws_2");
+    let id = desk.store.read_with(&desk.cx, |store, _| store.note_ids(&workspace)[0]);
+
+    // When
+    let first = desk
+        .store
+        .update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], kw_core::id::AgentId::new("ag_1"), cx));
+    let second = desk
+        .store
+        .update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], kw_core::id::AgentId::new("ag_1"), cx));
+    desk.asked("the one prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.settle();
+    gate.send(()).unwrap();
+    wait_for(&mut desk.cx, "the note to go", |cx| {
+        desk.store.read_with(cx, |store, _| store.notes(&workspace).is_empty())
+    });
+    desk.settle();
+
+    // Then
+    assert_eq!((first, second), (true, false));
+    assert_eq!(prompts(&desk).len(), 1);
+}
+
+#[rstest]
+#[case::waiting(json!({"needs_you": "permission"}), "hook")]
+#[case::unknown(json!("unknown"), "hook")]
+fn given_agent_that_cannot_take_text_now_when_enter_is_pressed_then_the_note_is_collected(
+    #[case] activity: Value,
+    #[case] source: &str,
+) {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = activity;
+    value["agents"][0]["status"]["source"] = json!(source);
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Collected");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "note-unavailable");
+
+    // Then
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(notes(&desk), [note(3, 3, "Collected")]);
+}
+
+#[test]
+fn given_no_agent_when_enter_is_pressed_then_the_note_is_collected_and_start_is_offered() {
+    // Given
+    let mut value = busy();
+    value["agents"].as_array_mut().unwrap().retain(|agent| agent["workspace"] != "ws_2");
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Keep it");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "note-no-agent");
+
+    // Then
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(notes(&desk), [note(3, 3, "Keep it")]);
+}
+
+#[test]
+fn given_two_agents_when_enter_is_pressed_then_it_asks_which_one_and_sends_to_the_chosen() {
+    // Given
+    let mut value = busy();
+    let mut second = value["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    value["agents"].as_array_mut().unwrap().push(second);
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Choose");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+    let asked = prompts(&desk).is_empty();
+    shot(&mut desk.cx, desk.window.into(), "note-choose-agent");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert!(asked);
+    assert_eq!(prompts(&desk).len(), 1);
+    assert_eq!(prompts(&desk)[0].0, "ag_4");
+    assert_eq!(prompts(&desk)[0].1, text_of(&note(3, 3, "Choose")));
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_composing_korean_letter_when_enter_is_pressed_then_the_note_is_not_sent() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    let view = shown(&mut desk);
+    let input = view.read_with(&desk.cx, |review, cx| review.note_input(cx)).unwrap();
+    let window = desk.window.into();
+    desk.cx
+        .update_window(window, |_, window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "\u{d55c}", None, window, cx);
+            });
+        })
+        .unwrap();
+    desk.cx.run_until_parked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some("\u{d55c}".to_owned()));
+}
+
+#[test]
+fn given_open_field_when_pressing_shift_enter_then_it_breaks_the_line_and_enter_sends() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("one");
+
+    // When
+    desk.press("shift-enter", "shift-enter");
+    desk.write("two");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_1".to_owned(), text_of(&note(3, 3, "one\ntwo")))]);
+}
+
+#[test]
+fn given_written_text_when_escape_is_pressed_then_it_asks_before_discarding() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Do not lose");
+    let view = shown(&mut desk);
+
+    // When
+    desk.press("escape", "escape");
+    let kept = view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx));
+    shot(&mut desk.cx, desk.window.into(), "note-discard");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(kept.as_deref(), Some("Do not lose"));
+    assert!(notes(&desk).is_empty());
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+}
+
+#[test]
+fn given_empty_field_when_escape_is_pressed_then_it_closes_at_once() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+
+    // When
+    desk.press("escape", "escape");
+
+    // Then
+    let view = shown(&mut desk);
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_shortcut_opened_field_when_shift_arrows_extend_and_enter_is_pressed_then_several_lines_are_sent() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+
+    // When
+    desk.press("shift-down", "shift-down");
+    desk.press("shift-down", "shift-down");
+    desk.write("Many");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_1".to_owned(), text_of(&note(3, 5, "Many")))]);
+}
+
+#[test]
+fn given_text_in_field_when_shift_down_is_pressed_then_it_selects_text_and_not_lines() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Words");
+
+    // When
+    desk.press("shift-down", "shift-down");
+    desk.press("escape", "escape");
+    desk.press("escape", "escape");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(3, 3, "Words")]);
+}
+
+#[test]
+fn given_collected_note_when_edited_then_enter_saves_it_instead_of_sending() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Fix");
+    collect(&mut desk);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "note-saved");
+
+    // When
+    let line = place_when_ready(&mut desk, PATH, 3);
+    click_at(&mut desk, (line.0 + 475.0, line.1 + 50.0), false);
+    desk.write(" it");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(notes(&desk), [note(3, 3, "Fix it")]);
+}
+
+#[test]
+fn given_saved_note_when_mouse_is_on_it_then_its_lines_stand_out() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Look");
+    collect(&mut desk);
+    desk.settle();
+    let line = place_when_ready(&mut desk, PATH, 3);
+    let before = support::shot(&mut desk.cx, desk.window.into(), "note-hover-before");
+
+    // When
+    desk.hovers_at((600.0, line.1 + 35.0));
+    let after = support::shot(&mut desk.cx, desk.window.into(), "note-hover");
+    desk.hovers_at((50.0, 50.0));
+
+    // Then
+    let scale = before.width() as f32 / 1180.0;
+    let (x, y) = (((line.0 - 5.0) * scale) as u32, (line.1 * scale) as u32);
+    assert_ne!(before.get_pixel(x, y), after.get_pixel(x, y));
+}
+
+#[test]
+fn given_removed_line_when_clicking_its_number_then_no_note_begins() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file("docs/short.md", Area::Changes, ChangeKind::Modified, 0, 1)],
+        short_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let two = place_when_ready(&mut desk, "docs/short.md", 2);
+    let removed = (two.0, two.1 - 19.0);
+
+    // When
+    click_at(&mut desk, removed, false);
+
+    // Then
+    let view = shown(&mut desk);
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_older_staged_version_beside_newer_changes_when_clicking_its_line_then_no_note_begins() {
+    // Given
+    let files = vec![
+        file(PATH, Area::Staged, ChangeKind::Modified, 3, 3),
+        file(PATH, Area::Changes, ChangeKind::Modified, 3, 3),
+    ];
+    let (mut desk, _) = (changed(selected("ws_2"), files), ());
+    review(&mut desk);
+    let view = shown(&mut desk);
+    let place =
+        view.read_with(&desk.cx, |review, _| review.line_place_in(Path::new(PATH), 5, Some(Area::Staged))).unwrap();
+
+    // When
+    click_at(&mut desk, place, false);
+
+    // Then
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert_eq!(notes(&desk), Vec::<Note>::new());
+}
+
+#[rstest]
+#[case::one_column(false, false, "note-column")]
+#[case::side_by_side(true, false, "note-split")]
+#[case::wrapped(false, true, "note-wrapped")]
+fn given_layout_when_choosing_and_sending_a_note_then_it_works_in_every_shape(
+    #[case] is_split: bool,
+    #[case] wraps: bool,
+    #[case] picture: &str,
+) {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    apply_shape(&mut desk, is_split, wraps);
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, PATH, 5);
+    let to = place_when_ready(&mut desk, PATH, 6);
+
+    // When
+    drag_through(&mut desk, from, &[to]);
+    desk.write("Shape");
+    desk.press("enter", "enter");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), picture);
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_1".to_owned(), text_of(&note(5, 6, "Shape")))]);
+}
+
+#[test]
+fn given_dark_and_light_window_when_choosing_lines_then_the_choice_is_drawn_in_both() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, PATH, 5);
+    let to = place_when_ready(&mut desk, PATH, 6);
+    let light = support::shot(&mut desk.cx, desk.window.into(), "note-light");
+
+    // When
+    hold_drag_through(&mut desk, from, &[to]);
+    let light_dragged = support::shot(&mut desk.cx, desk.window.into(), "note-light-dragged");
+    desk.cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            kw_gui::theme::paint(kw_gui::theme::Palette::dark(), window, cx)
+        })
+        .unwrap();
+    let dark_dragged = support::shot(&mut desk.cx, desk.window.into(), "note-dark-dragged");
+    desk.cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            kw_gui::theme::paint(kw_gui::theme::Palette::light(), window, cx)
+        })
+        .unwrap();
+    release(&mut desk, to);
+
+    // Then
+    let scale = light.width() as f32 / 1180.0;
+    let (x, y) = (((from.0 + 100.0) * scale) as u32, (from.1 * scale) as u32);
+    assert_ne!(light.get_pixel(x, y), light_dragged.get_pixel(x, y));
+    assert_ne!(light_dragged.get_pixel(x, y), dark_dragged.get_pixel(x, y));
+}
+
+#[test]
+fn given_narrow_window_when_writing_a_note_then_the_card_still_sends_with_the_keyboard() {
+    // Given
+    let mut desk = with_value(busy());
+    let window = desk.window.into();
+    desk.cx
+        .update_window(window, |_, window, _| {
+            window.resize(gpui::size(px(700.0), px(700.0)));
+        })
+        .unwrap();
+    desk.cx.run_until_parked();
+    review(&mut desk);
+
+    // When
+    open_note(&mut desk);
+    desk.write("Narrow");
+    desk.press("enter", "enter");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "note-narrow");
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_1".to_owned(), text_of(&note(3, 3, "Narrow")))]);
+}
+
+#[test]
+fn given_mouse_on_line_when_hovering_then_plus_appears_without_moving_code_and_opens_a_note() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let line = place_when_ready(&mut desk, PATH, 5);
+    let before = support::shot(&mut desk.cx, desk.window.into(), "note-hover-line-before");
+
+    // When
+    desk.hovers_at((line.0 + 100.0, line.1));
+    let after = support::shot(&mut desk.cx, desk.window.into(), "note-hover-line");
+    click_at(&mut desk, (line.0 - 4.0, line.1), false);
+
+    // Then
+    let scale = before.width() as f32 / 1180.0;
+    let at = |x: f32, y: f32| (((x * scale) as u32), ((y * scale) as u32));
+    let (plus_x, plus_y) = at(line.0 - 4.0, line.1);
+    assert_ne!(before.get_pixel(plus_x, plus_y), after.get_pixel(plus_x, plus_y), "line {line:?}");
+    let (code_x, code_y) = at(line.0 + 100.0, line.1);
+    assert_eq!(before.get_pixel(code_x, code_y), after.get_pixel(code_x, code_y));
+    let view = shown(&mut desk);
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).as_deref(), Some(""));
+}
+
+#[test]
+fn given_saved_note_when_clicking_remove_then_it_is_gone() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Remove me");
+    collect(&mut desk);
+    desk.settle();
+    let line = place_when_ready(&mut desk, PATH, 3);
+
+    // When
+    click_at(&mut desk, (line.0 + 525.0, line.1 + 50.0), false);
+
+    // Then
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_drag_at_the_edge_when_the_view_hides_then_it_stops() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(BIG, Area::Changes, ChangeKind::Modified, 120, 1)],
+        big_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let from = place_when_ready(&mut desk, BIG, 5);
+    hold_drag_through(&mut desk, from, &[(from.0, 715.0)]);
+    tick(&mut desk, 4);
+    let view = shown(&mut desk);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.set_in_view(false, cx));
+    tick(&mut desk, 4);
+    release(&mut desk, (from.0, 715.0));
+
+    // Then
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert!(notes(&desk).is_empty());
+    assert!(!view.read_with(&desk.cx, |review, _| review.has_drag()));
+}
+
+#[test]
+fn given_two_agents_when_choosing_one_then_the_next_note_asks_again() {
+    // Given
+    let mut value = busy();
+    let mut second = value["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    value["agents"].as_array_mut().unwrap().push(second);
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("First");
+    desk.press("enter", "enter");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // When
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Second");
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(prompts(&desk).len(), 1);
+    let view = shown(&mut desk);
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).as_deref(), Some("Second"));
+}

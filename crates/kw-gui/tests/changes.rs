@@ -300,6 +300,13 @@ fn drag(desk: &mut Desk, from: (f32, f32), to: (f32, f32)) {
     }
 }
 
+/// Chooses "Collect" in the open card with the keyboard.
+fn collect(desk: &mut Desk) {
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+}
+
 /// The changes, with a note about the first changed line.
 fn noted(text: &str) -> Desk {
     let (mut desk, _) = changed(selected("ws_2"), several());
@@ -308,7 +315,7 @@ fn noted(text: &str) -> Desk {
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write(text);
     shot(&mut desk.cx, desk.window.into(), "note-draft");
-    desk.press("enter", "enter");
+    collect(&mut desk);
     desk.settle();
     desk
 }
@@ -345,7 +352,7 @@ fn given_text_in_the_field_when_dragging_over_other_lines_then_it_is_kept_and_th
     drag(&mut desk, LINE_6, LINE_5);
     shot(&mut desk.cx, desk.window.into(), "note-range");
     desk.write("Second");
-    desk.press("enter", "enter");
+    collect(&mut desk);
 
     // Then
     assert_eq!(notes(&desk), [note(6, 6, "First"), note(5, 6, "Second")]);

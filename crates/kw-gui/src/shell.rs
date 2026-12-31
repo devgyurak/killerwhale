@@ -1468,7 +1468,7 @@ impl Shell {
                     store.state.sessions.push(session);
                 }
                 let Some(workspace) = workspace else { return };
-                store.change_notes(&workspace, |all| all.retain(|note| !notes.contains(note)), cx);
+                store.remove_notes(&workspace, &notes, cx);
                 store.select(&workspace, cx);
                 store.change_layout(
                     |layout| {

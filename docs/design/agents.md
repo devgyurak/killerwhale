@@ -165,7 +165,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 ### Agents that may be asking something
 
-An agent that has not told what it is doing may be asking something, so that needs `--unsure`. So does one known only by a title that looks the same while it asks, as those of Claude Code and Pi do, unless its hooks have reported before, its title shows work, and that title would also show rest, and one known only by OSC 7501, which any output can contain.
+An agent that has not told what it is doing may be asking something, so that needs `--unsure`. So does one known only by a title that looks the same while it asks, as those of Claude Code and Pi do, unless its hooks have reported before, its title shows work, and that title would also show rest, and one known only by OSC 7501, which any output can contain. The rule is in core so the window uses the same one to disable Send with its reason; the daemon still decides whether a prompt is typed. <!-- sync: crates/kw-core/src/agent.rs::may_be_asking -->
 
 ### A second Enter
 

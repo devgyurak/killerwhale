@@ -11,6 +11,7 @@ use kw_core::classes::ClassAnswer;
 use kw_core::classes::ClassQuery;
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
+use kw_core::notes::Note;
 use kw_core::radar::{MergeOrder, RadarMode};
 use kw_core::source_control::{Area, ChangedFile, WorkingTree};
 use kw_core::source_control::{ChangeSet, Comparison, Content, Versions};
@@ -223,6 +224,32 @@ fn given_file_with_a_conflict_when_clicking_it_then_both_sides_are_compared_next
     // Then
     shot(&mut desk.cx, desk.window.into(), "merges-both-sides");
     assert_eq!(compared(&desk), ["ws_2 since refs/remotes/origin/main", "ws_3 since refs/remotes/origin/main"]);
+}
+
+#[test]
+fn given_conflict_comparison_when_collecting_a_note_then_it_belongs_to_the_first_side() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), compares);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "notes-clash");
+
+    // When
+    desk.press("f7", "f7");
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Check this");
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.settle();
+    shot(&mut desk.cx, desk.window.into(), "notes-clash-collected");
+
+    // Then
+    let notes = |id: &str| desk.store.read_with(&desk.cx, |store, _| store.notes(&WorkspaceId::new(id)).to_vec());
+    let wanted = Note { path: "packages/web/login.ts".into(), first: 1, last: 1, text: "Check this".into() };
+    assert_eq!((notes("ws_2"), notes("ws_3")), (vec![wanted], vec![]));
 }
 
 #[test]
