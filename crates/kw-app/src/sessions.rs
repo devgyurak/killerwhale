@@ -14,7 +14,7 @@ use kw_core::session::{
     program,
 };
 
-use crate::agents::{AgentPorts, Agents, Place};
+use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
@@ -222,12 +222,53 @@ impl Sessions {
         &self.agents
     }
 
+    /// Re-reads the title of each running terminal, after a scan may have added an agent while a title arrived.
+    pub fn claim_titles(&self) {
+        let sessions: Vec<_> = {
+            let table = self.table();
+            table
+                .records
+                .iter()
+                .filter(|(id, session)| {
+                    session.is_running() && !session.title.is_empty() && table.live.contains_key(*id)
+                })
+                .map(|(id, _)| {
+                    let front = table.live.get(id).and_then(|live| live.terminal.foreground());
+                    (id.clone(), front)
+                })
+                .collect()
+        };
+        for (id, front) in &sessions {
+            self.agents.prefetch_terminals(id, &[*front]);
+        }
+        let table = self.table();
+        let mut changed = false;
+        for (id, session) in table
+            .records
+            .iter()
+            .filter(|(id, session)| session.is_running() && !session.title.is_empty() && table.live.contains_key(*id))
+        {
+            changed |= self.agents.claim_title(id, &session.title, session.title_at, session.title_front);
+        }
+        drop(table);
+        if changed {
+            self.changes.announce();
+        }
+    }
+
     /// Where agents can be running.
     pub fn places(&self) -> Vec<Place> {
         let table = self.table();
         let place = |(id, live): (&SessionId, &Live)| {
-            let title = table.records.get(id).map(|session| session.title.clone()).unwrap_or_default();
-            Some(Place { session: id.clone(), leader: live.terminal.leader()?, title })
+            let session = table.records.get(id)?;
+            Some(Place {
+                session: id.clone(),
+                leader: live.terminal.leader()?,
+                title: session.title.clone(),
+                title_at: session.title_at,
+                title_front: session.title_front,
+                foreground: live.terminal.foreground(),
+            })
         };
         table.live.iter().filter_map(place).collect()
     }
@@ -276,6 +317,8 @@ impl Sessions {
             command: new.command,
             name: new.name,
             title: String::new(),
+            title_at: 0,
+            title_front: None,
             size: new.size.clamped(),
             started_at: self.ports.clock.now(),
             state: SessionState::Running,
@@ -302,6 +345,9 @@ impl Sessions {
         session.cwd = dir;
         session.size = size.unwrap_or(session.size).clamped();
         session.started_at = self.ports.clock.now();
+        session.title.clear();
+        session.title_at = 0;
+        session.title_front = None;
         session.state = SessionState::Running;
         // An unreadable screen only costs the old output.
         let previous = self.ports.screens.load(id).unwrap_or_default();
@@ -409,6 +455,28 @@ impl Sessions {
     }
 
     fn notice(&self, id: &SessionId, notice: TerminalNotice) {
+        if let TerminalNotice::ProgramAt { signal, foreground, after, stable } = &notice {
+            let (signal, foreground, after, stable) = (*signal, *foreground, *after, *stable);
+            if !self.table().records.contains_key(id) {
+                return;
+            }
+            if stable {
+                self.agents.heard_at(id, signal, foreground);
+            } else {
+                self.agents.heard_unsure(id, signal, foreground, after);
+            }
+            return;
+        }
+        if let TerminalNotice::TitleAt { foreground, after, .. } = &notice {
+            let front = {
+                let table = self.table();
+                if !table.records.contains_key(id) {
+                    return;
+                }
+                table.live.get(id).and_then(|live| live.terminal.foreground())
+            };
+            self.agents.prefetch_terminals(id, &[*foreground, *after, front]);
+        }
         let now = self.ports.clock.now();
         let mut table = self.table();
         if let TerminalNotice::Exited { screen: Some(screen), .. } = &notice {
@@ -418,20 +486,45 @@ impl Sessions {
         }
         let is_stopped = table.live.get(id).is_some_and(|live| live.is_stopped);
         let is_cut_off = table.shut && !is_stopped;
+        let leader = table.live.get(id).and_then(|live| live.terminal.leader());
         let Some(session) = table.records.get_mut(id) else { return };
         let mut keep = false;
         match notice {
             // Programs animate the title many times a second, so it is only stored with other changes.
-            TerminalNotice::Title(title) => {
-                self.agents.titled(id, &title);
+            TerminalNotice::TitleAt { title, foreground, after, stable, at } => {
+                if stable {
+                    self.agents.titled_at(id, &title, foreground, leader, now, at);
+                    session.title_front = foreground;
+                } else {
+                    let recovered = [foreground, after]
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, front)| front.map(|front| (index == 1, front)))
+                        .find(|(after, front)| {
+                            let trying = if *after { TitleTry::After { before: foreground } } else { TitleTry::First };
+                            self.agents.titled_after(id, &title, *front, trying, now, at)
+                        })
+                        .map(|(_, front)| front);
+                    if let Some(front) = recovered {
+                        session.title_front = Some(front);
+                    } else {
+                        self.agents.titled_unknown(id);
+                        session.title_front = None;
+                    }
+                }
                 session.title = title;
+                session.title_at = at;
             }
-            TerminalNotice::Program(signal) => return self.agents.heard(id, signal),
             TerminalNotice::Cwd(dir) => {
                 keep = session.cwd != dir;
                 session.cwd = dir;
             }
-            TerminalNotice::Bell | TerminalNotice::Notification { .. } => return,
+            // The terminal turns Title and Program into TitleAt and ProgramAt before passing them on.
+            TerminalNotice::Title(_)
+            | TerminalNotice::Bell
+            | TerminalNotice::Notification { .. }
+            | TerminalNotice::Program(_)
+            | TerminalNotice::ProgramAt { .. } => return,
             TerminalNotice::Exited { code, .. } => {
                 // One that ends with the daemon can go on in the next one.
                 // Some shells end with an ordinary code when they are stopped, which would look like a result.
@@ -506,11 +599,15 @@ impl Sessions {
         bytes: &[u8],
         only_if: Option<(&AgentId, LineCheck<'_>)>,
     ) -> Result<bool, TerminalError> {
-        // What answers a question is no draft.
+        // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
+        let front = terminal.foreground();
+        let target = self.agents.id_at(id, front);
         let is_answer = match only_if {
             // Another one can be in the background of the same terminal, and ask something there.
             Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
-            None => self.agents.is_asking(id),
+            None => {
+                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
+            }
         };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
@@ -537,8 +634,10 @@ impl Sessions {
             table.drafts.insert(id.clone(), draft);
         }
         drop(table);
-        if is_interrupt(bytes) {
-            self.agents.interrupted_key(id, is_ctrl_c(bytes));
+        if is_interrupt(bytes)
+            && let Some(target) = target.as_ref()
+        {
+            self.agents.interrupt_agent(target, is_ctrl_c(bytes));
         }
         Ok(true)
     }

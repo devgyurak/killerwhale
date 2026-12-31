@@ -119,6 +119,7 @@ fn given_agent_in_front_when_prompting_then_the_text_is_pasted_and_submitted_onc
 
 #[rstest]
 #[case::suspended("SessionStart", LEADER, "not in front")]
+#[case::child_group_in_front("SessionStart", AGENT + 1, "not in front")]
 #[case::asks_for_permission("PermissionRequest", AGENT, "waiting for an answer")]
 fn given_agent_that_would_not_read_it_when_prompting_then_nothing_is_typed(
     #[case] event: &str,
@@ -128,6 +129,7 @@ fn given_agent_that_would_not_read_it_when_prompting_then_nothing_is_typed(
     // Given
     let s = setup("claude", Some(event));
     s.terminals.front.store(front, Ordering::SeqCst);
+    s.processes.use_terminal(AGENT, front);
 
     // When
     let refused = s.send(true).unwrap_err();
@@ -469,7 +471,14 @@ fn given_agent_known_by_its_title_when_prompting_then_it_counts_only_if_a_questi
 ) {
     // Given
     let s = setup(command, None);
-    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+    s.clock.0.store(5_000, Ordering::SeqCst);
+    s.sessions.agents().titled(
+        &s.sessions.all()[0].id,
+        title,
+        Some(AGENT),
+        Some(LEADER),
+        s.clock.0.load(Ordering::SeqCst),
+    );
 
     // When
     let sent = s.send(false);
@@ -517,7 +526,13 @@ fn given_agent_whose_hooks_are_silent_for_long_when_prompting_then_only_a_workin
     // Given
     let s = setup("claude", Some("UserPromptSubmit"));
     s.clock.0.store(125_000, Ordering::SeqCst);
-    s.sessions.agents().titled(&s.sessions.all()[0].id, title);
+    s.sessions.agents().titled(
+        &s.sessions.all()[0].id,
+        title,
+        Some(AGENT),
+        Some(LEADER),
+        s.clock.0.load(Ordering::SeqCst),
+    );
 
     // When
     let sent = s.send(false);
@@ -545,7 +560,13 @@ fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_t
     let s = setup("claude", Some("SessionStart"));
     wait_for_background(&s.sessions);
     s.clock.0.store(125_000, Ordering::SeqCst);
-    s.sessions.agents().titled(&s.sessions.all()[0].id, "✳ Fix login");
+    s.sessions.agents().titled(
+        &s.sessions.all()[0].id,
+        "✳ Fix login",
+        Some(AGENT),
+        Some(LEADER),
+        s.clock.0.load(Ordering::SeqCst),
+    );
 
     // When
     let sent = s.send(false);

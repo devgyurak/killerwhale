@@ -1,6 +1,6 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -37,6 +37,8 @@ const LAST_SAVE: Duration = Duration::from_millis(300);
 /// The same while the window can still ask the user what to do.
 const LAST_QUESTION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How long a folder that had no repository root is looked up again.
+const ROOT_AGAIN: Duration = Duration::from_secs(30);
 
 pub fn now() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(0))
@@ -74,6 +76,9 @@ pub struct Store {
     is_ready: bool,
     is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
+    /// Repository roots of folders outside every workspace, looked up off the window thread.
+    repo_roots: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
+    repo_pending: HashSet<PathBuf>,
     may_start: Arc<AtomicBool>,
     saving: Option<Task<()>>,
     /// Counts the changes of the look.
@@ -168,6 +173,18 @@ pub fn state_of(agent: &Agent) -> NodeState {
     }
 }
 
+/// The folder in `path` that is `root`. A shell writes its folder as the user has typed it, so it may lead there through a
+/// link or in other letters. Then the name tells.
+fn top_folder<'a>(path: &'a Path, root: &'a Path) -> Option<&'a Path> {
+    if path.starts_with(root) {
+        return Some(root);
+    }
+    let name = root.file_name()?.to_string_lossy().to_lowercase();
+    let has_name = |folder: &&Path| folder.file_name().is_some_and(|own| own.to_string_lossy().to_lowercase() == name);
+    // A folder further in can have the same name.
+    path.ancestors().filter(has_name).last()
+}
+
 impl Store {
     pub fn new(backend: Shared, cx: &mut Context<Self>) -> Self {
         // Only the newest state matters, so a slow window never falls behind.
@@ -213,6 +230,8 @@ impl Store {
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
+            repo_roots: HashMap::new(),
+            repo_pending: HashSet::new(),
             may_start,
             saving: None,
             revision: 0,
@@ -266,6 +285,7 @@ impl Store {
                 self.state = *state;
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
+                self.remember_repo_roots(cx);
                 self.connection = Connection::Live;
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view, cx);
@@ -860,10 +880,161 @@ impl Store {
         session.name.clone().filter(|name| !name.is_empty())
     }
 
-    /// What an agent is called: by the user, by its task, or only by what it is.
+    fn outside_paths(&self) -> Vec<PathBuf> {
+        let mut paths = HashSet::new();
+        for session in &self.state.sessions {
+            if session.workspace.is_none() {
+                paths.insert(session.cwd.clone());
+                paths.insert(session.start_dir.clone());
+            }
+        }
+        for agent in &self.state.agents {
+            if agent.workspace.is_none() {
+                paths.insert(agent.cwd.clone());
+            }
+        }
+        paths.into_iter().collect()
+    }
+
+    fn remember_repo_roots(&mut self, cx: &mut Context<Self>) {
+        let paths = self.outside_paths();
+        let current: HashSet<_> = paths.iter().cloned().collect();
+        self.repo_roots.retain(|path, _| current.contains(path));
+        self.repo_pending.retain(|path| current.contains(path));
+        let mut missing = Vec::new();
+        for path in &paths {
+            if let Some((None, at)) = self.repo_roots.get(path)
+                && at.elapsed() >= ROOT_AGAIN
+            {
+                self.repo_roots.remove(path);
+            }
+            if !self.repo_roots.contains_key(path) && !self.repo_pending.contains(path) {
+                self.repo_pending.insert(path.clone());
+                missing.push(path.clone());
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |store, cx| {
+            let done = cx.background_executor().spawn(async move {
+                missing
+                    .into_iter()
+                    .map(|path| {
+                        let root = path.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf);
+                        (path, root)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let done = done.await;
+            let _ = store.update(cx, |store, cx| {
+                let current: HashSet<_> = store.outside_paths().into_iter().collect();
+                for (path, root) in done {
+                    store.repo_pending.remove(&path);
+                    if current.contains(&path) {
+                        store.repo_roots.insert(path, (root, Instant::now()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The summary the harness put in the terminal title of the agent, when it is about its work.
+    fn summary_of(&self, agent: &Agent) -> Option<String> {
+        if !agent.is_alive() || !agent.title_owner {
+            return None;
+        }
+        let session = self.state.sessions.iter().find(|session| Some(&session.id) == agent.session.as_ref())?;
+        if session.title_at < agent.began_at && !kw_core::agent::title_has_own_mark(agent.kind, &session.title) {
+            return None;
+        }
+        let workspace = agent
+            .workspace
+            .as_ref()
+            .or(session.workspace.as_ref())
+            .and_then(|id| self.state.workspaces.iter().find(|workspace| workspace.id == *id));
+        let mut folders = Vec::new();
+        for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
+            let limit = workspace
+                .map(|workspace| workspace.path.as_path())
+                .and_then(|root| top_folder(path, root))
+                .or_else(|| self.repo_roots.get(path).and_then(|(root, _)| root.as_deref()));
+            let mut current = Some(path);
+            while let Some(folder) = current {
+                if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
+                    folders.push(name.to_owned());
+                }
+                if limit.is_none() || limit.is_some_and(|root| folder == root) {
+                    break;
+                }
+                current = folder.parent();
+                if let Some(root) = limit
+                    && current.is_some_and(|folder| !folder.starts_with(root))
+                {
+                    break;
+                }
+            }
+        }
+        if let Some(workspace) = workspace {
+            folders.push(workspace.name.clone());
+            if let Some(project) = self.state.projects.iter().find(|project| project.id == workspace.project) {
+                folders.push(project.name.clone());
+            }
+        }
+        let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let summary = kw_core::agent::summary_with(agent.kind, &session.title, &names).or_else(|| {
+            if agent.title_seen {
+                let plain = kw_core::agent::plain_title(&session.title);
+                (!plain.is_empty()).then_some(plain)
+            } else {
+                None
+            }
+        })?;
+        let program = session.command.first().and_then(|program| program.rsplit('/').next());
+        let is_place = names.iter().any(|name| kw_core::agent::folder_matches(&summary, name));
+        let is_program = program.is_some_and(|program| program.eq_ignore_ascii_case(&summary));
+        (!is_place && !is_program).then_some(summary)
+    }
+
+    /// What an agent is called: by the user, by the summary of its harness, by its task, or only by what it is.
     pub fn label(&self, agent: &Agent) -> String {
         let given = self.given_name(agent.session.as_ref());
-        given.or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
+        given
+            .or_else(|| self.summary_of(agent))
+            .or_else(|| agent.task.clone())
+            .unwrap_or_else(|| agent.kind.label().to_owned())
+    }
+
+    /// The agent that names and shows a terminal tab: the one in front, otherwise the title owner, otherwise the newest.
+    pub fn tab_agent(&self, session: &Session) -> Option<&Agent> {
+        let living: Vec<_> = self
+            .state
+            .agents
+            .iter()
+            .filter(|agent| agent.session.as_ref() == Some(&session.id) && agent.is_alive())
+            .collect();
+        living
+            .iter()
+            .copied()
+            .filter(|agent| agent.in_front)
+            .max_by_key(|agent| (agent.title_owner, agent.started_at))
+            .or_else(|| living.iter().copied().filter(|agent| agent.title_owner).max_by_key(|agent| agent.started_at))
+            .or_else(|| living.into_iter().max_by_key(|agent| agent.started_at))
+    }
+
+    /// What a terminal tab is called: by the user, by the summary of its harness, by its task, or by its program or
+    /// folder. An agent keeps its kind when it has neither a summary nor a task.
+    pub fn tab_title(&self, session: &Session) -> String {
+        if let Some(name) = session.name.as_deref().filter(|name| !name.is_empty()) {
+            return name.to_owned();
+        }
+        let Some(agent) = self.tab_agent(session) else {
+            let has_agent = self.state.agents.iter().any(|agent| agent.session.as_ref() == Some(&session.id));
+            return if has_agent { crate::panes::title_without_marks(session) } else { crate::panes::title(session) };
+        };
+        self.summary_of(agent).or_else(|| agent.task.clone()).unwrap_or_else(|| agent.kind.label().to_owned())
     }
 
     /// Living agents of a workspace, oldest first.

@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use kw_app::agents::{AgentPorts, Agents, Place};
+use kw_app::agents::{AgentPorts, Agents, Place, TitleTry};
 use kw_app::changes::Changes;
 use kw_app::sessions::Move;
 use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Parent, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
+use kw_core::project::Workspace;
 use kw_core::removal::Known;
 use rstest::rstest;
 use serde_json::json;
@@ -32,7 +33,14 @@ fn session() -> SessionId {
 }
 
 fn places() -> Vec<Place> {
-    vec![Place { session: session(), leader: LEADER, title: String::new() }]
+    vec![Place {
+        session: session(),
+        leader: LEADER,
+        title: String::new(),
+        title_at: 0,
+        title_front: None,
+        foreground: None,
+    }]
 }
 
 /// A monorepo at `/w/app` with a worktree at `/w/fix`.
@@ -1496,6 +1504,1295 @@ fn given_agent_that_asks_when_a_prompt_arrives_then_only_one_of_the_user_ends_th
 
     // Then
     assert_eq!(matches!(s.only().status.activity, Activity::NeedsYou(_)), is_open);
+}
+
+#[test]
+fn given_agent_that_is_the_terminal_leader_when_a_title_arrives_before_discovery_then_it_is_shown() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = || {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: "⠂ Fix login".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+
+    // When
+    s.agents.scan(&place, &owner);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!((agent.status.source, agent.status.activity), (kw_core::agent::Source::Title, Activity::Working));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_an_old_title_is_seen_then_it_is_not_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title(""), &owner);
+    s.processes.become_program(200, "claude");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title("shop (main)"), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_its_title_arrives_before_the_next_look_then_it_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: 200,
+                title: String::new(),
+                title_at: 100_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    s.processes.become_program(200, "claude");
+
+    // When
+    s.clock.0.store(150_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: 200,
+                title: "⠂ Fix login".into(),
+                title_at: 150_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_program_report_from_its_group_when_agent_is_in_front_then_it_applies() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+    s.processes.join(200, 999);
+
+    // When
+    s.agents.titled(&session(), "shop (main)", Some(999), Some(LEADER), 1_000);
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}
+
+#[test]
+fn given_program_report_from_another_group_when_the_agent_returns_then_it_is_not_applied() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // When
+    s.agents.titled(&session(), "shop (main)", Some(200), Some(LEADER), 1_000);
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Unknown);
+}
+
+#[rstest]
+#[case::it_tells_nothing_about_the_agent("cc", 150_000, (false, Activity::Unknown))]
+#[case::it_names_the_folder_of_the_agent("app", 150_000, (true, Activity::Idle))]
+#[case::it_named_the_folder_while_the_shell_was_there("app", 100_000, (false, Activity::Unknown))]
+fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_look_then_only_its_folder_counts(
+    #[case] seen: &str,
+    #[case] seen_at: u64,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title(seen, seen_at), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+fn workspace(id: &str, path: &str) -> Workspace {
+    serde_json::from_value(json!({
+        "id": id, "project": "pr_1", "path": path, "name": "fix", "branch": "fix", "head": null, "is_main": false,
+        "locked": false, "present": true, "ignores_case": true, "created_by_us": true, "base_ref": null,
+        "port_base": 41000, "pinned": false, "note": "", "created_at": 0,
+    }))
+    .unwrap()
+}
+
+#[rstest]
+#[case::at_the_root("/w/app", "app", (true, Activity::Idle))]
+#[case::below_the_root_with_its_own_folder("/w/app/packages/web", "web", (true, Activity::Idle))]
+#[case::below_the_root_with_the_root("/w/app/packages/web", "app", (true, Activity::Idle))]
+// It tells that the agent rests, but names nothing, as for one that was never seen as a shell.
+#[case::folder_named_like_a_command("/w/app/packages/wait", "wait", (false, Activity::Idle))]
+#[case::command_that_is_no_folder("/w/app/packages/web", "wait", (false, Activity::Unknown))]
+#[case::below_a_worktree_with_its_root("/w/fix/packages/web", "fix", (true, Activity::Idle))]
+#[case::below_a_worktree_with_another_root("/w/fix/packages/web", "app", (false, Activity::Unknown))]
+fn given_shell_that_execs_an_agent_when_the_title_names_a_folder_up_to_the_workspace_then_it_is_the_agents(
+    #[case] dir: &str,
+    #[case] seen: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.agents.remember_workspaces(&[workspace("ws_app", "/w/app"), workspace("ws_fix", "/w/fix")]);
+    s.processes.run(200, 1, 200, "-zsh", dir);
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title(seen, 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+#[rstest]
+#[case::the_folder_after_the_sign("π - app", (true, Activity::Idle))]
+#[case::the_work_after_the_sign("π - Fix login", (true, Activity::Idle))]
+#[case::another_word("pilot", (false, Activity::Unknown))]
+fn given_shell_that_execs_pi_when_its_title_was_there_before_the_look_then_its_sign_counts(
+    #[case] seen: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "pi");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title(seen, 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+#[rstest]
+#[case::name_of_the_shell("zsh", (false, Activity::Unknown))]
+#[case::prompt_with_a_folder("~/c/shop", (false, Activity::Unknown))]
+#[case::folder_of_the_agent("app", (true, Activity::Idle))]
+#[case::work("Fix login", (true, Activity::Idle))]
+fn given_agent_nobody_saw_as_a_shell_when_found_with_a_title_then_that_of_a_shell_tells_nothing(
+    #[case] title: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = vec![Place {
+        session: session(),
+        leader: 200,
+        title: title.into(),
+        title_at: 1_500,
+        title_front: Some(200),
+        foreground: Some(200),
+    }];
+
+    // When
+    s.agents.scan(&|| place.clone(), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+/// The place of the only terminal, with this title and this group in front.
+fn place_with(title: &str, title_at: u64, title_front: u32, foreground: u32) -> Vec<Place> {
+    vec![Place {
+        session: session(),
+        leader: LEADER,
+        title: title.into(),
+        title_at,
+        title_front: Some(title_front),
+        foreground: Some(foreground),
+    }]
+}
+
+#[rstest]
+#[case::in_the_terminal_of_the_relay(400, "bash", 400, Some(session()))]
+#[case::in_a_terminal_of_another_app(500, "alacritty", 600, None)]
+#[case::behind_a_second_relay(500, "script -q /dev/null codex", 600, Some(session()))]
+fn given_program_behind_a_relay_when_it_starts_an_agent_then_only_terminals_of_relays_count(
+    #[case] parent: u32,
+    #[case] program: &str,
+    #[case] agent_session: u32,
+    #[case] expected: Option<SessionId>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null zsh", "/w/app");
+    s.processes.run(400, 300, 400, "zsh", "/w/app");
+    s.processes.run(500, 400, 400, program, "/w/app");
+    s.processes.run(600, parent, agent_session, "codex", "/w/app");
+
+    // When
+    s.agents.scan(&|| place_with("", 0, 300, 300), &owner);
+
+    // Then
+    assert_eq!(s.only().session, expected);
+}
+
+#[test]
+fn given_held_title_when_another_agent_was_in_front_meanwhile_then_it_is_dropped() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, LEADER, LEADER), &owner);
+    s.agents.titled(&session(), "Fix login", Some(200), Some(LEADER), 200_000);
+    s.clock.0.store(200_050, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 201), &owner);
+
+    // When
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 200), &owner);
+
+    // Then
+    let owners = s.agents.all().iter().filter(|agent| agent.title_owner).count();
+    assert_eq!(owners, 0);
+}
+
+#[rstest]
+#[case::with_nothing("", Some(200))]
+#[case::with_blanks("  ", Some(200))]
+#[case::while_the_group_in_front_is_unknown("", None)]
+fn given_agent_that_works_by_its_title_when_the_title_is_cleared_then_silence_ends_its_work(
+    #[case] cleared: &str,
+    #[case] front: Option<u32>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.join(200, 200);
+    s.scan();
+    s.agents.titled(&session(), "⠹ Fix login", Some(200), Some(LEADER), 1_000);
+    let before = (s.only().title_owner, s.only().status.activity);
+
+    // When
+    s.agents.titled(&session(), cleared, front, Some(LEADER), 2_000);
+    s.clock.0.store(2_000_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let after = (s.only().title_owner, s.only().status.activity);
+    assert_eq!((before, after), ((true, Activity::Working), (false, Activity::Unknown)));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_a_new_unmarked_title_appears_after_looking_then_it_is_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+
+    // When
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "Fix login", Some(200), Some(LEADER), 200_900);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (true, Activity::Idle));
+}
+
+#[test]
+fn given_shell_that_execs_an_agent_when_the_same_shell_title_remains_then_it_is_not_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("shop (main)", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title("shop (main)", 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (false, Activity::Unknown));
+}
+
+#[test]
+fn given_agent_title_with_a_mark_written_shortly_after_start_when_discovered_then_it_sets_the_status() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(1_060, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "⠋ Working | web".into(),
+                title_at: 1_060,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.title_owner, agent.status.activity), (true, Activity::Working));
+}
+
+#[test]
+fn given_unmarked_title_written_shortly_after_start_when_later_looks_see_it_then_it_is_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(1_060, Ordering::SeqCst);
+    let title = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: "app".into(),
+            title_at: 1_060,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&title, &owner);
+    let first = s.only();
+
+    // When
+    s.clock.0.store(1_200, Ordering::SeqCst);
+    s.agents.scan(&title, &owner);
+    s.agents.claim_title(&session(), "app", 1_060, Some(200));
+
+    // Then
+    let later = s.only();
+    assert_eq!(
+        ((first.title_owner, first.status.activity), (later.title_owner, later.status.activity)),
+        ((false, Activity::Unknown), (true, Activity::Idle))
+    );
+}
+
+#[test]
+fn given_title_changed_during_a_slow_look_when_the_snapshot_is_claimed_then_it_is_not_replayed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let old = || {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: "⠂ Fix login".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&old, &owner);
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "✳ Fix login", Some(200), Some(LEADER), 101_000);
+
+    // When
+    s.clock.0.store(102_000, Ordering::SeqCst);
+    s.agents.scan(&old, &owner);
+    let claimed = s.agents.claim_title(&session(), "⠂ Fix login", 100_000, Some(200));
+
+    // Then
+    let agent = s.only();
+    assert_eq!((claimed, agent.title_owner, agent.status.activity), (false, true, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_codex_folder_named_like_its_program_when_its_title_rests_then_it_is_done() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let work = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: "⠋ codex".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&work, &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex", Some(200), Some(LEADER), 100_200);
+
+    // Then
+    assert_eq!((working, s.only().status.activity), (Activity::Working, Activity::Done(Outcome::Completed)));
+}
+
+#[test]
+fn given_codex_permission_title_when_the_folder_title_returns_then_it_is_done() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let ask = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: "Action Required | codex".into(),
+            title_at: 100_000,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&ask, &owner);
+    let asking = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex", Some(200), Some(LEADER), 100_200);
+
+    // Then
+    assert_eq!(
+        (asking, s.only().status.activity),
+        (Activity::NeedsYou(Need::Permission), Activity::Done(Outcome::Completed))
+    );
+}
+
+#[test]
+fn given_program_report_when_a_child_group_is_in_front_then_the_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.scan();
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(201));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}
+
+#[test]
+fn given_program_report_when_the_front_group_leader_is_gone_then_the_only_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "sleep", "/w/app");
+    s.processes.join(201, 999);
+    s.scan();
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}
+
+#[rstest]
+#[case::child_of_the_agent(200, true)]
+#[case::child_of_the_shell(LEADER, false)]
+fn given_front_group_whose_leader_is_gone_when_a_title_with_the_mark_arrives_then_only_the_parent_owns_it(
+    #[case] parent: u32,
+    #[case] expected: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, parent, LEADER, "sleep", "/w/app");
+    s.processes.join(201, 999);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "✳ Fix login", Some(999), Some(LEADER), 200_000);
+
+    // Then
+    assert_eq!(s.only().title_owner, expected);
+}
+
+#[test]
+fn given_unrelated_pipeline_with_a_dead_leader_when_reporting_then_the_suspended_agent_is_not_chosen() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, LEADER, 999, "less", "/w/app");
+    s.scan();
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_child_group_title_without_activity_mark_when_read_then_the_agent_keeps_its_own_title() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, 201, "vim", "/w/app");
+    s.processes.join(201, 300);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "notes.txt - VIM", Some(300), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_child_in_the_claude_group_when_an_unmarked_title_appears_then_it_does_not_own_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "notes.txt - VIM", Some(200), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
+#[rstest]
+#[case::check_same_group("✓ Tests passed", 200)]
+#[case::check_child_group("✓ Tests passed", 300)]
+#[case::warning_same_group("⚠ prod-db", 200)]
+#[case::warning_child_group("⚠ prod-db", 300)]
+fn given_generic_title_glyph_when_it_arrives_for_claude_then_it_is_not_owned(#[case] title: &str, #[case] front: u32) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "npm run dev", "/w/app");
+    s.processes.join(201, 300);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), title, Some(front), Some(LEADER), 200_000);
+
+    // Then
+    let agent = s.only();
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_script_with_job_control_below_the_agent_when_its_child_group_writes_a_title_then_the_agent_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "/bin/sh /home/me/bin/claude", "/w/app");
+    s.processes.run(201, 200, LEADER, "/opt/bin/claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.scan();
+    assert_eq!(s.only().pid, Some(200));
+
+    // When
+    s.agents.titled(&session(), "✳ Fix login", Some(201), Some(LEADER), 100_000);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Idle);
+}
+
+#[test]
+fn given_agent_under_an_inner_pty_when_its_group_reports_then_the_agent_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&places, &owner);
+    let agent = s.only();
+    assert_eq!(agent.session, Some(session()));
+
+    // When
+    let target = s.agents.id_at(&session(), Some(300));
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Question), Some(300));
+
+    // Then
+    assert_eq!(target, Some(agent.id));
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Question));
+}
+
+#[test]
+fn given_agent_in_another_app_terminal_when_looking_then_it_is_not_attached_to_our_session() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, "alacritty", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(LEADER),
+            foreground: Some(LEADER),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, None);
+}
+
+#[rstest]
+#[case::interpreter_relay("expect /usr/bin/unbuffer claude")]
+#[case::versioned_interpreter_relay("tclsh8.6 /usr/bin/unbuffer claude")]
+#[case::python_version_relay("python3.12 /usr/bin/asciinema rec")]
+#[case::leader_relay("script -q /dev/null claude")]
+fn given_agent_under_an_interpreter_or_leader_relay_when_looking_then_it_is_attached(#[case] command: &str) {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, command, "/w/app");
+    s.processes.run(400, 300, 400, "claude", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: 300,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, Some(session()));
+}
+
+#[test]
+fn given_child_group_in_front_when_the_agent_title_is_marked_then_it_still_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let front = |title: &str, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at: 100_000,
+            title_front: Some(front),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| front("", 201), &owner);
+
+    // When
+    s.agents.titled(&session(), "⠹ Working | app", Some(201), Some(LEADER), 100_000);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_child_group_in_front_when_the_title_is_unmarked_then_it_is_dropped_after_returning() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "vim", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(201),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| place("", 0, 201), &owner);
+    s.agents.titled(&session(), "app", Some(201), Some(LEADER), 100_100);
+    let held = s.only().title_owner;
+
+    // When
+    s.processes.end(201);
+    s.clock.0.store(100_300, Ordering::SeqCst);
+    s.agents.scan(&|| place("app", 100_100, 200), &owner);
+
+    // Then
+    assert!(!held);
+    assert!(!s.only().title_owner);
+}
+
+#[test]
+fn given_living_child_in_front_when_the_agent_returns_then_the_child_title_is_not_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, 200, LEADER, "npm", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64, front: u32| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(201),
+            foreground: Some(front),
+        }]
+    };
+    s.agents.scan(&|| place("", 0, 201), &owner);
+    s.agents.titled(&session(), "npm run dev", Some(201), Some(LEADER), 100_100);
+    let held = s.only().title_owner;
+
+    // When
+    s.clock.0.store(100_300, Ordering::SeqCst);
+    s.agents.scan(&|| place("npm run dev", 100_100, 200), &owner);
+
+    // Then
+    assert!(!held);
+    assert!(!s.only().title_owner);
+}
+
+#[test]
+fn given_relayed_agent_suspended_in_inner_terminal_when_routing_then_it_is_not_in_front() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&places, &owner);
+    let id = s.only().id;
+
+    // When
+    s.processes.use_terminal(400, 399);
+    let suspended = s.agents.id_at(&session(), Some(300));
+    s.processes.use_terminal(400, 400);
+    let running = s.agents.id_at(&session(), Some(300));
+
+    // Then
+    assert_eq!(suspended, None);
+    assert_eq!(running, Some(id));
+}
+
+#[test]
+fn given_relayed_agent_when_another_look_finds_no_relay_in_front_then_a_title_read_before_still_counts() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 300, 300), &owner);
+    s.agents.prefetch_terminals(&session(), &[Some(300)]);
+
+    // When
+    s.agents.prefetch_terminals(&session(), &[Some(LEADER)]);
+    s.agents.titled(&session(), "⠹ Fix it", Some(300), Some(LEADER), 1_000);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (true, Activity::Working));
+}
+
+#[test]
+fn given_shell_behind_a_relay_that_execs_an_agent_when_its_old_title_is_seen_then_it_is_not_the_agents() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null zsh", "/w/app");
+    s.processes.run(400, 300, 400, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("shop (main)", 100_000, 300, 300), &owner);
+
+    // When
+    s.processes.become_program(400, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("shop (main)", 100_000, 300, 300), &owner);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((agent.session, agent.title_owner, agent.status.activity), (Some(session()), false, Activity::Unknown));
+}
+
+#[test]
+fn given_agent_that_returns_during_a_look_when_its_title_was_read_in_the_change_then_a_later_look_gives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, LEADER, LEADER), &owner);
+    let suspended = s.only().in_front;
+
+    // When
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    let returning = || {
+        let trying = TitleTry::After { before: None };
+        assert!(s.agents.titled_after(&session(), "Fix login", 200, trying, 200_000, 200_000));
+        place_with("", 0, 200, 200)
+    };
+    s.agents.scan(&returning, &owner);
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 200), &owner);
+
+    // Then
+    let agent = s.only();
+    assert_eq!((suspended, agent.title_owner, agent.status.activity), (false, true, Activity::Idle));
+}
+
+#[test]
+fn given_other_app_started_by_interpreter_script_when_looking_then_agent_is_not_attached() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, 300, "bash ./bin/script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    let places = || {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: String::new(),
+            title_at: 0,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+
+    // When
+    s.agents.scan(&places, &owner);
+
+    // Then
+    assert_eq!(s.only().session, None);
+}
+
+#[test]
+fn given_older_agent_in_front_when_the_terminal_names_no_group_then_keys_reach_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.processes.run(300, LEADER, LEADER, "codex", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // When
+    let reached = s.agents.id_at(&session(), None);
+
+    // Then
+    let found = reached.and_then(|id| s.agents.get(&id).ok()).map(|agent| (agent.kind, agent.in_front));
+    assert_eq!((s.agents.all().len(), found), (2, Some((AgentKind::Claude, true))));
+}
+
+#[test]
+fn given_in_front_agent_when_the_foreground_group_leader_is_unreadable_then_keys_still_reach_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    let id = s.only().id;
+
+    // When
+    let target = s.agents.id_at(&session(), Some(999));
+
+    // Then
+    assert_eq!(target, Some(id));
+}
+
+#[test]
+fn given_marked_title_older_than_the_process_start_when_in_front_then_it_still_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.titled(&session(), "⠂ Fix login", Some(200), Some(LEADER), 500);
+
+    // Then
+    let agent = s.only();
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_relayed_agent_working_title_when_an_unmarked_resting_title_arrives_then_it_ends() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, title_at: u64| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at,
+            title_front: Some(300),
+            foreground: Some(300),
+        }]
+    };
+    s.agents.scan(&|| place("⠹ app", 100_000), &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "app", Some(300), Some(LEADER), 100_200);
+    let agent = s.only();
+
+    // Then
+    assert_eq!(working, Activity::Working);
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
+}
+
+/// An agent whose hooks told about work. Its title did, too, and ended with `last`.
+fn hooked_and_titled(last: &str) -> Setup {
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "⠹ Fix it", Some(200), Some(LEADER), 101_000);
+    s.agents.titled(&session(), last, Some(200), Some(LEADER), 101_000);
+    s
+}
+
+#[rstest]
+#[case::still_works("⠹ Fix it", 30 * 60 * 1000, Activity::Unknown)]
+#[case::rests_already("✳ Fix it", 10_000, Activity::Done(Outcome::Interrupted))]
+fn given_agent_with_hooks_when_a_title_of_nobody_follows_its_own_then_only_the_sign_of_work_is_gone(
+    #[case] last: &str,
+    #[case] silence: u64,
+    #[case] expected: Activity,
+) {
+    // Given
+    let s = hooked_and_titled(last);
+    let before = s.only().status.activity;
+
+    // When
+    s.agents.titled_unknown(&session());
+    s.clock.0.store(101_000 + silence, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // Then
+    assert_eq!((before, s.only().status.activity), (Activity::Working, expected));
+}
+
+#[test]
+fn given_title_of_nobody_after_work_when_the_agent_rests_in_its_next_title_then_the_turn_ends() {
+    // Given
+    let s = hooked_and_titled("⠹ Fix it");
+    s.agents.titled_unknown(&session());
+
+    // When
+    s.clock.0.store(102_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "✳ Fix it", Some(200), Some(LEADER), 102_000);
+    let before = s.only().status.activity;
+    s.clock.0.store(112_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // Then
+    assert_eq!((before, s.only().status.activity), (Activity::Working, Activity::Done(Outcome::Interrupted)));
+}
+
+#[test]
+fn given_number_of_an_agent_that_another_program_has_now_when_a_key_is_typed_then_the_agent_is_not_reached() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+    let before = s.agents.id_at(&session(), Some(200)).is_some();
+
+    // When
+    s.processes.end(200);
+    s.processes.run(200, LEADER, LEADER, "vim", "/w/app");
+
+    // Then
+    assert_eq!((before, s.agents.id_at(&session(), Some(200))), (true, None));
+}
+
+#[test]
+fn given_working_title_when_an_unknown_title_drops_it_then_silence_makes_it_unknown() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "⠹ app".into(),
+                title_at: 100_000,
+                title_front: Some(200),
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+    let working = s.only().status.activity;
+
+    // When
+    s.agents.titled_unknown(&session());
+    s.clock.0.store(100_000 + 30 * 60 * 1000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: "app".into(),
+                title_at: 200_000,
+                title_front: Some(999),
+                foreground: Some(999),
+            }]
+        },
+        &owner,
+    );
+
+    // Then
+    assert_eq!((working, s.only().status.activity), (Activity::Working, Activity::Unknown));
+}
+
+#[test]
+fn given_in_front_agent_when_a_report_comes_from_an_unreadable_group_without_members_then_it_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.heard_at(&session(), Signal::NeedsYou(Need::Permission), Some(999));
+
+    // Then
+    assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
+}
+
+#[test]
+fn given_marked_title_when_same_unmarked_resting_title_arrives_then_it_keeps_ownership() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = |title: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: LEADER,
+            title: title.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| place("⠋ codex exec crash", 100_000), &owner);
+    let working = s.only().status.activity;
+
+    // When
+    s.clock.0.store(100_200, Ordering::SeqCst);
+    s.agents.titled(&session(), "codex exec crash", Some(200), Some(LEADER), 100_200);
+    let agent = s.only();
+
+    // Then
+    assert_eq!(working, Activity::Working);
+    assert!(agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
+}
+
+#[test]
+fn given_unknown_foreground_when_title_arrives_then_the_last_agent_in_front_gets_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, LEADER, LEADER, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(
+        &|| {
+            vec![Place {
+                session: session(),
+                leader: LEADER,
+                title: String::new(),
+                title_at: 0,
+                title_front: None,
+                foreground: Some(200),
+            }]
+        },
+        &owner,
+    );
+
+    // When
+    s.agents.titled(&session(), "⠂ Fix login", None, Some(LEADER), 100_000);
+    let agents = s.agents.all();
+    let older = agents.iter().find(|agent| agent.pid == Some(200)).unwrap();
+    let newer = agents.iter().find(|agent| agent.pid == Some(201)).unwrap();
+
+    // Then
+    assert_eq!(older.status.activity, Activity::Working);
+    assert_ne!(newer.status.activity, Activity::Working);
 }
 
 #[test]

@@ -13,11 +13,12 @@ use std::time::SystemTime;
 
 use kw_core::agent::{
     Activity, Agent, AgentKind, Crew, CrewEvent, Origin, Outcome, Program, Signal, Source, Status, cut_off_in,
-    is_script, read_hook, read_title, recognize, runs_once,
+    folder_matches, is_script, looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once,
+    summary_with, title_has_brand, title_has_distinct_mark, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
-use kw_core::project::Millis;
+use kw_core::project::{Millis, Workspace};
 use kw_core::removal::Known;
 use kw_core::session::is_shell;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use serde_json::Value;
 
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
-use crate::ports::{Change, Clock, Ids, Process, Processes, Store, StoreError};
+use crate::ports::{Change, Clock, Ids, Process, Processes, Store, StoreError, TerminalUse};
 use crate::sessions::Move;
 
 const AGENT: &str = "agent";
@@ -43,6 +44,425 @@ const LOOKS_FOR_ITS_END: u32 = 30;
 const MOST_LOST: usize = 64;
 const BETWEEN_LOOKS: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How long a status report waits for its process group to be seen in front.
+const EARLY_FOR: Millis = 30_000;
+
+type Early = (Signal, Option<u32>, Millis, Option<AgentId>, bool);
+
+#[derive(Clone)]
+struct ShellLeader {
+    seen_at: Millis,
+    started: Option<u64>,
+    title: String,
+}
+
+/// Which sampled group an unstable title is tried for, and the other group that was sampled with it.
+#[derive(Clone, Copy)]
+pub enum TitleTry {
+    First,
+    After { before: Option<u32> },
+}
+
+#[derive(Clone)]
+struct HeldTitle {
+    title: String,
+    title_at: Millis,
+    front: u32,
+    owner: AgentId,
+}
+
+fn front_belongs_to(processes: &dyn Processes, front: u32, agent: &Agent) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if processes.group_of(pid) == Some(front) {
+        return true;
+    }
+    let mut current = front;
+    for _ in 0..64 {
+        if current == pid {
+            return true;
+        }
+        let Some(parent) = processes.parent_of(current) else { return false };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn leader_readable(processes: &dyn Processes, front: u32) -> bool {
+    processes.group_of(front).is_some() || processes.parent_of(front).is_some()
+}
+
+fn program_name(argument: &str) -> &str {
+    Path::new(argument).file_name().and_then(|name| name.to_str()).unwrap_or(argument)
+}
+
+fn is_relay(arguments: &[String]) -> bool {
+    let Some(first) = arguments.first() else { return false };
+    let name = program_name(first).to_ascii_lowercase();
+    if matches!(name.as_str(), "script" | "asciinema" | "unbuffer") {
+        return true;
+    }
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let interpreter =
+        matches!(base, "sh" | "bash" | "zsh" | "python" | "perl" | "ruby" | "node" | "tclsh" | "wish" | "expect");
+    interpreter
+        && arguments.iter().skip(1).find(|argument| !argument.starts_with('-')).is_some_and(|argument| {
+            argument.starts_with('/')
+                && matches!(program_name(argument).to_ascii_lowercase().as_str(), "script" | "asciinema" | "unbuffer")
+        })
+}
+
+fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Agent, front: u32) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
+        return false;
+    }
+    let Some(agent_session) = processes.session_of(pid) else { return false };
+    let Some(front_session) = processes.session_of(front) else { return false };
+    if agent_session == front_session {
+        return false;
+    }
+    let has_relay =
+        snapshot.iter().any(|process| is_relay(&process.arguments) && processes.group_of(process.pid) == Some(front));
+    if !has_relay {
+        return false;
+    }
+    // A relayed agent is in front only while its own terminal's foreground group is its group.
+    let own_group = processes.group_of(pid);
+    if own_group.is_none() || processes.terminal_of(pid).is_none_or(|terminal| Some(terminal.foreground) != own_group) {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..64 {
+        let Some(parent) = processes.parent_of(current) else { return false };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        if processes.group_of(parent) == Some(front) {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
+    let started = agent.pid.and_then(|pid| processes.started(pid));
+    // The agent has ended, and the system gave its number to another program.
+    if agent.pid_since.is_some_and(|since| started.is_some_and(|now| now != since)) {
+        return false;
+    }
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, members, agent, front) {
+        return true;
+    }
+    if leader_readable(processes, front) {
+        return false;
+    }
+    let Some(agent_pid) = agent.pid else { return false };
+    for process in members.iter().filter(|process| processes.group_of(process.pid) == Some(front)) {
+        let mut pid = process.pid;
+        for _ in 0..64 {
+            if pid == agent_pid {
+                return agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since));
+            }
+            let Some(parent) = processes.parent_of(pid) else { break };
+            if parent == pid || parent <= 1 {
+                break;
+            }
+            pid = parent;
+        }
+    }
+    false
+}
+
+fn own_group_in_front(processes: &dyn Processes, agent: &Agent, front: u32) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    processes.group_of(pid) == Some(front) && agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since))
+}
+
+fn same_kind_descendant_in_front(
+    processes: &dyn Processes,
+    snapshot: &[Process],
+    groups: &HashMap<u32, Vec<u32>>,
+    agent: &Agent,
+    front: u32,
+) -> bool {
+    let Some(root) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(root) != Some(since)) {
+        return false;
+    }
+    let Some(members) = groups.get(&front) else { return false };
+    for process in snapshot.iter().filter(|process| process.pid != root && members.contains(&process.pid)) {
+        if recognize(&process.arguments) != Some(agent.kind) {
+            continue;
+        }
+        let mut pid = process.pid;
+        for _ in 0..64 {
+            let Some(parent) = processes.parent_of(pid) else { break };
+            if parent == root {
+                return true;
+            }
+            if parent == pid || parent <= 1 {
+                break;
+            }
+            pid = parent;
+        }
+    }
+    false
+}
+
+fn title_front_matches(
+    processes: &dyn Processes,
+    snapshot: &[Process],
+    groups: &HashMap<u32, Vec<u32>>,
+    agent: &Agent,
+    front: u32,
+    title: &str,
+) -> bool {
+    // A program that clears the title says nothing about itself.
+    if title.trim().is_empty() {
+        return false;
+    }
+    let live = agent.pid.is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
+    own_group_in_front(processes, agent, front)
+        || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
+        || live
+            && (title_has_distinct_mark(agent.kind, title)
+                && in_front_with_groups(processes, snapshot, groups, agent, front)
+                || proxy_descendant(processes, snapshot, agent, front))
+}
+
+fn in_front_with_groups(
+    processes: &dyn Processes,
+    snapshot: &[Process],
+    groups: &HashMap<u32, Vec<u32>>,
+    agent: &Agent,
+    front: u32,
+) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
+        return false;
+    }
+    if front_belongs_to(processes, front, agent) || proxy_descendant(processes, snapshot, agent, front) {
+        return true;
+    }
+    if leader_readable(processes, front) {
+        return false;
+    }
+    let Some(members) = groups.get(&front) else { return false };
+    for process in snapshot.iter().filter(|process| members.contains(&process.pid)) {
+        let mut current = process.pid;
+        for _ in 0..64 {
+            if current == pid {
+                return true;
+            }
+            let Some(parent) = processes.parent_of(current) else { break };
+            if parent == current || parent <= 1 {
+                break;
+            }
+            current = parent;
+        }
+    }
+    false
+}
+
+fn in_front_of(processes: &dyn Processes, agent: &Agent, front: u32, members: &[Process]) -> bool {
+    let Some(pid) = agent.pid else { return false };
+    if agent.pid_since.is_some_and(|since| processes.started(pid) != Some(since)) {
+        return false;
+    }
+    front_touches(processes, front, agent, members)
+}
+
+fn id_in_front(
+    table: &Table,
+    processes: &dyn Processes,
+    session: &SessionId,
+    front: Option<u32>,
+    members: &[Process],
+) -> Option<AgentId> {
+    let Some(front) = front else {
+        return table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+    };
+    let living = |agent: &&Agent| agent.is_alive() && agent.session.as_ref() == Some(session);
+    let touched = table
+        .records
+        .values()
+        .filter(living)
+        .filter(|agent| front_touches(processes, front, agent, members))
+        .max_by_key(|agent| agent.started_at)
+        .map(|agent| agent.id.clone());
+    if touched.is_some() {
+        return touched;
+    }
+    if members.is_empty() && !leader_readable(processes, front) {
+        return table
+            .records
+            .values()
+            .filter(living)
+            .filter(|agent| agent.in_front)
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+    }
+    None
+}
+
+fn attached_place<'a>(processes: &dyn Processes, lookup: &'a Lookup<'_>, pid: u32) -> Option<&'a Place> {
+    if let Some(leader) = processes.session_of(pid)
+        && let Some(place) = lookup.places.iter().find(|place| place.leader == leader)
+    {
+        return Some(place);
+    }
+    if lookup.relays.is_empty() {
+        return None;
+    }
+    // The first program of the terminal that a relay makes is a child of the relay. Another application that was started
+    // behind the relay has terminals of its own.
+    let mut inside = pid;
+    for _ in 0..8 {
+        let relay = processes.parent_of(processes.session_of(inside)?)?;
+        if let Some(place) = lookup.relays.get(&relay) {
+            return Some(place);
+        }
+        if !lookup.by_pid.get(&relay).is_some_and(|process| is_relay(&process.arguments)) {
+            return None;
+        }
+        inside = relay;
+    }
+    None
+}
+
+struct Lookup<'a> {
+    places: &'a [Place],
+    by_pid: &'a HashMap<u32, &'a Process>,
+    relays: HashMap<u32, Place>,
+}
+
+fn folder_names(workspaces: &HashMap<WorkspaceId, PathBuf>, agent: &Agent) -> Vec<String> {
+    let path = agent.cwd.as_path();
+    if let Some(root) = agent.workspace.as_ref().and_then(|id| workspaces.get(id))
+        && path.starts_with(root)
+    {
+        let mut names = Vec::new();
+        for ancestor in path.ancestors() {
+            if let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) {
+                names.push(name.to_owned());
+            }
+            if ancestor == root.as_path() {
+                break;
+            }
+        }
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    path.file_name().and_then(|name| name.to_str()).map(|name| vec![name.to_owned()]).unwrap_or_default()
+}
+
+fn agent_folders(agent: &Agent) -> Vec<String> {
+    if agent.folders.is_empty() {
+        agent.cwd.file_name().and_then(|name| name.to_str()).map(|name| vec![name.to_owned()]).unwrap_or_default()
+    } else {
+        agent.folders.clone()
+    }
+}
+
+fn title_matches_folder(agent: &Agent, title: &str) -> bool {
+    let title = title.trim();
+    agent_folders(agent).iter().any(|folder| folder_matches(title, folder))
+}
+
+/// Claude writes its own activity mark on every title; the others rest with a plain name.
+fn title_may_be_unmarked(kind: AgentKind) -> bool {
+    kind != AgentKind::Claude
+}
+
+fn read_agent_title(agent: &Agent, title: &str) -> Option<Signal> {
+    let folders = agent_folders(agent);
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    read_title_in_folders(agent.kind, title, &names)
+}
+
+fn marked_title(agent: &Agent, title: &str) -> Option<(AgentId, String)> {
+    if !title_has_own_mark(agent.kind, title) {
+        return None;
+    }
+    let folders = agent_folders(agent);
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let text = summary_with(agent.kind, title, &names).unwrap_or_else(|| title.trim().to_owned());
+    Some((agent.id.clone(), text))
+}
+
+struct TitleClaim<'a> {
+    title: &'a str,
+    title_at: Millis,
+    front: Option<u32>,
+    fresh: bool,
+}
+
+type TerminalCache = HashMap<u32, (Option<u64>, Option<TerminalUse>)>;
+
+struct CachedProcesses<'a> {
+    inner: &'a dyn Processes,
+    cached: &'a TerminalCache,
+}
+
+impl Processes for CachedProcesses<'_> {
+    fn list(&self) -> std::io::Result<Vec<Process>> {
+        self.inner.list()
+    }
+    fn cwd(&self, pid: u32) -> Option<PathBuf> {
+        self.inner.cwd(pid)
+    }
+    fn session_of(&self, pid: u32) -> Option<u32> {
+        self.inner.session_of(pid)
+    }
+    fn group_of(&self, pid: u32) -> Option<u32> {
+        self.inner.group_of(pid)
+    }
+    fn parent_of(&self, pid: u32) -> Option<u32> {
+        self.inner.parent_of(pid)
+    }
+    fn started(&self, pid: u32) -> Option<u64> {
+        self.inner.started(pid)
+    }
+    fn began(&self, pid: u32) -> Option<SystemTime> {
+        self.inner.began(pid)
+    }
+    fn terminal_of(&self, pid: u32) -> Option<TerminalUse> {
+        let (started, terminal) = self.cached.get(&pid)?;
+        (self.inner.started(pid) == *started).then_some(*terminal)?
+    }
+}
+
+fn make_lookup<'a>(
+    processes: &dyn Processes,
+    places: &'a [Place],
+    by_pid: &'a HashMap<u32, &'a Process>,
+) -> Lookup<'a> {
+    let candidates: Vec<u32> =
+        by_pid.values().filter(|process| is_relay(&process.arguments)).map(|process| process.pid).collect();
+    let mut relays = HashMap::new();
+    if !candidates.is_empty() {
+        for place in places {
+            let Some(front) = place.foreground else { continue };
+            for pid in &candidates {
+                if processes.group_of(*pid) == Some(front) {
+                    relays.insert(*pid, place.clone());
+                }
+            }
+        }
+    }
+    Lookup { places, by_pid, relays }
+}
+
 #[derive(Clone)]
 pub struct AgentPorts {
     pub store: Arc<dyn Store>,
@@ -58,6 +478,12 @@ pub struct Place {
     /// The first process of the terminal, which leads its terminal session.
     pub leader: u32,
     pub title: String,
+    /// When the terminal title was last set.
+    pub title_at: Millis,
+    /// Process group in front of the terminal when the title was last set.
+    pub title_front: Option<u32>,
+    /// Process group in front of the terminal now.
+    pub foreground: Option<u32>,
 }
 
 /// The terminals that run now. Asked for only after the processes were listed: an agent in that list may be in a terminal
@@ -116,8 +542,27 @@ struct Table {
     strays: HashMap<String, u32>,
     /// How often the owners were applied to all agents.
     assigned: u64,
-    /// Status a program sent before its agent was found.
-    early: HashMap<SessionId, Signal>,
+    /// Terminal leaders last seen running a shell, with when they were last seen and their title, so an exec knows old
+    /// titles.
+    shell_leaders: HashMap<u32, ShellLeader>,
+    /// Processes from the last successful scan, for foreground groups whose leader has ended.
+    last_processes: Vec<Process>,
+    /// Process groups of those processes, by group number.
+    last_groups: HashMap<u32, Vec<u32>>,
+    /// When an agent last moved into the foreground, to hold unmarked titles after a shell-to-agent change.
+    front_since: HashMap<AgentId, Millis>,
+    /// Unmarked title held for 100 ms after a return to the foreground, by session.
+    held_titles: HashMap<SessionId, HeldTitle>,
+    /// Agents attached through a transparent relay.
+    proxied: HashSet<AgentId>,
+    /// The agent and stripped text of the last marked title per session, to keep a resting title with the same name.
+    marked_titles: HashMap<SessionId, (AgentId, String)>,
+    /// Workspace roots, for folder names up to the workspace.
+    workspaces: HashMap<WorkspaceId, PathBuf>,
+    /// Changes to terminal titles, to keep a scan from writing a foreground group that was refreshed meanwhile.
+    title_versions: HashMap<SessionId, u64>,
+    /// Status a program sent before its agent was found, with its group, time and possible sender.
+    early: HashMap<SessionId, Early>,
     limits: BTreeMap<AgentKind, Limits>,
     /// Why the last question about them had no answer.
     untold: BTreeMap<AgentKind, String>,
@@ -139,37 +584,221 @@ impl Table {
         self.records.values_mut().find(|agent| agent.is_alive() && agent.pid == Some(pid))
     }
 
-    /// The agent a terminal shows: the one started last.
+    /// The agent a terminal shows: the one in front, otherwise the one started last.
     fn in_session(&mut self, session: &SessionId) -> Option<&mut Agent> {
         let own = self.records.values_mut().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session));
-        own.max_by_key(|agent| agent.started_at)
+        own.max_by_key(|agent| (agent.in_front, agent.started_at))
+    }
+
+    fn in_session_at(
+        &mut self,
+        session: &SessionId,
+        front: Option<u32>,
+        processes: &dyn Processes,
+        members: &[Process],
+    ) -> Option<&mut Agent> {
+        let Some(front) = front else { return self.in_session(session) };
+        let living: Vec<_> =
+            self.records.values().filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session)).collect();
+        if living.is_empty() {
+            return None;
+        }
+        let id = living
+            .iter()
+            .filter(|agent| front_touches(processes, front, agent, members))
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone())?;
+        self.records.get_mut(&id)
+    }
+
+    fn apply_early_if_in_front(
+        &mut self,
+        processes: &dyn Processes,
+        members: &[Process],
+        session: &SessionId,
+        now: Millis,
+    ) -> bool {
+        let Some((signal, at_front, at, for_agent, broadcast)) = self.early.get(session).cloned() else {
+            return false;
+        };
+        if now.saturating_sub(at) >= EARLY_FOR {
+            self.early.remove(session);
+            return false;
+        }
+        let id = self
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
+            .filter(|agent| match (at_front, &for_agent) {
+                (Some(front), _) => front_touches(processes, front, agent, members),
+                (None, Some(expected)) => *expected == agent.id,
+                (None, None) => broadcast,
+            })
+            .filter(|agent| at >= agent.status.updated || agent.status.source == Source::Process)
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        let Some(id) = id else { return false };
+        self.early.remove(session);
+        self.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
     }
 
     /// Notes that an agent is in this terminal.
-    fn enter(&mut self, agent: &mut Agent, place: &Place, now: Millis) -> Vec<Change> {
+    fn enter(
+        &mut self,
+        agent: &mut Agent,
+        place: &Place,
+        now: Millis,
+        group: Option<u32>,
+        processes: &dyn Processes,
+        proxy: bool,
+    ) -> Vec<Change> {
         agent.session = Some(place.session.clone());
-        if let Some(signal) = read_title(agent.kind, &place.title) {
-            agent.status.apply(signal, Source::Title, now);
+        agent.in_front = place.foreground.is_some_and(|front| {
+            in_front_with_groups(processes, &self.last_processes, &self.last_groups, agent, front)
+        });
+        let title_in_front = {
+            let snapshot = &self.last_processes;
+            let groups = &self.last_groups;
+            place
+                .title_front
+                .is_some_and(|front| title_front_matches(processes, snapshot, groups, agent, front, &place.title))
+        };
+        let known_content = self
+            .marked_titles
+            .get(&place.session)
+            .is_some_and(|(id, text)| *id == agent.id && text == place.title.trim());
+        let owns_title = !place.title.is_empty()
+            && (title_is_owned(
+                agent.kind,
+                &TitleCheck {
+                    title: &place.title,
+                    title_at: place.title_at,
+                    in_front: title_in_front,
+                    began_at: agent.began_at,
+                    fresh: false,
+                    known_start: agent.pid_since.is_some(),
+                    known_content,
+                },
+            ) || agent.pid_since.is_none() && title_has_own_mark(agent.kind, &place.title) && title_in_front);
+        if owns_title {
+            self.records
+                .values_mut()
+                .filter(|other| other.session == agent.session)
+                .for_each(|other| other.title_owner = false);
         }
-        if let Some(signal) = self.early.remove(&place.session) {
-            agent.status.apply(signal, Source::Program, now);
+        agent.title_owner = owns_title;
+        let timely = title_in_front && !place.title.is_empty() && place.title_at >= agent.began_at;
+        // One of a shell that has become the agent before anybody saw it tells nothing about the agent.
+        let settled = title_has_own_mark(agent.kind, &place.title)
+            || place.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                && (!looks_like_shell_title(agent.kind, &place.title) || title_matches_folder(agent, &place.title));
+        if owns_title || timely && settled {
+            agent.title_applied_at = place.title_at;
+            if let Some(signal) = read_agent_title(agent, &place.title) {
+                agent.status.apply(signal, Source::Title, now);
+            }
+            if let Some(entry) = marked_title(agent, &place.title) {
+                self.marked_titles.insert(place.session.clone(), entry);
+            }
+            agent.title_seen = known_content && !title_has_own_mark(agent.kind, &place.title);
+        }
+        if let Some((signal, at_front, at, for_agent, broadcast)) = self.early.remove(&place.session) {
+            let belongs = match (at_front, &for_agent) {
+                (Some(front), _) => Some(front) == group || front_touches(processes, front, agent, &[]),
+                (None, Some(expected)) => *expected == agent.id,
+                (None, None) => broadcast,
+            };
+            if belongs && now.saturating_sub(at) < EARLY_FOR {
+                agent.status.apply(signal, Source::Program, now);
+            } else if now.saturating_sub(at) < EARLY_FOR {
+                self.early.insert(place.session.clone(), (signal, at_front, at, for_agent, broadcast));
+            }
         }
         // Only the last agent of a terminal can be resumed.
         let mut changes = Vec::new();
         self.records.retain(|id, old| {
-            let replaced = !old.is_alive() && old.session == agent.session;
+            let replaced = !old.is_alive() && old.session == agent.session && (!proxy || self.proxied.contains(id));
             changes.extend(replaced.then(|| Change::Delete { kind: AGENT, id: id.to_string() }));
             !replaced
         });
+        self.proxied.retain(|id| self.records.contains_key(id));
+        if proxy {
+            self.proxied.insert(agent.id.clone());
+        } else {
+            self.proxied.remove(&agent.id);
+        }
         changes
+    }
+
+    fn apply_held_titles(&mut self, processes: &dyn Processes, now: Millis) -> bool {
+        let sessions: Vec<_> = self.held_titles.keys().cloned().collect();
+        let mut changed = false;
+        for session in sessions {
+            let Some(held) = self.held_titles.get(&session).cloned() else { continue };
+            let chosen = self
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(&session) && agent.in_front)
+                .filter(|agent| {
+                    if agent.id != held.owner {
+                        return false;
+                    }
+                    let start = agent.began_at.max(self.front_since.get(&agent.id).copied().unwrap_or(0));
+                    let matched = title_front_matches(
+                        processes,
+                        &self.last_processes,
+                        &self.last_groups,
+                        agent,
+                        held.front,
+                        &held.title,
+                    );
+                    now >= start.saturating_add(OWN_TITLE_DELAY)
+                        && held.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                        && title_may_be_unmarked(agent.kind)
+                        && !title_has_own_mark(agent.kind, &held.title)
+                        && (!looks_like_shell_title(agent.kind, &held.title)
+                            || title_matches_folder(agent, &held.title))
+                        && matched
+                })
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+            let Some(id) = chosen else {
+                let waits = self.records.get(&held.owner).is_some_and(|agent| agent.is_alive() && agent.in_front);
+                if !waits {
+                    self.held_titles.remove(&session);
+                }
+                continue;
+            };
+            self.held_titles.remove(&session);
+            for agent in self.records.values_mut().filter(|agent| agent.session.as_ref() == Some(&session)) {
+                let owner = agent.id == id;
+                changed |= agent.title_owner != owner;
+                agent.title_owner = owner;
+            }
+            if let Some(agent) = self.records.get_mut(&id) {
+                if agent.title_applied_at != held.title_at
+                    && let Some(signal) = read_agent_title(agent, &held.title)
+                {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                let known_same = self
+                    .marked_titles
+                    .get(&session)
+                    .is_some_and(|(owner, text)| *owner == id && text == held.title.trim());
+                agent.title_seen = known_same && !title_has_own_mark(agent.kind, &held.title);
+                agent.title_applied_at = held.title_at;
+            }
+        }
+        changed
     }
 
     /// Forgets processes that lead to an agent without a living record, or it would never be found again.
     fn prune(&mut self) {
         let alive: HashSet<_> = self.alive().filter_map(|agent| agent.pid).collect();
         self.seen.retain(|_, seen| seen.root.is_none_or(|root| alive.contains(&root)));
-        let Self { records, unplaced, .. } = self;
+        let Self { records, unplaced, front_since, .. } = self;
         unplaced.retain(|id, _| records.contains_key(id));
+        front_since.retain(|id, _| records.contains_key(id));
     }
 }
 
@@ -184,6 +813,8 @@ pub struct Agents {
     arrivals: Arrivals,
     /// Conversations that agents have left.
     left: Mutex<Vec<(AgentId, String)>>,
+    /// Terminal foreground groups read outside the table lock, by session and process.
+    terminals: Mutex<HashMap<SessionId, TerminalCache>>,
 }
 
 /// Lets the events of one process through in the order they came. The first one may wait for git, and would otherwise be
@@ -235,9 +866,46 @@ fn put(kind: &'static str, id: &str, value: &impl Serialize) -> Option<Change> {
     Some(Change::Put { kind, id: id.to_owned(), json: serde_json::to_string(value).ok()? })
 }
 
+/// A title written in the first moments after the process began may still be the shell's launch line.
+const OWN_TITLE_DELAY: Millis = 100;
+
+struct TitleCheck<'a> {
+    title: &'a str,
+    title_at: Millis,
+    in_front: bool,
+    began_at: Millis,
+    fresh: bool,
+    known_start: bool,
+    known_content: bool,
+}
+
+fn title_is_owned(kind: AgentKind, check: &TitleCheck<'_>) -> bool {
+    let marked = title_has_own_mark(kind, check.title);
+    if !title_may_be_unmarked(kind) && !marked && !check.known_content {
+        return false;
+    }
+    let matches = check.in_front
+        && (check.title_at >= check.began_at || marked && (check.fresh || !check.known_start) || check.known_content);
+    matches
+        && (check.known_content || !(!marked && looks_like_shell_title(kind, check.title)))
+        && (marked || check.known_content || check.title_at >= check.began_at.saturating_add(OWN_TITLE_DELAY))
+}
+
 /// Without the prompts, which stay in memory.
 fn record(agent: &Agent) -> Option<Change> {
-    put(AGENT, agent.id.as_str(), &Agent { task: None, crew: Crew::default(), ..agent.clone() })
+    put(
+        AGENT,
+        agent.id.as_str(),
+        &Agent {
+            task: None,
+            crew: Crew::default(),
+            title_owner: false,
+            in_front: false,
+            title_applied_at: 0,
+            title_seen: false,
+            ..agent.clone()
+        },
+    )
 }
 
 /// Counts another try. git may never answer in a folder, as in a repository of somebody else. Then it is asked less and
@@ -454,11 +1122,60 @@ impl Agents {
             scans: AtomicU64::new(0),
             arrivals: Arrivals::default(),
             left: Mutex::default(),
+            terminals: Mutex::default(),
         })
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
         lock(&self.table)
+    }
+
+    /// Reads the terminal state of agents in a session without holding either table lock.
+    /// `fronts` are all groups that may have been in front.
+    pub fn prefetch_terminals(&self, session: &SessionId, fronts: &[Option<u32>]) {
+        let (targets, relays): (Vec<(u32, Option<u64>)>, Vec<u32>) = {
+            let table = self.table();
+            let targets: Vec<(u32, Option<u64>)> = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .filter_map(|agent| Some((agent.pid?, agent.pid_since)))
+                .collect();
+            if targets.is_empty() {
+                drop(table);
+                lock(&self.terminals).remove(session);
+                return;
+            }
+            let relays = table
+                .last_processes
+                .iter()
+                .filter(|process| is_relay(&process.arguments))
+                .map(|process| process.pid)
+                .collect();
+            (targets, relays)
+        };
+        let relayed = relays.iter().any(|pid| {
+            let group = self.ports.processes.group_of(*pid);
+            group.is_some() && fronts.contains(&group)
+        });
+        // What an earlier look read stays, because a title that was read with it may be on its way.
+        if !relayed {
+            return;
+        }
+        let mut fresh = HashMap::new();
+        for (pid, started) in targets {
+            fresh.insert(pid, (started, self.ports.processes.terminal_of(pid)));
+        }
+        lock(&self.terminals).insert(session.clone(), fresh);
+    }
+
+    fn prefetch_process(&self, session: &SessionId, pid: u32, started: Option<u64>) {
+        let terminal = self.ports.processes.terminal_of(pid);
+        lock(&self.terminals).entry(session.clone()).or_default().insert(pid, (started, terminal));
+    }
+
+    fn cached(&self, session: &SessionId) -> TerminalCache {
+        lock(&self.terminals).get(session).cloned().unwrap_or_default()
     }
 
     /// A failed write costs at most the chance to resume this agent after a restart of the daemon.
@@ -629,8 +1346,12 @@ impl Agents {
         let started = self.ports.processes.started(pid);
         let before = self.signs();
         let Ok(processes) = self.ports.processes.list() else { return false };
+        self.remember_processes(&processes);
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
+        for place in &places {
+            self.prefetch_terminals(&place.session, &[place.foreground]);
+        }
         let leaders = tops(&places);
         let (root, kind) = match family(self.ports.processes.as_ref(), &by_pid, &leaders, pid) {
             Family::Of(root, kind) => (root, kind),
@@ -655,7 +1376,12 @@ impl Agents {
         }
         let said = event.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         let own = speaker.unwrap_or_else(|| itself(self.ports.processes.as_ref(), &by_pid, process, kind));
-        let met = if self.is_known(root) { Met::Yes } else { self.meet(process, own, kind, said, &places, owner) };
+        let met = if self.is_known(root) {
+            Met::Yes
+        } else {
+            let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
+            self.meet(process, own, kind, said, &lookup, owner)
+        };
         let known = self.table().itself.get(&root).copied();
         // One that was started by the agent may have spoken before it.
         let is_news = |known: Body| !known.is_settled || is_below(&by_pid, known.pid, own.pid);
@@ -781,15 +1507,18 @@ impl Agents {
             return;
         }
         table.itself.insert(root, body);
+        let roots = table.workspaces.clone();
         let Some(agent) = table.by_pid(root).filter(|agent| agent.cwd != cwd) else { return };
         agent.cwd = cwd;
         let id = agent.id.clone();
         if let Some(workspace) = workspace {
             agent.workspace = workspace;
+            agent.folders = folder_names(&roots, agent);
             let update = record(agent);
             table.unplaced.remove(&id);
             self.save(update);
         } else {
+            agent.folders = folder_names(&roots, agent);
             self.save(record(agent));
             table.unplaced.insert(id, 0);
         }
@@ -805,21 +1534,39 @@ impl Agents {
         own: &Process,
         kind: AgentKind,
         said: Option<PathBuf>,
-        places: &[Place],
+        lookup: &Lookup<'_>,
         owner: Owner<'_>,
     ) -> Met {
+        let (places, _by_pid) = (lookup.places, lookup.by_pid);
         // Nobody can talk to it.
         if runs_once(kind, &process.arguments) {
             return Met::No;
         }
         let started = self.ports.processes.started(process.pid);
         let session = self.ports.processes.session_of(process.pid);
-        let place = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
+        let direct = session.and_then(|leader| places.iter().find(|place| place.leader == leader));
+        let place = direct.or_else(|| {
+            process.interactive.then(|| attached_place(self.ports.processes.as_ref(), lookup, process.pid)).flatten()
+        });
+        let proxy = direct.is_none() && place.is_some();
         if place.is_none() && !process.interactive {
             return Met::No;
         }
         let Some(cwd) = self.ports.processes.cwd(own.pid).or(said) else { return Met::Later };
         let now = self.ports.clock.now();
+        let began_at = self
+            .ports
+            .processes
+            .began(process.pid)
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| Millis::try_from(elapsed.as_millis()).ok())
+            .unwrap_or(now);
+        let own_place = self
+            .ports
+            .processes
+            .session_of(process.pid)
+            .and_then(|leader| places.iter().find(|place| place.leader == leader))
+            .or(place);
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
@@ -832,11 +1579,22 @@ impl Agents {
             task: None,
             status: Status::found(now),
             started_at: now,
+            began_at,
+            title_owner: false,
+            in_front: false,
+            title_applied_at: 0,
+            folders: Vec::new(),
+            title_seen: false,
             ended_at: None,
             cut_off: false,
             limited: None,
             crew: Crew::default(),
         };
+        if proxy && let Some(place) = place {
+            self.prefetch_process(&place.session, process.pid, agent.pid_since);
+        }
+        let cached = place.map(|place| self.cached(&place.session)).unwrap_or_default();
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
         let (mut table, workspace) = self.table_with_owner(&agent.cwd, owner);
         if table.by_pid(process.pid).is_some() {
             return Met::Yes;
@@ -845,10 +1603,26 @@ impl Agents {
             Some(workspace) => agent.workspace = workspace,
             None => drop(table.unplaced.insert(agent.id.clone(), 0)),
         }
+        agent.folders = folder_names(&table.workspaces, &agent);
+        if let Some(shell) = table.shell_leaders.get(&process.pid).filter(|shell| shell.started == started)
+            && let Some(place) = own_place
+        {
+            let (title, title_at) = (place.title.as_str(), place.title_at);
+            // Without a mark only a folder or a sign of the agent tells it from what the shell wrote right before.
+            let old = !title_has_own_mark(kind, title)
+                && (title == shell.title
+                    || title_at <= shell.seen_at
+                    || !(title_matches_folder(&agent, title)
+                        || title_has_brand(kind, title) && !looks_like_shell_title(kind, title)));
+            agent.began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
+        }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
-        let mut changes = place.map(|place| table.enter(&mut agent, place, now)).unwrap_or_default();
+        let group = self.ports.processes.group_of(process.pid);
+        let mut changes =
+            place.map(|place| table.enter(&mut agent, place, now, group, &view, proxy)).unwrap_or_default();
         changes.extend(record(&agent));
+        table.front_since.insert(agent.id.clone(), agent.began_at);
         table.records.insert(agent.id.clone(), agent);
         self.save(changes);
         drop(table);
@@ -857,16 +1631,24 @@ impl Agents {
     }
 
     /// A terminal is known only a moment after its first process runs, and an agent may be found in between.
-    fn settle_in(&self, places: &[Place]) {
-        let outside: Vec<_> = self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| a.pid).collect();
-        for pid in outside {
-            let leader = self.ports.processes.session_of(pid);
-            let Some(place) = places.iter().find(|place| Some(place.leader) == leader) else { continue };
+    fn settle_in(&self, lookup: &Lookup<'_>) {
+        let outside: Vec<(u32, Option<u64>)> =
+            self.table().alive().filter(|a| a.session.is_none()).filter_map(|a| Some((a.pid?, a.pid_since))).collect();
+        let processes = self.ports.processes.as_ref();
+        for (pid, started) in outside {
+            let Some(place) = attached_place(processes, lookup, pid) else { continue };
+            let proxy = processes.session_of(pid) != Some(place.leader);
+            self.prefetch_process(&place.session, pid, started);
+            let cached = self.cached(&place.session);
+            let view = CachedProcesses { inner: processes, cached: &cached };
             let now = self.ports.clock.now();
             let mut table = self.table();
             let Some(mut agent) = table.by_pid(pid).cloned() else { continue };
-            let mut changes = table.enter(&mut agent, place, now);
+            let group = processes.group_of(pid);
+            let mut changes = table.enter(&mut agent, place, now, group, &view, proxy);
             changes.extend(record(&agent));
+            let since = agent.began_at;
+            table.front_since.entry(agent.id.clone()).or_insert(since);
             table.records.insert(agent.id.clone(), agent);
             self.save(changes);
             drop(table);
@@ -914,8 +1696,10 @@ impl Agents {
             let (mut table, workspace) = self.table_with_owner(&cwd, owner);
             let Some(workspace) = workspace else { continue };
             table.unplaced.remove(&id);
+            let roots = table.workspaces.clone();
             let update = table.records.get_mut(&id).filter(|agent| agent.workspace != workspace).and_then(|agent| {
                 agent.workspace = workspace;
+                agent.folders = folder_names(&roots, agent);
                 record(agent)
             });
             let changed = update.is_some();
@@ -940,10 +1724,12 @@ impl Agents {
         // Taken first: an agent met after the list was made is not in it, and not gone either.
         let tracked: Vec<_> = self.table().alive().map(|agent| (agent.id.clone(), agent.pid, agent.kind)).collect();
         let before = self.signs();
+        let listed_at = self.ports.clock.now();
         let Ok(processes) = self.ports.processes.list() else {
             self.table().unverified = true;
             return;
         };
+        self.remember_processes(&processes);
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let is_gone = |pid: Option<u32>, kind| match pid.and_then(|pid| by_pid.get(&pid)) {
             Some(process) => {
@@ -965,8 +1751,13 @@ impl Agents {
             }
         }
 
+        let title_versions = self.table().title_versions.clone();
         let places = places();
-        self.settle_in(&places);
+        for place in &places {
+            self.prefetch_terminals(&place.session, &[place.foreground]);
+        }
+        let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
+        self.settle_in(&lookup);
         let leaders = tops(&places);
         for process in processes.iter().filter(|process| recognize(&process.arguments).is_some()) {
             let found = match family(self.ports.processes.as_ref(), &by_pid, &leaders, process.pid) {
@@ -990,7 +1781,7 @@ impl Agents {
                     itself(self.ports.processes.as_ref(), &by_pid, root, kind),
                     kind,
                     None,
-                    &places,
+                    &lookup,
                     owner,
                 ),
                 None => Met::No,
@@ -1021,6 +1812,20 @@ impl Agents {
             })
             .collect();
 
+        for place in &places {
+            self.prefetch_terminals(&place.session, &[place.foreground]);
+        }
+        let cached_all: HashMap<SessionId, TerminalCache> = lock(&self.terminals).clone();
+        let flat: TerminalCache =
+            cached_all.values().flat_map(|cache| cache.iter().map(|(pid, entry)| (*pid, *entry))).collect();
+        let all_view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &flat };
+        // Asked before the table is locked, because keys and titles wait for it.
+        let leaders: HashSet<u32> = self.table().shell_leaders.keys().copied().collect();
+        let shell_starts: HashMap<u32, Option<u64>> = processes
+            .iter()
+            .filter(|process| leaders.contains(&process.pid) || is_shell(&process.arguments))
+            .map(|process| (process.pid, self.ports.processes.started(process.pid)))
+            .collect();
         let now = self.ports.clock.now();
         let mut table = self.table();
         table.unverified = false;
@@ -1029,8 +1834,29 @@ impl Agents {
         // What was found out before the last `assign` may be wrong by now.
         let is_current = table.assigned == before;
         let mut settled = false;
-        let Table { records, strays, .. } = &mut *table;
+        let changed_titles: HashSet<_> = table
+            .title_versions
+            .iter()
+            .filter(|(session, version)| title_versions.get(*session) != Some(*version))
+            .map(|(session, _)| session.clone())
+            .collect();
+        let Table { records, strays, front_since, .. } = &mut *table;
         for agent in records.values_mut().filter(|agent| agent.is_alive()) {
+            let place =
+                agent.session.as_ref().and_then(|session| places.iter().find(|place| &place.session == session));
+            if agent.session.as_ref().is_none_or(|session| !changed_titles.contains(session)) {
+                let in_front = place
+                    .and_then(|place| place.foreground)
+                    .is_some_and(|front| in_front_of(&all_view, agent, front, &processes));
+                if agent.in_front != in_front {
+                    settled = true;
+                    if in_front {
+                        let since = place.map(|place| place.title_at).filter(|at| *at > 0).unwrap_or(now);
+                        front_since.insert(agent.id.clone(), since);
+                    }
+                    agent.in_front = in_front;
+                }
+            }
             settled |= agent.status.settle(now, agent.session.is_some());
             let programs = agent.pid.and_then(|pid| nested.remove(&pid)).unwrap_or_default();
             settled |= agent.crew.programs(&programs, now);
@@ -1044,6 +1870,35 @@ impl Agents {
                 }
             }
         }
+        settled |= table.apply_held_titles(&all_view, now);
+        let early_sessions: Vec<_> = table.early.keys().cloned().collect();
+        for session in early_sessions {
+            settled |= table.apply_early_if_in_front(&all_view, &processes, &session, now);
+        }
+        let registered: HashSet<u32> =
+            table.records.values().filter(|agent| agent.is_alive()).filter_map(|agent| agent.pid).collect();
+        let mut shell_leaders = std::mem::take(&mut table.shell_leaders);
+        shell_leaders.retain(|pid, leader| {
+            by_pid.contains_key(pid)
+                && !registered.contains(pid)
+                && leader.started == shell_starts.get(pid).copied().flatten()
+        });
+        for process in processes.iter().filter(|process| is_shell(&process.arguments)) {
+            // Also one behind a relay, which can become an agent as well.
+            if let Some(place) = attached_place(self.ports.processes.as_ref(), &lookup, process.pid) {
+                let known = shell_leaders.get(&process.pid).map(|leader| leader.title.clone());
+                let title = if place.title_at <= listed_at { place.title.clone() } else { known.unwrap_or_default() };
+                shell_leaders.insert(
+                    process.pid,
+                    ShellLeader {
+                        seen_at: listed_at,
+                        started: shell_starts.get(&process.pid).copied().flatten(),
+                        title,
+                    },
+                );
+            }
+        }
+        table.shell_leaders = shell_leaders;
         drop(table);
         if settled {
             self.changes.announce();
@@ -1121,7 +1976,7 @@ impl Agents {
     pub fn follow(&self, moves: &[Move]) {
         let mut table = self.table();
         let mut changes = Vec::new();
-        let Table { records, itself, .. } = &mut *table;
+        let Table { records, itself, workspaces, .. } = &mut *table;
         let move_of = |workspace: Option<&WorkspaceId>| moves.iter().find(|own| workspace == Some(&own.workspace));
         for agent in records.values_mut() {
             // Subagents can work in another worktree than their agent, and have no process that tells where they are.
@@ -1134,10 +1989,22 @@ impl Agents {
             }
             if let Some(cwd) = own.rebased(&agent.cwd) {
                 agent.cwd = cwd;
+                agent.folders = folder_names(workspaces, agent);
                 changes.extend(record(agent));
             }
         }
         self.save(changes);
+    }
+
+    /// Remembers where workspaces are, so status reading stops folder names at the workspace root.
+    pub fn remember_workspaces(&self, workspaces: &[Workspace]) {
+        let mut table = self.table();
+        table.workspaces =
+            workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.path.as_path().to_path_buf())).collect();
+        let Table { records, workspaces: roots, .. } = &mut *table;
+        for agent in records.values_mut() {
+            agent.folders = folder_names(roots, agent);
+        }
     }
 
     /// Applies the current owner of each agent's folder. `owner` returns None when it cannot tell. `may_be_other`: could
@@ -1151,7 +2018,7 @@ impl Agents {
         let mut table = self.table();
         table.assigned += 1;
         let mut changes = Vec::new();
-        let Table { records, unplaced, itself, strays, .. } = &mut *table;
+        let Table { records, unplaced, itself, strays, workspaces, .. } = &mut *table;
         for agent in records.values_mut() {
             // Its folder was moved, or a folder above it, and only the process knows where to.
             if agent.is_alive()
@@ -1175,6 +2042,7 @@ impl Agents {
                 agent.workspace = workspace;
                 changes.extend(record(agent));
             }
+            agent.folders = folder_names(workspaces, agent);
         }
         let changed = !changes.is_empty();
         self.save(changes);
@@ -1184,16 +2052,55 @@ impl Agents {
         }
     }
 
+    fn remember_processes(&self, processes: &[Process]) {
+        let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
+        for process in processes {
+            if let Some(group) = self.ports.processes.group_of(process.pid) {
+                groups.entry(group).or_default().push(process.pid);
+            }
+        }
+        let mut table = self.table();
+        table.last_processes = processes.to_vec();
+        table.last_groups = groups;
+    }
+
+    fn dead_group_members(&self, session: &SessionId, front: Option<u32>) -> Vec<Process> {
+        let Some(front) = front else { return Vec::new() };
+        let table = self.table();
+        let living: Vec<_> = table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .collect();
+        if living.is_empty()
+            || living.iter().any(|agent| own_group_in_front(self.ports.processes.as_ref(), agent, front))
+        {
+            return Vec::new();
+        }
+        let Some(members) = table.last_groups.get(&front) else { return Vec::new() };
+        table.last_processes.iter().filter(|process| members.contains(&process.pid)).cloned().collect()
+    }
+
     /// The program in a terminal reported its status, or changed the title.
     pub fn heard(&self, session: &SessionId, signal: Signal) {
+        self.heard_at(session, signal, None);
+    }
+
+    pub fn heard_at(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
+        self.prefetch_terminals(session, &[front]);
         let now = self.ports.clock.now();
+        let members = self.dead_group_members(session, front);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let processes = &view as &dyn Processes;
         let mut table = self.table();
-        let changed = match table.in_session(session) {
-            Some(agent) => agent.status.apply(signal, Source::Program, now),
-            None => {
-                table.early.insert(session.clone(), signal);
-                false
-            }
+        let id = id_in_front(&table, processes, session, front, &members);
+        let changed = if let Some(id) = id {
+            table.early.remove(session);
+            table.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
+        } else {
+            table.early.insert(session.clone(), (signal, front, now, None, front.is_none()));
+            false
         };
         drop(table);
         if changed {
@@ -1201,19 +2108,441 @@ impl Agents {
         }
     }
 
-    /// Does the agent in this terminal wait for an answer?
-    pub fn is_asking(&self, session: &SessionId) -> bool {
-        self.table().in_session(session).is_some_and(|agent| agent.is_asking())
+    pub fn heard_unsure(&self, session: &SessionId, signal: Signal, front: Option<u32>, after: Option<u32>) {
+        self.prefetch_terminals(session, &[front, after]);
+        let now = self.ports.clock.now();
+        let front_members = self.dead_group_members(session, front);
+        let after_members = self.dead_group_members(session, after);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let processes = &view as &dyn Processes;
+        let mut table = self.table();
+        let mut id = None;
+        if let Some(front) = front {
+            id = id_in_front(&table, processes, session, Some(front), &front_members);
+        }
+        if id.is_none()
+            && let Some(after) = after
+        {
+            id = id_in_front(&table, processes, session, Some(after), &after_members);
+        }
+        let stored = after.or(front);
+        if id.is_none() && stored.is_none() {
+            id = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session) && agent.in_front)
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+        }
+        let changed = if let Some(id) = id {
+            table.early.remove(session);
+            table.records.get_mut(&id).is_some_and(|agent| agent.status.apply(signal, Source::Program, now))
+        } else {
+            let living: Vec<_> = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .map(|agent| agent.id.clone())
+                .collect();
+            let for_agent = (stored.is_none() && living.len() == 1).then(|| living[0].clone());
+            table.early.insert(session.clone(), (signal, stored, now, for_agent, false));
+            false
+        };
+        drop(table);
+        if changed {
+            self.changes.announce();
+        }
     }
 
-    pub fn titled(&self, session: &SessionId, title: &str) {
-        let now = self.ports.clock.now();
-        // The caller announces the new title anyway.
-        if let Some(agent) = self.table().in_session(session)
-            && let Some(signal) = read_title(agent.kind, title)
-        {
-            agent.status.apply(signal, Source::Title, now);
+    /// The agent that a key reaches.
+    pub fn id_at(&self, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
+        if front.is_none() {
+            return self.table().in_session(session).map(|agent| agent.id.clone());
         }
+        self.prefetch_terminals(session, &[front]);
+        let members = self.dead_group_members(session, front);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let table = self.table();
+        id_in_front(&table, &view, session, front, &members)
+    }
+
+    pub fn interrupt_agent(&self, id: &AgentId, ctrl_c: bool) {
+        let now = self.ports.clock.now();
+        if let Some(agent) = self.table().records.get_mut(id) {
+            agent.status.interrupt_key(now, ctrl_c);
+        }
+    }
+
+    /// Does the agent in this terminal wait for an answer?
+    pub fn is_asking(&self, session: &SessionId) -> bool {
+        self.is_asking_at(session, None)
+    }
+
+    pub fn is_asking_at(&self, session: &SessionId, front: Option<u32>) -> bool {
+        self.prefetch_terminals(session, &[front]);
+        let members = self.dead_group_members(session, front);
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let mut table = self.table();
+        table.in_session_at(session, front, &view, &members).is_some_and(|agent| agent.is_asking())
+    }
+
+    fn choose_title_owner(
+        &self,
+        table: &mut Table,
+        session: &SessionId,
+        claim: &TitleClaim<'_>,
+        processes: &dyn Processes,
+    ) -> (Option<AgentId>, bool) {
+        let snapshot = &table.last_processes;
+        let groups = &table.last_groups;
+        let front_since = &table.front_since;
+        let known_marked = table.marked_titles.get(session).cloned();
+        let chosen = table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .filter(|agent| {
+                claim.front.is_some_and(|front| {
+                    let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                    let known_content =
+                        known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == claim.title.trim());
+                    (claim.fresh || title_has_own_mark(agent.kind, claim.title) || known_content || agent.in_front)
+                        && title_front_matches(processes, snapshot, groups, agent, front, claim.title)
+                        && title_is_owned(
+                            agent.kind,
+                            &TitleCheck {
+                                title: claim.title,
+                                title_at: claim.title_at,
+                                in_front: true,
+                                began_at: start,
+                                fresh: claim.fresh,
+                                known_start: agent.pid_since.is_some(),
+                                known_content,
+                            },
+                        )
+                })
+            })
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        let mut changed = false;
+        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            let owner = chosen.as_ref() == Some(&agent.id);
+            changed |= agent.title_owner != owner;
+            agent.title_owner = owner;
+        }
+        (chosen, changed)
+    }
+
+    pub fn titled(&self, session: &SessionId, title: &str, front: Option<u32>, leader: Option<u32>, now: Millis) {
+        self.titled_at(session, title, front, leader, now, now);
+    }
+
+    pub fn titled_at(
+        &self,
+        session: &SessionId,
+        title: &str,
+        front: Option<u32>,
+        _leader: Option<u32>,
+        now: Millis,
+        title_at: Millis,
+    ) {
+        // The caller announces the new title anyway.
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let processes = &view as &dyn Processes;
+        let mut table = self.table();
+        *table.title_versions.entry(session.clone()).or_default() += 1;
+        table.held_titles.remove(session);
+        {
+            let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
+            if let Some(front) = front {
+                for agent in records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+                    let in_front = in_front_with_groups(processes, last_processes, last_groups, agent, front);
+                    if in_front && !agent.in_front {
+                        front_since.insert(agent.id.clone(), title_at);
+                    }
+                    agent.in_front = in_front;
+                }
+            }
+        }
+        let known_marked = table.marked_titles.get(session).cloned();
+        let claim = TitleClaim { title, title_at, front, fresh: true };
+        let (chosen, _) = self.choose_title_owner(&mut table, session, &claim, processes);
+        let mut applied = chosen.is_some();
+        let mut applied_id = chosen.clone();
+        let mut held = false;
+        if chosen.is_none()
+            && let Some(front) = front
+        {
+            let owner = table
+                .records
+                .values()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .filter(|agent| {
+                    let live = agent
+                        .pid
+                        .is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
+                    title_may_be_unmarked(agent.kind)
+                        && !title_has_own_mark(agent.kind, title)
+                        && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
+                        && live
+                        && title_front_matches(
+                            processes,
+                            &table.last_processes,
+                            &table.last_groups,
+                            agent,
+                            front,
+                            title,
+                        )
+                })
+                .max_by_key(|agent| agent.started_at)
+                .map(|agent| agent.id.clone());
+            if let Some(owner) = owner {
+                table
+                    .held_titles
+                    .insert(session.clone(), HeldTitle { title: title.to_owned(), title_at, front, owner });
+                held = true;
+            }
+        }
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
+            agent.title_applied_at = title_at;
+            if let Some(signal) = read_agent_title(agent, title) {
+                agent.status.apply(signal, Source::Title, now);
+            }
+        } else if let Some(front) = front {
+            let known = {
+                let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
+                records
+                    .values_mut()
+                    .filter(|agent| {
+                        let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                        agent.is_alive()
+                            && agent.session.as_ref() == Some(session)
+                            && title_at >= start.saturating_add(OWN_TITLE_DELAY)
+                            && title_front_matches(processes, last_processes, last_groups, agent, front, title)
+                    })
+                    .max_by_key(|agent| agent.started_at)
+                    .map(|agent| agent.id.clone())
+            };
+            if let Some(agent) = known.and_then(|id| table.records.get_mut(&id))
+                && let Some(signal) = read_agent_title(agent, title)
+            {
+                agent.title_applied_at = title_at;
+                agent.status.apply(signal, Source::Title, now);
+                applied = true;
+                applied_id = Some(agent.id.clone());
+            }
+        } else {
+            // Without a foreground group, as when the terminal cannot say, trust the title as before.
+            let newest = table
+                .records
+                .values_mut()
+                .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+                .max_by_key(|agent| (agent.in_front, agent.started_at));
+            if let Some(agent) = newest
+                && let Some(signal) = read_agent_title(agent, title)
+            {
+                agent.status.apply(signal, Source::Title, now);
+                applied = true;
+                applied_id = Some(agent.id.clone());
+            }
+        }
+        if let Some(id) = applied_id {
+            let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            let known_same = known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim());
+            if marked {
+                if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
+                    table.marked_titles.insert(session.clone(), entry);
+                }
+            } else if !known_same {
+                table.marked_titles.remove(session);
+            }
+            if let Some(agent) = table.records.get_mut(&id) {
+                agent.title_seen = !marked && known_same;
+            }
+        } else if !held {
+            table.marked_titles.remove(session);
+        }
+        if !applied && !held {
+            let own = |agent: &&mut Agent| agent.is_alive() && agent.session.as_ref() == Some(session);
+            for agent in table.records.values_mut().filter(own) {
+                agent.status.forget_title_work();
+            }
+        }
+        let _ = table.apply_early_if_in_front(processes, &[], session, now);
+    }
+
+    /// Gives an unstable title a second chance with the group sampled after the read, when it carries the agent's mark.
+    pub fn titled_after(
+        &self,
+        session: &SessionId,
+        title: &str,
+        front: u32,
+        trying: TitleTry,
+        now: Millis,
+        title_at: Millis,
+    ) -> bool {
+        let (allow_unmarked, before) = match trying {
+            TitleTry::First => (false, None),
+            TitleTry::After { before } => (true, before),
+        };
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let processes = &view as &dyn Processes;
+        let marked = {
+            let table = self.table();
+            table.records.values().any(|agent| {
+                agent.is_alive()
+                    && agent.session.as_ref() == Some(session)
+                    && title_has_own_mark(agent.kind, title)
+                    && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
+            })
+        };
+        if marked {
+            self.titled_at(session, title, Some(front), None, now, title_at);
+            return true;
+        }
+        if !allow_unmarked {
+            return false;
+        }
+        let mut table = self.table();
+        let owner = table
+            .records
+            .values()
+            .filter(|agent| agent.is_alive() && agent.session.as_ref() == Some(session))
+            .filter(|agent| {
+                title_may_be_unmarked(agent.kind)
+                    && !title_has_own_mark(agent.kind, title)
+                    && (!looks_like_shell_title(agent.kind, title) || title_matches_folder(agent, title))
+                    && title_front_matches(processes, &table.last_processes, &table.last_groups, agent, front, title)
+                    && before.is_none_or(|before| {
+                        !leader_readable(processes, before)
+                            || title_front_matches(
+                                processes,
+                                &table.last_processes,
+                                &table.last_groups,
+                                agent,
+                                before,
+                                title,
+                            )
+                    })
+            })
+            .max_by_key(|agent| agent.started_at)
+            .map(|agent| agent.id.clone());
+        let Some(owner) = owner else { return false };
+        *table.title_versions.entry(session.clone()).or_default() += 1;
+        let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
+        for agent in records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            agent.title_owner = false;
+            // A look that runs now leaves this to the title, and drops a title whose agent is not in front.
+            let in_front = in_front_with_groups(processes, last_processes, last_groups, agent, front);
+            if in_front && !agent.in_front {
+                front_since.insert(agent.id.clone(), title_at);
+            }
+            agent.in_front = in_front;
+        }
+        table.held_titles.insert(session.clone(), HeldTitle { title: title.to_owned(), title_at, front, owner });
+        true
+    }
+
+    /// A title whose foreground group changed while it was read names no agent and sets no status.
+    pub fn titled_unknown(&self, session: &SessionId) {
+        let mut table = self.table();
+        *table.title_versions.entry(session.clone()).or_default() += 1;
+        table.held_titles.remove(session);
+        table.marked_titles.remove(session);
+        for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+            agent.title_owner = false;
+            agent.status.forget_title_work();
+        }
+    }
+
+    /// Gives the title to the agent that was in front when it was written, after a scan finds a new agent.
+    pub fn claim_title(&self, session: &SessionId, title: &str, title_at: Millis, title_front: Option<u32>) -> bool {
+        let cached = self.cached(session);
+        let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
+        let processes = &view as &dyn Processes;
+        let mut table = self.table();
+        if table.records.values().any(|agent| {
+            agent.is_alive()
+                && agent.session.as_ref() == Some(session)
+                && (agent.title_applied_at > title_at || agent.title_owner && agent.title_applied_at == title_at)
+        }) {
+            return false;
+        }
+        let now = self.ports.clock.now();
+        let known_marked = table.marked_titles.get(session).cloned();
+        let claim = TitleClaim { title, title_at, front: title_front, fresh: false };
+        let (chosen, mut changed) = self.choose_title_owner(&mut table, session, &claim, processes);
+        let mut applied_id = chosen.clone();
+        if let Some(agent) = chosen.as_ref().and_then(|id| table.records.get_mut(id)) {
+            if agent.title_applied_at != title_at {
+                if let Some(signal) = read_agent_title(agent, title) {
+                    changed |= agent.status.apply(signal, Source::Title, now);
+                }
+                agent.title_applied_at = title_at;
+            }
+        } else if let Some(front) = title_front {
+            let known = {
+                let Table { records, last_processes, last_groups, front_since, .. } = &mut *table;
+                records
+                    .values_mut()
+                    .filter(|agent| {
+                        let start = agent.began_at.max(front_since.get(&agent.id).copied().unwrap_or(0));
+                        let known_content =
+                            known_marked.as_ref().is_some_and(|(id, text)| *id == agent.id && text == title.trim());
+                        let folder_match =
+                            agent_folders(agent).iter().any(|folder| folder_matches(title.trim(), folder));
+                        agent.is_alive()
+                            && agent.session.as_ref() == Some(session)
+                            && agent.title_applied_at != title_at
+                            && title_at >= start
+                            && (title_at >= start.saturating_add(OWN_TITLE_DELAY) || known_content || folder_match)
+                            && (title_may_be_unmarked(agent.kind)
+                                || title_has_own_mark(agent.kind, title)
+                                || known_content)
+                            && (title_has_own_mark(agent.kind, title)
+                                || known_content
+                                || folder_match
+                                || agent.in_front && !looks_like_shell_title(agent.kind, title))
+                            && title_front_matches(processes, last_processes, last_groups, agent, front, title)
+                    })
+                    .max_by_key(|agent| agent.started_at)
+                    .map(|agent| agent.id.clone())
+            };
+            if let Some(id) = known {
+                for other in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
+                    let owner = other.id == id;
+                    changed |= other.title_owner != owner;
+                    other.title_owner = owner;
+                }
+                if let Some(agent) = table.records.get_mut(&id) {
+                    if let Some(signal) = read_agent_title(agent, title) {
+                        changed |= agent.status.apply(signal, Source::Title, now);
+                    }
+                    agent.title_applied_at = title_at;
+                }
+                applied_id = Some(id);
+            }
+        }
+        if let Some(id) = applied_id {
+            let marked = table.records.get(&id).is_some_and(|agent| title_has_own_mark(agent.kind, title));
+            let known_same = known_marked.as_ref().is_some_and(|(owner, text)| *owner == id && text == title.trim());
+            if marked {
+                if let Some(entry) = table.records.get(&id).and_then(|agent| marked_title(agent, title)) {
+                    table.marked_titles.insert(session.clone(), entry);
+                }
+            } else if !known_same {
+                table.marked_titles.remove(session);
+            }
+            if let Some(agent) = table.records.get_mut(&id) {
+                agent.title_seen = !marked && known_same;
+            }
+        }
+        changed
     }
 
     /// The user pressed Escape or Ctrl-C in a terminal.
@@ -1253,6 +2582,10 @@ impl Agents {
     pub fn forget(&self, session: &SessionId) {
         let mut table = self.table();
         table.early.remove(session);
+        table.title_versions.remove(session);
+        table.held_titles.remove(session);
+        table.marked_titles.remove(session);
+        lock(&self.terminals).remove(session);
         let (mut changes, mut lost) = (Vec::new(), Vec::new());
         table.records.retain(|id, agent| {
             let theirs = agent.session.as_ref() == Some(session);

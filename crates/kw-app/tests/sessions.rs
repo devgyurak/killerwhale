@@ -13,6 +13,7 @@ use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
 use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
+use kw_core::agent::{Activity, Need, Outcome, Signal};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -26,6 +27,7 @@ struct Setup {
     terminals: Arc<FakeTerminals>,
     processes: Arc<FakeProcesses>,
     files: Arc<MovedFolders>,
+    clock: Arc<SetClock>,
 }
 
 fn setup() -> Setup {
@@ -33,11 +35,12 @@ fn setup() -> Setup {
     let processes = Arc::new(FakeProcesses::default());
     processes.clear();
     let files = Arc::new(MovedFolders::default());
+    let clock = Arc::new(SetClock::default());
     let ports = SessionPorts {
         store: Arc::new(MemoryStore::default()),
         screens: Arc::new(MemoryScreens::default()),
         terminals: terminals.clone(),
-        clock: Arc::new(SetClock::default()),
+        clock: clock.clone(),
         ids: Arc::new(Counter::default()),
         processes: processes.clone(),
         files: files.clone(),
@@ -51,7 +54,7 @@ fn setup() -> Setup {
     let sessions = Arc::new(Sessions::open(ports, agents, Arc::new(Changes::default()), Vec::new()).unwrap());
     // The engine looks for agents before it counts. Without a look nobody can tell how many there are.
     sessions.agents().scan(&Vec::new, &|_| None);
-    Setup { sessions, terminals, processes, files }
+    Setup { sessions, terminals, processes, files, clock }
 }
 
 fn place(id: &WorkspaceId, path: &str) -> Workspace {
@@ -94,6 +97,25 @@ fn exit(screen: &str) -> TerminalNotice {
 
 fn working(terminals: u32, outside: u32) -> Known<Working> {
     Known::Yes(Working { terminals, outside })
+}
+
+fn send_terminal_notice(s: &Setup, notice: TerminalNotice) {
+    let sinks = s.terminals.sinks.lock().unwrap();
+    (sinks[0])(notice);
+}
+
+/// A stable title notice sampled at the fake clock and terminal foreground, as the terminal would send it.
+fn send_title(s: &Setup, title: &str) {
+    send_terminal_notice(
+        s,
+        TerminalNotice::TitleAt {
+            title: title.into(),
+            foreground: Some(s.terminals.front.load(Ordering::SeqCst)),
+            after: None,
+            stable: true,
+            at: s.clock.0.load(Ordering::SeqCst),
+        },
+    );
 }
 
 #[test]
@@ -621,4 +643,534 @@ fn given_terminal_the_user_has_ended_when_the_daemon_ends_before_it_is_gone_then
     // Then
     let states = ids.map(|id| s.sessions.get(&id).unwrap().is_cut_off());
     assert_eq!(states, [false, true]);
+}
+
+#[test]
+fn given_title_written_after_the_process_started_when_notice_arrives_then_the_agent_owns_it_and_time_is_kept() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_title(&s, "✳ Fix login");
+
+    // Then
+    s.sessions.claim_titles();
+    let stored = s.sessions.get(&session.id).unwrap();
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(!agent.title_owner);
+    assert_eq!((stored.title.as_str(), stored.title_at), ("✳ Fix login", 100_000));
+    assert!(after.title_owner);
+}
+
+#[test]
+fn given_title_written_before_the_agent_was_discovered_when_it_is_found_then_it_owns_the_title() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_title(&s, "✳ Fix login");
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
+
+    // Then
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(agent.title_owner);
+}
+
+#[test]
+fn given_title_written_before_the_process_started_when_the_agent_is_found_then_it_does_not_own_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(500, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_title(&s, "✳ Old task");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
+
+    // Then
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(!agent.title_owner);
+    assert_eq!(agent.status.activity, Activity::Unknown);
+}
+
+#[test]
+fn given_running_terminal_with_a_title_when_it_restarts_then_the_title_and_its_time_are_cleared() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    send_title(&s, "✳ Fix login");
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(0), screen: None });
+
+    // When
+    let again = s.sessions.restart(&session.id, "/w/app".into(), None, None, None).unwrap();
+
+    // Then
+    assert_eq!((again.title.as_str(), again.title_at), ("", 0));
+}
+
+/// The process of the agent began at 1000 ms.
+#[rstest]
+#[case::while_the_shell_is_in_front(LEADER, 50_000, false)]
+#[case::before_the_agent_began(200, 999, false)]
+#[case::in_the_first_moments_of_the_agent(200, 1_099, false)]
+#[case::by_the_agent(200, 1_100, true)]
+fn given_unmarked_title_written_before_discovery_when_the_agent_is_found_then_it_owns_only_its_own(
+    #[case] front: u32,
+    #[case] written_at: u64,
+    #[case] expected: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(written_at, Ordering::SeqCst);
+    s.terminals.front.store(front, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+
+    // When
+    send_title(&s, "Fix login");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.sessions.claim_titles();
+
+    // Then
+    assert_eq!(s.sessions.agents().all().remove(0).title_owner, expected);
+}
+
+#[test]
+fn given_agent_owns_the_title_when_the_shell_writes_a_new_one_then_it_loses_ownership() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_title(&s, "✳ Fix login");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+    assert!(agent.title_owner);
+
+    // When
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    send_title(&s, "vim main.rs");
+
+    // Then
+    s.sessions.claim_titles();
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(!after.title_owner);
+}
+
+#[test]
+fn given_an_older_agent_in_front_when_it_writes_the_title_then_only_it_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(201, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let older = s.sessions.agents().all().into_iter().find(|agent| agent.pid == Some(200)).unwrap();
+    let newer = s.sessions.agents().all().into_iter().find(|agent| agent.pid == Some(201)).unwrap();
+
+    // When
+    send_title(&s, "✳ Fix login");
+    s.sessions.claim_titles();
+
+    // Then
+    assert!(s.sessions.agents().get(&older.id).unwrap().title_owner);
+    assert!(!s.sessions.agents().get(&newer.id).unwrap().title_owner);
+}
+
+#[test]
+fn given_suspended_codex_when_the_shell_writes_a_title_then_its_status_stays() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_title(&s, "⠹ Fix login");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let working = s.sessions.agents().all().remove(0).status.activity;
+
+    // When
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    send_title(&s, "shop (main)");
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert_eq!((working, after.status.activity), (Activity::Working, Activity::Working));
+}
+
+#[test]
+fn given_stable_title_notice_when_it_arrives_then_the_agent_owns_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "✳ Fix login".into(),
+            foreground: Some(200),
+            after: None,
+            stable: true,
+            at: 100_000,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(after.title_owner);
+}
+
+#[test]
+fn given_unstable_title_notice_when_it_arrives_then_the_agent_loses_ownership_and_status() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_title(&s, "⠂ Fix login");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let owner = s.sessions.agents().all().remove(0).title_owner;
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "shop (main)".into(),
+            foreground: Some(200),
+            after: None,
+            stable: false,
+            at: 100_000,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(owner);
+    assert!(!after.title_owner);
+    assert_eq!(after.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_unstable_title_with_marked_after_group_when_it_arrives_then_ownership_recovers() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_title(&s, "⠂ Fix login");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "✳ Fix login".into(),
+            foreground: Some(999),
+            after: Some(200),
+            stable: false,
+            at: 100_000,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Done(Outcome::Completed));
+}
+
+#[test]
+fn given_unstable_title_with_marked_before_group_when_it_arrives_then_ownership_recovers() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    send_title(&s, "⠂ Fix login");
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "✳ Fix login".into(),
+            foreground: Some(200),
+            after: Some(999),
+            stable: false,
+            at: 100_000,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Done(Outcome::Completed));
+}
+
+#[test]
+fn given_unstable_unmarked_title_with_the_shell_in_front_before_when_it_arrives_then_the_agent_does_not_get_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    send_title(&s, "⠹ Fix login");
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::TitleAt {
+            title: "./start.sh --fast".into(),
+            foreground: Some(LEADER),
+            after: Some(200),
+            stable: false,
+            at: 100_000,
+        },
+    );
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(!after.title_owner);
+    assert_eq!(after.status.activity, Activity::Working);
+}
+
+#[test]
+fn given_unmarked_title_in_a_folder_named_like_a_shell_word_when_it_returns_then_it_is_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/wait");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
+
+    // When
+    send_title(&s, "wait");
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Idle);
+}
+
+#[test]
+fn given_child_program_spinner_title_when_it_is_in_front_then_it_does_not_name_the_agent() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.processes.run(300, 200, LEADER, "npm run dev", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(300, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // When
+    send_title(&s, "⠋ Installing packages");
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(!after.title_owner);
+    assert_eq!(after.title_applied_at, 0);
+}
+
+#[test]
+fn given_unmarked_title_after_returning_to_the_foreground_when_scanned_later_then_it_is_claimed() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
+
+    // When
+    send_title(&s, "Fix login | shop");
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.status.activity, Activity::Idle);
+}
+
+#[test]
+fn given_held_title_when_a_newer_title_applies_then_the_old_hold_is_dropped() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    send_title(&s, "Fix one | shop");
+
+    // When
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    send_title(&s, "Fix two | shop");
+    s.clock.0.store(102_000, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+
+    // Then
+    let after = s.sessions.agents().all().remove(0);
+    assert!(after.title_owner);
+    assert_eq!(after.title_applied_at, 101_000);
+}
+
+#[test]
+fn given_unstable_program_report_when_agent_is_suspended_then_it_does_not_receive_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::ProgramAt {
+            signal: Signal::NeedsYou(Need::Permission),
+            foreground: Some(999),
+            after: None,
+            stable: false,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert!(!matches!(after.status.activity, Activity::NeedsYou(_)));
+}
+
+#[rstest]
+#[case::report(
+    TerminalNotice::ProgramAt {
+        signal: Signal::NeedsYou(Need::Permission), foreground: Some(300), after: Some(LEADER), stable: false,
+    },
+    Activity::NeedsYou(Need::Permission),
+)]
+#[case::marked_title(
+    TerminalNotice::TitleAt {
+        title: "Codex | Action Required".into(), foreground: Some(300), after: Some(LEADER), stable: false, at: 200_000,
+    },
+    Activity::NeedsYou(Need::Permission),
+)]
+fn given_agent_behind_a_relay_when_the_relay_leaves_the_front_during_a_read_then_the_agent_receives_it(
+    #[case] notice: TerminalNotice,
+    #[case] expected: Activity,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null codex", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(300, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+
+    // When
+    send_terminal_notice(&s, notice);
+
+    // Then
+    assert_eq!(s.sessions.agents().get(&agent.id).unwrap().status.activity, expected);
+}
+
+#[test]
+fn given_unstable_program_report_when_the_after_group_is_the_agents_then_it_receives_it() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(200, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+
+    // When
+    send_terminal_notice(
+        &s,
+        TerminalNotice::ProgramAt {
+            signal: Signal::NeedsYou(Need::Permission),
+            foreground: Some(999),
+            after: Some(200),
+            stable: false,
+        },
+    );
+
+    // Then
+    let after = s.sessions.agents().get(&agent.id).unwrap();
+    assert_eq!(after.status.activity, Activity::NeedsYou(Need::Permission));
 }

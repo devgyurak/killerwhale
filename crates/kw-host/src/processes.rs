@@ -17,6 +17,16 @@ use kw_app::ports::{Process, Processes, TerminalUse};
 
 pub struct SystemProcesses;
 
+#[cfg(target_os = "linux")]
+fn parent(pid: u32) -> Option<u32> {
+    stat(pid)?.1.get(1)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn parent(pid: u32) -> Option<u32> {
+    about(pid).ok().flatten().map(|info| info.pbsi_ppid)
+}
+
 /// Both are 0 for a part of the Linux kernel, and for a program that came from outside our container. `rustix` takes that for
 /// impossible, and panics.
 #[cfg(target_os = "linux")]
@@ -52,6 +62,10 @@ impl Processes for SystemProcesses {
         Some(group_and_session(pid)?.0)
     }
 
+    fn parent_of(&self, pid: u32) -> Option<u32> {
+        parent(pid)
+    }
+
     fn started(&self, pid: u32) -> Option<u64> {
         started(pid)
     }
@@ -83,6 +97,10 @@ fn split_arguments<'a>(texts: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
     arguments
 }
 
+/// What macOS tells instead of the terminal of a program that has none.
+#[cfg(target_os = "macos")]
+const NO_DEVICE: u32 = u32::MAX;
+
 /// Process group, the one that has the terminal, and the terminal itself.
 #[cfg(target_os = "linux")]
 fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
@@ -99,6 +117,18 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
+    if let Some(info) = details(pid) {
+        if info.e_tdev == NO_DEVICE {
+            return None;
+        }
+        if let Some(path) = device_path(info.e_tdev) {
+            return Some((info.pbi_pgid, info.e_tpgid, path));
+        }
+    }
+    // A program that has ended cannot be in `ps` any more, and starting it for every question would only cost time.
+    if matches!(about(pid), Ok(None)) {
+        return None;
+    }
     let mut ps = std::process::Command::new("/bin/ps");
     ps.args(["-o", "pgid=,tpgid=,tty=", "-p", &pid.to_string()]).env_clear();
     let output = output_of(&mut ps, std::time::Duration::from_secs(5)).ok()?;
@@ -107,6 +137,26 @@ fn terminal(pid: u32) -> Option<(u32, u32, PathBuf)> {
     let (group, foreground) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
     let name = words.next().filter(|name| !name.contains('?'))?;
     Some((group, foreground, std::path::Path::new("/dev").join(name)))
+}
+
+/// The `/dev` path of a character device, remembered after a look because it changes no more.
+#[cfg(target_os = "macos")]
+fn device_path(device: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    static PATHS: LazyLock<Mutex<HashMap<u32, PathBuf>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(known) = PATHS.lock().unwrap_or_else(PoisonError::into_inner).get(&device) {
+        return Some(known.clone());
+    }
+    let found = std::fs::read_dir("/dev").ok().and_then(|entries| {
+        entries.filter_map(|entry| entry.ok()).find_map(|entry| {
+            let path = entry.path();
+            let metadata = path.metadata().ok()?;
+            (metadata.rdev() == u64::from(device)).then_some(path)
+        })
+    })?;
+    PATHS.lock().unwrap_or_else(PoisonError::into_inner).insert(device, found.clone());
+    Some(found)
 }
 
 /// Name and other fields of `/proc/<pid>/stat`: `pid (name) state parent group session terminal …`. The name may contain
@@ -127,9 +177,20 @@ fn started(pid: u32) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn began(pid: u32) -> Option<SystemTime> {
+    let since_start = started(pid)? as f64 / rustix::param::clock_ticks_per_second() as f64;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let boottime = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let uptime = boottime.tv_sec as f64 + boottime.tv_nsec as f64 / 1_000_000_000.0;
+    if since_start <= uptime
+        && let Ok(age) = Duration::try_from_secs_f64(uptime - since_start)
+        && let Some(elapsed) = now.checked_sub(age)
+        && let Some(began) = SystemTime::UNIX_EPOCH.checked_add(elapsed)
+    {
+        return Some(began);
+    }
     let computer = std::fs::read_to_string("/proc/stat").ok()?;
-    let booted = computer.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()?;
-    let after = Duration::from_secs(started(pid)? / rustix::param::clock_ticks_per_second());
+    let booted: u64 = computer.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()?;
+    let after = Duration::try_from_secs_f64(since_start).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(booted) + after)
 }
 
@@ -290,7 +351,6 @@ fn about(pid: u32) -> Result<Option<libc::proc_bsdshortinfo>> {
 /// Only for programs of our own user. The others are believed.
 #[cfg(target_os = "macos")]
 fn has_lost_terminal(pid: u32) -> bool {
-    const NO_DEVICE: u32 = u32::MAX;
     details(pid).is_some_and(|info| info.e_tdev == NO_DEVICE)
 }
 

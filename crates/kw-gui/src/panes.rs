@@ -9,7 +9,6 @@ use gpui::{
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{FailureKind, Request};
-use kw_core::agent::Agent;
 use kw_core::graph::NodeState;
 use kw_core::id::SessionId;
 use kw_core::layout::{Axis, Content, Edge, Group, GroupId, Layout, Node, Tab, TabId};
@@ -71,10 +70,21 @@ pub fn edge_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<Edge> 
 
 /// What a terminal is called: by the user, by its program, or by what it runs.
 pub fn title(session: &Session) -> String {
-    let program = session.command.first().and_then(|program| program.rsplit('/').next());
     let own = session.name.as_deref().or(Some(session.title.trim())).filter(|name| !name.is_empty());
+    fallback_title(session, own.map(str::to_owned))
+}
+
+/// The tab of an agent that has ended, without the mark the agent put in its title.
+pub fn title_without_marks(session: &Session) -> String {
+    let plain = kw_core::agent::plain_title(&session.title);
+    let own = session.name.as_deref().filter(|name| !name.is_empty()).map(str::to_owned);
+    fallback_title(session, own.or_else(|| (!plain.is_empty()).then_some(plain)))
+}
+
+fn fallback_title(session: &Session, own: Option<String>) -> String {
+    let program = session.command.first().and_then(|program| program.rsplit('/').next());
     let folder = session.cwd.file_name().map(|name| name.to_string_lossy().into_owned());
-    own.or(program).map(str::to_owned).or(folder).unwrap_or_else(|| t!("shell").to_owned())
+    own.or_else(|| program.map(str::to_owned)).or(folder).unwrap_or_else(|| t!("shell").to_owned())
 }
 
 impl Shell {
@@ -400,14 +410,10 @@ impl Shell {
             Content::Review(scope) => (name_of(scope), None),
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
-                let own = store.state.agents.iter().filter(|agent| agent.session.as_ref() == Some(session));
-                let agent = own.filter(|agent| agent.is_alive()).max_by_key(|agent| agent.started_at);
-                let session = store.state.sessions.iter().find(|s| s.id == *session);
-                let name = session.map(title).unwrap_or_default();
-                let given = session.and_then(|session| session.name.clone()).filter(|name| !name.is_empty());
+                let known = store.state.sessions.iter().find(|known| known.id == *session);
+                let agent = known.and_then(|known| store.tab_agent(known));
+                let label = known.map(|session| store.tab_title(session)).unwrap_or_default();
                 kind = agent.map(|agent| agent.kind);
-                let own = |agent: &Agent| agent.task.clone().unwrap_or_else(|| agent.kind.label().to_owned());
-                let label = given.unwrap_or_else(|| agent.map_or(name, own));
                 (label, agent.map(state_of))
             }
         };

@@ -14,7 +14,11 @@ pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
 pub use status::{Activity, Call, LONG_SILENCE, Need, Outcome, Signal, Source, Status, ToolChange};
-pub use title::{read_title, title_shows_questions, title_shows_rest};
+pub use title::{
+    folder_matches, looks_like_shell_title, plain_title, read_title, read_title_in_folders, summary, summary_with,
+    title_has_brand, title_has_distinct_mark, title_has_own_mark, title_marks_agent, title_shows_questions,
+    title_shows_rest,
+};
 
 use crate::id::{AgentId, SessionId, WorkspaceId};
 use crate::path::any_path;
@@ -44,6 +48,26 @@ pub struct Agent {
     pub task: Option<String>,
     pub status: Status,
     pub started_at: Millis,
+    /// When its process began, in milliseconds since the Unix epoch; the discovery time when the system does not tell.
+    /// After `exec` the system tells when the shell began. Then it is the discovery time, or that of the last look at the
+    /// shell when the title of the agent was there already.
+    #[serde(default)]
+    pub began_at: Millis,
+    /// Whether the terminal title was last written while this agent was in front. Never stored.
+    #[serde(default)]
+    pub title_owner: bool,
+    /// Whether this agent is in the foreground of its terminal now. Never stored.
+    #[serde(default)]
+    pub in_front: bool,
+    /// The title timestamp last applied to this agent. Never stored.
+    #[serde(default)]
+    pub title_applied_at: Millis,
+    /// Folder names from its folder up to the workspace root, for reading state-like title segments. Never stored.
+    #[serde(skip)]
+    pub folders: Vec<String>,
+    /// The last title was unmarked but matched a previously marked title's text. Never stored.
+    #[serde(default)]
+    pub title_seen: bool,
     /// Set when the program is gone. The record stays while its terminal does, so it can be resumed.
     pub ended_at: Option<Millis>,
     /// It was running when the daemon went away. Its terminal continues the conversation when it is started again.

@@ -17,11 +17,12 @@ use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kw_app::ports::{
     Attachment, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
+use kw_core::project::Millis;
 use kw_core::session::GridSize;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
@@ -61,7 +62,13 @@ pub fn wait_for_terminations(timeout: Duration) {
 }
 
 enum Request {
-    Output(Vec<u8>),
+    Output {
+        bytes: Vec<u8>,
+        foreground: Option<u32>,
+        after: Option<u32>,
+        stable: bool,
+        at: Millis,
+    },
     /// To the size that is wanted by then.
     Resize,
     Attach(SyncSender<Result<Attachment, TerminalError>>),
@@ -133,6 +140,11 @@ fn send_hangup(group: Pid) {
 }
 
 impl Shared {
+    fn foreground(&self) -> Option<u32> {
+        let group = rustix::termios::tcgetpgrp(&self.master).ok()?;
+        u32::try_from(group.as_raw_nonzero().get()).ok()
+    }
+
     fn new(
         master: OwnedFd,
         child: Option<Pid>,
@@ -238,14 +250,28 @@ fn wait_ready(shared: &Shared, woken: &UnixStream, interest: PollFlags) -> bool 
     }
 }
 
+fn now_millis() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(0))
+}
+
 fn read_output(shared: &Shared, woken: &UnixStream) {
     let mut buffer = vec![0; READ_CHUNK];
     while wait_ready(shared, woken, PollFlags::IN) {
         shared.reading.store(true, Ordering::SeqCst);
+        let foreground = shared.foreground();
+        let at = now_millis();
         match rustix::io::read(&shared.master, &mut buffer) {
             Ok(0) => break,
             Ok(size) => {
-                if shared.requests.send(Request::Output(buffer[..size].to_vec())).is_err() {
+                let after = shared.foreground();
+                let request = Request::Output {
+                    bytes: buffer[..size].to_vec(),
+                    foreground,
+                    after,
+                    stable: foreground == after,
+                    at,
+                };
+                if shared.requests.send(request).is_err() {
                     return;
                 }
             }
@@ -325,7 +351,7 @@ impl ScreenLoop {
         });
     }
 
-    fn output(&mut self, bytes: &[u8]) {
+    fn output(&mut self, bytes: &[u8], foreground: Option<u32>, after: Option<u32>, stable: bool, at: Millis) {
         let (replies, notices) = self.screen.feed(bytes);
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
@@ -333,7 +359,15 @@ impl ScreenLoop {
         }
         self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
-        notices.into_iter().for_each(&self.notices);
+        notices.into_iter().for_each(|notice| match notice {
+            TerminalNotice::Title(title) => {
+                (self.notices)(TerminalNotice::TitleAt { title, foreground, after, stable, at });
+            }
+            TerminalNotice::Program(signal) => {
+                (self.notices)(TerminalNotice::ProgramAt { signal, foreground, after, stable });
+            }
+            other => (self.notices)(other),
+        });
     }
 
     fn attach(&mut self) -> Result<Attachment, TerminalError> {
@@ -370,9 +404,9 @@ impl ScreenLoop {
             };
             let Some(request) = request else { break };
             match request {
-                Request::Output(bytes) => {
+                Request::Output { bytes, foreground, after, stable, at } => {
                     unread -= usize::from(exited.is_some() && unread > 0);
-                    self.output(&bytes);
+                    self.output(&bytes, foreground, after, stable, at);
                 }
                 Request::Resize => {
                     let size = *lock(&self.shared.size);
@@ -452,8 +486,7 @@ impl Terminal for PtyTerminal {
     }
 
     fn foreground(&self) -> Option<u32> {
-        let group = rustix::termios::tcgetpgrp(&self.0.master).ok()?;
-        u32::try_from(group.as_raw_nonzero().get()).ok()
+        self.0.foreground()
     }
 
     fn terminate(&self) {
@@ -612,7 +645,7 @@ mod tests {
 
     fn output_of(request: Option<Request>) -> Option<Vec<u8>> {
         match request {
-            Some(Request::Output(bytes)) => Some(bytes),
+            Some(Request::Output { bytes, .. }) => Some(bytes),
             _ => None,
         }
     }
@@ -625,7 +658,17 @@ mod tests {
         let is_late = || {
             looks.set(looks.get() + 1);
             // It arrives right after the look that found nothing more in the kernel.
-            (looks.get() == 3).then(|| sender.send(Request::Output(b"last words".to_vec())).unwrap());
+            (looks.get() == 3).then(|| {
+                sender
+                    .send(Request::Output {
+                        bytes: b"last words".to_vec(),
+                        foreground: None,
+                        after: None,
+                        stable: true,
+                        at: 0,
+                    })
+                    .unwrap()
+            });
             looks.get() < 3
         };
 

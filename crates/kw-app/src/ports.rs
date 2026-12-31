@@ -619,6 +619,14 @@ pub struct Attachment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalNotice {
     Title(String),
+    /// A title with the foreground group sampled around the terminal read.
+    TitleAt {
+        title: String,
+        foreground: Option<u32>,
+        after: Option<u32>,
+        stable: bool,
+        at: Millis,
+    },
     /// Folder reported by the shell through OSC 7.
     Cwd(PathBuf),
     Bell,
@@ -629,6 +637,13 @@ pub enum TerminalNotice {
     },
     /// The program said what it is doing (OSC 7501).
     Program(Signal),
+    /// A program report with the foreground group sampled around the terminal read.
+    ProgramAt {
+        signal: Signal,
+        foreground: Option<u32>,
+        after: Option<u32>,
+        stable: bool,
+    },
     /// The last notice. `screen` is the final state, in the same format as `Attachment::snapshot`.
     Exited {
         code: Option<i32>,
@@ -690,9 +705,11 @@ pub trait Processes: Send + Sync {
     fn session_of(&self, pid: u32) -> Option<u32>;
     /// Process group, which is what a terminal has in front. None and 0 mean the same as for the session.
     fn group_of(&self, pid: u32) -> Option<u32>;
+    /// Parent process. None when it is gone or belongs to somebody else.
+    fn parent_of(&self, pid: u32) -> Option<u32>;
     /// When it began, in a unit of the system. Numbers of processes are used again; together with this they are not.
     fn started(&self, pid: u32) -> Option<u64>;
-    /// The same as a time, to compare with that of a file. Exact to a second or two.
+    /// The same as a time, to compare with that of a file and with title times. Precise enough to tell 100 ms apart.
     fn began(&self, pid: u32) -> Option<SystemTime>;
     /// What happens in the terminal of a process. None when that cannot be told.
     fn terminal_of(&self, pid: u32) -> Option<TerminalUse>;
