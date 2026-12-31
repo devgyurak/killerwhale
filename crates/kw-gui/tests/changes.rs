@@ -325,7 +325,7 @@ const LINE_5: (f32, f32) = (300.0, 266.0);
 const LINE_6: (f32, f32) = (300.0, 285.0);
 /// From the right and from the top.
 const SEND: (f32, f32) = (700.0, 112.0);
-const START: (f32, f32) = (512.0, 112.0);
+const START: (f32, f32) = (602.0, 112.0);
 
 #[test]
 fn given_line_of_a_change_when_writing_a_note_then_it_belongs_to_that_line() {

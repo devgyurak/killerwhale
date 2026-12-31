@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -27,7 +28,7 @@ use crate::classes::{ClassSignal, ClassView};
 use crate::file_icons::file_icon;
 use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
-use crate::notes::{FRAME, FRAME_MS, Notes, NotesSignal, drag_scroll_step};
+use crate::notes::{FRAME, Notes, NotesSignal, drag_scroll_step};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::sideways::Sideways;
 use crate::store::Store;
@@ -145,7 +146,7 @@ pub struct Review {
     drag: Option<Drag>,
     drag_serial: u64,
     /// Lines that can take notes, by file, while the sheet stays as it is.
-    commentable: HashMap<PathBuf, BTreeSet<u32>>,
+    commentable: HashMap<PathBuf, Rc<BTreeSet<u32>>>,
     /// The line under the mouse, whose number shows the button for a new note.
     hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
@@ -220,6 +221,8 @@ struct Drag {
     path: PathBuf,
     pointer: Point<Pixels>,
     serial: u64,
+    /// When the last frame at the edge was drawn.
+    last: Instant,
     /// Dropping it ends the frames at the edge.
     _task: Option<Task<()>>,
 }
@@ -1572,7 +1575,7 @@ impl Review {
     }
 
     /// Lines that can take notes in one file, while the sheet stays as it is.
-    fn commentable_lines(&mut self, path: &Path) -> BTreeSet<u32> {
+    fn commentable_lines(&mut self, path: &Path) -> Rc<BTreeSet<u32>> {
         if let Some(found) = self.commentable.get(path) {
             return found.clone();
         }
@@ -1593,6 +1596,7 @@ impl Review {
                 }
             }
         }
+        let lines = Rc::new(lines);
         self.commentable.insert(path.to_path_buf(), lines.clone());
         lines
     }
@@ -1628,7 +1632,7 @@ impl Review {
                 }
             }
         });
-        self.drag = Some(Drag { path, pointer, serial, _task: Some(task) });
+        self.drag = Some(Drag { path, pointer, serial, last: Instant::now(), _task: Some(task) });
     }
 
     fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1671,11 +1675,13 @@ impl Review {
         if self.drag.as_ref().is_none_or(|drag| drag.serial != serial) || !self.notes.read(cx).has_drag() {
             return false;
         }
-        let Some(drag) = self.drag.as_ref() else { return false };
+        let Some(drag) = self.drag.as_mut() else { return false };
+        let frame_ms = drag.last.elapsed().as_secs_f32() * 1000.0;
+        drag.last = Instant::now();
         let (path, pointer) = (drag.path.clone(), drag.pointer);
         let viewport = self.list.viewport_bounds();
         let step =
-            drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer.y), FRAME_MS);
+            drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer.y), frame_ms);
         if step != 0.0 {
             self.list.scroll_by(px(step));
             cx.notify();
@@ -1722,7 +1728,7 @@ impl Review {
         let path = self.sheet.sections()[section].file.path.clone();
         self.cursor = Some(at);
         let available = self.commentable_lines(&path);
-        self.notes.update(cx, |notes, cx| notes.write_at(&path, line + 1, available, window, cx));
+        self.notes.update(cx, |notes, cx| notes.write_at(&path, line + 1, (*available).clone(), window, cx));
     }
 
     fn show_wanted(&mut self) {
@@ -1986,8 +1992,11 @@ impl Review {
                 let row = self.line(at, section, &body.clone(), line, is_current, window, cx);
                 let Some(after) = line.after().filter(|_| self.takes_notes(section)) else { return row };
                 let path = self.sheet.sections()[section].file.path.clone();
+                if !self.notes.read(cx).has_below(&path, after + 1) {
+                    return row;
+                }
                 let available = self.commentable_lines(&path);
-                let below = self.notes.update(cx, |notes, cx| notes.below(&path, after + 1, window, &available, cx));
+                let below = self.notes.update(cx, |notes, cx| notes.below(&path, after + 1, window, available, cx));
                 if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }

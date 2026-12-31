@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -28,7 +29,6 @@ use crate::words::Hinted;
 const TASK: usize = 28;
 /// One frame of dragging at the edge of the view.
 pub(crate) const FRAME: Duration = Duration::from_millis(16);
-pub(crate) const FRAME_MS: f32 = 16.0;
 const SCROLL_EDGE: f32 = 24.0;
 const SCROLL_MIN: f32 = 4.0;
 const SCROLL_MAX: f32 = 32.0;
@@ -120,6 +120,9 @@ impl Draft {
 
 struct Target {
     id: AgentId,
+    /// The kind of agent, for buttons.
+    short: String,
+    /// The kind and task, where several must be told apart.
     name: String,
     reason: Option<String>,
 }
@@ -247,13 +250,14 @@ impl Notes {
                 let short: String = task.chars().take(TASK).collect();
                 let more = if short.len() < task.len() { "\u{2026}" } else { "" };
                 let of = if short.is_empty() { String::new() } else { format!(" \u{b7} {short}{more}") };
-                let name = format!("{}{of}", agent.kind.label());
+                let short = agent.kind.label().to_owned();
+                let name = format!("{short}{of}");
                 let reason = match agent.status.activity {
-                    Activity::NeedsYou(_) => Some(t!("{name} needs an answer first", name = name)),
-                    _ if may_be_asking(agent) => Some(t!("{name} has not told what it does", name = name)),
+                    Activity::NeedsYou(_) => Some(t!("{name} needs an answer first", name = short)),
+                    _ if may_be_asking(agent) => Some(t!("{name} has not told what it does", name = short)),
                     _ => None,
                 };
-                Target { id: agent.id.clone(), name, reason }
+                Target { id: agent.id.clone(), short, name, reason }
             })
             .collect()
     }
@@ -270,7 +274,7 @@ impl Notes {
 
     fn send_label(targets: &[Target]) -> String {
         match targets {
-            [one] => t!("Send to {name}", name = one.name).to_owned(),
+            [one] => t!("Send to {name}", name = one.short).to_owned(),
             _ => t!("Send\u{2026}").to_owned(),
         }
     }
@@ -744,13 +748,19 @@ impl Notes {
             .child(label.into())
     }
 
+    /// Whether anything stands below this line.
+    pub fn has_below(&self, path: &Path, line: u32) -> bool {
+        self.ending.get(path).is_some_and(|by_line| by_line.contains_key(&line))
+            || self.draft.as_ref().is_some_and(|draft| draft.lines.path == path && *draft.lines.range().end() == line)
+    }
+
     /// What stands below a line.
     pub fn below(
         &self,
         path: &Path,
         line: u32,
         window: &Window,
-        available: &BTreeSet<u32>,
+        available: Rc<BTreeSet<u32>>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let palette = Palette::get(cx);
@@ -773,7 +783,7 @@ impl Notes {
             let edit_note = note.clone();
             let edit_available = available.clone();
             let edit = cx.listener(move |view, _, window, cx| {
-                view.write(edit_lines.clone(), Some((id, edit_note.clone())), edit_available.clone(), window, cx);
+                view.write(edit_lines.clone(), Some((id, edit_note.clone())), (*edit_available).clone(), window, cx);
             });
             let foot = div().flex().items_center().gap(dp(6.0)).text_size(theme::SMALL).text_color(palette.faint);
             let foot = foot.child(div().flex_1().min_w_0().truncate().child(state)).when(!is_sending, |foot| {
@@ -1205,21 +1215,23 @@ mod tests {
     use super::*;
 
     #[rstest]
-    #[case::inside(100.0, 400.0, 200.0, 0.0)]
-    #[case::below(100.0, 400.0, 380.0, 4.0 * 16.0 / SCROLL_REFERENCE_MS)]
-    #[case::above(100.0, 400.0, 110.0, -14.0 * 0.6 * 16.0 / SCROLL_REFERENCE_MS)]
-    #[case::far_below(100.0, 400.0, 900.0, 32.0 * 16.0 / SCROLL_REFERENCE_MS)]
-    #[case::long_frame(100.0, 400.0, 900.0, 32.0 * 50.0 / SCROLL_REFERENCE_MS)]
+    #[case::inside(100.0, 400.0, 200.0, 16.0, 0.0)]
+    #[case::below(100.0, 400.0, 380.0, 16.0, (SCROLL_MIN + 4.0 * SCROLL_ACCELERATION) * 16.0 / SCROLL_REFERENCE_MS)]
+    #[case::above(100.0, 400.0, 110.0, 16.0, -(SCROLL_MIN + 14.0 * SCROLL_ACCELERATION) * 16.0 / SCROLL_REFERENCE_MS)]
+    #[case::far_below(100.0, 400.0, 900.0, 16.0, SCROLL_MAX * 16.0 / SCROLL_REFERENCE_MS)]
+    #[case::long_frame(100.0, 400.0, 900.0, 50.0, SCROLL_MAX * 50.0 / SCROLL_REFERENCE_MS)]
+    #[case::capped_frame(100.0, 400.0, 900.0, 500.0, SCROLL_MAX * 50.0 / SCROLL_REFERENCE_MS)]
     fn given_pointer_at_edge_when_dragging_then_it_scrolls_like_orca(
         #[case] top: f32,
         #[case] bottom: f32,
         #[case] pointer: f32,
+        #[case] frame_ms: f32,
         #[case] expected: f32,
     ) {
         // Given
 
         // When
-        let step = drag_scroll_step(top, bottom, pointer, FRAME_MS);
+        let step = drag_scroll_step(top, bottom, pointer, frame_ms);
 
         // Then
         assert!((step - expected).abs() < 0.001, "{step} != {expected}");
