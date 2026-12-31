@@ -178,9 +178,11 @@ pub struct Review {
     only_fetched: Vec<(ChangedFile, Comparison)>,
     /// Which capped-list path lookup for a conflict comparison is newest.
     only_lookup: u64,
-    /// A capped conflict list already asked for its fixed paths.
-    only_extra_asked: bool,
-    /// The capped fixed-path lookup is still on its way.
+    /// A capped fixed-path request is running.
+    only_in_flight: bool,
+    /// A newer list arrived while the capped fixed-path request was running.
+    only_again: bool,
+    /// The capped fixed-path lookup is waiting or on its way.
     only_pending: bool,
     /// Why the capped fixed-path lookup failed, if it did.
     only_error: Option<String>,
@@ -331,7 +333,8 @@ impl Review {
             only: None,
             only_fetched: Vec::new(),
             only_lookup: 0,
-            only_extra_asked: false,
+            only_in_flight: false,
+            only_again: false,
             only_pending: false,
             only_error: None,
             is_listing: false,
@@ -397,39 +400,15 @@ impl Review {
 
     /// A working-tree poll finished without a new snapshot.
     pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
-        if !self.in_view || matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+        if !self.in_view {
             return;
         }
-        if self.only.is_some() && self.left_out > 0 && !self.only_pending {
-            if let Some(ready) = self.only_ready
-                && Instant::now() < ready
-            {
-                self.only_pending = true;
-                let token = self.only_lookup;
-                let wait = ready.saturating_duration_since(Instant::now());
-                cx.spawn(async move |review, cx| {
-                    cx.background_executor().timer(wait).await;
-                    let _ = review.update(cx, |review, cx| {
-                        if review.only_lookup != token {
-                            return;
-                        }
-                        review.only_pending = false;
-                        if !review.in_view {
-                            review.only_stale = true;
-                            cx.notify();
-                            return;
-                        }
-                        review.only_lookup = review.only_lookup.wrapping_add(1);
-                        review.request_only_lookup(cx);
-                    });
-                })
-                .detach();
-            } else {
-                self.only_lookup = self.only_lookup.wrapping_add(1);
-                self.request_only_lookup(cx);
-            }
+        let immutable = matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_));
+        let needs_lookup = self.only.is_some() && self.left_out > 0 && (!immutable || self.only_error.is_some());
+        if needs_lookup {
+            self.schedule_only_lookup(cx);
         }
-        if !self.extra.is_empty() {
+        if !immutable && !self.extra.is_empty() {
             self.refresh_pinned(cx);
         }
     }
@@ -516,18 +495,66 @@ impl Review {
         .detach();
     }
 
-    fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
-        if self.only.is_none() || self.only_pending {
+    fn schedule_only_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() || self.left_out == 0 || matches!(self.scope, Scope::Uncommitted) {
             return;
         }
         if !self.in_view {
             self.only_stale = true;
             return;
         }
-        self.only_extra_asked = true;
-        self.only_pending = true;
-        let started = Instant::now();
+        if self.only_in_flight {
+            self.only_again = true;
+            return;
+        }
+        if self.only_pending {
+            return;
+        }
+        if let Some(ready) = self.only_ready
+            && Instant::now() < ready
+        {
+            self.only_pending = true;
+            let token = self.only_lookup;
+            let wait = ready.saturating_duration_since(Instant::now());
+            cx.spawn(async move |review, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = review.update(cx, |review, cx| {
+                    if review.only_lookup != token || !review.only_pending {
+                        return;
+                    }
+                    review.only_pending = false;
+                    if !review.in_view {
+                        review.only_stale = true;
+                        cx.notify();
+                        return;
+                    }
+                    if review.only.is_none() || review.left_out == 0 {
+                        return;
+                    }
+                    review.request_only_lookup(cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        self.request_only_lookup(cx);
+    }
+
+    fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() || self.only_in_flight {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
+            self.only_pending = false;
+            return;
+        }
+        self.only_lookup = self.only_lookup.wrapping_add(1);
         let token = self.only_lookup;
+        self.only_in_flight = true;
+        self.only_pending = true;
+        self.only_again = false;
+        let started = Instant::now();
         let paths: Vec<PathBuf> = self
             .only
             .as_ref()
@@ -544,10 +571,15 @@ impl Review {
                     if review.only_lookup != token {
                         return;
                     }
+                    review.only_in_flight = false;
                     review.only_pending = false;
                     review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
                     review.only_error = Some(t!("the daemon did not answer").to_owned());
+                    let again = std::mem::take(&mut review.only_again);
                     cx.notify();
+                    if again {
+                        review.schedule_only_lookup(cx);
+                    }
                 });
                 return;
             };
@@ -555,27 +587,37 @@ impl Review {
                 if review.only_lookup != token {
                     return;
                 }
+                review.only_in_flight = false;
+                review.only_pending = false;
                 review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
+                let again = std::mem::take(&mut review.only_again);
                 match reply {
                     Ok(Reply::ChangeSet(set)) => {
                         if !review.in_view {
-                            review.only_pending = false;
                             review.only_stale = true;
+                            review.only_again = false;
                             cx.notify();
                             return;
                         }
                         let set = *set;
                         review.apply_only_extra(set.files, set.comparison, cx);
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
                     }
                     Err(failure) => {
-                        review.only_pending = false;
                         review.only_error = Some(failure.message);
                         cx.notify();
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
                     }
                     Ok(_) => {
-                        review.only_pending = false;
                         review.only_error = Some(t!("the daemon gave another answer").to_owned());
                         cx.notify();
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
                     }
                 }
             });
@@ -586,21 +628,20 @@ impl Review {
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
         self.open_error = None;
-        self.only_lookup = self.only_lookup.wrapping_add(1);
-        self.only_extra_asked = false;
-        self.only_pending = false;
         let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
         if self.only.is_some() && !looking_for_only {
             self.only_fetched.clear();
             self.only_pending = false;
+            self.only_in_flight = false;
+            self.only_lookup = self.only_lookup.wrapping_add(1);
+            self.only_again = false;
             self.only_error = None;
             self.only_ready = None;
-        }
-        if looking_for_only {
+        } else if looking_for_only {
             if !self.in_view {
                 self.only_stale = true;
             } else {
-                self.request_only_lookup(cx);
+                self.schedule_only_lookup(cx);
             }
         }
         let _ = std::mem::replace(&mut self.is_listed, true);
@@ -963,6 +1004,19 @@ impl Review {
         only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).matches(file)
     }
 
+    /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
+    fn is_allowed(&self, path: &Path) -> bool {
+        let Some((only, _)) = &self.only else { return true };
+        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        only.paths.contains(path)
+            || self
+                .listed
+                .iter()
+                .chain(self.only_fetched.iter())
+                .chain(self.extra.iter())
+                .any(|(file, _)| only.matches(file) && (file.path == path || file.original.as_deref() == Some(path)))
+    }
+
     /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
     pub fn only_changed(&mut self, cx: &mut Context<Self>) {
         if self.only.is_none() {
@@ -1052,6 +1106,7 @@ impl Review {
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
+        let pending_alias = self.only.is_some() && !self.is_allowed(path);
         self.pending_target = false;
         self.clear_destination();
         self.open_error = None;
@@ -1081,6 +1136,12 @@ impl Review {
             self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();
         } else {
+            if pending_alias {
+                self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+                if self.is_listed {
+                    self.ask_files(cx);
+                }
+            }
             self.awaited_lines = true;
             self.resolve_change(path.to_path_buf(), Some(line), is_gone, cx);
             cx.notify();

@@ -630,8 +630,10 @@ fn given_capped_lookup_in_flight_when_side_hides_then_reply_waits_until_visible(
     let hidden_paths = side.read_with(&desk.cx, |view, _| view.shown_paths());
     let hidden_pending = side.read_with(&desk.cx, |view, _| view.only_pending());
     let hidden_classes = classes_asked(&desk);
+    let before_lookup = change_at_many_count(&desk, "ws_3");
     desk.press("cmd-shift-m", "ctrl-shift-m");
     desk.settle();
+    pass_until_only_looks_again(&mut desk, before_lookup);
 
     // Then
     assert!(!hidden_paths.contains(&std::path::PathBuf::from("packages/web/session.ts")));
@@ -681,9 +683,11 @@ fn given_fetched_capped_row_when_a_new_list_keeps_it_and_lookup_fails_then_row_a
     }));
 
     // When
+    let before_lookup = change_at_many_count(&desk, "ws_3");
     let tree = Arc::new(WorkingTree::default());
     side.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
     desk.settle();
+    pass_until_only_looks_again(&mut desk, before_lookup);
 
     // Then
     assert!(calls.load(Ordering::SeqCst) >= 2);
