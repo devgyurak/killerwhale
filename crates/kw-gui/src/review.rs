@@ -654,7 +654,11 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
-        self.open_error = None;
+        // A jump that leads out of the comparison goes on waiting, and so does the reason why nothing opens.
+        let leads_out = self.awaited.as_ref().is_some_and(|(path, ..)| !self.is_allowed(path));
+        if !leads_out {
+            self.open_error = None;
+        }
         let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
         if self.only.is_some() && !looking_for_only {
             self.only_fetched.clear();

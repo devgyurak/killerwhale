@@ -487,6 +487,55 @@ fn given_conflict_comparison_when_a_jump_leaves_its_files_then_it_says_why_nothi
     assert_eq!(said.as_deref(), Some("This comparison shows only the files that conflict"));
 }
 
+/// Once the worktree has changed, the first side is told about one path only when the test says so.
+fn changing_first(
+    request: &Request,
+    is_changed: &AtomicBool,
+    told: &Mutex<mpsc::Receiver<()>>,
+) -> Option<Result<Reply, Failure>> {
+    let is_changed = is_changed.load(Ordering::SeqCst);
+    match request {
+        Request::Look { workspace, look: Look::Changes } if is_changed && workspace.as_str() == "ws_2" => {
+            let tree = WorkingTree { files: vec![changed_file("README.md", None)], ..WorkingTree::default() };
+            Some(Ok(Reply::WorkingTree(Box::new(tree))))
+        }
+        Request::Look { look: Look::ChangeAt { .. }, .. } if is_changed => {
+            told.lock().unwrap().recv().unwrap();
+            renamed_beyond_the_cap(request)
+        }
+        _ => renamed_beyond_the_cap(request),
+    }
+}
+
+#[test]
+fn given_jump_that_leaves_the_comparison_when_the_worktree_changes_then_the_reason_stays() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let is_changed = Arc::new(AtomicBool::new(false));
+    let own = is_changed.clone();
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| changing_first(request, &own, &told));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    let first = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_2"))).unwrap();
+    first.update(&mut desk.cx, |review, cx| review.go_to("docs/other.md".into(), Some(1), false, cx));
+    desk.settle();
+    desk.settle();
+    let before = since_asked(&desk, "ws_2");
+
+    // When
+    is_changed.store(true, Ordering::SeqCst);
+    pass_until_asked(&mut desk, "ws_2", before);
+    desk.settle();
+
+    // Then
+    let said = first.read_with(&desk.cx, |review, _| review.open_error().map(ToOwned::to_owned));
+    tell.send(()).unwrap();
+    assert_eq!(said.as_deref(), Some("This comparison shows only the files that conflict"));
+}
+
 fn held_rename(
     request: &Request,
     told: &Mutex<mpsc::Receiver<()>>,
@@ -832,14 +881,14 @@ fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Resul
     }
 }
 
-fn pass_until_third_asks(desk: &mut Desk, before: usize) {
+fn pass_until_asked(desk: &mut Desk, workspace: &str, before: usize) {
     for _ in 0..6 {
         desk.pass(20_000);
-        if since_asked(desk, "ws_3") > before {
+        if since_asked(desk, workspace) > before {
             return;
         }
     }
-    assert!(since_asked(desk, "ws_3") > before, "the third side did not ask again");
+    assert!(since_asked(desk, workspace) > before, "the side of {workspace} did not ask again");
 }
 
 #[test]
@@ -857,7 +906,7 @@ fn given_conflict_comparison_when_the_other_worktree_changes_then_its_side_lists
 
     // When
     *changed.lock().unwrap() = true;
-    pass_until_third_asks(&mut desk, before_third);
+    pass_until_asked(&mut desk, "ws_3", before_third);
 
     // Then
     assert!(since_asked(&desk, "ws_3") > before_third);

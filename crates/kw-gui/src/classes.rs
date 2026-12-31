@@ -192,6 +192,7 @@ impl ClassView {
         self.generation = self.generation.wrapping_add(1);
         self.nearby = None;
         self.arrange();
+        cx.notify();
         self.refresh_now(cx);
     }
 

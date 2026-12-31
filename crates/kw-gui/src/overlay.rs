@@ -195,7 +195,9 @@ impl Overlay {
         if isolated_gone {
             self.isolated = None;
         }
-        if self.layers.len() != before || isolated_gone {
+        // The names of the worktrees stand in the diagram, too.
+        let is_renamed = self.arranged_for.is_some() && self.arranged_for.as_ref() != Some(&self.names(cx));
+        if self.layers.len() != before || isolated_gone || is_renamed {
             if self.layers.len() != before {
                 self.invalidate_files();
             }

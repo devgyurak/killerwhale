@@ -18,7 +18,7 @@ use kw_core::settings::Settings;
 use kw_core::source_control::{ChangeSet, Comparison, Content, Scope, Versions};
 use kw_gui::diagram::{By, Card};
 use kw_gui::overlay::Overlay;
-use kw_gui::shell::ShowAllWorktrees;
+use kw_gui::shell::{ShowAgents, ShowAllWorktrees};
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, chosen, desk_with, selected};
@@ -1410,6 +1410,27 @@ fn given_isolated_worktree_that_loses_all_its_changes_when_looked_at_again_then_
     // Then
     assert_eq!(alone, ["src/order.py: ws_2 (conflict)", "src/login.py: ws_2"]);
     assert!(listed(&desk).iter().any(|line| line.contains("ws_1")), "{:?}", listed(&desk));
+}
+
+#[test]
+fn given_worktree_renamed_while_the_tab_is_hidden_when_it_returns_then_the_diagram_has_the_new_name() {
+    // Given
+    let mut renamed = crowd();
+    let at = renamed["workspaces"].as_array().unwrap().iter().position(|own| own["id"] == "ws_2").unwrap();
+    renamed["workspaces"][at]["name"] = json!("sign-in");
+    let (mut desk, _) = with_tab(crowd());
+    desk.click(MouseButton::Left, CLASSES.0, CLASSES.1);
+    settle(&mut desk);
+    let before = drawn(&desk);
+    desk.does(ShowAgents);
+
+    // When
+    desk.learns(renamed);
+    desk.does(ShowAllWorktrees);
+
+    // Then
+    assert_eq!(before[0], "Order: fix-login, checkout, receipts, refunds");
+    assert_eq!(drawn(&desk)[0], "Order: sign-in, checkout, receipts, refunds");
 }
 
 #[test]
