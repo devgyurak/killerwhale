@@ -1150,6 +1150,53 @@ fn given_uncommitted_review_when_a_member_lookup_fails_then_the_pending_jump_is_
     assert_eq!(versions(&desk, LATER_FILE), 0);
 }
 
+/// A capped list with the file only as staged. Its lines come when told, and nothing is known about paths beyond the cap.
+fn capped_staged(request: &Request, told: &Mutex<mpsc::Receiver<()>>) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, .. } => {
+            let files = vec![ChangedFile { area: Area::Staged, ..changed(FILE) }];
+            let head = Some("a".repeat(40));
+            Some(Ok(Reply::WorkingTree(Box::new(WorkingTree { head, files, left_out: 5, ..WorkingTree::default() }))))
+        }
+        Request::Look { look: Look::ChangesAt { .. }, .. } => {
+            Some(Err(Failure::new(FailureKind::Invalid, "restart the daemon")))
+        }
+        Request::Look { look: Look::Classes { query: ClassQuery::Changes(_) }, .. } => {
+            Some(Ok(Reply::Classes(ClassAnswer::Report(Box::new(report())))))
+        }
+        Request::Look { look: Look::Versions { .. }, .. } => {
+            told.lock().unwrap().recv().unwrap();
+            Some(Ok(Reply::Versions(Box::new(Versions { before: text("total: Money"), after: text("lines: list") }))))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn given_member_of_a_staged_file_in_a_capped_list_when_the_lookup_fails_then_its_line_is_still_reached() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk = desk_with(selected("ws_2"), chosen(settings, busy()), move |request| capped_staged(request, &told));
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    let failed = |desk: &Desk| view.read_with(&desk.cx, |review, _| review.open_error() == Some("restart the daemon"));
+    desk.pass_until("the failed lookup", failed);
+
+    // When
+    tell.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    let place = view.read_with(&desk.cx, |review, _| review.place().map(|(path, row)| (path.to_owned(), row)));
+    assert_eq!(place, Some((FILE.into(), 2)));
+}
+
 #[test]
 fn given_unreadable_settings_when_choosing_classes_in_a_review_then_it_switches_locally() {
     // Given

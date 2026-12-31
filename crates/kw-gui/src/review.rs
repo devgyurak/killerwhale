@@ -1275,7 +1275,10 @@ impl Review {
         self.preview_lines = self.preview_before;
         self.awaited = None;
         self.awaited_lines = false;
-        self.wanted = None;
+        // A file that is listed keeps the line it goes to, also while its lines are still on their way.
+        if self.wanted.as_ref().is_some_and(|(key, ..)| self.sheet.find(key).is_none()) {
+            self.wanted = None;
+        }
         cx.notify();
     }
 
@@ -1391,6 +1394,13 @@ impl Review {
     pub fn is_loading(&self) -> bool {
         !self.is_listed
             || self.sheet.sections().iter().any(|section| matches!(section.load, Load::Waiting | Load::Loading))
+    }
+
+    /// The file and the row in it that the user is at.
+    pub fn place(&self) -> Option<(&Path, usize)> {
+        let cursor = self.cursor?;
+        let section = (0..self.sheet.sections().len()).find(|at| self.sheet.items(*at).contains(&cursor))?;
+        Some((&self.sheet.sections()[section].file.path, cursor - self.sheet.items(section).start))
     }
 
     /// Why a selected file could not be opened, while it stays open.

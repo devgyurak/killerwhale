@@ -455,6 +455,8 @@ fn given_hidden_conflict_comparison_when_an_alias_arrives_then_nothing_is_asked_
 
     // When
     desk.does(ReviewChanges);
+    // What was asked before it was hidden may still be on its way to the daemon.
+    desk.settle();
     let before_lists: Vec<_> = ["ws_2", "ws_3"].iter().map(|workspace| since_asked(&desk, workspace)).collect();
     let before_classes = classes_asked(&desk);
     tell.send(()).unwrap();
