@@ -2431,6 +2431,24 @@ fn given_other_app_started_by_interpreter_script_when_looking_then_agent_is_not_
 }
 
 #[test]
+fn given_older_agent_in_front_when_the_terminal_names_no_group_then_keys_reach_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.processes.run(300, LEADER, LEADER, "codex", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // When
+    let reached = s.agents.id_at(&session(), None);
+
+    // Then
+    let found = reached.and_then(|id| s.agents.get(&id).ok()).map(|agent| (agent.kind, agent.in_front));
+    assert_eq!((s.agents.all().len(), found), (2, Some((AgentKind::Claude, true))));
+}
+
+#[test]
 fn given_in_front_agent_when_the_foreground_group_leader_is_unreadable_then_keys_still_reach_it() {
     // Given
     let s = setup();

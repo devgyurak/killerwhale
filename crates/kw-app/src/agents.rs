@@ -2154,7 +2154,11 @@ impl Agents {
         }
     }
 
+    /// The agent that a key reaches.
     pub fn id_at(&self, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
+        if front.is_none() {
+            return self.table().in_session(session).map(|agent| agent.id.clone());
+        }
         self.prefetch_terminals(session, &[front]);
         let members = self.dead_group_members(session, front);
         let cached = self.cached(session);
