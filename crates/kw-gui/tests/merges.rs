@@ -467,6 +467,26 @@ fn given_capped_side_when_a_jump_finds_a_rename_then_the_other_side_shows_the_fi
     assert_eq!((before, after), (vec![], vec!["packages/web/session.ts".into()]));
 }
 
+#[test]
+fn given_conflict_comparison_when_a_jump_leaves_its_files_then_it_says_why_nothing_opens() {
+    // Given
+    let mut desk = desk_with(selected("ws_2"), clashing(1), renamed_beyond_the_cap);
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    let first = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_2"))).unwrap();
+
+    // When
+    first.update(&mut desk.cx, |review, cx| review.go_to("docs/other.md".into(), Some(1), false, cx));
+    desk.settle();
+    desk.settle();
+
+    // Then
+    let said = first.read_with(&desk.cx, |review, _| review.open_error().map(ToOwned::to_owned));
+    assert_eq!(said.as_deref(), Some("This comparison shows only the files that conflict"));
+}
+
 fn held_rename(
     request: &Request,
     told: &Mutex<mpsc::Receiver<()>>,

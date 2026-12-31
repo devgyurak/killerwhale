@@ -761,6 +761,7 @@
   "This button shows the files, a search in them, and the changes, which you can review and commit there.": "이 버튼은 파일, 파일 내용 검색, 변경 사항을 보여 줍니다. 변경 사항은 그곳에서 리뷰하고 커밋할 수 있습니다.",
   "This button shows the files, and a search in them.": "이 버튼은 파일과 파일 내용 검색을 보여 줍니다.",
   "This button starts an agent in the folder that is selected. You can give it the task right away.": "이 버튼은 선택한 폴더에서 에이전트를 시작합니다. 할 일을 바로 줄 수도 있습니다.",
+  "This comparison shows only the files that conflict": "이 비교에는 충돌하는 파일만 나옵니다",
   "This conflict is gone.": "이 충돌은 사라졌습니다.",
   "This diagram is not drawn: {why}": "다이어그램을 그리지 않았습니다: {why}",
   "This ends what runs in these terminals. They come back with their old output and a new shell, and agents that can go on with their conversation do. Anything else that runs there is lost.": "이 터미널에서 실행 중인 것이 끝납니다. 터미널은 이전 출력과 새 셸로 돌아오고, 대화를 이어 갈 수 있는 에이전트는 이어 갑니다. 그 밖에 실행 중이던 것은 사라집니다.",

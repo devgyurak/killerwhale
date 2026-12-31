@@ -772,6 +772,7 @@
   "This button shows the files, a search in them, and the changes, which you can review and commit there.": "This button shows the files, a search in them, and the changes, which you can review and commit there.",
   "This button shows the files, and a search in them.": "This button shows the files, and a search in them.",
   "This button starts an agent in the folder that is selected. You can give it the task right away.": "This button starts an agent in the folder that is selected. You can give it the task right away.",
+  "This comparison shows only the files that conflict": "This comparison shows only the files that conflict",
   "This conflict is gone.": "This conflict is gone.",
   "This diagram is not drawn: {why}": "This diagram is not drawn: {why}",
   "This ends what runs in these terminals. They come back with their old output and a new shell, and agents that can go on with their conversation do. Anything else that runs there is lost.": "This ends what runs in these terminals. They come back with their old output and a new shell, and agents that can go on with their conversation do. Anything else that runs there is lost.",

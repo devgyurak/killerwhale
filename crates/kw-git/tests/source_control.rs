@@ -238,7 +238,7 @@ fn given_paths_when_reading_a_scope_then_only_those_entries_are_returned_in_one_
 }
 
 #[test]
-fn given_staged_rename_with_a_new_edit_when_reading_a_scope_by_old_path_then_both_entries_stay() {
+fn given_staged_rename_with_a_new_edit_when_reading_a_scope_by_old_path_then_it_is_one_renamed_file() {
     // Given
     let repo = repo();
     let renamed = "packages/web/src/renamed.ts";

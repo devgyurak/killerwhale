@@ -1265,7 +1265,12 @@ impl Review {
                     })
                     .min_by_key(|file| file.area == Area::Staged);
                 let Some(file) = file else {
-                    if review.awaited.is_none() {
+                    if !review.is_allowed(&path) {
+                        // The other side may still find a rename that brings the file in, so the jump goes on waiting.
+                        review.open_error = Some(t!("This comparison shows only the files that conflict").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                    } else if review.awaited.is_none() {
                         review.open_error = Some(t!("The file could not be read").to_owned());
                         review.preview_lines = review.preview_before;
                         review.awaited_lines = false;
