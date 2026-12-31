@@ -2534,6 +2534,56 @@ fn given_relayed_agent_working_title_when_an_unmarked_resting_title_arrives_then
     assert_eq!(agent.status.activity, Activity::Done(Outcome::Completed));
 }
 
+/// An agent whose hooks told about work. Its title did, too, and ended with `last`.
+fn hooked_and_titled(last: &str) -> Setup {
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-1", "prompt": "Fix it"}));
+    s.clock.0.store(101_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "⠹ Fix it", Some(200), Some(LEADER), 101_000);
+    s.agents.titled(&session(), last, Some(200), Some(LEADER), 101_000);
+    s
+}
+
+#[rstest]
+#[case::still_works("⠹ Fix it", 30 * 60 * 1000, Activity::Unknown)]
+#[case::rests_already("✳ Fix it", 10_000, Activity::Done(Outcome::Interrupted))]
+fn given_agent_with_hooks_when_a_title_of_nobody_follows_its_own_then_only_the_sign_of_work_is_gone(
+    #[case] last: &str,
+    #[case] silence: u64,
+    #[case] expected: Activity,
+) {
+    // Given
+    let s = hooked_and_titled(last);
+    let before = s.only().status.activity;
+
+    // When
+    s.agents.titled_unknown(&session());
+    s.clock.0.store(101_000 + silence, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // Then
+    assert_eq!((before, s.only().status.activity), (Activity::Working, expected));
+}
+
+#[test]
+fn given_number_of_an_agent_that_another_program_has_now_when_a_key_is_typed_then_the_agent_is_not_reached() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+    let before = s.agents.id_at(&session(), Some(200)).is_some();
+
+    // When
+    s.processes.end(200);
+    s.processes.run(200, LEADER, LEADER, "vim", "/w/app");
+
+    // Then
+    assert_eq!((before, s.agents.id_at(&session(), Some(200))), (true, None));
+}
+
 #[test]
 fn given_working_title_when_an_unknown_title_drops_it_then_silence_makes_it_unknown() {
     // Given

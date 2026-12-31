@@ -1702,10 +1702,12 @@ impl Status {
         self.escaped_ctrl_c = ctrl_c;
     }
 
-    /// A title that belonged to no agent of this terminal no longer shows that the agent works.
+    /// A title that belonged to no agent of this terminal no longer shows that the agent works. One that rested before
+    /// still tells that the turn is over.
     pub fn forget_title_work(&mut self) {
-        self.title_worked = false;
-        self.title_rested = None;
+        if self.title_shows_work() {
+            self.title_worked = false;
+        }
     }
 
     /// Ends what ended without a report. Call it now and then. `is_ours`: we see its terminal, so a question stays until

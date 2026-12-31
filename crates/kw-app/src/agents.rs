@@ -149,6 +149,11 @@ fn proxy_descendant(processes: &dyn Processes, snapshot: &[Process], agent: &Age
 }
 
 fn front_touches(processes: &dyn Processes, front: u32, agent: &Agent, members: &[Process]) -> bool {
+    let started = agent.pid.and_then(|pid| processes.started(pid));
+    // The agent has ended, and the system gave its number to another program.
+    if agent.pid_since.is_some_and(|since| started.is_some_and(|now| now != since)) {
+        return false;
+    }
     if front_belongs_to(processes, front, agent) || proxy_descendant(processes, members, agent, front) {
         return true;
     }
@@ -2366,9 +2371,8 @@ impl Agents {
             table.marked_titles.remove(session);
         }
         if !applied && !held {
-            for agent in table.records.values_mut().filter(|agent| {
-                agent.is_alive() && agent.session.as_ref() == Some(session) && agent.status.source == Source::Title
-            }) {
+            let own = |agent: &&mut Agent| agent.is_alive() && agent.session.as_ref() == Some(session);
+            for agent in table.records.values_mut().filter(own) {
                 agent.status.forget_title_work();
             }
         }
@@ -2449,9 +2453,7 @@ impl Agents {
         table.marked_titles.remove(session);
         for agent in table.records.values_mut().filter(|agent| agent.session.as_ref() == Some(session)) {
             agent.title_owner = false;
-            if agent.status.source == Source::Title {
-                agent.status.forget_title_work();
-            }
+            agent.status.forget_title_work();
         }
     }
 
