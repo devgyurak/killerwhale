@@ -361,7 +361,10 @@ impl Store {
                 }
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
-                self.attendance.resume(self.ui.last_input, now());
+                let at = now();
+                self.attendance.resume(self.ui.last_input, at);
+                let saved = self.ui.reminder.clone();
+                self.attendance.restore(saved, &self.state.news.events, at);
                 cx.notify();
             }
             Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),
@@ -523,6 +526,7 @@ impl Store {
 
     fn send_ui(&mut self) -> mpsc::Receiver<()> {
         self.waits_since = None;
+        self.ui.reminder = self.attendance.reminder().clone();
         let (done, is_done) = mpsc::channel();
         // The thread lives as long as the sender.
         let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), revision: self.revision, done });

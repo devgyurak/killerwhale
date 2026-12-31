@@ -2,15 +2,16 @@
 
 In short:
 
-- Whoever comes back sees one line that says what has happened meanwhile, and one click away the list.
+- Whoever comes back sees a card that says what has happened meanwhile, then a line above the terminals, and, when they put it off, a count at the top of the sidebar. All three lead through the entries one after the other.
 - The daemon notes what happens and what was looked at, so nothing is lost with the window or the daemon.
-- Neither a prompt nor output is noted.
+- Neither a prompt nor output is noted. The window names a task from what it already knows about an agent.
 
 ## Away and back
 
 - Away is who has closed the window, locked the screen or left it to its saver, or has not touched the window for ten minutes. <!-- sync: crates/kw-core/src/absence.rs::AWAY -->
 - Touching is a key, a click, or scrolling in the window. The time counts from the last one, and is kept to the minute, also over a crash. <!-- sync: crates/kw-gui/src/absence.rs::EXACT -->
 - Back is who opens the window or brings it to the front. When it was in front all the time, it is who unlocks the screen or touches the window. <!-- sync: crates/kw-core/src/absence.rs::Presence -->
+- The return starts with the card. Input that continues ten seconds after the return turns it into the line, but the first key that brings the user back never folds it. <!-- sync: crates/kw-core/src/attendance.rs::CARD_TIME -->
 - macOS tells every application when the screen is locked or shows its saver. It does so by names that Apple has not written down. <!-- sync: crates/kw-gui/src/screen.rs::Covers -->
 - On Linux the desktop tells it on the session bus, or `systemd-logind` on that of the system, which also says whether it is locked already when the window starts. Where neither does, the ten minutes count. <!-- sync: crates/kw-gui/src/screen.rs::follow -->
 
@@ -35,11 +36,18 @@ In short:
 - A result that was looked at is no news in another worktree, such as when an agent goes there or its own one is removed. The last 1000 things are remembered. <!-- sync: crates/kw-core/src/absence.rs::MOST_KNOWN=1000 -->
 - "Mark all as seen" empties the list. What the list does not have yet comes the next time. Only the user can do that, and no agent in one of our terminals. Whoever is in none counts as the user, as everywhere in `kw`. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
 
-## The line and the list
+## The card, the line, the list, and the sidebar
 
-- The line is above the terminals, such as "Away for 42 minutes · 1 waits for you · 1 check failed · 3 done". It covers nothing and never takes the keyboard. <!-- sync: crates/kw-core/src/absence.rs::summary -->
-- Without news there is no line. "Not now" takes it away until the next return, and "What happened while you were away" in the list of commands shows the list again.
-- The list has what needs the user first, and then the newest. A click or Enter opens the place: the agent, the question, the output of the check, or the order of merges. <!-- sync: crates/kw-gui/src/absence.rs::go_to_news -->
+- The card lies over the upper right of the terminal for a short time, says how long the user was away, lists the most urgent entries and how many more there are, and has "Go through them" and "Later". It is no dialog: it takes no keyboard, what is typed goes to the terminal, it changes no terminal size, and only clicks on the card act on it. It moves in once and stands still when the system asks for less motion. <!-- sync: crates/kw-gui/src/absence.rs::news_line -->
+- The line is above the terminals, such as "Away for 42 minutes · 1 waits for you · 1 check failed · 3 done", with "Go through them" and "Later". It is orange when something waits for the user, covers nothing, and never takes the keyboard. <!-- sync: crates/kw-core/src/absence.rs::summary -->
+- "Later" takes the card and the line away without changing how the window asks GitHub about pull requests. What the return told stays at the top of the sidebar as "To look at: N", where N counts only those entries that were told on return and are not looked at yet. <!-- sync: crates/kw-core/src/attendance.rs::put_off -->
+- Without news there is no card and no line. "What happened while you were away" in the list of commands shows the list again.
+- When the sidebar is hidden, the count stands on the sidebar button in the title bar.
+- What was told on return, the form it is in, and where going through it stands are saved with the look of the window, so closing and opening the window keeps "Later" and N. Older stored looks still open. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
+- The list has three groups: needs an answer, needs a look, and done. Each entry shows the name of its task and a button that says what it does: answer, show the output, show the order of merges, or review the changes. <!-- sync: crates/kw-gui/src/absence.rs::news_sheet -->
+- An agent that is done leads to the review of its uncommitted changes, else to the review of its branch when it has commits, else to its terminal. An agent that failed leads to its terminal. <!-- sync: crates/kw-gui/src/absence.rs::go_to_news -->
+- Going through them keeps the list from when it started, so "2 of 5 · The check has failed · fix-login" stays right even when opening a worktree marks all of its news as looked at. Nothing advances by itself. "Next", the shortcut, and the next entry's line open one at a time; an entry that was already over when opened says so and can be left behind. <!-- sync: crates/kw-core/src/attendance.rs::Going -->
+- At the end the line says that everything was looked at, and offers the order of merges when there is something to merge.
 - A click on a notification goes straight to its agent, as before.
 
 ## Pull requests

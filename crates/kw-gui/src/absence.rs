@@ -60,8 +60,13 @@ impl Store {
     /// The window has learned something about the user.
     pub fn note(&mut self, sign: Sign, now: Millis, cx: &mut Context<Self>) {
         // Before the last look is there, nobody knows when the user was here the last time.
-        if self.attendance.note(sign, now) {
+        let returned = self.attendance.note(sign, now);
+        let folded = sign == Sign::Input && self.attendance.touch(now);
+        if returned || folded {
             cx.notify();
+        }
+        if folded {
+            self.save(cx);
         }
         if !self.is_ready() {
             return;
@@ -190,8 +195,9 @@ impl Shell {
         let palette = Palette::get(cx);
         let hide = Self::answer("hide-news", t!("Not now"), cx, |shell, _, cx| {
             shell.store.update(cx, |store, cx| {
-                store.attendance.put_off();
-                cx.notify();
+                let events = store.state.news.events.clone();
+                store.attendance.put_off(&events);
+                store.save(cx);
             });
             // Otherwise the line would open the list.
             cx.stop_propagation();

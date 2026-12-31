@@ -3,6 +3,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::absence::{Event, LookedAt, Presence, Sign, Subject};
 use crate::id::WorkspaceId;
 use crate::project::Millis;
@@ -23,6 +25,123 @@ impl Homecoming {
     }
 }
 
+/// How long after the return the card stays while the user goes on typing.
+pub const CARD_TIME: Millis = 10_000;
+
+/// The form in which a return is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// No return is being shown.
+    #[default]
+    Idle,
+    /// Just back: the card over the terminal.
+    Card,
+    /// At work: the line above the terminals.
+    Line,
+    /// Put off: the count at the top of the sidebar.
+    PutOff,
+}
+
+/// One entry of what was told on return.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entry {
+    Event(Event),
+    /// Nobody knows what has become of the pull request of this worktree.
+    Unknown(WorkspaceId),
+}
+
+impl Entry {
+    pub fn workspace(&self) -> &WorkspaceId {
+        match self {
+            Self::Event(event) => &event.workspace,
+            Self::Unknown(workspace) => workspace,
+        }
+    }
+}
+
+/// Going through the entries one after the other, from a snapshot of what was told on return.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Going {
+    entries: Vec<Entry>,
+    at: usize,
+    /// The current entry was already over when it was opened.
+    is_over: bool,
+}
+
+impl Going {
+    pub fn new(entries: Vec<Entry>) -> Self {
+        Self { entries, at: 0, is_over: false }
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The number of the entry that is next, from one.
+    pub fn position(&self) -> Option<usize> {
+        (self.at < self.entries.len()).then_some(self.at + 1)
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.entries.get(self.at)
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+
+    /// There is nothing left to go through.
+    pub fn is_finished(&self) -> bool {
+        self.at >= self.entries.len()
+    }
+
+    /// The current entry was no longer there when it was opened. The next step goes on.
+    pub fn mark_over(&mut self) -> bool {
+        if self.current().is_none() {
+            return false;
+        }
+        self.is_over = true;
+        true
+    }
+
+    /// The current entry was opened, or one that was over is left behind.
+    pub fn advance(&mut self) {
+        if self.at < self.entries.len() {
+            self.at += 1;
+        }
+        self.is_over = false;
+    }
+
+    /// An entry was opened from somewhere else. Going on starts after it.
+    pub fn went_to(&mut self, entry: &Entry) {
+        if let Some(at) = self.entries.iter().position(|own| own == entry) {
+            self.at = self.at.max(at + 1);
+            self.is_over = false;
+        }
+    }
+}
+
+/// What the window keeps about a return, also while it is closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reminder {
+    pub stage: Stage,
+    /// What the return told and what was not looked at yet, while it is put off.
+    pub told: Vec<Event>,
+    pub going: Option<Going>,
+}
+
 /// The user at their window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Attendance {
@@ -35,6 +154,7 @@ pub struct Attendance {
     known: Vec<Event>,
     /// Until when they have looked at each worktree.
     seen: BTreeMap<WorkspaceId, Millis>,
+    reminder: Reminder,
 }
 
 impl Attendance {
@@ -67,7 +187,72 @@ impl Attendance {
     fn come_home(&mut self, since: Option<Millis>, now: Millis) -> bool {
         let Some(since) = since else { return false };
         self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
+        self.reminder = Reminder { stage: Stage::Card, ..Reminder::default() };
         true
+    }
+
+    /// The form in which the return is shown.
+    pub fn stage(&self) -> Stage {
+        self.reminder.stage
+    }
+
+    pub fn reminder(&self) -> &Reminder {
+        &self.reminder
+    }
+
+    /// Takes over what the window had kept when it was closed, and whether it still applies.
+    pub fn restore(&mut self, saved: Reminder, events: &[Event], _now: Millis) {
+        if saved.stage != Stage::PutOff {
+            return;
+        }
+        let fresh = self.news(events);
+        let has_new = fresh.iter().any(|event| !saved.told.contains(event));
+        if has_new || saved.told.is_empty() {
+            return;
+        }
+        self.reminder.stage = Stage::PutOff;
+        self.reminder.told = saved.told;
+        self.reminder.going = None;
+        // As after "Later": GitHub asks again in its usual rests, not as after a return.
+        self.home = None;
+    }
+
+    /// The user goes on typing, or does something else in the window. After a while the card gives way to the line.
+    pub fn touch(&mut self, now: Millis) -> bool {
+        if self.reminder.stage != Stage::Card {
+            return false;
+        }
+        let Some(back) = self.back() else { return false };
+        if now.saturating_sub(back) < CARD_TIME {
+            return false;
+        }
+        self.reminder.stage = Stage::Line;
+        true
+    }
+
+    /// Starts going through the current entries one after the other.
+    pub fn begin_going(&mut self, entries: Vec<Entry>) {
+        self.reminder.going = Some(Going::new(entries));
+    }
+
+    /// Remembers that an entry was opened from somewhere else.
+    pub fn opened_entry(&mut self, entries: Vec<Entry>, entry: &Entry) {
+        match &mut self.reminder.going {
+            Some(going) => going.went_to(entry),
+            None => {
+                let mut going = Going::new(entries);
+                going.went_to(entry);
+                self.reminder.going = Some(going);
+            }
+        }
+    }
+
+    pub fn going(&self) -> Option<&Going> {
+        self.reminder.going.as_ref()
+    }
+
+    pub fn going_mut(&mut self) -> Option<&mut Going> {
+        self.reminder.going.as_mut()
     }
 
     /// How long the user was away, as long as they want to be told.
@@ -116,6 +301,7 @@ impl Attendance {
     pub fn see_all(&mut self, events: &[Event]) -> Option<LookedAt> {
         let all = self.news(events);
         self.home = None;
+        self.reminder = Reminder::default();
         self.know(all)
     }
 
@@ -136,9 +322,16 @@ impl Attendance {
         late.map(|(id, until)| LookedAt::Worktree { workspace: id.clone(), until: *until }).collect()
     }
 
-    /// Not now. What was not looked at comes again the next time.
-    pub fn put_off(&mut self) {
+    /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
+    pub fn put_off(&mut self, events: &[Event]) {
+        let told = self.news(events);
+        if told.is_empty() {
+            self.home = None;
+            self.reminder = Reminder::default();
+            return;
+        }
         self.home = None;
+        self.reminder = Reminder { stage: Stage::PutOff, told, going: None };
     }
 
     /// GitHub has answered about a worktree.
@@ -164,7 +357,10 @@ impl Attendance {
 
     /// What the user has not looked at, and without a return all of that. What needs them comes first, and then the newest.
     pub fn news(&self, events: &[Event]) -> Vec<Event> {
-        let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
+        let is_told = |event: &Event| match self.reminder.stage {
+            Stage::PutOff => self.reminder.told.contains(event),
+            _ => self.home.as_ref().is_none_or(|home| home.is_about(event)),
+        };
         let is_new = |event: &Event| (self.is_unseen(event) && is_told(event)) || self.kept.contains(event);
         let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
@@ -397,7 +593,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::not_now(|user: &mut Attendance, _: &[Event]| user.put_off(), 1)]
+    #[case::not_now(|user: &mut Attendance, events: &[Event]| user.put_off(events), 1)]
     #[case::nothing_of_it(|user: &mut Attendance, events: &[Event]| drop(user.see_all(events)), 0)]
     fn given_news_when_the_user_does_not_want_it_then_it_comes_again_unless_all_was_seen(
         #[case] answer: fn(&mut Attendance, &[Event]),
@@ -456,5 +652,184 @@ mod tests {
 
         // Then
         assert_eq!(late, []);
+    }
+
+    #[rstest]
+    #[case::shortly_after(5 * 1000, Stage::Card)]
+    #[case::still_before_ten_seconds(9_999, Stage::Card)]
+    #[case::after_ten_seconds(10_000, Stage::Line)]
+    fn given_card_when_the_user_goes_on_typing_then_it_becomes_a_line_only_after_ten_seconds(
+        #[case] after: Millis,
+        #[case] expected: Stage,
+    ) {
+        // Given
+        let mut user = back();
+
+        // When
+        let folded = user.touch(30 * MINUTE + after);
+
+        // Then
+        assert_eq!((user.stage(), folded), (expected, expected == Stage::Line));
+    }
+
+    #[test]
+    fn given_key_that_brings_the_user_back_when_they_type_it_then_the_card_stays() {
+        // Given
+        let mut user = Attendance::default();
+        user.note(Sign::Front, 0);
+        user.note(Sign::Input, 0);
+
+        // When
+        let is_back = user.note(Sign::Input, 30 * MINUTE);
+        let folded = user.touch(30 * MINUTE);
+
+        // Then
+        assert_eq!((is_back, user.stage(), folded), (true, Stage::Card, false));
+    }
+
+    #[test]
+    fn given_news_when_the_user_puts_it_off_then_only_what_was_told_stays_until_looked_at() {
+        // Given
+        let mut user = back();
+        let events = [check("ws_1", 10), check("ws_2", 12), check("ws_3", 31)];
+
+        // When
+        user.put_off(&events);
+        let after_put_off = (user.stage(), user.time_away(), user.news(&events).len());
+        user.look_at(&Subject::Check, &events);
+
+        // Then
+        assert_eq!(after_put_off, (Stage::PutOff, None, 2));
+        assert_eq!(user.news(&events).len(), 0);
+    }
+
+    #[test]
+    fn given_news_put_off_when_another_return_comes_then_it_is_a_card_again() {
+        // Given
+        let (mut user, events) = (back(), [check("ws_1", 10)]);
+        user.put_off(&events);
+
+        // When
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // Then
+        assert_eq!((user.stage(), user.news(&events).len()), (Stage::Card, 1));
+    }
+
+    #[test]
+    fn given_put_off_reminder_when_the_window_opens_again_then_it_stays_put_off_with_the_same_count() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        let mut user = back();
+        user.put_off(&events);
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.time_away(), opened.news(&events).len()), (Stage::PutOff, None, 2));
+    }
+
+    #[test]
+    fn given_put_off_reminder_when_news_comes_while_the_window_is_closed_then_it_is_a_card_again() {
+        // Given
+        let mut user = back();
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        user.put_off(&events[..1]);
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.news(&events).len()), (Stage::Card, 2));
+    }
+
+    fn entry(workspace: &str, agent: &str, minute: Millis) -> Entry {
+        let subject = Subject::Agent(AgentId::new(agent));
+        Entry::Event(event(workspace, subject, DONE, minute))
+    }
+
+    #[test]
+    fn given_entries_when_going_through_them_then_none_goes_on_by_itself() {
+        // Given
+        let entries = (0..5).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
+
+        // When
+        let mut going = Going::new(entries);
+        let before = (going.position(), going.len(), going.is_over(), going.is_finished());
+        let still = (going.position(), going.len());
+        going.advance();
+
+        // Then
+        assert_eq!(before, (Some(1), 5, false, false));
+        assert_eq!(still, (Some(1), 5));
+        assert_eq!(going.position(), Some(2));
+    }
+
+    #[test]
+    fn given_five_entries_when_all_were_opened_then_going_is_finished() {
+        // Given
+        let entries = (0..5).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
+        let mut going = Going::new(entries);
+
+        // When
+        (0..5).for_each(|_| going.advance());
+
+        // Then
+        assert_eq!((going.position(), going.is_finished(), going.current()), (None, true, None));
+    }
+
+    #[test]
+    fn given_entry_that_is_over_when_opened_then_it_says_so_and_the_next_step_goes_on() {
+        // Given
+        let entries = (0..2).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
+        let mut going = Going::new(entries);
+
+        // When
+        let marked = going.mark_over();
+        let while_over = (going.is_over(), going.position());
+        going.advance();
+
+        // Then
+        assert_eq!((marked, while_over), (true, (true, Some(1))));
+        assert_eq!((going.is_over(), going.position()), (false, Some(2)));
+    }
+
+    #[test]
+    fn given_going_snapshot_when_another_entry_of_the_same_worktree_is_opened_then_it_is_not_skipped() {
+        // Given
+        let mut user = back();
+        let entries = vec![entry("ws_1", "ag_1", 10), entry("ws_1", "ag_2", 11), entry("ws_2", "ag_3", 12)];
+        user.begin_going(entries.clone());
+
+        // When
+        user.open(&WorkspaceId::new("ws_1"), 30 * MINUTE);
+        user.going_mut().unwrap().advance();
+
+        // Then
+        let going = user.going().unwrap();
+        assert_eq!((going.len(), going.position(), going.current()), (3, Some(2), Some(&entries[1])));
+    }
+
+    #[test]
+    fn given_going_when_an_entry_was_opened_from_the_list_then_going_continues_after_it() {
+        // Given
+        let entries: Vec<_> = (0..5).map(|at| entry(&format!("ws_{at}"), &format!("ag_{at}"), 10)).collect();
+
+        // When
+        let mut going = Going::new(entries.clone());
+        going.went_to(&entries[2]);
+
+        // Then
+        assert_eq!((going.position(), going.current()), (Some(4), Some(&entries[3])));
     }
 }

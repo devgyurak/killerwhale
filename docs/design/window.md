@@ -22,6 +22,7 @@ In short:
 ## A client like any other
 
 - The window has no data of its own. One thread follows the state of the daemon and keeps only the newest one, each terminal has a reader and a writer, and every request has a thread, so the window never waits. <!-- sync: crates/kw-gui/src/link.rs::Backend --> It starts the daemon once.
+- What the last return told, the form in which it is shown, and how far going through it got are kept with the look of the window, so they survive closing and opening it. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
 - When the daemon is stopped later, the window says so, keeps what it knew, and starts it only when the user wants that.
 
 ## One window
@@ -98,7 +99,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 ### Tour
 
-- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
+- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, what happened while away, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
 - Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, the views card says that All changes and Merges are about changes and need a git repository, and nothing is said about worktrees and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
 - It comes once, to whoever has no project yet when they open the window or has taken the last one away. A dialog that is open comes first, and so does a command that is chosen in it. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
 
