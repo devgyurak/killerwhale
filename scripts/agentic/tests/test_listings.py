@@ -59,7 +59,11 @@ class ListingsTest(unittest.TestCase):
         place = f"{RELEASE}/seiren-0.2.0-linux"
         self.assertIn(f"\tsource_x86_64 = {place}-x86_64.tar.gz\n\tsha256sums_x86_64 = {'a' * 64}\n", about)
         self.assertIn(f"\tsource_aarch64 = {place}-aarch64.tar.gz\n\tsha256sums_aarch64 = {'b' * 64}\n", about)
-        self.assertIn(f"sha256sums_x86_64=('{'a' * 64}')\n", (self.out / "PKGBUILD").read_text())
+        build = (self.out / "PKGBUILD").read_text()
+        self.assertIn(f"sha256sums_x86_64=('{'a' * 64}')\n", build)
+        # It has a /usr/bin/sr as well.
+        self.assertIn("conflicts=(seiren killerwhale surfraw)\n", build)
+        self.assertIn("\tconflicts = surfraw\n", about)
 
     def test_given_a_release_when_listing_it_for_homebrew_then_each_mac_gets_its_checksum(self) -> None:
         # When
@@ -80,11 +84,17 @@ class ListingsTest(unittest.TestCase):
         for name, text in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(text)
+        self.zap(home, trash)
+        return self.files(folder)
+
+    def files(self, folder: Path) -> list[str]:
+        return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
+
+    def zap(self, home: str, trash: str) -> None:
         cask = (self.out / "Casks/seiren.rb").read_text()
-        script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("        SH\n")[0]).replace("/usr/bin/trash", trash)
+        script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("    SH\n")[0]).replace("/usr/bin/trash", trash)
         environment = {**os.environ, "HOME": str(self.folder / home)}
         subprocess.run(["/bin/sh", "-c", script], env=environment, check=trash == "rm -r")
-        return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
 
     def test_given_folder_of_another_program_when_removing_everything_then_only_ours_is_emptied(self) -> None:
         # Given
@@ -103,6 +113,24 @@ class ListingsTest(unittest.TestCase):
         self.assertEqual(theirs, sorted([*files, "usual"]))
         self.assertEqual(unmarked, sorted(files))
         self.assertEqual((longer, linked), (sorted([*files, "usual"]),) * 2)
+
+    def test_given_the_old_name_when_removing_everything_then_a_link_of_that_name_is_not_followed(self) -> None:
+        # Given
+        self.make("homebrew")
+        linked, still = self.folder / "linked", self.folder / "still"
+        for folder in (linked / ".seiren", still / ".killerwhale"):
+            (folder / "worktrees").mkdir(parents=True)
+            (folder / "worktrees/work").write_text("")
+            (folder / "state.db").write_text("")
+        (linked / ".killerwhale").symlink_to(".seiren")
+
+        # When
+        self.zap("linked", "rm -r")
+        self.zap("still", "rm -r")
+
+        # Then
+        self.assertEqual(self.files(linked / ".seiren"), ["state.db", "worktrees/work"])
+        self.assertEqual(self.files(still / ".killerwhale"), ["worktrees/work"])
 
     def test_given_file_that_cannot_be_removed_when_removing_everything_then_the_folder_is_still_known_as_ours(self) -> None:
         # Given

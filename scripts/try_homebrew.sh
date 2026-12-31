@@ -87,6 +87,7 @@ more=$(find "$data" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.soc
 [ -z "$more" ] || fail "there is still more: $more"
 
 say "Leave the folder of another program alone"
+[ -e "$HOME/.killerwhale" ] || ln -s .seiren "$HOME/.killerwhale"
 echo theirs > "$HOME/.seiren/state.db"
 brew install --cask "$cask"
 brew uninstall --cask --zap "$cask"

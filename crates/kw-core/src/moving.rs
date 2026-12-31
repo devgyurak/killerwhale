@@ -18,14 +18,11 @@ pub fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
-/// The same for a folder that has another name now. `ignores_case` when its disk takes a name in other letter case for the
-/// same one: what is stored has the spelling that somebody has used.
-pub fn renamed(path: &Path, old: &Path, new: &Path, ignores_case: bool) -> Option<PathBuf> {
-    let name = old.file_name()?;
-    let mut below = path.strip_prefix(old.parent()?).ok()?.components();
-    let own = below.next()?.as_os_str();
-    let is_same = own == name || ignores_case && own.eq_ignore_ascii_case(name);
-    rebased(below.as_path(), Path::new(""), new).filter(|_| is_same)
+/// The same for a folder that somebody may have written in another way, which only the disk knows: `is_old` tells whether a
+/// folder as deep as `old` is that one.
+pub fn renamed(path: &Path, old: &Path, new: &Path, is_old: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let own: PathBuf = path.components().take(old.components().count()).collect();
+    if own == old || is_old(&own) { rebased(path, &own, new) } else { None }
 }
 
 /// Fields of stored documents that have a whole path. Everything else may be what somebody has written, and stays.
@@ -141,23 +138,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case::as_we_call_it("/h/.old/w/src", false, Some("/h/.new/w/src"))]
-    #[case::the_folder_itself("/h/.old", false, Some("/h/.new"))]
-    #[case::other_letters_on_such_a_disk("/h/.Old/w", true, Some("/h/.new/w"))]
-    #[case::another_folder_on_other_disks("/h/.Old/w", false, None)]
-    #[case::other_letters_above_it("/H/.old/w", true, None)]
-    #[case::longer_name("/h/.older/w", true, None)]
-    #[case::above_it("/h", true, None)]
+    #[case::as_we_call_it("/h/.old/w/src", Some("/h/.new/w/src"))]
+    #[case::the_folder_itself("/h/.old", Some("/h/.new"))]
+    #[case::in_another_way("/H/.Old/w", Some("/h/.new/w"))]
+    #[case::another_folder("/x/.old/w", None)]
+    #[case::longer_name("/h/.older/w", None)]
+    #[case::above_it("/h", None)]
     fn given_folder_with_a_new_name_when_asking_for_a_path_then_it_is_found_as_the_disk_would(
         #[case] path: &str,
-        #[case] ignores_case: bool,
         #[case] expected: Option<&str>,
     ) {
         // Given
         let (old, new) = (Path::new("/h/.old"), Path::new("/h/.new"));
 
         // When
-        let now = renamed(Path::new(path), old, new, ignores_case);
+        let now = renamed(Path::new(path), old, new, |own| own == Path::new("/H/.Old"));
 
         // Then
         assert_eq!(now.as_deref(), expected.map(Path::new));

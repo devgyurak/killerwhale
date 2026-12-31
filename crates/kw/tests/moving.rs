@@ -7,7 +7,7 @@ mod support;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use rstest::rstest;
@@ -35,6 +35,8 @@ read -r line
 struct Home {
     world: World,
     guard: Child,
+    /// As HOME says it.
+    written: PathBuf,
 }
 
 impl Drop for Home {
@@ -57,7 +59,8 @@ impl Home {
         isolated(&mut guard, &world.path(""));
         guard.env_remove("SEIREN_HOME").args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).process_group(0);
         let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let home = Self { world, guard };
+        let written = world.path("");
+        let home = Self { world, guard, written };
         // An older version knows only this folder.
         let mut start = home.command("", &["daemon", "start"]);
         assert!(start.env("SEIREN_HOME", home.world.path("").join(OLD)).output().unwrap().status.success());
@@ -72,7 +75,7 @@ impl Home {
 
     fn command(&self, dir: &str, args: &[&str]) -> Command {
         let mut command = self.world.command(&self.world.path(dir), args);
-        command.env_remove("SEIREN_HOME");
+        command.env_remove("SEIREN_HOME").env("HOME", &self.written);
         command
     }
 
@@ -175,6 +178,66 @@ fn given_data_folder_in_other_letter_case_when_it_is_moved_then_what_was_in_it_i
     home.kw(".seiren/worktrees/app/fix/packages/web", &["terminal", "create", "--", "sleep", "600"]);
     let owners: Vec<_> = home.state()["sessions"].as_array().unwrap().iter().map(|s| s["workspace"].clone()).collect();
     assert_eq!(owners, [before["id"].clone(), before["id"].clone()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn given_home_in_other_letter_case_since_when_it_is_moved_then_a_subfolder_still_belongs_to_the_worktree() {
+    // Given
+    let mut home = Home::new();
+    // Git tells where our worktrees are, but nobody does for a project that somebody has put in the folder.
+    home.git("", &["clone", "-q", "app", ".killerwhale/own"]);
+    home.kw(".killerwhale/own", &["project", "add"]);
+    home.kw(".killerwhale/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    let owners = |home: &Home| {
+        let state = home.state();
+        let all = state["sessions"].as_array().unwrap().iter();
+        let mut owners: Vec<_> = all.map(|one| (one["cwd"].to_string(), one["workspace"].to_string())).collect();
+        owners.sort();
+        owners
+    };
+    let before = owners(&home);
+    home.kw("", &["daemon", "stop", "--force"]);
+    let name = home.written.file_name().unwrap().to_str().unwrap().to_uppercase();
+    let now = home.written.with_file_name(name);
+    std::fs::rename(&home.written, &now).unwrap();
+    home.written = now;
+
+    // When
+    home.kw("", &["daemon", "start"]);
+    home.kw(".seiren/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+
+    // Then
+    let place = |path: &str| format!("{:?}", home.written.join(path).to_str().unwrap());
+    let own = (place(".seiren/own/packages/web"), before[0].1.clone());
+    let fix = (place(".seiren/worktrees/app/fix/packages/web"), before[1].1.clone());
+    assert_eq!(owners(&home), [own.clone(), own, fix]);
+}
+
+#[test]
+fn given_home_behind_a_link_when_it_is_moved_then_git_needs_that_link_no_more() {
+    // Given
+    let mut home = Home::new();
+    let link = home.world.path("me");
+    std::os::unix::fs::symlink(".", &link).unwrap();
+    let tree = home.tree();
+    let source = home.world.path("app/.git");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", source.to_str().unwrap(), "lib"];
+    home.git(&tree, &add);
+    let written = link.join(&tree).join("lib");
+    home.git(&format!("{tree}/lib"), &["config", "core.worktree", written.to_str().unwrap()]);
+    home.kw("", &["daemon", "stop", "--force"]);
+    home.written.clone_from(&link);
+
+    // When
+    home.kw("", &["daemon", "start"]);
+
+    // Then
+    std::fs::remove_file(&link).unwrap();
+    let lib = ".seiren/worktrees/app/fix/lib";
+    let told = home.git(lib, &["rev-parse", "--show-toplevel"]);
+    home.written = home.world.path("");
+    assert_eq!(told, home.world.path(lib).to_str().unwrap());
 }
 
 #[test]

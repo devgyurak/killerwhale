@@ -99,19 +99,22 @@ DATA = (
     "state.db*",
     "worktrees-to-follow",
 )
-# Another program may have a folder with the new name, which kw_ipc::DataFolder finds out by the same marks.
+# Another program may have a folder with the new name, which kw_ipc::DataFolder finds out by the same marks. The old name is
+# a link to it after the move, and otherwise still in use: a daemon has run ever since, or the disk cannot do it.
 SCRIPT = f"""\
-cd "$HOME/.seiren" 2>/dev/null || exit 0
-for mark in {" ".join(MARKS)}; do
-  [ -f "$mark" ] && [ ! -L "$mark" ] && echo killerwhale | cmp -s - "$mark" || continue
+empty() {{
   for name in {" ".join((*DATA, *MARKS))}; do
     [ ! -e "$name" ] || /usr/bin/trash "$name" || exit 1
   done
-  exit 0
+}}
+[ -L "$HOME/.killerwhale" ] || ! cd "$HOME/.killerwhale" 2>/dev/null || empty
+cd "$HOME/.seiren" 2>/dev/null || exit 0
+for mark in {" ".join(MARKS)}; do
+  [ -f "$mark" ] && [ ! -L "$mark" ] && echo killerwhale | cmp -s - "$mark" || continue
+  empty
+  break
 done
 """
-# The old one is still in use when it could not be moved: a daemon has run ever since, or the disk cannot do it.
-ZAP = "\n".join(f'        "~/.killerwhale/{name}",' for name in sorted((*DATA, *MARKS)))
 
 
 def cask(version: str, sums: dict[str, str], releases: str) -> str:
@@ -137,13 +140,10 @@ cask "seiren" do
 
   # Not all of the folder: the worktrees in it have work that may be nowhere else.
   zap script: {{
-        executable: "/bin/sh",
-        args:       ["-c", <<~SH],
-{textwrap.indent(SCRIPT, " " * 10)}        SH
-      }},
-      trash:  [
-{ZAP}
-      ]
+    executable: "/bin/sh",
+    args:       ["-c", <<~SH],
+{textwrap.indent(SCRIPT, " " * 6)}    SH
+  }}
 
   caveats <<~EOS
     Terminals and agents go on after an update, and after Seiren is removed.

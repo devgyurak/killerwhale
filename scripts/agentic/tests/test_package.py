@@ -151,6 +151,20 @@ class PackageTest(unittest.TestCase):
         self.assertIn("Package: killerwhale\n", old)
         self.assertIn("Depends: seiren (>= 0.2.0)\nSection: oldlibs\n", old)
 
+    def test_given_a_version_when_making_the_package_for_dnf_then_it_names_what_it_cannot_be_installed_with(self) -> None:
+        # Given
+        work = self.folder / "work"
+        work.mkdir()
+
+        # When
+        with patch.object(package, "built_rpm") as built, patch.object(package, "as_installed"):
+            package.rpm({}, work, "0.2.0")
+
+        # Then
+        spec = built.call_args.args[0]
+        self.assertIn("Obsoletes: killerwhale < 0.2.0\n", spec)
+        self.assertIn("\nConflicts: surfraw\n", spec)
+
     def test_given_packages_for_linux_when_making_them_then_each_gets_its_own_name(self) -> None:
         # Given
         (self.folder / "release").mkdir()

@@ -117,8 +117,17 @@ impl DataFolder {
         self.home.join(OLD_DATA)
     }
 
+    /// Was the folder here before the move? The home may have other names, by a link or in other letter case.
+    pub fn was_in(&self, place: &Path) -> bool {
+        let (Some(home), Some(name)) = (place.parent(), place.file_name()) else { return false };
+        let is_name = name == OLD_DATA || name.eq_ignore_ascii_case(OLD_DATA) && self.ignores_case();
+        // Two that cannot be looked at are not the same.
+        let of = |place: &Path| place.metadata().ok().map(|meta| (meta.dev(), meta.ino()));
+        is_name && of(home).is_some_and(|home| of(&self.home) == Some(home))
+    }
+
     /// Does the disk take the folder in other letter case for the same one? For after the move.
-    pub fn ignores_case(&self) -> bool {
+    fn ignores_case(&self) -> bool {
         let own = |place: PathBuf| place.symlink_metadata().ok().map(|meta| (meta.dev(), meta.ino()));
         let new = own(self.new_place());
         new.is_some() && own(self.home.join(DATA.to_uppercase())) == new
