@@ -53,6 +53,7 @@ pub mod notices;
 mod notifier;
 pub mod open_files;
 pub mod outcomes;
+pub mod outline;
 pub mod overlay;
 pub mod palette;
 pub mod pane;
