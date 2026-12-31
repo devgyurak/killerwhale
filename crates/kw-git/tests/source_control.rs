@@ -174,12 +174,16 @@ fn given_staged_rename_with_a_new_edit_when_reading_one_file_then_it_keeps_its_o
     repo.commit_all("longer");
     repo.git(&["mv", FILE, renamed]);
     repo.write(renamed, "one\ntwo\nthree\nfour\nfive\nsix\n");
+    repo.write("packages/web/src/other.ts", "other\n");
 
     // When
     let tree = repo.git.working_file(&repo.dir(), Path::new(renamed)).unwrap();
 
     // Then
-    assert!(tree.files.iter().any(|file| file.original.as_deref() == Some(Path::new(FILE))), "{:?}", tree.files);
+    let seen: Vec<_> =
+        tree.files.iter().map(|file| (file.area, file.path.as_path(), file.original.as_deref())).collect();
+    let renamed = Path::new(renamed);
+    assert_eq!(seen, [(Area::Changes, renamed, None), (Area::Staged, renamed, Some(Path::new(FILE)))]);
 }
 
 #[test]
@@ -243,6 +247,7 @@ fn given_staged_rename_with_a_new_edit_when_reading_a_scope_by_old_path_then_bot
     let first = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["mv", FILE, renamed]);
     repo.write(renamed, "one\ntwo\nthree\nfour\nfive\nsix\n");
+    repo.write("packages/web/src/other.ts", "other\n");
     let dir = repo.dir();
 
     // When
@@ -250,7 +255,8 @@ fn given_staged_rename_with_a_new_edit_when_reading_a_scope_by_old_path_then_bot
     let set = repo.git.changes_at_many(&dir, &scope, &paths(&[FILE])).unwrap();
 
     // Then
-    assert!(set.files.iter().any(|file| file.path == Path::new(renamed)), "{:?}", set.files);
+    let seen: Vec<_> = set.files.iter().map(|file| (file.path.as_path(), file.original.as_deref())).collect();
+    assert_eq!(seen, [(Path::new(renamed), Some(Path::new(FILE)))]);
 }
 
 #[rstest]

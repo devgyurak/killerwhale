@@ -25,6 +25,7 @@ pub struct Known {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreesSignal {
     Polled(WorkspaceId),
 }
@@ -143,9 +144,78 @@ impl Trees {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+    use kw_app::api::State;
+    use kw_app::ports::WatchPaths;
+    use kw_core::id::SessionId;
+    use kw_core::session::GridSize;
     use rstest::rstest;
 
     use super::*;
+    use crate::link::{Attached, Backend, Watch};
+
+    /// The tests hand over the answers themselves.
+    struct Nobody;
+
+    fn gone() -> Failure {
+        Failure::new(FailureKind::Unavailable, "gone")
+    }
+
+    impl Backend for Nobody {
+        fn request(&self, _: Request) -> Result<Reply, Failure> {
+            Err(gone())
+        }
+
+        fn follow(&self, _: bool, _: &mut dyn FnMut(State) -> bool) -> Failure {
+            gone()
+        }
+
+        fn attach(&self, _: &SessionId, _: Option<GridSize>) -> Result<Attached, Failure> {
+            Err(gone())
+        }
+
+        fn daemon_version(&self) -> Option<String> {
+            None
+        }
+
+        fn restart_daemon(&self, _: bool) -> Result<(), Failure> {
+            Err(gone())
+        }
+
+        fn watch(&self, _: &WorkspaceId, _: &WatchPaths) -> Result<Watch, Failure> {
+            Err(gone())
+        }
+    }
+
+    fn same_tree() -> Option<Result<Reply, Failure>> {
+        Some(Ok(Reply::WorkingTree(Box::default())))
+    }
+
+    #[rstest]
+    #[case::it_found_the_same(same_tree(), 2)]
+    #[case::git_failed(Some(Err(gone())), 0)]
+    #[case::another_answer(Some(Ok(Reply::Done)), 0)]
+    #[case::no_answer(None, 0)]
+    fn given_known_changes_when_looking_twice_more_then_only_looks_that_worked_count_as_polled(
+        #[case] reply: Option<Result<Reply, Failure>>,
+        #[case] expected: usize,
+    ) {
+        // Given
+        let mut cx = TestAppContext::single();
+        let workspace = WorkspaceId::new("ws_1");
+        let trees = cx.new(|_| Trees::new(Arc::new(Nobody)));
+        let mut signals = cx.events(&trees);
+        trees.update(&mut cx, |trees, cx| trees.receive(&workspace, same_tree(), cx));
+
+        // When
+        trees.update(&mut cx, |trees, cx| trees.receive(&workspace, reply.clone(), cx));
+        trees.update(&mut cx, |trees, cx| trees.receive(&workspace, reply, cx));
+        cx.run_until_parked();
+
+        // Then
+        let polled = std::iter::from_fn(|| signals.try_recv().ok());
+        assert_eq!(polled.count(), expected);
+    }
 
     #[rstest]
     #[case::fast(20, true, 2)]

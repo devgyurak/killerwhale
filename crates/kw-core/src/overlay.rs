@@ -1111,8 +1111,8 @@ mod tests {
     #[test]
     fn given_truncated_conflict_between_capped_worktrees_when_a_third_lists_the_file_then_it_is_unknown() {
         // Given
-        let login = [file("z.rs", None), file("a.rs", None)];
-        let cart = [file("z.rs", None)];
+        let login = [file("a.rs", None)];
+        let cart = [file("b.rs", None)];
         let docs = [file("z.rs", None)];
         let mut findings = findings(&["other.rs"], 51, &[]);
         findings.clashes = vec![Clash {
@@ -1134,6 +1134,31 @@ mod tests {
         // Then
         let row = files.iter().find(|file| file.path == Path::new("z.rs")).unwrap();
         assert_eq!(row.fit, Fit::Unknown);
+    }
+
+    #[rstest]
+    #[case::one_of_them_is_not_listed(&["a.rs"], Fit::Unknown)]
+    #[case::all_of_them_are_listed(&["a.rs", "b.rs"], Fit::Fits)]
+    fn given_conflict_in_two_files_of_a_capped_worktree_when_isolating_another_row_then_all_have_to_be_listed(
+        #[case] listed: &[&str],
+        #[case] expected: Fit,
+    ) {
+        // Given
+        let login = [file("z.rs", None)];
+        let cart: Vec<_> = listed.iter().map(|path| file(path, None)).collect();
+        let findings = findings(&["a.rs", "b.rs"], 2, &[]);
+        let capped: HashSet<_> = [id("cart")].into_iter().collect();
+
+        // When
+        let files = lay_files_isolated(
+            [(&id("login"), &login[..]), (&id("cart"), &cart[..])],
+            Some(&findings),
+            &id("login"),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(files[0].fit, expected);
     }
 
     #[test]
