@@ -318,12 +318,14 @@ impl Attendance {
         // An answered question, and a check that has passed since then, are no news any more.
         self.kept.retain(|event| events.contains(event));
         self.known.retain(|event| events.contains(event));
-        self.reminder.told_unknown.retain(|id| id != workspace);
         let is_new = |event: &&Event| {
             let is_own = event.workspace == *workspace && event.at <= until;
             is_own && self.is_unseen(event) && !self.kept.contains(event)
         };
-        let is_told = |event: &Event| self.home.as_ref().is_some_and(|home| home.is_about(event));
+        let is_told = |event: &Event| match self.reminder.stage {
+            Stage::PutOff => self.reminder.told.contains(event),
+            _ => self.home.as_ref().is_some_and(|home| home.is_about(event)),
+        };
         let (kept, over): (Vec<_>, Vec<_>) = events.iter().filter(is_new).cloned().partition(is_told);
         self.kept.extend(kept);
         self.know(over)
@@ -339,6 +341,12 @@ impl Attendance {
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
     pub fn look_at(&mut self, subject: &Subject, events: &[Event]) -> Option<LookedAt> {
         let is_it = |event: &&Event| event.subject == *subject && (self.is_unseen(event) || self.kept.contains(event));
+        self.know(events.iter().filter(is_it).cloned().collect())
+    }
+
+    /// The user has opened one exact entry. A newer event of the same subject stays unseen.
+    pub fn look_at_event(&mut self, event: &Event, events: &[Event]) -> Option<LookedAt> {
+        let is_it = |own: &&Event| *own == event && (self.is_unseen(own) || self.kept.contains(own));
         self.know(events.iter().filter(is_it).cloned().collect())
     }
 
@@ -937,6 +945,37 @@ mod tests {
 
         // Then
         assert_eq!(opened.stage(), Stage::Card);
+    }
+
+    #[test]
+    fn given_put_off_news_when_the_selected_worktree_gets_input_then_its_news_stays() {
+        // Given
+        let mut user = back();
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        user.put_off(&events, &[]);
+
+        // When
+        let looked = user.look(&WorkspaceId::new("ws_1"), &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!((looked, user.news(&events).len()), (None, 2));
+    }
+
+    #[test]
+    fn given_two_events_of_one_agent_when_looking_at_the_older_then_only_it_is_known() {
+        // Given
+        let mut user = back();
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let newer = event("ws_1", subject, What::Permission(AgentKind::Codex), 20);
+        let events = [old.clone(), newer.clone()];
+
+        // When
+        let told = user.look_at_event(&old, &events);
+
+        // Then
+        assert_eq!(told, Some(LookedAt::These(vec![old])));
+        assert_eq!(user.news(&events), [newer]);
     }
 
     #[test]

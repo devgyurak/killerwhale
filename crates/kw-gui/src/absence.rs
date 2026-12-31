@@ -9,8 +9,9 @@ use gpui::{
 };
 use kw_app::api::{Look, Reply, Request};
 use kw_core::absence::{Event, Group, LookedAt, Sign, Subject, What, summary, time_away};
-use kw_core::agent::{Activity, Need};
+use kw_core::agent::{Activity, Need, Outcome};
 use kw_core::attendance::{Entry, Going, Stage};
+use kw_core::evidence::Ending;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::layout::Content;
@@ -178,9 +179,18 @@ fn child_index(entries: &[Listed], at: usize) -> usize {
 impl Store {
     /// The window has learned something about the user.
     pub fn note(&mut self, sign: Sign, now: Millis, cx: &mut Context<Self>) {
+        self.note_with(sign, now, true, cx);
+    }
+
+    /// The same, where only typing folds the card into the line, and clicks or scrolling do not.
+    pub fn note_with(&mut self, sign: Sign, now: Millis, is_typing: bool, cx: &mut Context<Self>) {
         // Before the last look is there, nobody knows when the user was here the last time.
+        let before = self.attendance.reminder().clone();
         let returned = self.attendance.note(sign, now);
-        let folded = sign == Sign::Input && self.attendance.touch(now);
+        if returned && (before.stage == Stage::PutOff || before.stage == Stage::Line && before.going.is_some()) {
+            self.attendance.restore(before, &self.state.news.events, now);
+        }
+        let folded = sign == Sign::Input && is_typing && self.attendance.touch(now);
         if returned || folded {
             cx.notify();
         }
@@ -229,6 +239,13 @@ impl Store {
         }
     }
 
+    /// The user has opened one exact entry.
+    pub(crate) fn look_at_event(&mut self, event: &Event, cx: &Context<Self>) {
+        if let Some(seen) = self.attendance.look_at_event(event, &self.state.news.events) {
+            self.tell_seen(seen, cx);
+        }
+    }
+
     pub fn see_all_news(&mut self, cx: &mut Context<Self>) {
         if let Some(seen) = self.attendance.see_all(&self.state.news.events) {
             self.ask(Request::SeeNews { seen }, cx);
@@ -261,7 +278,7 @@ impl Shell {
         cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == own {
                 // It is gone when the window is being closed.
-                let _ = shell.update(cx, |shell, cx| shell.hear_input(window, cx));
+                let _ = shell.update(cx, |shell, cx| shell.hear_input(window, true, cx));
             }
         })
     }
@@ -272,7 +289,7 @@ impl Shell {
         let hear = move |phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase == DispatchPhase::Capture {
                 // It is gone when the window is being closed.
-                let _ = shell.update(cx, |shell, cx| shell.hear_input(window, cx));
+                let _ = shell.update(cx, |shell, cx| shell.hear_input(window, false, cx));
             }
         };
         let paint = move |_, (), window: &mut Window, _: &mut App| {
@@ -283,10 +300,10 @@ impl Shell {
         canvas(|_, _, _| (), paint).absolute().size_0()
     }
 
-    fn hear_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn hear_input(&mut self, window: &mut Window, is_typing: bool, cx: &mut Context<Self>) {
         let now = now();
         let was_there = self.store.read(cx).attendance.is_there(now);
-        self.store.update(cx, |store, cx| store.note(Sign::Input, now, cx));
+        self.store.update(cx, |store, cx| store.note_with(Sign::Input, now, is_typing, cx));
         if !was_there {
             self.notice(window, cx);
         }
@@ -304,11 +321,8 @@ impl Shell {
         };
         let unknown = unknown.into_iter().filter(|id| {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
-            let is_unknown = if stage == Stage::PutOff {
-                outcomes.trouble_with(id).is_some() || outcomes.pull(id).is_none()
-            } else {
-                outcomes.trouble_with(id).is_some()
-            };
+            let is_unknown =
+                if stage == Stage::PutOff { outcomes.pull(id).is_none() } else { outcomes.trouble_with(id).is_some() };
             is_there && is_unknown
         });
         let mut rows: Vec<_> =
@@ -373,6 +387,7 @@ impl Shell {
         let stage = store.attendance.stage();
         if let Some(going) = store.attendance.going()
             && stage != Stage::Card
+            && (!going.is_finished() || self.news_rows(cx).is_empty())
         {
             return Some(self.going_words(going, cx));
         }
@@ -508,7 +523,8 @@ impl Shell {
     pub(crate) fn next_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.news_travel = self.news_travel.wrapping_add(1);
         let rows = self.news_rows(cx);
-        if self.store.read(cx).attendance.going().is_none() {
+        let is_finished = self.store.read(cx).attendance.going().is_some_and(Going::is_finished);
+        if self.store.read(cx).attendance.going().is_none() || is_finished && !rows.is_empty() {
             if rows.is_empty() {
                 return;
             }
@@ -546,14 +562,16 @@ impl Shell {
             return;
         }
         let row = current.unwrap_or_else(|| Row::from_entry(&entry));
-        self.visit_row(&row, window, cx);
-        self.store.update(cx, |store, cx| {
-            if let Some(going) = store.attendance.going_mut() {
-                going.advance();
-            }
-            store.save(cx);
-        });
-        cx.notify();
+        let opened = self.visit_row(&row, window, cx);
+        if opened {
+            self.store.update(cx, |store, cx| {
+                if let Some(going) = store.attendance.going_mut() {
+                    going.advance();
+                }
+                store.save(cx);
+            });
+            cx.notify();
+        }
     }
 
     fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
@@ -578,7 +596,18 @@ impl Shell {
                     }
                 }
                 Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
-                Subject::Check => store.state.checks.iter().any(|card| card.workspace == event.workspace),
+                Subject::Check => {
+                    let matches = |card: &kw_core::evidence::Card| {
+                        let Some(evidence) = &card.evidence else { return false };
+                        let is_ending = match event.what {
+                            What::CheckPassed => matches!(evidence.ending, Ending::Passed),
+                            What::CheckFailed => matches!(evidence.ending, Ending::Failed(_) | Ending::TimedOut),
+                            _ => false,
+                        };
+                        is_ending && evidence.began.saturating_add(evidence.took) == event.at
+                    };
+                    store.state.checks.iter().any(|card| card.workspace == event.workspace && matches(card))
+                }
                 Subject::Conflict(other) => {
                     let is_there = store.state.news.events.contains(event);
                     let is_clash = store.state.conflicts.iter().any(|findings| {
@@ -599,20 +628,35 @@ impl Shell {
         self.dismiss(window, cx);
         let entries: Vec<_> = rows.iter().map(Row::entry).collect();
         let entry = row.entry();
+        let is_finish = matches!(self.action_of(&row), NewsAction::Finish);
         self.store.update(cx, |store, cx| {
-            store.attendance.opened_entry(entries, &entry);
+            if is_finish {
+                if store.attendance.going().is_none() || store.attendance.going().is_some_and(Going::is_finished) {
+                    store.attendance.begin_going(entries);
+                }
+            } else {
+                store.attendance.opened_entry(entries, &entry);
+            }
             store.save(cx);
         });
         self.visit_row(&row, window, cx);
     }
 
-    fn visit_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens one entry. Returns whether it opened now, or false when git still has to be asked.
+    fn visit_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.news_travel = self.news_travel.wrapping_add(1);
         match self.action_of(row) {
-            NewsAction::Review(scope) => self.go_to_review(row, scope, window, cx),
-            NewsAction::Finish => self.finish_agent(row, window, cx),
+            NewsAction::Review(scope) => {
+                self.go_to_review(row, scope, window, cx);
+                true
+            }
+            NewsAction::Finish => {
+                self.finish_agent(row, window, cx);
+                false
+            }
             NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => {
                 self.go_to_news(row, window, cx);
+                true
             }
         }
     }
@@ -638,27 +682,47 @@ impl Shell {
         self.review(scope, None, window, cx);
     }
 
+    fn still_asks_for(agent: &kw_core::agent::Agent, event: &Event) -> bool {
+        match event.what {
+            What::Done(_) => matches!(agent.status.activity, Activity::Done(Outcome::Completed)),
+            What::Failed(_) => matches!(agent.status.activity, Activity::Done(Outcome::Failed)),
+            What::Permission(_) => matches!(agent.status.activity, Activity::NeedsYou(Need::Permission)),
+            What::Question(_) => {
+                matches!(agent.status.activity, Activity::NeedsYou(_))
+                    && !matches!(agent.status.activity, Activity::NeedsYou(Need::Permission))
+            }
+            _ => false,
+        }
+    }
+
     fn open_after_agent(
         &mut self,
         workspace: &WorkspaceId,
         id: &AgentId,
+        event: &Event,
         scope: Option<Scope>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Acknowledge only when the destination opens, so news that came meanwhile stays for later.
+        // Acknowledge only the exact entry and only when its destination opens, so news that came meanwhile stays.
         let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == *id).cloned();
-        if let Some(agent) = agent {
-            self.see(&agent, cx);
+        if let Some(agent) = &agent
+            && Self::still_asks_for(agent, event)
+        {
+            self.see(agent, cx);
         }
-        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
+        self.store.update(cx, |store, cx| store.look_at_event(event, cx));
         match scope {
             Some(scope) => {
                 self.store.update(cx, |store, cx| store.select(workspace, cx));
                 self.is_sidebar_over = false;
                 self.review(scope, None, window, cx);
             }
-            None if self.has_terminal(id, cx) => self.show_agent(id, window, cx),
+            None if self.has_terminal(id, cx) => {
+                if let Some(session) = agent.and_then(|agent| agent.session.clone()) {
+                    self.show_session(&session, window, cx);
+                }
+            }
             None => {
                 self.store.update(cx, |store, cx| store.select(workspace, cx));
                 self.is_sidebar_over = false;
@@ -668,8 +732,10 @@ impl Shell {
     }
 
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        let Row::Event(Event { workspace, subject: Subject::Agent(id), .. }) = row else { return };
-        let (workspace, id) = (workspace.clone(), id.clone());
+        let Row::Event(event) = row else { return };
+        let Subject::Agent(id) = &event.subject else { return };
+        let (workspace, id, event) = (event.workspace.clone(), id.clone(), event.clone());
+        let entry = row.entry();
         let token = self.news_travel;
         let selection = self.store.read(cx).selection_turn;
         let cached = self.outcomes.read(cx).digest(&workspace).and_then(|digest| digest.review_scope());
@@ -685,7 +751,14 @@ impl Shell {
                 if shell.news_travel != token || shell.store.read(cx).selection_turn != selection {
                     return;
                 }
-                shell.open_after_agent(&workspace, &id, scope, window, cx);
+                shell.open_after_agent(&workspace, &id, &event, scope, window, cx);
+                shell.store.update(cx, |store, cx| {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.went_to(&entry);
+                    }
+                    store.save(cx);
+                });
+                cx.notify();
             });
         })
         .detach();
@@ -770,7 +843,12 @@ impl Shell {
             }
             Row::Unknown(workspace) => {
                 let why = self.outcomes.read(cx).trouble_with(workspace).as_deref().map(one_line).unwrap_or_default();
-                (NodeState::Unknown, t!("Pull request not known: {why}", why = why), None)
+                let text = if why.is_empty() {
+                    t!("Pull request not known").to_owned()
+                } else {
+                    t!("Pull request not known: {why}", why = why)
+                };
+                (NodeState::Unknown, text, None)
             }
         }
     }
@@ -780,6 +858,7 @@ impl Shell {
         let store = self.store.read(cx);
         let stage = store.attendance.stage();
         let going = store.attendance.going().cloned();
+        let going = going.filter(|going| !going.is_finished() || self.news_rows(cx).is_empty());
         if stage == Stage::PutOff && going.is_none() {
             return None;
         }

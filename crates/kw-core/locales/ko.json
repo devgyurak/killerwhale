@@ -540,6 +540,7 @@
   "Pull request is no longer open": "풀 리퀘스트가 더 이상 열려 있지 않음",
   "Pull request is ready for review": "풀 리퀘스트가 리뷰받을 준비가 됨",
   "Pull request merged": "풀 리퀘스트가 병합됨",
+  "Pull request not known": "풀 리퀘스트를 알 수 없습니다",
   "Pull request not known: {why}": "풀 리퀘스트를 알 수 없음: {why}",
   "Pull request opened": "풀 리퀘스트가 열림",
   "Pulling…": "풀하는 중…",
