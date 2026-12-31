@@ -376,6 +376,22 @@ pub fn lay_files_with_caps<'a>(
                 }
             }
         }
+        if let Some(findings) = clashes.findings {
+            for clash in &findings.clashes {
+                if clash.conflict.count as usize <= clash.conflict.files.len() {
+                    continue;
+                }
+                let Some(other) = clash.other.as_ref() else { continue };
+                if named_clashes.contains(&std::ptr::from_ref(clash)) {
+                    continue;
+                }
+                let one_relevant = capped.contains(&clash.one) || by.iter().any(|share| share.workspace == clash.one);
+                let other_relevant = capped.contains(other) || by.iter().any(|share| share.workspace == *other);
+                if one_relevant && other_relevant {
+                    unknown = true;
+                }
+            }
+        }
         for file in &names {
             let Some(clashing) = clashes.named.get(*file) else { continue };
             for clash in clashing {
@@ -1028,6 +1044,34 @@ mod tests {
 
         // Then
         assert_eq!(files[0].fit, Fit::Conflicts(vec![(id("login"), id("cart"))]));
+    }
+
+    #[test]
+    fn given_truncated_conflict_between_capped_worktrees_when_a_third_lists_the_file_then_it_is_unknown() {
+        // Given
+        let login = [file("z.rs", None), file("a.rs", None)];
+        let cart = [file("z.rs", None)];
+        let docs = [file("z.rs", None)];
+        let mut findings = findings(&["other.rs"], 51, &[]);
+        findings.clashes = vec![Clash {
+            one: id("login"),
+            other: Some(id("cart")),
+            conflict: Conflict { files: vec![FileName("other.rs".into())], count: 51 },
+            since: 0,
+        }];
+        findings.looked_at = [id("login"), id("cart"), id("docs")].to_vec();
+        let capped: HashSet<_> = [id("login"), id("cart")].into_iter().collect();
+
+        // When
+        let files = lay_files_with_caps(
+            [(&id("login"), &login[..]), (&id("cart"), &cart[..]), (&id("docs"), &docs[..])],
+            Some(&findings),
+            &capped,
+        );
+
+        // Then
+        let row = files.iter().find(|file| file.path == Path::new("z.rs")).unwrap();
+        assert_eq!(row.fit, Fit::Unknown);
     }
 
     #[test]

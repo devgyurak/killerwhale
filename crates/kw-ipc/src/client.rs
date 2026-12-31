@@ -71,8 +71,8 @@ pub struct WatchCloser(UnixStream);
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
         let (mut client, welcome) = Self::greet(endpoint)?;
-        // Protocol 1 has every request and state this client reads; a daemon of it simply never sends the newer state.
-        // Each bump decides explicitly which older protocols stay compatible.
+        // Protocol 1 lacks the path-filtered look requests and the fixed-set class query, which answer as unreadable and ask
+        // for a restart; the state this client reads is the same. Each bump decides explicitly which older protocols stay compatible.
         if !matches!(welcome.protocol, 1 | 2) {
             return Err(ClientError::OtherVersion(welcome.version));
         }

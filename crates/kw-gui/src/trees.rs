@@ -112,7 +112,7 @@ impl Trees {
         if is_new || known.error != error {
             known.error = error;
             cx.notify();
-        } else if known.tree.is_some() {
+        } else if known.tree.is_some() && error.is_none() {
             // A pinned path beyond a cap may have changed while the capped snapshot stayed equal.
             cx.emit(TreesSignal::Polled(workspace.clone()));
         }
