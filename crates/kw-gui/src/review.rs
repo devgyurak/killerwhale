@@ -735,14 +735,7 @@ impl Review {
         }
         if let Some((path, line, is_gone)) = self.awaited.take() {
             let is_shown = self.show_place(&path, line, is_gone, cx);
-            let staged_only = is_shown
-                && self.scope == Scope::Uncommitted
-                && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
-                && !self
-                    .sheet
-                    .sections()
-                    .iter()
-                    .any(|section| section.file.area == Area::Changes && section.file.path == path);
+            let staged_only = is_shown && self.shows_only_staged(&path);
             if is_shown && !staged_only {
                 self.navigation = self.navigation.wrapping_add(1);
                 self.open_error = None;
@@ -1155,6 +1148,10 @@ impl Review {
         self.open_error = None;
         let is_shown = self.show_place(&path, line, is_gone, cx);
         if is_shown {
+            if self.shows_only_staged(&path) {
+                self.awaited_lines = true;
+                self.resolve_uncommitted(path.clone(), line, is_gone, cx);
+            }
             self.show_lines(cx);
             self.preview_before = self.preview_lines;
         } else if !self.is_listed || self.scope == Scope::Uncommitted {
@@ -1175,6 +1172,14 @@ impl Review {
         cx.notify();
     }
 
+    /// Whether a capped list has only the staged version of a file, which may have a newer one that is not listed.
+    fn shows_only_staged(&self, path: &Path) -> bool {
+        let mut files = self.sheet.sections().iter().map(|section| &section.file);
+        self.scope == Scope::Uncommitted
+            && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+            && !files.any(|file| file.area == Area::Changes && file.path == path)
+    }
+
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
         let pending_alias = self.only.is_some() && !self.is_allowed(path);
         self.pending_target = false;
@@ -1182,14 +1187,7 @@ impl Review {
         self.open_error = None;
         let is_shown = self.show_place(path, Some(line), is_gone, cx);
         if is_shown {
-            let staged_only = self.scope == Scope::Uncommitted
-                && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
-                && !self
-                    .sheet
-                    .sections()
-                    .iter()
-                    .any(|section| section.file.area == Area::Changes && section.file.path == path);
-            if staged_only {
+            if self.shows_only_staged(path) {
                 self.awaited_lines = true;
                 self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
             }
@@ -1645,15 +1643,12 @@ impl Review {
         if self.store.read(cx).settings.review.shows_classes != shows {
             return;
         }
-        let before = self.shows_classes();
-        let saved_changed = self.style.shows_classes != shows;
         self.preview_lines = false;
         self.awaited_lines = false;
         self.local_classes = false;
         self.style.shows_classes = shows;
-        if saved_changed || before != self.shows_classes() {
-            cx.notify();
-        }
+        // Also when the mode was shown already, because the reason why a jump had failed is gone.
+        cx.notify();
     }
 
     /// The command that opens the diagram keeps working when the settings cannot be saved.

@@ -1250,6 +1250,60 @@ fn given_member_of_a_staged_file_in_a_capped_list_when_the_lookup_fails_then_its
     assert_eq!(place, Some((FILE.into(), 2)));
 }
 
+#[test]
+fn given_staged_row_of_a_capped_list_when_going_to_its_file_then_a_newer_edit_is_looked_for() {
+    // Given
+    let (tell, told) = mpsc::channel();
+    let told = Mutex::new(told);
+    let mut desk = desk_with(selected("ws_2"), busy(), move |request| capped_staged(request, &told));
+    tell.send(()).unwrap();
+    desk.opened("se_1");
+    desk.does(ReviewChanges);
+    desk.settle();
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.go_to(FILE.into(), Some(1), false, cx));
+    desk.settle();
+
+    // Then
+    assert!(desk.daemon.asked(|request| matches!(request, Request::Look { look: Look::ChangesAt { .. }, .. })));
+}
+
+#[test]
+fn given_jump_that_failed_when_choosing_the_classes_that_are_shown_then_the_reason_goes_at_once() {
+    // Given
+    let review = ReviewStyle { shows_classes: true, ..ReviewStyle::default() };
+    let settings = Settings { review, ..Settings::default() };
+    let report = report_at(EARLY_FILE);
+    let mut desk =
+        desk_with(selected("ws_2"), chosen(settings, busy()), move |request| plain_branch(request, &report, true));
+    desk.opened("se_1");
+    desk.does(ReviewBranch);
+    asked(&mut desk, |query| matches!(query, ClassQuery::Changes(_)));
+    click(&mut desk, REMOVED_MEMBER.0, REMOVED_MEMBER.1);
+    desk.asked("the check", is_early_change);
+    desk.settle();
+    let view = desk.shell().update(&mut desk.cx, |shell, cx| shell.review_shown(cx)).unwrap();
+    let before = view.read_with(&desk.cx, |view, _| view.open_error().is_some());
+    let drawn = Arc::new(AtomicU32::new(0));
+    let own = drawn.clone();
+    desk.cx.update(|cx| {
+        cx.observe(&view, move |_, _| {
+            own.fetch_add(1, Ordering::SeqCst);
+        })
+        .detach()
+    });
+
+    // When
+    view.update(&mut desk.cx, |view, cx| view.choose_classes(true, cx));
+    desk.cx.run_until_parked();
+
+    // Then
+    let after = view.read_with(&desk.cx, |view, _| view.open_error().is_some());
+    assert_eq!((before, after, drawn.load(Ordering::SeqCst)), (true, false, 1));
+}
+
 /// The same, but without a first list until the test brings one.
 fn capped_staged_later(request: &Request) -> Option<Result<Reply, Failure>> {
     match request {
