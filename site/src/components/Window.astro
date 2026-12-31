@@ -438,7 +438,7 @@ const nodes = [
     .maker > :hover { background: var(--hover); }
     .maker .icon { color: var(--dim); }
     .views { display: flex; flex: none; gap: 1px; height: 24px; padding: 1px; border: 1px solid var(--line); border-radius: 6px; }
-    .views button { display: flex; align-items: center; justify-content: center; gap: 5px; width: 88px; border-radius: 4px; color: var(--dim); }
+    .views button { display: flex; align-items: center; justify-content: center; gap: 5px; width: 112px; border-radius: 4px; color: var(--dim); }
     .views button:hover { background: var(--hover); color: var(--text); }
     .views button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
 
@@ -642,7 +642,7 @@ const nodes = [
 
   /* As in a narrow window of the program: signs without names, then no sidebar. */
   @container window (max-width: 1000px) { .window .limits, .window .wide, .window .place small { display: none; } }
-  @container window (max-width: 918px) { .window .views button { width: 30px; } .window .views button span:last-child { display: none; } .window .side { width: 256px; } .window .heads { gap: 10px; } }
+  @container window (max-width: 974px) { .window .views button { width: 30px; } .window .views button span:last-child { display: none; } .window .side { width: 256px; } .window .heads { gap: 10px; } }
   @media (max-width: 860px) {
     .window { grid-template: 46px auto minmax(0, 1fr) 28px / minmax(0, 1fr); }
     .window :is(.name, .tree, .adds, .tool, .maker > [data-app]) { display: none; }

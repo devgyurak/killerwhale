@@ -750,6 +750,9 @@ impl Review {
                 self.awaited = Some((path.clone(), line, is_gone));
                 self.resolve_uncommitted(path, line, is_gone, cx);
             } else {
+                if self.only.is_some() && !self.is_allowed(&path) {
+                    self.awaited = Some((path.clone(), line, is_gone));
+                }
                 self.resolve_change(path, line, is_gone, cx);
             }
         }
@@ -943,6 +946,12 @@ impl Review {
                         return;
                     }
                 };
+                let replacements: Vec<_> = replacements
+                    .into_iter()
+                    .filter(|(file, _)| {
+                        !review.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path)
+                    })
+                    .collect();
                 review.pinned_error = None;
                 let old = review.extra.clone();
                 let changed_keys: Vec<Key> = replacements
