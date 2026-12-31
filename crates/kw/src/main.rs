@@ -411,9 +411,8 @@ struct App {
 }
 
 fn caller() -> Caller {
-    // The second one is all that a terminal of a daemon before 0.2.0 has.
-    let told = ["SEIREN_SESSION", "KILLERWHALE_SESSION"].into_iter().filter_map(|name| std::env::var(name).ok());
-    let session = told.into_iter().find(|id| !id.is_empty()).map(SessionId::new);
+    // A terminal of a daemon before 0.2.0 has only the old name.
+    let session = daemon::variable("SESSION").map(SessionId::new);
     Caller { session, cwd: std::env::current_dir().ok() }
 }
 

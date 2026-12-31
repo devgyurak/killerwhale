@@ -16,7 +16,15 @@ if command -v apt-get > /dev/null; then
 	kind=deb
 	prepare() { apt-get update -q && apt-get install -yq --no-install-recommends curl ca-certificates procps; }
 	install_file() { apt-get install -yq --no-install-recommends "$1"; }
-	add() { sed "s#$site#$address#" > "/etc/apt/sources.list.d/$name.sources" && apt-get update -q; }
+	add() { sed "s#$site#$address#" > "/etc/apt/sources.list.d/$name.sources" && apt-get update -q && remembers_the_last_one; }
+	# Whoever updates has the list of the older version. That of before 0.2.0 had these names, and apt accepts no others then.
+	remembers_the_last_one() {
+		[ "$name" = killerwhale ] || return 0
+		known=$(ls /var/lib/apt/lists/*_apt_dists_stable_InRelease) || fail "apt has kept no list"
+		sed -i 's/^Origin: .*/Origin: killerwhale/; s/^Label: .*/Label: killerwhale/' "$known"
+		touch -d 2020-01-01 "$known"
+		apt-get update -q || fail "apt refuses the new list"
+	}
 	update() { apt-get install -yq --no-install-recommends --only-upgrade "$name"; }
 	installed() { dpkg-query -W -f '${Version}' "$1"; }
 	remove() { apt-get remove -yq seiren; }

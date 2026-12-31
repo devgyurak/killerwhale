@@ -51,9 +51,11 @@ use crate::classes::ClassProcess;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Another program that keeps the computer awake while it runs, for tests.
-const AWAKE_WITH: &str = "SEIREN_AWAKE_WITH";
+const AWAKE_WITH: &str = "AWAKE_WITH";
 /// Another keychain than the one of the user, for tests: a file on macOS, or `none`.
-const KEYCHAIN: &str = "SEIREN_KEYCHAIN";
+const KEYCHAIN: &str = "KEYCHAIN";
+/// How the names of our variables begin. The second one is of before 0.2.0 and goes with 0.3.0.
+const BEGINNINGS: [&str; 2] = ["SEIREN_", "KILLERWHALE_"];
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How soon an agent the user started by hand is found.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -73,6 +75,12 @@ const END_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// For a worktree that is being archived. Stopping in between loses nothing, but leaves folders to clean up.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// One of our variables, without the beginning of its name.
+pub fn variable(name: &str) -> Option<String> {
+    let mut values = BEGINNINGS.iter().filter_map(|beginning| std::env::var(format!("{beginning}{name}")).ok());
+    values.find(|value| !value.is_empty())
+}
 
 /// `SEIREN_HOME`, or `~/.seiren`, which is `~/.killerwhale` until it could be moved.
 pub fn home() -> Result<PathBuf, String> {
@@ -114,14 +122,14 @@ fn build(endpoint: &Endpoint) -> Result<Arc<Engine>, Box<dyn Error>> {
     let teams = Teams::open(team_ports, changes.clone(), &sessions)?;
     let window = Arc::new(Window::open(store.clone()));
     let preferences = Preferences::open(Arc::new(TextFile::new(home.join(FILE))), store.as_ref());
-    let awake = Wakefulness::new(Arc::new(SystemPower::or_with(std::env::var(AWAKE_WITH).ok())));
+    let awake = Wakefulness::new(Arc::new(SystemPower::or_with(variable(AWAKE_WITH))));
     let git = Arc::new(SystemGit::default().with_bench(home.join(BENCH)));
     let github = Arc::new(GitHub::new(|| LoginShell::of_user().variables()));
     let backups = Backups::open(BackupPorts {
         store: store.clone(),
         clock: Arc::new(SystemClock),
         vault: Arc::new(PasswordVault::default()),
-        keychain: Arc::new(SystemKeychain::new(home, DataFolder::before, std::env::var(KEYCHAIN).ok().as_deref())),
+        keychain: Arc::new(SystemKeychain::new(home, DataFolder::before, variable(KEYCHAIN).as_deref())),
         place: Arc::new(BackupRepository::new(SystemGit::default(), home.join("backup.git"))),
         audience: github.clone(),
         computer: rustix::system::uname().nodename().to_string_lossy().into_owned(),
@@ -351,7 +359,8 @@ pub fn start(data: &DataFolder, caller: &Caller) -> Result<Client, Box<dyn Error
         // git and its hooks inherit this, and must not see the session of an agent or of Orca that started us.
         .env_clear()
         .envs(inherited(std::env::vars_os(), |name| {
-            is_basic(name) || is_for_git(name) || name == AWAKE_WITH || name == KEYCHAIN
+            let own = BEGINNINGS.iter().find_map(|beginning| name.strip_prefix(beginning));
+            is_basic(name) || is_for_git(name) || own.is_some_and(|own| own == AWAKE_WITH || own == KEYCHAIN)
         }))
         .envs(missing_language().map(|language| ("LANG", language)))
         .env("SEIREN_HOME", endpoint.home())

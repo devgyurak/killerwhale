@@ -29,7 +29,8 @@ NAME = re.compile(r"(?P<package>seiren|killerwhale)-(?P<version>[0-9][0-9A-Za-z.
 
 KINDS = sorted(
     f"{package} {computer} {end}"
-    for package, end in (("seiren", "deb"), ("seiren", "rpm"), ("killerwhale", "deb"))
+    for package in ("seiren", "killerwhale")
+    for end in ("deb", "rpm")
     for computer in ("x86_64", "aarch64")
 )
 
@@ -80,7 +81,7 @@ def for_apt(packages: list[Path], place: str, out: Path, signer: Signer) -> None
         about = told("dpkg-deb", "--field", package).strip()
         [computer] = re.findall(r"^Architecture: (\S+)$", about, re.MULTILINE)
         more = {"Filename": f"{place}/{package.name}", "Size": len(data), "SHA256": sha256(data)}
-        lists[computer] += about + "".join(f"\n{name}: {value}" for name, value in more.items()) + "\n"
+        lists[computer] += about + "".join(f"\n{name}: {value}" for name, value in more.items()) + "\n\n"
     if not all(lists.values()):
         sys.exit("A .deb for one kind of computer is missing.")
     suite = out / "dists/stable"
@@ -92,8 +93,9 @@ def for_apt(packages: list[Path], place: str, out: Path, signer: Signer) -> None
             (folder / name).write_bytes(data)
             sums.append(f" {sha256(data)} {len(data)} main/binary-{computer}/{name}")
     fields = {
-        "Origin": "Seiren",
-        "Label": "Seiren",
+        # Nobody sees these. apt refuses every update when a list it knows changes them, so they stay as before 0.2.0.
+        "Origin": "killerwhale",
+        "Label": "killerwhale",
         "Suite": "stable",
         "Codename": "stable",
         "Date": formatdate(usegmt=True),
@@ -153,7 +155,7 @@ def main() -> int:
     kinds = sorted(f"{one['package']} {one[3]} {one[4]}" for one in found if one)
     if len(versions) != 1 or None in versions or kinds != KINDS:
         parser.error(
-            "There have to be a .deb and a .rpm of one version for both kinds of computers, the .deb under the old name, "
+            "There have to be a .deb and a .rpm of one version for both kinds of computers, each also under the old name, "
             "and no others."
         )
     options.out.mkdir(parents=True)

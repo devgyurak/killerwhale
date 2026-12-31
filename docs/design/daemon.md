@@ -72,7 +72,7 @@ Changes to workspaces happen one at a time; readers see the state as of the last
 - An agent waiting for background work counts as working for this.
 - `sr awake off|agents|always`, the right end of the status bar, and `stay_awake` in `[agents]` of `settings.toml` change that. An agent whose last report is more than two hours old stops keeping the computer awake even if its state still says it works, waits for background work or has background doubt, unless an unchanged title still shows work. One that worked when it was heard last counts for two more hours, and one that has never told what it does keeps nothing awake. <!-- sync: crates/kw-app/src/awake.rs::SILENT -->
 - The daemon runs `caffeinate` on macOS and `systemd-inhibit` on Linux, which end with it however it ends, and tries again later, less and less often, when they fail. <!-- sync: crates/kw-host/src/power.rs::SystemPower --> It says that the computer is kept awake only once that program was still there at a second look, since a refused one ends at once.
-- `SEIREN_AWAKE_WITH` names another program that does it.
+- `SEIREN_AWAKE_WITH` names another program that does it, and so does `KILLERWHALE_AWAKE_WITH` during 0.2.x.
 - The screen may turn off.
 - On Linux a closed lid does not put it to sleep either.
 - A Mac still sleeps then, which only a setting of the whole system could prevent.

@@ -2,6 +2,14 @@
 
 The work for a version is collected on its own branch, `release/v<version>`. From there it goes to `develop` and then to `main`, each by a pull request, and a tag on `main` publishes it: packages for macOS and Linux, and the site with the lists for apt, dnf, and zypper. It also tells Homebrew, and the AUR once we have an account there. How the packages are made: [packages](design/packages.md).
 
+## Before 0.2.0
+
+The first version with the name Seiren needs these once, before its tag. The program, the packages, and the site already name the new addresses.
+
+1. Set the domain `seiren.dev` for the Worker, next to `killerwhale.devgyurak.com`, which stays.
+2. Rename the repository on GitHub to `seiren`. GitHub leads the old address to the new one as long as nobody makes another repository `killerwhale`, so never do. Versions before 0.2.0 look for new ones there.
+3. See that the versions are still found: `curl -fsSL https://api.github.com/repos/devgyurak/killerwhale/releases/latest` has to show 0.1.x.
+
 ## Steps
 
 1. Get the version ready on `release/v0.2.0`, by a pull request as always: `version` in `Cargo.toml` and `Cargo.lock`, and what `README.md` and the site say about it. Then bring it to `develop`:

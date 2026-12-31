@@ -2334,15 +2334,20 @@ fn given_agent_that_has_just_ended_by_itself_when_the_daemon_ends_then_it_was_no
     assert_eq!(state["agents"].as_array().unwrap().iter().filter(|agent| agent["cut_off"] == true).count(), 0);
 }
 
-#[test]
-fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one() {
+#[rstest]
+#[case::now("SEIREN_AWAKE_WITH")]
+#[case::before_0_2_0("KILLERWHALE_AWAKE_WITH")]
+fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one(
+    #[case] name: &str,
+) {
     // Given
     let world = World::new();
     world.tool("awake", "#!/bin/sh\necho held > \"$HOME/held\"\nexec cat\n");
     let mut command = world.command(&world.path("app"), &["awake", "always"]);
+    command.env_remove("SEIREN_AWAKE_WITH").env(name, world.path("tools/awake"));
 
     // When
-    let is_done = command.env("SEIREN_AWAKE_WITH", world.path("tools/awake")).status().unwrap().success();
+    let is_done = command.status().unwrap().success();
 
     // Then
     assert!(is_done);

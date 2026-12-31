@@ -64,6 +64,7 @@ ASKED = {
 }
 LICENSE_FILE = re.compile(r"(licen[sc]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
 HOMEPAGE = "https://seiren.dev"
+LEADS_ON = "Brings Seiren, the new name of killerwhale, and can be removed"
 MAINTAINER = "devgyurak <devgyurak@users.noreply.github.com>"
 SUMMARY = "Work with coding agents in worktrees and terminals"
 FORMATS = ("tar.gz", "deb", "rpm")
@@ -364,6 +365,8 @@ def deb(files: dict[str, Path], work: Path, named: str) -> Path:
         # The packages under the old name had the same files. The one below, which has none, may stay.
         "Breaks": f"{OLD_PACKAGE} (<< {ordered(named)})",
         "Replaces": f"{OLD_PACKAGE} (<< {ordered(named)})",
+        # It has a /usr/bin/sr as well. Without this, an update would fail when half of it is done.
+        "Conflicts": "surfraw",
         "Section": "devel",
         "Priority": "optional",
         "Homepage": HOMEPAGE,
@@ -398,7 +401,7 @@ def bridge(work: Path, named: str) -> Path:
         "Section": "oldlibs",
         "Priority": "optional",
         "Homepage": HOMEPAGE,
-        "Description": "Brings Seiren, the new name of killerwhale, and can be removed",
+        "Description": LEADS_ON,
     }
     described(root, fields)
     made = work / made_name(NOBODY, "deb", named, OLD_PACKAGE)
@@ -422,7 +425,7 @@ Release: 1
 Summary: {SUMMARY}
 License: MIT
 URL: {HOMEPAGE}
-# With both, dnf and zypper replace the package that had the old name.
+# With both, the package that had the old name is replaced, also when somebody installs only this one.
 Provides: {OLD_PACKAGE} = {ordered(named)}
 Obsoletes: {OLD_PACKAGE} < {ordered(named)}
 Requires: libvulkan.so.1()(64bit)
@@ -443,10 +446,34 @@ cp -a "{root / 'files'}/." "%{{buildroot}}/"
 %defattr(-,root,root,-)
 {owned}
 """
+    return built_rpm(spec, root, work / made_name(NOBODY, "rpm", named))
+
+
+def built_rpm(spec: str, root: Path, made: Path) -> Path:
     (root / "seiren.spec").write_text(spec)
     run("rpmbuild", "-bb", "--define", f"_topdir {root / 'made'}", root / "seiren.spec")
     [built] = (root / "made/RPMS").rglob("*.rpm")
-    return built.rename(work / made_name(NOBODY, "rpm", named))
+    return built.rename(made)
+
+
+def bridge_rpm(work: Path, named: str) -> Path:
+    """The same as for apt. `zypper update killerwhale`, as the window has told its users, finds nothing without it."""
+    root = work / "bridge-rpm"
+    root.mkdir()
+    spec = f"""Name: {OLD_PACKAGE}
+Version: {ordered(named)}
+Release: 1
+Summary: {LEADS_ON}
+License: MIT
+URL: {HOMEPAGE}
+Requires: seiren >= {ordered(named)}
+
+%description
+{LEADS_ON}.
+
+%files
+"""
+    return built_rpm(spec, root, work / made_name(NOBODY, "rpm", named, OLD_PACKAGE))
 
 
 def for_linux(built: Path, work: Path, formats: list[str], named: str) -> list[Path]:
@@ -454,7 +481,7 @@ def for_linux(built: Path, work: Path, formats: list[str], named: str) -> list[P
     make = {
         "tar.gz": lambda: [archive(files, work)],
         "deb": lambda: [deb(files, work, named), bridge(work, named)],
-        "rpm": lambda: [rpm(files, work, named)],
+        "rpm": lambda: [rpm(files, work, named), bridge_rpm(work, named)],
     }
     return [made for format in formats for made in make[format]()]
 
@@ -480,9 +507,10 @@ def main() -> int:
     out = options.out.resolve()
     formats = options.formats if sys.platform != "darwin" else ["app"]
     named = options.named or version()
-    targets = [out / made_name(options.identity, format, named) for format in formats]
-    if sys.platform != "darwin" and "deb" in formats:
-        targets.insert(formats.index("deb") + 1, out / made_name(NOBODY, "deb", named, OLD_PACKAGE))
+    # In the order of `for_linux`.
+    called = {"deb": ("seiren", OLD_PACKAGE), "rpm": ("seiren", OLD_PACKAGE)}
+    names = [(format, name) for format in formats for name in called.get(format, ("seiren",))]
+    targets = [out / made_name(options.identity, format, named, name) for format, name in names]
     for target in targets:
         if target.exists():
             # It may be running or not be ours.

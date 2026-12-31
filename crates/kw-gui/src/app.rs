@@ -108,7 +108,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
     // The same as `sr`, or the two would use different daemons.
-    let data = DataFolder::of_user().map_err(|_| t!("there is no home folder"))?;
+    let data = DataFolder::of_user()?;
     if data.is_due() || data.has_left_worktrees() {
         // `sr` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
         let _ = Command::new(sr_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();

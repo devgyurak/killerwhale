@@ -12,7 +12,7 @@ killerwhale became Seiren with 0.2.0.
 | --- | --- |
 | Name of the command | User decision: `sr` from 0.2.0 on, before that `kw`. `kw` stays as a link to it during 0.2.x, because hooks in the settings of agents and scripts of users call it, and goes with 0.3.0. The crates keep `kw` in their names, which nobody sees |
 | Variables | `SEIREN_…`. Terminals get those with `KILLERWHALE_…` as well during 0.2.x, because scripts of users have them, such as the one with the port. `KILLERWHALE_HOME` still counts where `SEIREN_HOME` is not set. When both name different folders, nothing runs: with the wrong one, a script that only tries something would work on the data of the user |
-| Packages | Homebrew gets a renamed cask, apt an empty package `killerwhale` that brings `seiren`, and dnf and zypper one that replaces the old one. So an update as always is enough. The archive has a link `killerwhale` to the window, because it is unpacked over the older one, which would stay there otherwise |
+| Packages | Homebrew gets a renamed cask, and apt, dnf, and zypper an empty package `killerwhale` that brings `seiren`, because apt and zypper look only for the name that is installed. So an update as always is enough. The archive has a link `killerwhale` to the window, because it is unpacked over the older one, which would stay there otherwise |
 | Hooks | The entries in the settings of agents keep their mark `killerwhale-hook`, and our files there their names. An older version that runs again would not know new ones, and add its own beside them, so that every event would be told twice |
 | What nobody sees | Refs of the archive, the mark and the format of backups, their branch, the entry in the keychain, the folder of a socket with a long path, the metadata of crates, and the tools of this repository keep the old name. With another one, older archives and backups would not be found |
 
@@ -184,7 +184,7 @@ killerwhale became Seiren with 0.2.0.
 | License | MIT, in the name of "The Seiren authors" |
 | Where the site runs | A Worker of Cloudflare that only serves files. The domains are there already, and it needs no program of ours. It is still named `killerwhale`: with another name it would be a new Worker, and the domains would have to move in the middle of a release |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
-| Name on the site and in `README.md` | Seiren, on a branch of its own that is not merged yet. A release puts the site online, so merging it shows the new name while the program still has the old one. The logo, three waves that roll on as one line, is decided, and always black and white. Nobody has checked yet whether the name is free to use |
+| Logo and name | Three waves that roll on as one line, always black and white. Nobody has checked yet whether the name is free to use |
 | Colors of the site | Those of the program: black, white, and the warm grays between them. Orange is the only accent, and still only means that an agent needs the user. In the wave at the top it is the one voice that waits |
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |

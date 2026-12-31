@@ -1,4 +1,4 @@
-//! The data folder of Seiren becomes that of Seiren, with the real program and daemons in a temporary home.
+//! The data folder of killerwhale becomes that of Seiren, with the real program and daemons in a temporary home.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers outside #[test] functions are test code too")]
 

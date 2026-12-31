@@ -9,8 +9,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import repositories  # noqa: E402
+
 FOUR = ("0.2.0-linux-x86_64.deb", "0.2.0-linux-aarch64.deb", "0.2.0-linux-x86_64.rpm", "0.2.0-linux-aarch64.rpm")
 
 
@@ -53,8 +58,30 @@ class RepositoriesTest(unittest.TestCase):
 
         # Then
         self.assertEqual(done.returncode, 2)
-        self.assertIn("the .deb under the old name", done.stderr)
+        self.assertIn("each also under the old name", done.stderr)
         self.assertFalse((self.folder / "out").exists())
+
+    def test_given_two_packages_for_a_computer_when_making_the_list_for_apt_then_older_installations_can_read_both(self) -> None:
+        # Given
+        computers = {"x86_64": "amd64", "aarch64": "arm64"}
+        packages = [self.folder / f"{name}-{computer}.deb" for computer in computers for name in ("killerwhale", "seiren")]
+        for package in packages:
+            package.write_text(package.name)
+
+        def about(*command: object) -> str:
+            name, computer = Path(str(command[-1])).stem.rsplit("-", 1)
+            return f"Package: {name}\nArchitecture: {computers[computer]}\n"
+
+        # When
+        with patch.object(repositories, "told", side_effect=about):
+            repositories.for_apt(packages, "pool/0.2.0", self.folder / "apt", Mock(public=lambda: "key"))
+
+        # Then
+        suite = self.folder / "apt/dists/stable"
+        entries = (suite / "main/binary-amd64/Packages").read_text().strip().split("\n\n")
+        self.assertEqual([entry.splitlines()[0] for entry in entries], ["Package: killerwhale", "Package: seiren"])
+        # apt refuses to update from a list that changes these.
+        self.assertIn("Origin: killerwhale\nLabel: killerwhale\n", (suite / "Release").read_text())
 
     def test_given_packages_of_two_versions_when_making_the_lists_then_nothing_is_made(self) -> None:
         # When

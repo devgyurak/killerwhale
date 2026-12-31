@@ -87,13 +87,13 @@ jobs:
       - run: python3 scripts/package.py --out dist --formats tar.gz deb rpm
       # The same programs under a lower number, to try an update from it.
       - run: python3 scripts/package.py --out older --no-build --formats deb rpm --named 0.0.1
-      # Whoever has that one gets Seiren by an update. It has no other name, so the empty package that leads to it goes.
+      # Whoever has that one gets Seiren by an update. It has no other name, so the empty packages that lead to it go.
       - name: The last version under the old name, to try an update from it
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          rm older/killerwhale-0.0.1-*.deb
+          rm older/killerwhale-0.0.1-*
           computer=$(uname -m)
           gh release download v0.1.2 --dir older --pattern "killerwhale-*-$computer.deb" --pattern "killerwhale-*-$computer.rpm"
       - name: The packaged programs run
@@ -349,7 +349,7 @@ jobs:
           path: packages/macos-arm64
           artifact-ids: ${{ env.MACOS_ARM64 }}
       # Those for apt, dnf, and zypper are the ones that were signed. The lists come along for a site that is put online by hand.
-      - name: Ten packages, the lists, and their checksums
+      - name: Twelve packages, the lists, and their checksums
         run: |
           ls -lR packages
           mkdir dist
@@ -361,7 +361,7 @@ jobs:
           take linux-x86_64 linux-x86_64.tar.gz
           take linux-aarch64 linux-aarch64.tar.gz
           for end in x86_64.deb aarch64.deb x86_64.rpm aarch64.rpm; do take repositories/packages "linux-$end"; done
-          for end in x86_64.deb aarch64.deb; do take repositories/packages "linux-$end" killerwhale; done
+          for end in x86_64.deb aarch64.deb x86_64.rpm aarch64.rpm; do take repositories/packages "linux-$end" killerwhale; done
           take macos-x86_64 macos-x86_64.dmg
           take macos-arm64 macos-arm64.dmg
           tar -czf dist/package-lists.tar.gz -C packages/repositories/lists apt rpm

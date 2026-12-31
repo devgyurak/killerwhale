@@ -10,7 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -147,9 +147,39 @@ class PackageTest(unittest.TestCase):
         self.assertEqual([one.name for one in made], [f"{name}-0.2.0-linux-x86_64.deb" for name in ("seiren", "killerwhale")])
         new, old = ((work / folder / "DEBIAN/control").read_text() for folder in ("deb", "bridge"))
         self.assertIn("Package: seiren\n", new)
-        self.assertIn("Breaks: killerwhale (<< 0.2.0)\nReplaces: killerwhale (<< 0.2.0)\n", new)
+        self.assertIn("Breaks: killerwhale (<< 0.2.0)\nReplaces: killerwhale (<< 0.2.0)\nConflicts: surfraw\n", new)
         self.assertIn("Package: killerwhale\n", old)
         self.assertIn("Depends: seiren (>= 0.2.0)\nSection: oldlibs\n", old)
+
+    def test_given_packages_for_linux_when_making_them_then_each_gets_its_own_name(self) -> None:
+        # Given
+        (self.folder / "release").mkdir()
+        for name in ("seiren", "sr", "kw-computer"):
+            (self.folder / "release" / name).write_text(name)
+        kinds = [f"{name}-0.2.0-linux-x86_64.{end}" for end in ("rpm", "deb") for name in ("seiren", "killerwhale")]
+
+        def made(_built: Path, work: Path, _formats: list[str], _named: str) -> list[Path]:
+            files = [work / kind for kind in kinds]
+            for file in files:
+                file.write_text(file.name)
+            return files
+
+        command = ["package.py", "--out", str(self.folder / "out"), "--no-build", "--formats", "rpm", "deb", "--named", "0.2.0"]
+
+        # When
+        with (
+            patch.object(package, "for_linux", side_effect=made),
+            patch.object(package, "metadata", return_value={"target_directory": str(self.folder)}),
+            patch.object(package.sys, "platform", "linux"),
+            patch.object(package.platform, "machine", return_value="x86_64"),
+            patch.object(package.sys, "argv", command),
+            redirect_stdout(io.StringIO()),
+        ):
+            done = package.main()
+
+        # Then
+        self.assertEqual(done, 0)
+        self.assertEqual({file.name: file.read_text() for file in (self.folder / "out").iterdir()}, {kind: kind for kind in kinds})
 
     def test_given_library_without_a_text_when_asked_for_it_then_its_makers_are_named_without_addresses(self) -> None:
         # Given
