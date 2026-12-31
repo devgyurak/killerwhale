@@ -926,9 +926,16 @@ impl Shell {
         self.tell_changes(cx);
         self.mark_review_views(cx);
         for open in &self.reviews {
-            let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
+            let (tree, error) = self
+                .trees
+                .read(cx)
+                .of(&open.workspace)
+                .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
             if let Some(tree) = tree {
                 open.view.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+            if let Some(why) = error {
+                open.view.update(cx, |view, cx| view.follow_failed(why, cx));
             }
         }
         let sides: Vec<_> = self

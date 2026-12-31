@@ -394,7 +394,14 @@ impl Review {
 
     /// A working-tree poll finished without a new snapshot.
     pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
-        if self.in_view && !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+        if !self.in_view || matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+            return;
+        }
+        if self.only.is_some() && self.left_out > 0 && !self.only_pending {
+            self.only_lookup = self.only_lookup.wrapping_add(1);
+            self.request_only_lookup(cx);
+        }
+        if !self.extra.is_empty() {
             self.refresh_pinned(cx);
         }
     }
@@ -481,6 +488,61 @@ impl Review {
         .detach();
     }
 
+    fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() || self.only_pending {
+            return;
+        }
+        self.only_extra_asked = true;
+        self.only_pending = true;
+        self.only_error = None;
+        let token = self.only_lookup;
+        let paths: Vec<PathBuf> = self
+            .only
+            .as_ref()
+            .map(|(only, _)| {
+                only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.iter().cloned().collect()
+            })
+            .unwrap_or_default();
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let look = Look::ChangeAtMany { scope, paths };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.only_lookup != token {
+                        return;
+                    }
+                    review.only_pending = false;
+                    review.only_error = Some(t!("the daemon did not answer").to_owned());
+                    cx.notify();
+                });
+                return;
+            };
+            let _ = review.update(cx, |review, cx| {
+                if review.only_lookup != token {
+                    return;
+                }
+                match reply {
+                    Ok(Reply::ChangeSet(set)) => {
+                        let set = *set;
+                        review.apply_only_extra(set.files, set.comparison, cx);
+                    }
+                    Err(failure) => {
+                        review.only_pending = false;
+                        review.only_error = Some(failure.message);
+                        cx.notify();
+                    }
+                    Ok(_) => {
+                        review.only_pending = false;
+                        review.only_error = Some(t!("the daemon gave another answer").to_owned());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
         self.open_error = None;
@@ -496,55 +558,7 @@ impl Review {
             if !self.in_view {
                 self.only_stale = true;
             } else {
-                self.only_extra_asked = true;
-                self.only_pending = true;
-                self.only_error = None;
-                let token = self.only_lookup;
-                let paths: Vec<PathBuf> = self
-                    .only
-                    .as_ref()
-                    .map(|(only, _)| {
-                        only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.iter().cloned().collect()
-                    })
-                    .unwrap_or_default();
-                let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
-                let look = Look::ChangeAtMany { scope, paths };
-                let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
-                cx.spawn(async move |review, cx| {
-                    let Ok(reply) = reply.recv().await else {
-                        let _ = review.update(cx, |review, cx| {
-                            if review.only_lookup != token {
-                                return;
-                            }
-                            review.only_pending = false;
-                            review.only_error = Some(t!("the daemon did not answer").to_owned());
-                            cx.notify();
-                        });
-                        return;
-                    };
-                    let _ = review.update(cx, |review, cx| {
-                        if review.only_lookup != token {
-                            return;
-                        }
-                        match reply {
-                            Ok(Reply::ChangeSet(set)) => {
-                                let set = *set;
-                                review.apply_only_extra(set.files, set.comparison, cx);
-                            }
-                            Err(failure) => {
-                                review.only_pending = false;
-                                review.only_error = Some(failure.message);
-                                cx.notify();
-                            }
-                            Ok(_) => {
-                                review.only_pending = false;
-                                review.only_error = Some(t!("the daemon gave another answer").to_owned());
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
+                self.request_only_lookup(cx);
             }
         }
         let _ = std::mem::replace(&mut self.is_listed, true);
@@ -633,7 +647,9 @@ impl Review {
         let mut expanded = false;
         let mut fetched: Vec<(ChangedFile, Comparison)> =
             extra.into_iter().map(|file| (file, comparison.clone())).collect();
+        let old = std::mem::take(&mut self.only_fetched);
         let mut files = self.listed.clone();
+        let changed: bool;
         {
             let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (file, _) in &fetched {
@@ -644,6 +660,8 @@ impl Review {
                 }
             }
             fetched.retain(|(file, _)| allowed.matches(file));
+            changed = old.len() != fetched.len()
+                || old.iter().any(|item| !fetched.iter().any(|other| other.0 == item.0 && other.1 == item.1));
             let beyond = fetched
                 .iter()
                 .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
@@ -687,6 +705,11 @@ impl Review {
         if expanded && let Some((view, _)) = &self.classes {
             let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone();
             view.update(cx, |view, cx| view.set_only(paths, cx));
+        } else if changed {
+            match &self.classes {
+                Some((view, _)) if self.shows_classes() => view.update(cx, ClassView::refresh),
+                _ => self.classes = None,
+            }
         }
         cx.notify();
     }
@@ -1830,7 +1853,11 @@ impl Render for Review {
         };
         let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
-        let content = match (self.error.as_ref(), self.is_listed) {
+        let unlisted_error = self
+            .error
+            .as_ref()
+            .or_else(|| (self.scope == Scope::Uncommitted).then_some(self.follow_error.as_ref()).flatten());
+        let content = match (unlisted_error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
