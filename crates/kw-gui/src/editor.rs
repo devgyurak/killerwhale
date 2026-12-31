@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
@@ -15,7 +16,9 @@ use gpui::{
     px, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
-use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
+use gpui_component::input::{
+    Editor, EditorState, InputEditsEvent, InputEvent, ShowDocumentHandler, TabSize, highlight_characters,
+};
 use gpui_component::{Rope, RopeExt};
 use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
@@ -23,6 +26,7 @@ use kw_core::closed::Cursor;
 use kw_core::diff::{Row, Text, Whitespace, compare, rows};
 use kw_core::id::WorkspaceId;
 use kw_core::markdown::{FileLink, Link, is_markdown, link};
+use kw_core::outline::{Language, Outline};
 use kw_core::path::{FileName, one_line};
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
@@ -34,6 +38,7 @@ use crate::assets::{CLOSE, MINUS, WARNING, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::links;
+use crate::outline::{Answer, Edit, OutlineReader, Stuck};
 use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
 use crate::reading::Finding;
 use crate::store::{Store, moment};
@@ -108,7 +113,41 @@ struct Open {
     is_dirty: bool,
     /// The letters in the editor are not those of the file, because it was not UTF-8.
     shows_lossy: bool,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
+}
+
+/// How far the outline of a file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlineStatus {
+    Unsupported,
+    Pending,
+    Ready,
+    Timeout,
+    Unavailable,
+}
+
+struct OutlineState {
+    language: Option<Language>,
+    reader: Option<OutlineReader>,
+    /// Tells answers of an older file or an older reading from the current one.
+    generation: u64,
+    /// The version of the text, counted from zero.
+    version: u64,
+    latest: Option<Arc<(u64, Outline)>>,
+    status: OutlineStatus,
+}
+
+impl Default for OutlineState {
+    fn default() -> Self {
+        Self {
+            language: None,
+            reader: None,
+            generation: 0,
+            version: 0,
+            latest: None,
+            status: OutlineStatus::Unsupported,
+        }
+    }
 }
 
 enum Shown {
@@ -170,6 +209,7 @@ pub struct FileView {
     wanted: Option<Goto>,
     /// The cursor the preview has followed.
     followed: usize,
+    outline: OutlineState,
     _events: [Subscription; 3],
 }
 
@@ -267,6 +307,7 @@ impl FileView {
             is_outdated: false,
             wanted: None,
             followed: 0,
+            outline: OutlineState::default(),
             _events: [news, advice, end],
         };
         if let Some(draft) = draft {
@@ -317,6 +358,86 @@ impl FileView {
         }
     }
 
+    /// The declarations that are known for the text as it is now.
+    pub fn outline(&self) -> Option<&Outline> {
+        self.outline.latest.as_ref().and_then(|known| (known.0 == self.outline.version).then_some(&known.1))
+    }
+
+    /// The last outline that was read, with the version of the text it belongs to.
+    pub fn outline_snapshot(&self) -> Option<(u64, Arc<Outline>)> {
+        self.outline.latest.clone().map(|known| (known.0, Arc::new(known.1.clone())))
+    }
+
+    pub fn outline_status(&self) -> OutlineStatus {
+        self.outline.status
+    }
+
+    pub fn outline_language(&self) -> Option<Language> {
+        self.outline.language
+    }
+
+    fn start_outline(&mut self, text: Rope, cx: &mut Context<Self>) {
+        let generation = self.outline.generation.wrapping_add(1);
+        let language = Language::of(&self.path);
+        self.outline = OutlineState {
+            language,
+            reader: None,
+            generation,
+            version: 0,
+            latest: None,
+            status: if language.is_some() { OutlineStatus::Pending } else { OutlineStatus::Unsupported },
+        };
+        let Some(language) = language else { return };
+        let reader = OutlineReader::start(language, text);
+        let answers = reader.answers();
+        self.outline.reader = Some(reader);
+        cx.spawn(async move |view, cx| {
+            while let Ok(answer) = answers.recv().await {
+                if view.update(cx, |view, cx| view.outline_answer(generation, answer, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+        let Some((_, text)) = event.edits().last() else { return };
+        let Some(reader) = &self.outline.reader else { return };
+        let edits: Vec<Edit> = event.edits().iter().map(|(edit, _)| Edit::from_input(edit)).collect();
+        self.outline.version = self.outline.version.saturating_add(1);
+        self.outline.status = OutlineStatus::Pending;
+        reader.changed(edits, text.clone());
+        cx.notify();
+    }
+
+    fn outline_answer(&mut self, generation: u64, answer: Answer, cx: &mut Context<Self>) {
+        if generation != self.outline.generation {
+            return;
+        }
+        match answer {
+            Answer::Done { version, outline } => {
+                if version != self.outline.version {
+                    return;
+                }
+                self.outline.latest = Some(Arc::new((version, outline)));
+                self.outline.status = OutlineStatus::Ready;
+            }
+            Answer::Stopped { version, why } => {
+                if version != self.outline.version {
+                    return;
+                }
+                self.outline.latest = None;
+                self.outline.status = match why {
+                    Stuck::Timeout => OutlineStatus::Timeout,
+                    Stuck::Cancelled => return,
+                    Stuck::Unavailable => OutlineStatus::Unavailable,
+                };
+            }
+        }
+        cx.notify();
+    }
+
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             // There is nothing to read yet.
@@ -352,10 +473,15 @@ impl FileView {
                 view.follow_cursor(cx);
                 cx.notify();
             }),
+            cx.subscribe_in(&editor, window, |view, _, event: &InputEditsEvent, _, cx| {
+                view.outline_edited(event, cx);
+            }),
         ];
         let had_focus = self.focus.is_focused(window);
         let shows_lossy = buffer.is_lossy;
+        let text = editor.read(cx).text().clone();
         self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, _events: events });
+        self.start_outline(text, cx);
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -439,6 +565,7 @@ impl FileView {
     /// The user does not want what they typed.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         (self.keeping, self.typed_since, self.saving_alone) = (None, None, None);
+        self.outline = OutlineState { generation: self.outline.generation.wrapping_add(1), ..OutlineState::default() };
         // Whoever waits to save finds nothing to save.
         self.shown = Shown::Loading;
         let (workspace, path) = (&self.workspace, &self.path);
@@ -596,6 +723,8 @@ impl FileView {
             if let Shown::Text(open) = &self.shown {
                 let language = language_of(&self.path, &open.editor.read(cx).value()).unwrap_or("plaintext");
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
+                let text = open.editor.read(cx).text().clone();
+                self.start_outline(text, cx);
             }
         }
         self.release();

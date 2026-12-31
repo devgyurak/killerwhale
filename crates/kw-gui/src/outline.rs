@@ -5,14 +5,16 @@
 
 use std::collections::HashSet;
 use std::ops::{ControlFlow, Range};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gpui_component::highlighter::LanguageRegistry;
 use gpui_component::{Rope, RopeExt};
 use kw_core::outline::{self as core_outline, Found, Kind, Language, Outline};
 use tree_sitter::{
-    Node, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions, QueryError, StreamingIterator,
+    Node, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions, QueryError, StreamingIterator, Tree,
 };
 
 use crate::syntax;
@@ -251,13 +253,317 @@ fn compile(language: Language) -> Result<(tree_sitter::Language, Query), Stuck> 
     Ok((known, query))
 }
 
+/// How long one file may take to read before the outline says why it has none.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// When a reading has to stop, and why.
+struct Limit<'a> {
+    deadline: Instant,
+    cancel: &'a dyn Fn() -> bool,
+}
+
+impl Limit<'_> {
+    fn reason(&self) -> Option<Stuck> {
+        if (self.cancel)() {
+            Some(Stuck::Cancelled)
+        } else if Instant::now() >= self.deadline {
+            Some(Stuck::Timeout)
+        } else {
+            None
+        }
+    }
+}
+
+/// One change of the text, as the editor reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edit {
+    start_byte: usize,
+    old_end_byte: usize,
+    new_end_byte: usize,
+    start_position: Point,
+    old_end_position: Point,
+    new_end_position: Point,
+}
+
+impl Edit {
+    /// Converts an edit of the editor into one that tree-sitter can apply to its tree.
+    pub fn from_input(edit: &gpui_component::input::InputEdit) -> Self {
+        let point = |point: gpui_component::input::Point| Point::new(point.row, point.column);
+        Self {
+            start_byte: edit.start_byte,
+            old_end_byte: edit.old_end_byte,
+            new_end_byte: edit.new_end_byte,
+            start_position: point(edit.start_position),
+            old_end_position: point(edit.old_end_position),
+            new_end_position: point(edit.new_end_position),
+        }
+    }
+
+    fn as_tree_sitter(&self) -> tree_sitter::InputEdit {
+        tree_sitter::InputEdit {
+            start_byte: self.start_byte,
+            old_end_byte: self.old_end_byte,
+            new_end_byte: self.new_end_byte,
+            start_position: self.start_position,
+            old_end_position: self.old_end_position,
+            new_end_position: self.new_end_position,
+        }
+    }
+}
+
+/// What a reading has to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Done { version: u64, outline: Outline },
+    Stopped { version: u64, why: Stuck },
+}
+
+struct Feed {
+    state: Mutex<State>,
+    wake: Condvar,
+    latest: AtomicU64,
+    closed: AtomicBool,
+}
+
+struct State {
+    revision: u64,
+    text: Rope,
+    edits: Vec<(u64, Vec<Edit>)>,
+    /// Too many edits have collected while the parser was busy; the next reading starts from the whole text.
+    reset: bool,
+}
+
+/// Reads one file in the background. A newer text stops the reading in progress and takes its place.
+pub struct OutlineReader {
+    feed: Arc<Feed>,
+    answers: async_channel::Receiver<Answer>,
+    thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    parsing: Arc<AtomicBool>,
+}
+
+impl OutlineReader {
+    pub fn start(language: Language, text: Rope) -> Self {
+        Self::start_within(language, text, PATIENCE)
+    }
+
+    fn start_within(language: Language, text: Rope, patience: Duration) -> Self {
+        let (sender, answers) = async_channel::unbounded();
+        let feed = Arc::new(Feed {
+            state: Mutex::new(State { revision: 0, text, edits: Vec::new(), reset: false }),
+            wake: Condvar::new(),
+            latest: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+        });
+        #[cfg(test)]
+        let parsing = Arc::new(AtomicBool::new(false));
+        let own = feed.clone();
+        #[cfg(test)]
+        let own_parsing = parsing.clone();
+        let thread = std::thread::Builder::new().name("outline".to_owned()).spawn(move || {
+            work(
+                own,
+                sender,
+                language,
+                patience,
+                #[cfg(test)]
+                own_parsing,
+            );
+        });
+        Self {
+            feed,
+            answers,
+            thread: thread.ok(),
+            #[cfg(test)]
+            parsing,
+        }
+    }
+
+    /// A copy of the stream of answers. Several may listen, and each gets every answer.
+    pub fn answers(&self) -> async_channel::Receiver<Answer> {
+        self.answers.clone()
+    }
+
+    /// The text changed. The edits are those since the last call, and the text is the whole new one.
+    pub fn changed(&self, edits: Vec<Edit>, text: Rope) {
+        let mut state = self.feed.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.revision = state.revision.saturating_add(1);
+        let revision = state.revision;
+        if state.edits.len() >= 4096 {
+            state.edits.clear();
+            state.reset = true;
+        }
+        state.edits.push((revision, edits));
+        state.text = text;
+        self.feed.latest.store(revision, Ordering::Relaxed);
+        self.feed.wake.notify_all();
+    }
+
+    /// The reading in progress, for a test that wants to change the text while it runs.
+    #[cfg(test)]
+    fn is_parsing(&self) -> bool {
+        self.parsing.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for OutlineReader {
+    fn drop(&mut self) {
+        self.feed.closed.store(true, Ordering::Relaxed);
+        self.feed.wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn work(
+    feed: Arc<Feed>,
+    sender: async_channel::Sender<Answer>,
+    language: Language,
+    patience: Duration,
+    #[cfg(test)] parsing: Arc<AtomicBool>,
+) {
+    let (grammar, query) = match compile(language) {
+        Ok(compiled) => compiled,
+        Err(why) => {
+            // Without a grammar there is nothing to parse, and later edits cannot change that.
+            // The receiver may be gone already.
+            let _ = sender.send_blocking(Answer::Stopped { version: 0, why });
+            return;
+        }
+    };
+    let mut parser = Parser::new();
+    if parser.set_language(&grammar).is_err() {
+        let _ = sender.send_blocking(Answer::Stopped { version: 0, why: Stuck::Unavailable });
+        return;
+    }
+    let mut base: Option<(u64, Tree)> = None;
+    let mut last_started: Option<u64> = None;
+    loop {
+        let (target, text, edits, reset) = {
+            let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if feed.closed.load(Ordering::Relaxed) {
+                    return;
+                }
+                if last_started != Some(state.revision) {
+                    let target = state.revision;
+                    let text = state.text.clone();
+                    let reset = state.reset;
+                    let edits = match &base {
+                        Some((base_revision, _)) if !reset && *base_revision < target => {
+                            let mut all = Vec::new();
+                            let mut expected = *base_revision + 1;
+                            let mut ok = true;
+                            for (revision, batch) in &state.edits {
+                                if *revision <= *base_revision {
+                                    continue;
+                                }
+                                if *revision > target {
+                                    break;
+                                }
+                                if *revision != expected || batch.is_empty() {
+                                    ok = false;
+                                    break;
+                                }
+                                all.extend_from_slice(batch);
+                                expected += 1;
+                            }
+                            (expected == target + 1 && ok).then_some(all)
+                        }
+                        _ => None,
+                    };
+                    break (target, text, edits, reset);
+                }
+                state = feed.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        last_started = Some(target);
+        let deadline = Instant::now() + patience;
+        let latest = &feed.latest;
+        let closed = &feed.closed;
+        let cancel = || closed.load(Ordering::Relaxed) || latest.load(Ordering::Relaxed) != target;
+        let limit = Limit { deadline, cancel: &cancel };
+        #[cfg(test)]
+        parsing.store(true, Ordering::Relaxed);
+        let tree = match (base.as_ref(), edits) {
+            (Some((_, old)), Some(edits)) => {
+                let mut edited = old.clone();
+                for edit in &edits {
+                    edited.edit(&edit.as_tree_sitter());
+                }
+                parse_tree(&mut parser, language, &text, Some(&edited), &limit)
+            }
+            _ => {
+                // A reset asked for a new reading from the whole text.
+                if reset {
+                    let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.reset = false;
+                }
+                parse_tree(&mut parser, language, &text, None, &limit)
+            }
+        };
+        #[cfg(test)]
+        parsing.store(false, Ordering::Relaxed);
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(why) => {
+                if why != Stuck::Cancelled && latest.load(Ordering::Relaxed) == target {
+                    let _ = sender.try_send(Answer::Stopped { version: target, why });
+                }
+                continue;
+            }
+        };
+        // The tree describes the text at this version. Keep it for the next edit even when a newer one already
+        // arrived, so the next reading stays incremental.
+        base = Some((target, tree));
+        {
+            let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.edits.retain(|(revision, _)| *revision > target);
+            if reset && last_started == Some(target) {
+                // The reset was done by the full parse above.
+            }
+        }
+        if closed.load(Ordering::Relaxed) || latest.load(Ordering::Relaxed) != target {
+            continue;
+        }
+        let Some((_, tree)) = base.as_ref() else { continue };
+        match extract(language, &query, tree, &text, &limit) {
+            Ok(outline) => {
+                if latest.load(Ordering::Relaxed) == target {
+                    let _ = sender.try_send(Answer::Done { version: target, outline });
+                }
+            }
+            Err(Stuck::Cancelled) => {}
+            Err(why) => {
+                if latest.load(Ordering::Relaxed) == target {
+                    let _ = sender.try_send(Answer::Stopped { version: target, why });
+                }
+            }
+        }
+    }
+}
+
 /// Reads the declarations of a file. `cancel` is set when a newer text has arrived and this reading is no longer
 /// wanted.
 pub fn read(language: Language, text: &Rope, longest: Duration, cancel: &AtomicBool) -> Result<Outline, Stuck> {
     let deadline = Instant::now() + longest;
+    let cancel = || cancel.load(Ordering::Relaxed);
+    let limit = Limit { deadline, cancel: &cancel };
     let (grammar, query) = compile(language)?;
     let mut parser = Parser::new();
     parser.set_language(&grammar).map_err(|_| Stuck::Unavailable)?;
+    let tree = parse_tree(&mut parser, language, text, None, &limit)?;
+    extract(language, &query, &tree, text, &limit)
+}
+
+fn parse_tree(
+    parser: &mut Parser,
+    language: Language,
+    text: &Rope,
+    old_tree: Option<&Tree>,
+    limit: &Limit<'_>,
+) -> Result<Tree, Stuck> {
     let tree = if language == Language::Cpp {
         let blanks = macro_blanks(text);
         let mut read_input = |offset: usize, _: Point| -> Vec<u8> {
@@ -277,11 +583,10 @@ pub fn read(language: Language, text: &Rope, longest: Duration, cancel: &AtomicB
             }
             bytes
         };
-        let mut over = |_: &tree_sitter::ParseState| {
-            stop(deadline, cancel).map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()))
-        };
+        let mut over =
+            |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
         let options = ParseOptions::new().progress_callback(&mut over);
-        parser.parse_with_options(&mut read_input, None, Some(options))
+        parser.parse_with_options(&mut read_input, old_tree, Some(options))
     } else {
         let len = text.len();
         let mut read_input = |offset: usize, _: Point| -> &[u8] {
@@ -292,28 +597,20 @@ pub fn read(language: Language, text: &Rope, longest: Duration, cancel: &AtomicB
             let from = offset.saturating_sub(start);
             &chunk.as_bytes()[from..]
         };
-        let mut over = |_: &tree_sitter::ParseState| {
-            stop(deadline, cancel).map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()))
-        };
+        let mut over =
+            |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
         let options = ParseOptions::new().progress_callback(&mut over);
-        parser.parse_with_options(&mut read_input, None, Some(options))
+        parser.parse_with_options(&mut read_input, old_tree, Some(options))
     };
-    if let Some(why) = stop(deadline, cancel) {
+    if let Some(why) = limit.reason() {
         return Err(why);
     }
-    let tree = tree.ok_or(Stuck::Unavailable)?;
-    let found = collect(language, &query, tree.root_node(), text, deadline, cancel)?;
-    Ok(core_outline::build(found, tree.root_node().has_error()))
+    tree.ok_or(Stuck::Unavailable)
 }
 
-fn stop(deadline: Instant, cancel: &AtomicBool) -> Option<Stuck> {
-    if cancel.load(Ordering::Relaxed) {
-        Some(Stuck::Cancelled)
-    } else if Instant::now() >= deadline {
-        Some(Stuck::Timeout)
-    } else {
-        None
-    }
+fn extract(language: Language, query: &Query, tree: &Tree, text: &Rope, limit: &Limit<'_>) -> Result<Outline, Stuck> {
+    let found = collect(language, query, tree.root_node(), text, limit)?;
+    Ok(core_outline::build(found, tree.root_node().has_error()))
 }
 
 fn copy_bytes(rope: &Rope, range: Range<usize>, out: &mut Vec<u8>) {
@@ -388,12 +685,11 @@ fn collect(
     query: &Query,
     root: Node<'_>,
     rope: &Rope,
-    deadline: Instant,
-    cancel: &AtomicBool,
+    limit: &Limit<'_>,
 ) -> Result<Vec<Found>, Stuck> {
     let mut cursor = QueryCursor::new();
     let mut over = |_: &tree_sitter::QueryCursorState| {
-        if stop(deadline, cancel).is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        if limit.reason().is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     };
     let options = QueryCursorOptions::new().progress_callback(&mut over);
     let names = query.capture_names();
@@ -458,7 +754,7 @@ fn collect(
         }
     }
     drop(matches);
-    if let Some(why) = stop(deadline, cancel) {
+    if let Some(why) = limit.reason() {
         return Err(why);
     }
     Ok(found)
@@ -1104,6 +1400,170 @@ mod tests {
 
         // Then
         assert!(outline.symbols.len() >= 500);
+    }
+
+    fn replacement(code: &str, old: &str, new: &str) -> (Vec<Edit>, Rope) {
+        let start = code.find(old).expect("the old text");
+        let start_position = position_of(code, start);
+        let old_end = start + old.len();
+        let old_end_position = position_of(code, old_end);
+        let mut text = code.to_owned();
+        text.replace_range(start..old_end, new);
+        let new_end = start + new.len();
+        let new_end_position = position_of(&text, new_end);
+        let edit = Edit {
+            start_byte: start,
+            old_end_byte: old_end,
+            new_end_byte: new_end,
+            start_position,
+            old_end_position,
+            new_end_position,
+        };
+        (vec![edit], Rope::from(text))
+    }
+
+    fn position_of(text: &str, at: usize) -> Point {
+        let before = &text[..at];
+        let line = before.bytes().filter(|byte| *byte == b'\n').count();
+        let start = before.rfind('\n').map_or(0, |at| at + 1);
+        Point::new(line, at - start)
+    }
+
+    fn insertion(code: &str, at: usize, extra: &str) -> (Vec<Edit>, Rope) {
+        let position = position_of(code, at);
+        let old_end_position = position;
+        let mut text = code.to_owned();
+        text.insert_str(at, extra);
+        let new_end_position = position_of(&text, at + extra.len());
+        let edit = Edit {
+            start_byte: at,
+            old_end_byte: at,
+            new_end_byte: at + extra.len(),
+            start_position: position,
+            old_end_position,
+            new_end_position,
+        };
+        (vec![edit], Rope::from(text))
+    }
+
+    fn wait_until(what: &str, check: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if check() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        panic!("waited in vain: {what}");
+    }
+
+    fn version_of(answer: &Answer) -> u64 {
+        match answer {
+            Answer::Done { version, .. } | Answer::Stopped { version, .. } => *version,
+        }
+    }
+
+    fn wait_for_version(answers: &async_channel::Receiver<Answer>, version: u64) -> Answer {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match answers.try_recv() {
+                Ok(answer) => {
+                    if version_of(&answer) >= version {
+                        return answer;
+                    }
+                }
+                Err(async_channel::TryRecvError::Empty) => {
+                    assert!(Instant::now() < until, "no answer for version {version}");
+                    std::thread::yield_now();
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("no answer for version {version}: closed"),
+            }
+        }
+    }
+
+    #[test]
+    fn given_reader_when_a_name_is_replaced_then_the_new_outline_arrives() {
+        // Given
+        let code = "fn first() {}\n";
+        let reader = OutlineReader::start(Language::Rust, Rope::from(code));
+        let answers = reader.answers();
+        wait_for_version(&answers, 0);
+
+        // When
+        let (edits, text) = replacement(code, "first", "second");
+        reader.changed(edits, text);
+        let answer = wait_for_version(&answers, 1);
+
+        // Then
+        let Answer::Done { version, outline } = answer else { panic!("not done: {answer:?}") };
+        assert_eq!(version, 1);
+        assert_eq!(outline.symbols[0].name, "second");
+    }
+
+    #[test]
+    fn given_reader_when_a_line_is_inserted_above_then_lines_move_in_the_new_outline() {
+        // Given
+        let code = "fn first() {}\n";
+        let reader = OutlineReader::start(Language::Rust, Rope::from(code));
+        let answers = reader.answers();
+        wait_for_version(&answers, 0);
+
+        // When
+        let (edits, text) = insertion(code, 0, "// new\n");
+        reader.changed(edits, text);
+        let answer = wait_for_version(&answers, 1);
+
+        // Then
+        let Answer::Done { outline, .. } = answer else { panic!("not done: {answer:?}") };
+        assert_eq!(outline.symbols[0].line, 2);
+    }
+
+    #[test]
+    fn given_large_text_being_read_when_the_text_changes_then_the_old_read_stops_and_only_the_latest_arrives() {
+        // Given
+        let code = "fn f() {}\n".repeat(80_000);
+        let reader =
+            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10)));
+        let answers = reader.answers();
+        assert!(wait_until("the first read to begin", || reader.is_parsing()));
+
+        // When
+        let (edits, text) = insertion(&code, code.len(), "// new\n");
+        reader.changed(edits, text);
+        let answer = wait_for_version(&answers, 1);
+
+        // Then
+        assert_eq!(version_of(&answer), 1);
+    }
+
+    #[test]
+    fn given_ten_megabytes_of_text_when_the_text_changes_then_the_call_returns_without_copying_it() {
+        // Given
+        let code = "fn f() {}\n".repeat(1_000_000);
+        let reader = OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10));
+        let (edits, text) = insertion(&code, code.len(), "// new\n");
+
+        // When
+        let began = Instant::now();
+        reader.changed(edits, text);
+        let spent = began.elapsed();
+
+        // Then
+        assert!(spent < Duration::from_millis(100), "editing took {spent:?}");
+    }
+
+    #[test]
+    fn given_reader_that_takes_too_long_when_reading_then_it_says_that_the_time_limit_was_reached() {
+        // Given
+        let code = format!("{}fn x() {{}}", "(".repeat(200_000));
+        let reader = OutlineReader::start_within(Language::Rust, Rope::from(code), Duration::from_millis(1));
+        let answers = reader.answers();
+
+        // When
+        let answer = wait_for_version(&answers, 0);
+
+        // Then
+        assert_eq!(answer, Answer::Stopped { version: 0, why: Stuck::Timeout });
     }
 
     #[test]
