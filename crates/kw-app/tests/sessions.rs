@@ -730,25 +730,34 @@ fn given_running_terminal_with_a_title_when_it_restarts_then_the_title_and_its_t
     assert_eq!((again.title.as_str(), again.title_at), ("", 0));
 }
 
-#[test]
-fn given_title_written_by_the_shell_before_discovery_when_the_agent_starts_then_it_does_not_own_it() {
+/// The process of the agent began at 1000 ms.
+#[rstest]
+#[case::while_the_shell_is_in_front(LEADER, 50_000, false)]
+#[case::before_the_agent_began(200, 999, false)]
+#[case::in_the_first_moments_of_the_agent(200, 1_099, false)]
+#[case::by_the_agent(200, 1_100, true)]
+fn given_unmarked_title_written_before_discovery_when_the_agent_is_found_then_it_owns_only_its_own(
+    #[case] front: u32,
+    #[case] written_at: u64,
+    #[case] expected: bool,
+) {
     // Given
     let s = setup();
     s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
-    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
-    s.clock.0.store(100_000, Ordering::SeqCst);
-    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages");
+    s.clock.0.store(written_at, Ordering::SeqCst);
+    s.terminals.front.store(front, Ordering::SeqCst);
     s.sessions.create(terminal()).unwrap();
 
     // When
-    send_title(&s, "claude ~/c/shop");
+    send_title(&s, "Fix login");
+    s.clock.0.store(100_000, Ordering::SeqCst);
     s.terminals.front.store(200, Ordering::SeqCst);
     s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
     s.sessions.claim_titles();
 
     // Then
-    let agent = s.sessions.agents().all().remove(0);
-    assert!(!agent.title_owner);
+    assert_eq!(s.sessions.agents().all().remove(0).title_owner, expected);
 }
 
 #[test]

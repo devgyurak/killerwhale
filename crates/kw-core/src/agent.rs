@@ -49,6 +49,8 @@ pub struct Agent {
     pub status: Status,
     pub started_at: Millis,
     /// When its process began, in milliseconds since the Unix epoch; the discovery time when the system does not tell.
+    /// After `exec` the system tells when the shell began. Then it is the discovery time, or that of the last look at the
+    /// shell when the title of the agent was there already.
     #[serde(default)]
     pub began_at: Millis,
     /// Whether the terminal title was last written while this agent was in front. Never stored.

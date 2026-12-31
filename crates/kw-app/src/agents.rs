@@ -224,7 +224,8 @@ fn title_front_matches(
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)
         || live
-            && (title_has_distinct_mark(agent.kind, title) && front_belongs_to(processes, front, agent)
+            && (title_has_distinct_mark(agent.kind, title)
+                && in_front_with_groups(processes, snapshot, groups, agent, front)
                 || proxy_descendant(processes, snapshot, agent, front))
 }
 

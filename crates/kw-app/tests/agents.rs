@@ -2062,6 +2062,28 @@ fn given_program_report_when_the_front_group_leader_is_gone_then_the_only_agent_
     assert_eq!(s.only().status.activity, Activity::NeedsYou(Need::Permission));
 }
 
+#[rstest]
+#[case::child_of_the_agent(200, true)]
+#[case::child_of_the_shell(LEADER, false)]
+fn given_front_group_whose_leader_is_gone_when_a_title_with_the_mark_arrives_then_only_the_parent_owns_it(
+    #[case] parent: u32,
+    #[case] expected: bool,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app");
+    s.processes.run(201, parent, LEADER, "sleep", "/w/app");
+    s.processes.join(201, 999);
+    s.scan();
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.titled(&session(), "✳ Fix login", Some(999), Some(LEADER), 200_000);
+
+    // Then
+    assert_eq!(s.only().title_owner, expected);
+}
+
 #[test]
 fn given_unrelated_pipeline_with_a_dead_leader_when_reporting_then_the_suspended_agent_is_not_chosen() {
     // Given
