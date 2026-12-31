@@ -216,6 +216,10 @@ fn title_front_matches(
     front: u32,
     title: &str,
 ) -> bool {
+    // A program that clears the title says nothing about itself.
+    if title.trim().is_empty() {
+        return false;
+    }
     let live = agent.pid.is_some_and(|pid| agent.pid_since.is_none_or(|since| processes.started(pid) == Some(since)));
     own_group_in_front(processes, agent, front)
         || same_kind_descendant_in_front(processes, snapshot, groups, agent, front)

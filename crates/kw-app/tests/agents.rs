@@ -1666,6 +1666,32 @@ fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_l
     assert_eq!((s.only().title_owner, s.only().status.activity), expected);
 }
 
+#[rstest]
+#[case::with_nothing("", Some(200))]
+#[case::with_blanks("  ", Some(200))]
+#[case::while_the_group_in_front_is_unknown("", None)]
+fn given_agent_that_works_by_its_title_when_the_title_is_cleared_then_silence_ends_its_work(
+    #[case] cleared: &str,
+    #[case] front: Option<u32>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.join(200, 200);
+    s.scan();
+    s.agents.titled(&session(), "⠹ Fix login", Some(200), Some(LEADER), 1_000);
+    let before = (s.only().title_owner, s.only().status.activity);
+
+    // When
+    s.agents.titled(&session(), cleared, front, Some(LEADER), 2_000);
+    s.clock.0.store(2_000_000, Ordering::SeqCst);
+    s.scan();
+
+    // Then
+    let after = (s.only().title_owner, s.only().status.activity);
+    assert_eq!((before, after), ((true, Activity::Working), (false, Activity::Unknown)));
+}
+
 #[test]
 fn given_shell_that_execs_an_agent_when_a_new_unmarked_title_appears_after_looking_then_it_is_the_agents() {
     // Given
