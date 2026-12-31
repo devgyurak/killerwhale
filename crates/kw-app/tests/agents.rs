@@ -1746,6 +1746,35 @@ fn given_shell_that_execs_pi_when_its_title_was_there_before_the_look_then_its_s
     assert_eq!((s.only().title_owner, s.only().status.activity), expected);
 }
 
+#[rstest]
+#[case::name_of_the_shell("zsh", (false, Activity::Unknown))]
+#[case::prompt_with_a_folder("~/c/shop", (false, Activity::Unknown))]
+#[case::folder_of_the_agent("app", (true, Activity::Idle))]
+#[case::work("Fix login", (true, Activity::Idle))]
+fn given_agent_nobody_saw_as_a_shell_when_found_with_a_title_then_that_of_a_shell_tells_nothing(
+    #[case] title: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let place = vec![Place {
+        session: session(),
+        leader: 200,
+        title: title.into(),
+        title_at: 1_500,
+        title_front: Some(200),
+        foreground: Some(200),
+    }];
+
+    // When
+    s.agents.scan(&|| place.clone(), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
 /// The place of the only terminal, with this title and this group in front.
 fn place_with(title: &str, title_at: u64, title_front: u32, foreground: u32) -> Vec<Place> {
     vec![Place {

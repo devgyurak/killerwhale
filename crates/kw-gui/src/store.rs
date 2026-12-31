@@ -173,6 +173,16 @@ pub fn state_of(agent: &Agent) -> NodeState {
     }
 }
 
+/// The folder in `path` that is `root`. A shell writes its folder as the user has typed it, so it may lead there through a
+/// link or in other letters. Then the name tells.
+fn top_folder<'a>(path: &'a Path, root: &'a Path) -> Option<&'a Path> {
+    if path.starts_with(root) {
+        return Some(root);
+    }
+    let name = root.file_name()?.to_string_lossy().to_lowercase();
+    path.ancestors().find(|folder| folder.file_name().is_some_and(|own| own.to_string_lossy().to_lowercase() == name))
+}
+
 impl Store {
     pub fn new(backend: Shared, cx: &mut Context<Self>) -> Self {
         // Only the newest state matters, so a slow window never falls behind.
@@ -947,7 +957,7 @@ impl Store {
         for path in [session.cwd.as_path(), session.start_dir.as_path(), agent.cwd.as_path()] {
             let limit = workspace
                 .map(|workspace| workspace.path.as_path())
-                .filter(|root| path.starts_with(root))
+                .and_then(|root| top_folder(path, root))
                 .or_else(|| self.repo_roots.get(path).and_then(|(root, _)| root.as_deref()));
             let mut current = Some(path);
             while let Some(folder) = current {

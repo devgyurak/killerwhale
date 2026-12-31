@@ -106,6 +106,28 @@ fn given_summary_that_names_the_worktree_folder_from_a_subfolder_when_named_then
     assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
 }
 
+#[rstest]
+#[case::through_a_link("/link/shop-fix-login/packages/web")]
+#[case::in_other_letters("/W/Shop-Fix-Login/packages/web")]
+fn given_terminal_folder_written_in_another_way_when_the_title_names_one_above_it_then_the_task_stays(
+    #[case] folder: &str,
+) {
+    // Given
+    let mut value = support::desk::busy();
+    value["sessions"][0]["title"] = json!("⠹ packages");
+    value["sessions"][0]["cwd"] = json!(folder);
+    value["sessions"][0]["start_dir"] = json!("/code/shop-fix-login");
+    value["agents"][0]["cwd"] = json!("/code/shop-fix-login");
+    value["agents"][0]["task"] = json!("Fix the login redirect");
+    value["agents"][0]["title_owner"] = json!(true);
+
+    // When
+    let (row, tab) = labels(value);
+
+    // Then
+    assert_eq!((row.as_str(), tab.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+}
+
 #[test]
 fn given_summary_that_only_names_the_program_when_named_then_it_keeps_the_task() {
     // Given

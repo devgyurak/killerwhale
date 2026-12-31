@@ -683,8 +683,10 @@ impl Table {
         }
         agent.title_owner = owns_title;
         let timely = title_in_front && !place.title.is_empty() && place.title_at >= agent.began_at;
+        // One of a shell that has become the agent before anybody saw it tells nothing about the agent.
         let settled = title_has_own_mark(agent.kind, &place.title)
-            || place.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY);
+            || place.title_at >= agent.began_at.saturating_add(OWN_TITLE_DELAY)
+                && (!looks_like_shell_title(agent.kind, &place.title) || title_matches_folder(agent, &place.title));
         if owns_title || timely && settled {
             agent.title_applied_at = place.title_at;
             if let Some(signal) = read_agent_title(agent, &place.title) {
