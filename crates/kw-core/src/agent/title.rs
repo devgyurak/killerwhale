@@ -610,8 +610,9 @@ fn without_activity(title: &str) -> String {
     without_segment_spinners(text)
 }
 
-/// Removes a spinner after a segment separator, as in `ZC | ⠋ Thinking`.
+/// Removes a spinner after a segment separator, as in `ZC | ⠋ Thinking`, also its blank frame.
 fn without_segment_spinners(text: &str) -> String {
+    let is_frame = |c: char| is_spinner(c) || c == '\u{2800}';
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('|') {
@@ -619,8 +620,8 @@ fn without_segment_spinners(text: &str) -> String {
         let after = &rest[at + 1..];
         let trimmed = after.trim_start();
         out.push_str(&after[..after.len() - trimmed.len()]);
-        if trimmed.chars().next().is_some_and(is_spinner) {
-            let end = trimmed.char_indices().find(|(_, c)| !is_spinner(*c)).map_or(trimmed.len(), |(at, _)| at);
+        if trimmed.chars().next().is_some_and(is_frame) {
+            let end = trimmed.char_indices().find(|(_, c)| !is_frame(*c)).map_or(trimmed.len(), |(at, _)| at);
             rest = trimmed[end..].trim_start();
         } else {
             rest = trimmed;
@@ -1181,6 +1182,7 @@ mod tests {
     #[case::idle(AgentKind::Claude, "✳ Fix login", Some("Fix login"))]
     #[case::quarter(AgentKind::Claude, "◐ Fix login", Some("Fix login"))]
     #[case::segment(AgentKind::Claude, "ZC | ⠋ Thinking", Some("ZC | Thinking"))]
+    #[case::segment_with_a_blank_mark(AgentKind::Claude, "ZC | \u{2800} Thinking", Some("ZC | Thinking"))]
     #[case::interval(AgentKind::Claude, "⏳ Review the change", Some("Review the change"))]
     #[case::plain(AgentKind::Claude, "Fix login", Some("Fix login"))]
     #[case::gemini(AgentKind::Gemini, "✦ Gemini CLI", None)]

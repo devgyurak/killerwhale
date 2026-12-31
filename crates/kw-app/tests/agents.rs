@@ -2410,6 +2410,23 @@ fn given_relayed_agent_suspended_in_inner_terminal_when_routing_then_it_is_not_i
 }
 
 #[test]
+fn given_relayed_agent_when_another_look_finds_no_relay_in_front_then_a_title_read_before_still_counts() {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null sh", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.agents.scan(&|| place_with("", 0, 300, 300), &owner);
+    s.agents.prefetch_terminals(&session(), &[Some(300)]);
+
+    // When
+    s.agents.prefetch_terminals(&session(), &[Some(LEADER)]);
+    s.agents.titled(&session(), "⠹ Fix it", Some(300), Some(LEADER), 1_000);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), (true, Activity::Working));
+}
+
+#[test]
 fn given_other_app_started_by_interpreter_script_when_looking_then_agent_is_not_attached() {
     // Given
     let s = setup();

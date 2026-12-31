@@ -1158,8 +1158,8 @@ impl Agents {
             let group = self.ports.processes.group_of(*pid);
             group.is_some() && fronts.contains(&group)
         });
+        // What an earlier look read stays, because a title that was read with it may be on its way.
         if !relayed {
-            lock(&self.terminals).remove(session);
             return;
         }
         let mut fresh = HashMap::new();
