@@ -1680,6 +1680,9 @@ fn workspace(id: &str, path: &str) -> Workspace {
 #[case::at_the_root("/w/app", "app", (true, Activity::Idle))]
 #[case::below_the_root_with_its_own_folder("/w/app/packages/web", "web", (true, Activity::Idle))]
 #[case::below_the_root_with_the_root("/w/app/packages/web", "app", (true, Activity::Idle))]
+// It tells that the agent rests, but names nothing, as for one that was never seen as a shell.
+#[case::folder_named_like_a_command("/w/app/packages/wait", "wait", (false, Activity::Idle))]
+#[case::command_that_is_no_folder("/w/app/packages/web", "wait", (false, Activity::Unknown))]
 #[case::below_a_worktree_with_its_root("/w/fix/packages/web", "fix", (true, Activity::Idle))]
 #[case::below_a_worktree_with_another_root("/w/fix/packages/web", "app", (false, Activity::Unknown))]
 fn given_shell_that_execs_an_agent_when_the_title_names_a_folder_up_to_the_workspace_then_it_is_the_agents(
@@ -2566,6 +2569,23 @@ fn given_agent_with_hooks_when_a_title_of_nobody_follows_its_own_then_only_the_s
 
     // Then
     assert_eq!((before, s.only().status.activity), (Activity::Working, expected));
+}
+
+#[test]
+fn given_title_of_nobody_after_work_when_the_agent_rests_in_its_next_title_then_the_turn_ends() {
+    // Given
+    let s = hooked_and_titled("⠹ Fix it");
+    s.agents.titled_unknown(&session());
+
+    // When
+    s.clock.0.store(102_000, Ordering::SeqCst);
+    s.agents.titled(&session(), "✳ Fix it", Some(200), Some(LEADER), 102_000);
+    let before = s.only().status.activity;
+    s.clock.0.store(112_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, 200, 200), &owner);
+
+    // Then
+    assert_eq!((before, s.only().status.activity), (Activity::Working, Activity::Done(Outcome::Interrupted)));
 }
 
 #[test]

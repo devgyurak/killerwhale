@@ -272,6 +272,9 @@ pub struct Status {
     title_worked: bool,
     #[serde(default)]
     title_rested: Option<Millis>,
+    /// A title of nobody came after the one that showed work, which so tells nothing about now.
+    #[serde(default)]
+    title_lost: bool,
     /// The user pressed a key that interrupts or closes a question, and nothing was reported since.
     #[serde(default)]
     escaped: Option<Millis>,
@@ -325,6 +328,7 @@ impl Status {
             before_ask: None,
             title_worked: false,
             title_rested: None,
+            title_lost: false,
             escaped: None,
             escaped_ctrl_c: false,
             hooked: false,
@@ -1177,6 +1181,7 @@ impl Status {
             let working = signal == Signal::Working;
             self.title_worked |= working;
             self.title_rested = if working { None } else { self.title_rested.or(Some(now)) };
+            self.title_lost = false;
         }
         // Hooks tell about every question, and silence does not answer one.
         let is_asked = matches!(self.activity, Activity::NeedsYou(_)) && self.source == Source::Hook;
@@ -1689,7 +1694,7 @@ impl Status {
 
     /// The title currently shows work rather than rest.
     pub fn title_shows_work(&self) -> bool {
-        self.title_worked && self.title_rested.is_none()
+        self.title_worked && self.title_rested.is_none() && !self.title_lost
     }
 
     /// The user pressed Escape or Ctrl-C in the terminal of the agent. Not every agent reports what that ended.
@@ -1702,12 +1707,10 @@ impl Status {
         self.escaped_ctrl_c = ctrl_c;
     }
 
-    /// A title that belonged to no agent of this terminal no longer shows that the agent works. One that rested before
-    /// still tells that the turn is over.
+    /// A title that belonged to no agent of this terminal no longer shows that the agent works. One that rests, before
+    /// or after it, still tells that the turn is over.
     pub fn forget_title_work(&mut self) {
-        if self.title_shows_work() {
-            self.title_worked = false;
-        }
+        self.title_lost = true;
     }
 
     /// Ends what ended without a report. Call it now and then. `is_ours`: we see its terminal, so a question stays until
@@ -1715,7 +1718,7 @@ impl Status {
     pub fn settle(&mut self, now: Millis, is_ours: bool) -> bool {
         let long_ago = |at: Millis| now.saturating_sub(at) >= SETTLE;
         let rested = self.title_worked && self.title_rested.is_some_and(long_ago);
-        let shows_work = self.title_worked && self.title_rested.is_none();
+        let shows_work = self.title_shows_work();
         // A program tells every change through the terminal, and only changes: silence means that it goes on.
         let escaped = self.source != Source::Program && self.escaped.is_some_and(long_ago);
         if escaped && self.activity == Activity::Background {

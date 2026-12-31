@@ -1612,8 +1612,8 @@ impl Agents {
             let old = !title_has_own_mark(kind, title)
                 && (title == shell.title
                     || title_at <= shell.seen_at
-                    || !(title_matches_folder(&agent, title) || title_has_brand(kind, title))
-                    || looks_like_shell_title(kind, title));
+                    || !(title_matches_folder(&agent, title)
+                        || title_has_brand(kind, title) && !looks_like_shell_title(kind, title)));
             agent.began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
