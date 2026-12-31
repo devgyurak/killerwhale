@@ -416,7 +416,7 @@ impl Review {
                 let files = own.map(|file| (file.clone(), comparison(file.area))).collect();
                 self.conflicts = tree.of(Area::Conflicts).count();
                 self.left_out = tree.left_out;
-                self.receive(files, false, cx);
+                self.receive(files, cx);
             }
             // The first tree arrives together with the list that `new` asked for, unless that list is already old.
             Scope::Since(_) if !is_first || self.is_listed => self.ask_files(cx),
@@ -443,7 +443,7 @@ impl Review {
                     let set = *set;
                     review.left_out = set.left_out;
                     let files = set.files.into_iter().map(|file| (file, set.comparison.clone())).collect();
-                    review.receive(files, false, cx);
+                    review.receive(files, cx);
                 }
                 Ok(_) => {}
                 Err(failure) => {
@@ -472,18 +472,13 @@ impl Review {
         .detach();
     }
 
-    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, is_extra: bool, cx: &mut Context<Self>) {
+    fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
         self.open_error = None;
-        if !is_extra {
-            self.only_lookup = self.only_lookup.wrapping_add(1);
-            self.only_extra_asked = false;
-        }
-        if self.only.is_some()
-            && self.left_out > 0
-            && !self.only_extra_asked
-            && !matches!(self.scope, Scope::Uncommitted)
-        {
+        self.only_lookup = self.only_lookup.wrapping_add(1);
+        self.only_extra_asked = false;
+        let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
+        if looking_for_only {
             if !self.in_view {
                 self.only_stale = true;
             } else {
@@ -505,25 +500,9 @@ impl Review {
                         if review.only_lookup != token {
                             return;
                         }
-                        match reply {
-                            Ok(Reply::ChangeSet(set)) => {
-                                let set = *set;
-                                let mut merged = review.listed.clone();
-                                for file in set.files {
-                                    if !merged.iter().any(|(own, _)| own.area == file.area && own.path == file.path) {
-                                        merged.push((file, set.comparison.clone()));
-                                    }
-                                }
-                                review.receive(merged, true, cx);
-                            }
-                            Err(failure) => {
-                                review.open_error = Some(failure.message);
-                                cx.notify();
-                            }
-                            Ok(_) => {
-                                review.open_error = Some(t!("the daemon gave another answer").to_owned());
-                                cx.notify();
-                            }
+                        if let Ok(Reply::ChangeSet(set)) = reply {
+                            let set = *set;
+                            review.apply_only_extra(set.files, set.comparison, cx);
                         }
                     });
                 })
@@ -543,7 +522,7 @@ impl Review {
                 }
             }
             let targets = allowed.targets(&first);
-            let shown = if self.pending_target {
+            let shown = if self.pending_target && !looking_for_only {
                 chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
             } else {
                 None
@@ -598,6 +577,70 @@ impl Review {
                 self.resolve_uncommitted(path, line, is_gone, cx);
             } else {
                 self.resolve_change(path, line, is_gone, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
+    fn apply_only_extra(&mut self, extra: Vec<ChangedFile>, comparison: Comparison, cx: &mut Context<Self>) {
+        let mut files = self.listed.clone();
+        let mut added = 0u32;
+        for file in extra {
+            if !files.iter().any(|(own, _)| own.area == file.area && own.path == file.path) {
+                files.push((file, comparison.clone()));
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return;
+        }
+        self.left_out = self.left_out.saturating_sub(added);
+        let mut expanded = false;
+        if let Some((only, first)) = self.only.clone() {
+            let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (file, _) in &files {
+                if let Some(before) = &file.original
+                    && allowed.matches(file)
+                {
+                    expanded |= allowed.alias(&file.path, before);
+                }
+            }
+            let targets = allowed.targets(&first);
+            let shown = if self.pending_target {
+                chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
+            } else {
+                None
+            };
+            if self.pending_target && shown.is_some() {
+                self.goal = shown;
+                self.pending_target = false;
+            }
+            files.retain(|(file, _)| allowed.matches(file));
+        }
+        if expanded {
+            cx.emit(ReviewSignal::OnlyChanged);
+        }
+        self.listed = files.clone();
+        for (file, comparison) in &self.extra {
+            let key = (file.area, file.path.clone());
+            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                files.push((file.clone(), comparison.clone()));
+            }
+        }
+        self.keep_place(|sheet| {
+            sheet.update(files);
+        });
+        if let Some(goal) = self.goal.take() {
+            self.place_file(goal, cx);
+        }
+        if expanded && let Some((view, _)) = &self.classes {
+            let paths = self
+                .only
+                .as_ref()
+                .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+            if let Some(paths) = paths {
+                view.update(cx, |view, cx| view.set_only(paths, cx));
             }
         }
         cx.notify();
