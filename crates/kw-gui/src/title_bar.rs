@@ -123,6 +123,22 @@ impl Shell {
             button.hover(|style| style.bg(palette.hover)).child(icon(sign, dp(15.0), color))
         };
         let sidebar = panel("toggle-sidebar", t!("Sidebar"), Some(Box::new(ToggleSidebar)), SIDEBAR, self.has_sidebar);
+        let badge = self.news_badge(window, cx);
+        let sidebar = match badge {
+            Some(count) => sidebar.relative().child(
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .px(px(3.0))
+                    .rounded(theme::ROUND)
+                    .bg(palette.selected)
+                    .text_color(palette.text)
+                    .text_size(px(9.0))
+                    .child(count.to_string()),
+            ),
+            None => sidebar,
+        };
         let side =
             panel("toggle-panel", t!("Files, search, and changes"), Some(Box::new(TogglePanel)), PANEL, has_panel);
         div()

@@ -30,6 +30,7 @@ pub(crate) enum Stop {
     More,
     Views,
     Panel,
+    Away,
     Tabs,
     Status,
 }
@@ -44,6 +45,7 @@ impl Stop {
             Self::Views => t!("See all of it at once"),
             Self::Panel if has_git => t!("Files and changes"),
             Self::Panel => t!("Your files"),
+            Self::Away => t!("While you were away"),
             Self::Tabs => t!("Work side by side"),
             Self::Status => t!("What is left of your plans"),
         }
@@ -85,6 +87,14 @@ impl Stop {
             Self::Panel => &[later!(
                 "This button shows the files, a search in them, and the changes, which you can review and commit there."
             )],
+            Self::Away => &[
+                later!(
+                    "When something happened while you were away, a card over the terminal tells what it was, then a line above the terminals."
+                ),
+                later!(
+                    "What you put off stays here at the top of the sidebar, with how many things are left to look at."
+                ),
+            ],
             Self::Tabs => &[later!("These buttons open another terminal: in a new tab, on the right, or below.")],
             Self::Status => &[
                 later!(
@@ -104,6 +114,7 @@ impl Stop {
             Self::More | Self::Status => Box::new(OpenPalette),
             Self::Views => Box::new(crate::shell::ShowAgents),
             Self::Panel => Box::new(TogglePanel),
+            Self::Away => Box::new(crate::shell::NextNews),
             Self::Tabs => Box::new(SplitRight),
         }
     }
@@ -115,6 +126,7 @@ impl Stop {
             Self::Agent => t!("Start an agent"),
             Self::More => t!("New worktree"),
             Self::Views => t!("Agents"),
+            Self::Away => t!("Next"),
             Self::Tabs => t!("Split right"),
             Self::Status => t!("All commands"),
         }

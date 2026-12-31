@@ -230,13 +230,22 @@ impl Attendance {
         true
     }
 
+    /// The return is shown as the line above the terminals from now on.
+    pub fn show_line(&mut self) {
+        if self.reminder.stage == Stage::Card {
+            self.reminder.stage = Stage::Line;
+        }
+    }
+
     /// Starts going through the current entries one after the other.
     pub fn begin_going(&mut self, entries: Vec<Entry>) {
+        self.show_line();
         self.reminder.going = Some(Going::new(entries));
     }
 
     /// Remembers that an entry was opened from somewhere else.
     pub fn opened_entry(&mut self, entries: Vec<Entry>, entry: &Entry) {
+        self.show_line();
         match &mut self.reminder.going {
             Some(going) => going.went_to(entry),
             None => {

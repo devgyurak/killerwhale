@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, one line says what happened and who needs you first.
+  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, a card and a line say what happened and who needs you first.
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
   <a href="assets/readme/film.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/film.jpg" />
-      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, one line says what happened, the agent in orange gets its answer, and a class diagram of all changes, a note at a line, and the order to merge follow." width="960" />
+      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, a card and a line say what happened, the agent in orange gets its answer, and a class diagram of all changes, a note at a line, and the order to merge follow." width="960" />
     </picture>
   </a>
 </p>
@@ -52,7 +52,9 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## When you're back
 
-- **Read one line.** It says who waits for you, what failed, what conflicts, and what is done. A click opens the list, and each entry leads to its place.
+- **See it at once.** When you come back, a card over the terminal says how long you were gone and what happened. Typing moves it to a line above the terminals, and "Later" leaves "To look at: N" at the top of the sidebar, or on its button while the sidebar is hidden.
+- **Go through it one by one.** "Go through them", or <kbd>⌘ ⌥ N</kbd> / <kbd>Ctrl Alt N</kbd>, opens one entry after the other, also two in the same worktree. A line shows "2 of 5 · The check has failed · fix-login" with Next and List; nothing advances by itself. At the end it says everything was looked at and offers the order of merges when there is some.
+- **See what to do.** The list has three groups: needs an answer, needs a look, and done. Each entry names its task and has a button that says what it does: answer, show the output, show the merge order, or review the changes. A finished agent goes to its changes, or to its terminal when there are none.
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
 - **See all agents' work at once.** One view lays the changes of all worktrees over each other, by file or by class, and says who has changed what.
@@ -153,17 +155,17 @@ The window asks which agent you use most and whether it may add its hooks to the
 <tr>
 <td width="45%" valign="middle">
 
-### One line when you are back
+### A card and a line when you are back
 
-Away is when the window is closed, the screen is locked, or the window was not touched for ten minutes: no key, no click, no scrolling. The list has what needs you at the top.
+Away is when the window is closed, the screen is locked, or the window was not touched for ten minutes: no key, no click, no scrolling. Somebody who comes back sees a card over the terminal, then a line, and then a count at the top of the sidebar. The list has three groups: needs an answer, needs a look, and done.
 
-What you have not looked at is still there the next time, also after a restart.
+Each entry names its task and says what its button does. Going through them works one after the other, without opening the list again. What you have not looked at is still there the next time, also after a restart.
 
 </td>
 <td width="55%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/news-dark.png" />
-  <img src="assets/readme/news.png" alt="The line above the window that says what happened in 42 minutes, and its list: Codex asks for permission, a check has failed, there is a new conflict, and two agents are done" width="100%" />
+  <img src="assets/readme/news.png" alt="The list of what happened in 42 minutes, in three groups with task names and buttons: Codex asks for permission, a check has failed, there is a new conflict, and two agents are done" width="100%" />
 </picture>
 </td>
 </tr>
@@ -349,6 +351,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | --- | --- | --- |
 | Command palette | <kbd>⌘ K</kbd> | <kbd>Ctrl Shift K</kbd> |
 | Go to the next agent that waits for you | <kbd>⌘ ⇧ U</kbd> | <kbd>Ctrl Shift U</kbd> |
+| Go to the next thing that happened while you were away | <kbd>⌘ ⌥ N</kbd> | <kbd>Ctrl Alt N</kbd> |
 | New worktree | <kbd>⌘ N</kbd> | <kbd>Ctrl Shift N</kbd> |
 | Start an agent | <kbd>⌘ ⌥ T</kbd> | <kbd>Ctrl Alt T</kbd> |
 | New terminal | <kbd>⌘ T</kbd> | <kbd>Ctrl Shift T</kbd> |

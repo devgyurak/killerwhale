@@ -73,6 +73,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - Every command has a name, a place where its keys count, and usual keys for macOS and Linux, all in one table. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
 - The palette, the menus, and "Keyboard shortcuts" in the settings are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
+- "Go to the next thing that happened while you were away" has Cmd+Option+N on macOS and Ctrl+Alt+N elsewhere. It goes on to the next entry of what the return told, one at a time. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
 - The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
 - Keys that write or edit text, such as Cmd+Z or on macOS Option with a letter, cannot be chosen, except those that a command has from the beginning. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
 - Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and the settings, so nobody is locked in.
@@ -126,6 +127,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
 - An agent whose turn is over while work in the background goes on has its own mark and says that it is waiting for background work in its tooltip and in the agents diagram. It stays that way while silent, and becomes unknown after four hours without a report. <!-- sync: crates/kw-core/src/agent/status.rs::LONG_SILENCE -->
 - An agent that waits for a permission or an answer says for what in its tooltip, and its row has an orange ground. One that is done and was not looked at is bold.
+- When the user put off what they were told on return, "To look at: N" stands at the top of the sidebar, counting only what was told on return and is still not looked at. While the sidebar is hidden, the same count stands on its button in the title bar. <!-- sync: crates/kw-gui/src/sidebar.rs::news_top -->
 - The sidebar has the ground of the panel on the right, and its names the color of the text there. On the darker ground of the frame, and with most names dimmed, it looked paler than everything beside it.
 - The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
 

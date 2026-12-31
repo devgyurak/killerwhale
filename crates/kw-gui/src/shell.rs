@@ -103,6 +103,7 @@ actions!(
         NextWaiting,
         GoBack,
         ShowNews,
+        NextNews,
         NextWorkspace,
         PreviousWorkspace,
         ShowAgents,
@@ -1577,6 +1578,11 @@ impl Shell {
         Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width), least)
     }
 
+    /// Is the sidebar on the screen now?
+    pub(crate) fn sidebar_shown(&self, window: &Window, cx: &App) -> bool {
+        if self.fits(window, cx).sidebar { self.has_sidebar } else { self.is_sidebar_over }
+    }
+
     /// In a narrow window it lies over the content until the user goes somewhere.
     pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.has_sidebar && !self.fits(window, cx).sidebar {
@@ -1602,6 +1608,11 @@ impl Shell {
         let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().max_w(OVER).shadow_lg() };
         let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
         Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
+    }
+
+    /// Does the user allow motion? It is the same answer for everything in the window.
+    pub(crate) fn moves(&self) -> bool {
+        self.moves
     }
 
     /// From now on working agents breathe, unless the user wants less motion.
@@ -1852,7 +1863,7 @@ impl Render for Shell {
         if fits.sidebar {
             self.is_sidebar_over = false;
         }
-        let shows_sidebar = if fits.sidebar { self.has_sidebar } else { self.is_sidebar_over };
+        let shows_sidebar = self.sidebar_shown(window, cx);
         let sidebar = shows_sidebar.then(|| {
             let edge = div()
                 .id("sidebar-edge")
@@ -1951,6 +1962,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowNews, window, cx| shell.show_news(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &NextNews, window, cx| shell.next_news(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
@@ -2118,7 +2130,15 @@ impl Render for Shell {
                             .when(!has_beside, |sheet| sheet.ml(GAP))
                             .mr(GAP)
                             .bg(palette.ground)
-                            .child(div().flex_1().min_w_0().h_full().child(content))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .relative()
+                                    .child(content)
+                                    .children(self.news_card(cx)),
+                            )
                             .children(self.side_panel(fits.side, cx))
                             .child(rounded_off(palette)),
                     )

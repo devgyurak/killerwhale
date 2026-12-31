@@ -1,17 +1,21 @@
-//! What has happened while the user was away: the line above the terminals, and the list behind it.
+//! What has happened while the user was away: the card, the line above the terminals, the list, and the count in the
+//! sidebar.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
+    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, InteractiveElement, IntoElement,
+    MouseDownEvent, ParentElement, Pixels, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, canvas, div, ease_out_quint, px, relative,
 };
-use kw_app::api::Request;
-use kw_core::absence::{Event, Group, LookedAt, Sign, Subject, summary, time_away};
+use kw_app::api::{Look, Reply, Request};
+use kw_core::absence::{Event, Group, LookedAt, Sign, Subject, What, summary, time_away};
+use kw_core::attendance::{Entry, Going, Stage};
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::layout::Content;
 use kw_core::path::one_line;
 use kw_core::project::Millis;
+use kw_core::source_control::Scope;
 
 use crate::dialogs::Modal;
 use crate::news::place;
@@ -21,9 +25,14 @@ use crate::theme::{self, Palette, dp};
 
 /// How exact the time of the last input is after a crash.
 const EXACT: Millis = 60_000;
+/// How many entries the card names. The others are counted.
+const ON_CARD: usize = 3;
 
 /// A line of the list. The list changes by itself while the user reads it.
 type RowId = (WorkspaceId, Option<Subject>);
+
+/// For tests: groups with their title, and each entry with task, what happened, and button.
+pub type NewsGrouped = Vec<(String, Vec<(String, String, String)>)>;
 
 #[derive(Default)]
 pub(crate) struct NewsList {
@@ -31,6 +40,7 @@ pub(crate) struct NewsList {
     scroll: ScrollHandle,
 }
 
+#[derive(Clone)]
 enum Row {
     Event(Event),
     /// Nobody knows what has become of the pull request of this worktree.
@@ -44,6 +54,99 @@ impl Row {
             Self::Unknown(workspace) => (workspace.clone(), None),
         }
     }
+
+    fn workspace(&self) -> &WorkspaceId {
+        match self {
+            Self::Event(event) => &event.workspace,
+            Self::Unknown(workspace) => workspace,
+        }
+    }
+
+    fn entry(&self) -> Entry {
+        match self {
+            Self::Event(event) => Entry::Event(event.clone()),
+            Self::Unknown(workspace) => Entry::Unknown(workspace.clone()),
+        }
+    }
+
+    fn from_entry(entry: &Entry) -> Self {
+        match entry {
+            Entry::Event(event) => Self::Event(event.clone()),
+            Entry::Unknown(workspace) => Self::Unknown(workspace.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NewsGroup {
+    Answer,
+    Look,
+    Done,
+}
+
+impl NewsGroup {
+    fn of(group: Group) -> Self {
+        match group {
+            Group::Waits => Self::Answer,
+            Group::Failed | Group::CheckFailed | Group::Conflict | Group::Pull => Self::Look,
+            Group::CheckPassed | Group::Done => Self::Done,
+        }
+    }
+
+    fn of_row(row: &Row) -> Self {
+        match row {
+            Row::Event(event) => Self::of(event.what.group()),
+            Row::Unknown(_) => Self::Look,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Answer => t!("Needs an answer"),
+            Self::Look => t!("Needs a look"),
+            Self::Done => t!("Done"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NewsAction {
+    Answer,
+    Output,
+    MergeOrder,
+    Review(Scope),
+    Terminal,
+    /// Checks the changes first, because nobody has asked git yet.
+    Finish,
+}
+
+impl NewsAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Answer => t!("Answer"),
+            Self::Output => t!("Show output"),
+            Self::MergeOrder => t!("Show merge order"),
+            Self::Review(_) | Self::Finish => t!("Review changes"),
+            Self::Terminal => t!("Show terminal"),
+        }
+    }
+}
+
+struct Listed {
+    group: NewsGroup,
+    row: Row,
+    task: String,
+    what: String,
+    place: String,
+    state: NodeState,
+    since: Option<Millis>,
+    action: NewsAction,
+}
+
+impl Listed {
+    fn id(&self) -> RowId {
+        self.row.id()
+    }
 }
 
 fn state_of(group: Group) -> NodeState {
@@ -53,6 +156,10 @@ fn state_of(group: Group) -> NodeState {
         Group::Pull => NodeState::Idle,
         Group::CheckPassed | Group::Done => NodeState::Done,
     }
+}
+
+fn row_waits(row: &Row) -> bool {
+    matches!(row, Row::Event(event) if event.what.group() == Group::Waits)
 }
 
 /// The store stays while the window is closed.
@@ -114,6 +221,15 @@ impl Store {
         if let Some(seen) = self.attendance.see_all(&self.state.news.events) {
             self.ask(Request::SeeNews { seen }, cx);
         }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Later: the card and the line go away, and what they told stays at the top of the sidebar.
+    pub fn put_off_news(&mut self, cx: &mut Context<Self>) {
+        let events = self.state.news.events.clone();
+        self.attendance.put_off(&events);
+        self.save(cx);
         cx.notify();
     }
 
@@ -165,7 +281,10 @@ impl Shell {
         let pulls = outcomes.pulls_to_hear_of(store);
         let unknown = store.attendance.unheard(&pulls).into_iter();
         let unknown = unknown.filter(|id| outcomes.trouble_with(id).is_some()).cloned().map(Row::Unknown);
-        store.unseen_news().into_iter().map(Row::Event).chain(unknown).collect()
+        let mut rows: Vec<_> = store.unseen_news().into_iter().map(Row::Event).chain(unknown).collect();
+        // The groups of the list, in their order.
+        rows.sort_by_key(NewsGroup::of_row);
+        rows
     }
 
     /// The line, and what is the most urgent in it.
@@ -178,33 +297,384 @@ impl Shell {
         Some((text, events.first().map_or(NodeState::Unknown, |event| state_of(event.what.group()))))
     }
 
-    /// What the line above the terminals says.
+    fn entry_words(&self, entry: &Entry, cx: &App) -> (NodeState, String, bool) {
+        let row = Row::from_entry(entry);
+        let (state, what, _) = self.told(&row, cx);
+        (state, what, row_waits(&row))
+    }
+
+    fn going_words(&self, going: &Going, cx: &App) -> String {
+        if going.is_finished() {
+            return t!("You have looked at everything").to_owned();
+        }
+        let Some(current) = going.current() else { return String::new() };
+        let position = going.position().unwrap_or(1);
+        let total = going.len();
+        let where_ = self.worktree_name(current.workspace(), cx);
+        let what = self.entry_words(current, cx).1;
+        if going.is_over() {
+            t!(
+                "{position} of {total} · {what} · {where} · no longer there",
+                position = position,
+                total = total,
+                what = what,
+                where = where_
+            )
+        } else {
+            t!(
+                "{position} of {total} · {what} · {where}",
+                position = position,
+                total = total,
+                what = what,
+                where = where_
+            )
+        }
+    }
+
+    /// The form in which the return is shown now.
+    pub fn news_stage(&self, cx: &App) -> Stage {
+        self.store.read(cx).attendance.stage()
+    }
+
+    /// What the return tells, in the card or the line.
     pub fn news_words(&self, cx: &App) -> Option<String> {
+        let store = self.store.read(cx);
+        let stage = store.attendance.stage();
+        if let Some(going) = store.attendance.going()
+            && stage != Stage::Card
+        {
+            return Some(self.going_words(going, cx));
+        }
+        if stage == Stage::PutOff {
+            return None;
+        }
         self.news_told(cx).map(|(text, _)| text)
     }
 
     /// What the list says, from the top, and where that is.
     pub fn news_listed(&self, cx: &App) -> Vec<(String, String)> {
-        let state = &self.store.read(cx).state;
-        self.news_rows(cx).iter().map(|row| (self.told(row, cx).1, place(state, Some(&row.id().0)))).collect()
+        self.listed(cx).into_iter().map(|entry| (entry.what, entry.place)).collect()
     }
 
-    /// One line, as long as there is something to tell. It takes no keyboard from anybody.
-    pub(crate) fn news_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (text, state) = self.news_told(cx)?;
-        let palette = Palette::get(cx);
-        let hide = Self::answer("hide-news", t!("Not now"), cx, |shell, _, cx| {
-            shell.store.update(cx, |store, cx| {
-                let events = store.state.news.events.clone();
-                store.attendance.put_off(&events);
+    /// The list in its groups, with the name of each task and what its button does, for tests.
+    pub fn news_grouped(&self, cx: &App) -> NewsGrouped {
+        let mut groups: NewsGrouped = Vec::new();
+        for entry in self.listed(cx) {
+            let title = entry.group.title().to_owned();
+            let row = (entry.task, entry.what, entry.action.label().to_owned());
+            match groups.last_mut().filter(|(known, _)| *known == title) {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((title, vec![row])),
+            }
+        }
+        groups
+    }
+
+    /// What the user put off and has not looked at yet.
+    pub fn news_left(&self, cx: &App) -> Option<usize> {
+        let store = self.store.read(cx);
+        if store.attendance.stage() != Stage::PutOff {
+            return None;
+        }
+        let count = store.attendance.news(&store.state.news.events).len();
+        (count > 0).then_some(count)
+    }
+
+    /// The count on the sidebar button while the sidebar is hidden.
+    pub fn news_badge(&self, window: &Window, cx: &App) -> Option<usize> {
+        let count = self.news_left(cx)?;
+        (!self.sidebar_shown(window, cx)).then_some(count)
+    }
+
+    pub fn news_waits(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let events = store.attendance.news(&store.state.news.events);
+        events.iter().any(|event| event.what.group() == Group::Waits)
+    }
+
+    fn task_of(&self, row: &Row, cx: &App) -> String {
+        match row {
+            Row::Event(event) => match &event.subject {
+                Subject::Agent(id) => {
+                    let store = self.store.read(cx);
+                    let label = store.state.agents.iter().find(|agent| agent.id == *id).map(|agent| store.label(agent));
+                    label.unwrap_or_else(|| match event.what {
+                        What::Permission(kind) | What::Question(kind) | What::Done(kind) | What::Failed(kind) => {
+                            kind.label().to_owned()
+                        }
+                        _ => self.worktree_name(&event.workspace, cx),
+                    })
+                }
+                _ => self.worktree_name(&event.workspace, cx),
+            },
+            Row::Unknown(workspace) => self.worktree_name(workspace, cx),
+        }
+    }
+
+    fn action_of(&self, row: &Row, cx: &App) -> NewsAction {
+        match row {
+            Row::Unknown(_) => NewsAction::Review(Scope::Since(None)),
+            Row::Event(event) => match &event.subject {
+                Subject::Decision(_) => NewsAction::Answer,
+                Subject::Check => NewsAction::Output,
+                Subject::Conflict(_) => NewsAction::MergeOrder,
+                Subject::Pull(_) => NewsAction::Review(Scope::Since(None)),
+                Subject::Agent(_) => match event.what {
+                    What::Permission(_) | What::Question(_) => NewsAction::Answer,
+                    What::Done(_) | What::Failed(_) => {
+                        let outcomes = self.outcomes.read(cx);
+                        match outcomes.digest(&event.workspace) {
+                            Some(digest) => match digest.review_scope() {
+                                Some(scope) => NewsAction::Review(scope),
+                                None => NewsAction::Terminal,
+                            },
+                            None => NewsAction::Finish,
+                        }
+                    }
+                    _ => NewsAction::Answer,
+                },
+            },
+        }
+    }
+
+    fn listed(&self, cx: &App) -> Vec<Listed> {
+        let state = &self.store.read(cx).state;
+        self.news_rows(cx)
+            .into_iter()
+            .map(|row| {
+                let (state_of_row, what, since) = self.told(&row, cx);
+                let place = place(state, Some(row.workspace()));
+                let task = self.task_of(&row, cx);
+                let action = self.action_of(&row, cx);
+                let group = NewsGroup::of_row(&row);
+                Listed { group, row, task, what, place, state: state_of_row, since, action }
+            })
+            .collect()
+    }
+
+    fn put_off_news(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, Store::put_off_news);
+    }
+
+    fn dismiss_reminder(&mut self, cx: &mut Context<Self>) {
+        self.put_off_news(cx);
+    }
+
+    fn start_going(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.news_rows(cx);
+        if rows.is_empty() {
+            return;
+        }
+        let entries: Vec<_> = rows.iter().map(Row::entry).collect();
+        self.store.update(cx, |store, cx| {
+            store.attendance.begin_going(entries);
+            store.save(cx);
+        });
+        self.next_news(window, cx);
+    }
+
+    /// Goes on to the next entry, or starts going through them.
+    pub(crate) fn next_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.news_rows(cx);
+        if self.store.read(cx).attendance.going().is_none() {
+            if rows.is_empty() {
+                return;
+            }
+            let entries: Vec<_> = rows.iter().map(Row::entry).collect();
+            self.store.update(cx, |store, cx| {
+                store.attendance.begin_going(entries);
                 store.save(cx);
             });
-            // Otherwise the line would open the list.
-            cx.stop_propagation();
+        }
+        let Some(going) = self.store.read(cx).attendance.going().cloned() else { return };
+        if going.is_finished() {
+            return;
+        }
+        if going.is_over() {
+            self.store.update(cx, |store, cx| {
+                if let Some(going) = store.attendance.going_mut() {
+                    going.advance();
+                }
+                store.save(cx);
+            });
+            cx.notify();
+            return;
+        }
+        let Some(entry) = going.current().cloned() else { return };
+        let current = rows.iter().find(|row| row.entry() == entry).cloned();
+        let is_live = current.is_some() || self.entry_is_live(&entry, cx);
+        if !is_live {
+            self.store.update(cx, |store, cx| {
+                if let Some(going) = store.attendance.going_mut() {
+                    going.mark_over();
+                }
+                store.save(cx);
+            });
+            cx.notify();
+            return;
+        }
+        let row = current.unwrap_or_else(|| Row::from_entry(&entry));
+        self.visit_row(&row, window, cx);
+        self.store.update(cx, |store, cx| {
+            if let Some(going) = store.attendance.going_mut() {
+                going.advance();
+            }
+            store.save(cx);
         });
-        let line = Self::strip(state, text.into(), cx).id("news").cursor_pointer().child(hide);
-        let line = line.hover(|style| style.bg(palette.hover));
-        Some(line.on_click(cx.listener(|shell, _, window, cx| shell.show_news(window, cx))).into_any_element())
+        cx.notify();
+    }
+
+    fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        match entry {
+            Entry::Unknown(workspace) => {
+                store.state.workspaces.iter().any(|own| own.id == *workspace)
+                    && self.outcomes.read(cx).trouble_with(workspace).is_some()
+            }
+            Entry::Event(event) => match &event.subject {
+                Subject::Agent(id) => store.state.agents.iter().any(|agent| agent.id == *id),
+                Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
+                Subject::Check => store.state.checks.iter().any(|card| card.workspace == event.workspace),
+                Subject::Conflict(other) => {
+                    let is_there = store.state.news.events.contains(event);
+                    let is_clash = store.state.conflicts.iter().any(|findings| {
+                        findings.clashes.iter().any(|clash| {
+                            clash.one == event.workspace && clash.other.as_ref() == other.as_ref()
+                                || clash.other.as_ref() == Some(&event.workspace) && other.as_ref() == Some(&clash.one)
+                        })
+                    });
+                    is_there || is_clash
+                }
+                Subject::Pull(_) => store.state.workspaces.iter().any(|own| own.id == event.workspace),
+            },
+        }
+    }
+
+    fn open_from_list(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.news_rows(cx);
+        self.dismiss(window, cx);
+        let entries: Vec<_> = rows.iter().map(Row::entry).collect();
+        let entry = row.entry();
+        self.store.update(cx, |store, cx| {
+            store.attendance.opened_entry(entries, &entry);
+            store.save(cx);
+        });
+        self.visit_row(&row, window, cx);
+    }
+
+    fn visit_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        match self.action_of(row, cx) {
+            NewsAction::Review(scope) => self.go_to_review(row, scope, window, cx),
+            NewsAction::Finish => self.finish_agent(row, window, cx),
+            NewsAction::Terminal => {
+                if let Row::Event(Event { subject: Subject::Agent(id), .. }) = row
+                    && self.has_terminal(id, cx)
+                {
+                    return self.show_agent(id, window, cx);
+                }
+                self.select_row_workspace(row, window, cx);
+            }
+            NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => {
+                self.go_to_news(row, window, cx);
+            }
+        }
+    }
+
+    fn select_row_workspace(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = row.workspace().clone();
+        self.store.update(cx, |store, cx| store.select(&workspace, cx));
+        self.is_sidebar_over = false;
+        self.focus_tab(window, cx);
+    }
+
+    fn go_to_review(&mut self, row: &Row, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = row.workspace().clone();
+        if let Row::Event(Event { subject: Subject::Agent(id), .. }) = row {
+            let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == *id).cloned();
+            if let Some(agent) = agent {
+                self.see(&agent, cx);
+            }
+            self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
+        }
+        self.store.update(cx, |store, cx| store.select(&workspace, cx));
+        self.is_sidebar_over = false;
+        self.review(scope, None, window, cx);
+    }
+
+    fn open_after_agent(
+        &mut self,
+        workspace: &WorkspaceId,
+        id: &AgentId,
+        scope: Option<Scope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match scope {
+            Some(scope) => {
+                self.store.update(cx, |store, cx| store.select(workspace, cx));
+                self.is_sidebar_over = false;
+                self.review(scope, None, window, cx);
+            }
+            None if self.has_terminal(id, cx) => self.show_agent(id, window, cx),
+            None => {
+                self.store.update(cx, |store, cx| store.select(workspace, cx));
+                self.is_sidebar_over = false;
+                self.focus_tab(window, cx);
+            }
+        }
+    }
+
+    fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let Row::Event(Event { workspace, subject: Subject::Agent(id), .. }) = row else { return };
+        let (workspace, id) = (workspace.clone(), id.clone());
+        let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == id).cloned();
+        if let Some(agent) = agent {
+            self.see(&agent, cx);
+        }
+        self.store.update(cx, |store, cx| store.look_at_news(&Subject::Agent(id.clone()), cx));
+        if let Some(digest) = self.outcomes.read(cx).digest(&workspace).cloned() {
+            self.open_after_agent(&workspace, &id, digest.review_scope(), window, cx);
+            return;
+        }
+        let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let reply = reply.await;
+            let scope = match reply {
+                Ok(Reply::Digest(digest)) => digest.review_scope(),
+                _ => None,
+            };
+            // The window may be gone.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.open_after_agent(&workspace, &id, scope, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn go_to_news(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let Row::Event(Event { workspace, subject, .. }) = row else {
+            self.select_row_workspace(row, window, cx);
+            return;
+        };
+        if let Subject::Agent(id) = subject
+            && self.has_terminal(id, cx)
+        {
+            // It can be in another worktree than the one this is about, of which the user then sees nothing else.
+            return self.show_agent(id, window, cx);
+        }
+        self.select_row_workspace(row, window, cx);
+        match subject {
+            Subject::Decision(id) => self.ask_decision(id, window, cx),
+            Subject::Conflict(_) => self.open_tab(Content::Merges, window, cx),
+            Subject::Check => {
+                let output = self.output_of_check(workspace, cx).map(Content::Terminal);
+                self.open_tab(output.unwrap_or(Content::Merges), window, cx);
+            }
+            Subject::Agent(_) => {
+                self.store.update(cx, |store, cx| store.look_at_news(subject, cx));
+            }
+            Subject::Pull(_) => {}
+        }
     }
 
     pub(crate) fn show_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,30 +696,14 @@ impl Shell {
         let Some(Modal::News(list)) = &self.modal else { return };
         let Some(chosen) = list.chosen.clone() else { return };
         // It may be over by now.
-        if self.news_rows(cx).iter().any(|row| row.id() == chosen) {
-            self.go_to_news(&chosen, window, cx);
-        }
-    }
-
-    fn go_to_news(&mut self, (workspace, subject): &RowId, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss(window, cx);
-        if let Some(Subject::Agent(id)) = subject
-            && self.has_terminal(id, cx)
-        {
-            // It can be in another worktree than the one this is about, of which the user then sees nothing else.
-            return self.show_agent(id, window, cx);
-        }
-        self.store.update(cx, |store, cx| store.select(workspace, cx));
-        self.is_sidebar_over = false;
-        self.focus_tab(window, cx);
-        match subject {
-            Some(Subject::Decision(id)) => self.ask_decision(id, window, cx),
-            Some(Subject::Conflict(_)) => self.open_tab(Content::Merges, window, cx),
-            Some(Subject::Check) => {
-                let output = self.output_of_check(workspace, cx).map(Content::Terminal);
-                self.open_tab(output.unwrap_or(Content::Merges), window, cx);
+        let row = self.news_rows(cx).into_iter().find(|row| row.id() == chosen);
+        match row {
+            Some(row) => self.open_from_list(row, window, cx),
+            None => {
+                self.dismiss(window, cx);
+                self.trouble = Some(t!("That entry is no longer there").into());
+                cx.notify();
             }
-            Some(Subject::Agent(_) | Subject::Pull(_)) | None => {}
         }
     }
 
@@ -280,24 +734,222 @@ impl Shell {
         }
     }
 
+    /// One line, as long as there is something to tell. It takes no keyboard from anybody.
+    pub(crate) fn news_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let store = self.store.read(cx);
+        let stage = store.attendance.stage();
+        let going = store.attendance.going().cloned();
+        if stage == Stage::PutOff && going.is_none() {
+            return None;
+        }
+        if stage == Stage::Card && going.is_none() {
+            return None;
+        }
+        if let Some(going) = going {
+            return Some(self.going_line(&going, cx));
+        }
+        let (text, state) = self.news_told(cx)?;
+        let palette = Palette::get(cx);
+        let waits = self.news_waits(cx);
+        let later = Self::answer("news-later", t!("Later"), cx, |shell, _, cx| {
+            cx.stop_propagation();
+            shell.put_off_news(cx);
+        });
+        let go = Self::answer("news-go", t!("Go through them"), cx, |shell, window, cx| {
+            cx.stop_propagation();
+            shell.start_going(window, cx);
+        });
+        let line = Self::strip(state, text.into(), cx).id("news").cursor_pointer();
+        let line = if waits { line.bg(palette.waiting) } else { line };
+        let line = line.child(later).child(go);
+        let line = if waits {
+            line.hover(|style| style.bg(palette.waiting_hover))
+        } else {
+            line.hover(|style| style.bg(palette.hover))
+        };
+        Some(line.on_click(cx.listener(|shell, _, window, cx| shell.show_news(window, cx))).into_any_element())
+    }
+
+    fn going_line(&self, going: &Going, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        if going.is_finished() {
+            let text = self.going_words(going, cx);
+            let close = Self::answer("news-close", t!("Close"), cx, |shell, _, cx| {
+                cx.stop_propagation();
+                shell.dismiss_reminder(cx);
+            });
+            let line = Self::strip(NodeState::Done, text.into(), cx).id("news").child(close);
+            let line = if self.can_merge(cx) {
+                let order = Self::answer("news-merges", t!("Show the order of merges"), cx, |shell, window, cx| {
+                    cx.stop_propagation();
+                    shell.dismiss_reminder(cx);
+                    shell.open_tab(Content::Merges, window, cx);
+                });
+                line.child(order)
+            } else {
+                line
+            };
+            return line.into_any_element();
+        }
+        let current = going.current().cloned();
+        let (state, waits) = match &current {
+            Some(entry) => {
+                let (state, _, waits) = self.entry_words(entry, cx);
+                if going.is_over() { (NodeState::Unknown, false) } else { (state, waits) }
+            }
+            None => (NodeState::Unknown, false),
+        };
+        let text = self.going_words(going, cx);
+        let later = Self::answer("news-later", t!("Later"), cx, |shell, _, cx| {
+            cx.stop_propagation();
+            shell.put_off_news(cx);
+        });
+        let list = Self::answer("news-list", t!("List"), cx, |shell, window, cx| {
+            cx.stop_propagation();
+            shell.show_news(window, cx);
+        });
+        let next = Self::answer("news-next", t!("Next"), cx, |shell, window, cx| {
+            cx.stop_propagation();
+            shell.next_news(window, cx);
+        });
+        let line = Self::strip(state, text.into(), cx).id("news").cursor_pointer();
+        let line = if waits { line.bg(palette.waiting) } else { line };
+        let line = line.child(later).child(list).child(next);
+        let line = if waits {
+            line.hover(|style| style.bg(palette.waiting_hover))
+        } else {
+            line.hover(|style| style.bg(palette.hover))
+        };
+        line.on_click(cx.listener(|shell, _, window, cx| shell.show_news(window, cx))).into_any_element()
+    }
+
+    fn can_merge(&self, cx: &App) -> bool {
+        self.store.read(cx).state.workspaces.iter().any(|workspace| !workspace.is_main && workspace.present)
+    }
+
+    /// The card over the upper right of the terminal. It is no dialog: no keyboard, no dim ground, no change of layout.
+    pub(crate) fn news_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let store = self.store.read(cx);
+        if store.attendance.stage() != Stage::Card {
+            return None;
+        }
+        let rows = self.news_rows(cx);
+        if rows.is_empty() {
+            return None;
+        }
+        let palette = Palette::get(cx);
+        let title = self.news_told(cx).map(|(text, _)| text)?;
+        let shown: Vec<_> = rows
+            .iter()
+            .take(ON_CARD)
+            .map(|row| {
+                let (state, what, _) = self.told(row, cx);
+                let task = self.task_of(row, cx);
+                (state, task, what)
+            })
+            .collect();
+        let more = rows.len().saturating_sub(shown.len());
+        let later = Self::answer("card-later", t!("Later"), cx, |shell, _, cx| {
+            cx.stop_propagation();
+            shell.put_off_news(cx);
+        });
+        let go = Self::answer("card-go", t!("Go through them"), cx, |shell, window, cx| {
+            cx.stop_propagation();
+            shell.start_going(window, cx);
+        });
+        let entries = shown.into_iter().map(|(state, task, what)| {
+            let row = div().flex().items_center().gap(dp(8.0)).min_w_0();
+            let text = div().flex_1().min_w_0().flex().flex_col();
+            row.child(palette.mark(state)).child(
+                text.child(div().truncate().child(task))
+                    .child(div().truncate().text_size(theme::SMALL).text_color(palette.dim).child(what)),
+            )
+        });
+        let more = (more > 0)
+            .then(|| div().text_size(theme::SMALL).text_color(palette.dim).child(t!("{count} more", count = more)));
+        let card = div()
+            .id("news-card")
+            .occlude()
+            .absolute()
+            .top(dp(10.0))
+            .right(dp(10.0))
+            .w(dp(320.0))
+            .max_w(relative(0.9))
+            .flex()
+            .flex_col()
+            .gap(dp(8.0))
+            .p(dp(14.0))
+            .bg(palette.panel)
+            .border_1()
+            .border_color(palette.line)
+            .rounded(theme::ROUND_LARGE)
+            .shadow_lg()
+            .text_size(theme::BODY)
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .children(entries)
+            .children(more)
+            .child(div().flex().justify_end().gap(dp(8.0)).pt(dp(2.0)).child(later).child(go));
+        if self.moves() {
+            let animation = Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint());
+            Some(
+                card.with_animation("news-card-in", animation, |card, delta| card.top(px(10.0 - 8.0 * (1.0 - delta))))
+                    .into_any_element(),
+            )
+        } else {
+            Some(card.into_any_element())
+        }
+    }
+
     pub(crate) fn news_sheet(&self, list: &NewsList, high: Pixels, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
-        let news = self.news_rows(cx);
+        let news = self.listed(cx);
         let is_empty = news.is_empty();
         let title = store.attendance.time_away().map_or_else(
             || t!("What you have not looked at").to_owned(),
             |time| t!("While you were away for {time}", time = time_away(time)),
         );
-        let rows = news.iter().enumerate().map(|(at, row)| {
-            let id = row.id();
-            let (state, text, since) = self.told(row, cx);
-            let place: SharedString = place(&store.state, Some(&id.0)).into();
-            div()
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_group: Option<NewsGroup> = None;
+        for (at, entry) in news.iter().enumerate() {
+            if last_group != Some(entry.group) {
+                last_group = Some(entry.group);
+                rows.push(
+                    div()
+                        .px(dp(8.0))
+                        .pt(dp(8.0))
+                        .pb(dp(2.0))
+                        .text_size(theme::SMALL)
+                        .text_color(palette.dim)
+                        .child(entry.group.title())
+                        .into_any_element(),
+                );
+            }
+            let id = entry.id();
+            let text = entry.action.label();
+            let row_ref = entry.row.clone();
+            let button = div()
+                .id(SharedString::from(format!("news-action-{at}")))
+                .flex_none()
+                .px(dp(8.0))
+                .py(dp(3.0))
+                .border_1()
+                .border_color(palette.line)
+                .rounded(theme::ROUND)
+                .text_size(theme::SMALL)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .child(text)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    shell.open_from_list(row_ref.clone(), window, cx);
+                }));
+            let row_id = entry.row.clone();
+            let row = div()
                 .id(("news", at))
                 .flex()
                 .items_center()
-                .gap(dp(10.0))
+                .gap(dp(8.0))
                 .px(dp(8.0))
                 .py(dp(5.0))
                 .rounded(theme::ROUND)
@@ -306,20 +958,37 @@ impl Shell {
                     let is_chosen = list.chosen.as_ref() == Some(&id);
                     if is_chosen { line.bg(palette.selected) } else { line.hover(|style| style.bg(palette.hover)) }
                 })
-                .child(palette.mark(state))
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .child(div().max_w(dp(220.0)).min_w_0().truncate().text_color(palette.dim).child(place))
+                .child(palette.mark(entry.state))
+                .child(
+                    div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(entry.task.clone())).child(
+                        div().truncate().text_size(theme::SMALL).text_color(palette.dim).child(entry.what.clone()),
+                    ),
+                )
+                .child(
+                    div()
+                        .max_w(dp(150.0))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::SMALL)
+                        .text_color(palette.dim)
+                        .child(entry.place.clone()),
+                )
                 .child(
                     div()
                         .min_w(dp(32.0))
                         .flex_none()
                         .whitespace_nowrap()
                         .text_right()
+                        .text_size(theme::SMALL)
                         .text_color(palette.dim)
-                        .children(since.map(|since| crate::sidebar::ago(since, now()))),
+                        .children(entry.since.map(|since| crate::sidebar::ago(since, now()))),
                 )
-                .on_click(cx.listener(move |shell, _, window, cx| shell.go_to_news(&id, window, cx)))
-        });
+                .child(button)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.open_from_list(row_id.clone(), window, cx);
+                }));
+            rows.push(row.into_any_element());
+        }
         let rows = div()
             .id("news-list")
             .flex()
@@ -335,7 +1004,12 @@ impl Shell {
         }));
         let close = self.button("close", t!("Close"), is_empty, cx);
         let close = close.on_click(cx.listener(|shell, _, window, cx| shell.dismiss(window, cx)));
-        let open = self.button("open", t!("Open"), true, cx);
+        let chosen_label = list
+            .chosen
+            .as_ref()
+            .and_then(|id| news.iter().find(|entry| &entry.id() == id))
+            .map_or(t!("Open"), |entry| entry.action.label());
+        let open = self.button("open", chosen_label, true, cx);
         let open = open.on_click(cx.listener(|shell, _, window, cx| shell.accept_news(window, cx)));
         let buttons = div().flex().justify_end().gap(dp(8.0)).pt(dp(6.0));
         let buttons = match is_empty {

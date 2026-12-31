@@ -166,6 +166,20 @@ pub struct Digest {
     pub distance: Option<Distance>,
 }
 
+impl Digest {
+    /// The first view of the changes that is worth showing, or none when there is nothing to review.
+    pub fn review_scope(&self) -> Option<Scope> {
+        if self.uncommitted > 0 || self.conflicts > 0 || self.operation.is_some() {
+            return Some(Scope::Uncommitted);
+        }
+        let has_commits = self
+            .distance
+            .as_ref()
+            .is_some_and(|distance| distance.ahead > 0 || distance.lines.added > 0 || distance.lines.removed > 0);
+        (has_commits || self.ahead > 0).then_some(Scope::Since(None))
+    }
+}
+
 /// A branch to start from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
@@ -677,5 +691,20 @@ mod tests {
 
         // Then
         assert_eq!(action, expected);
+    }
+
+    #[test]
+    fn given_digest_when_choosing_what_to_review_then_uncommitted_comes_before_branch_and_nothing_means_none() {
+        // Given
+        let distance = Distance { base: "refs/remotes/origin/main".into(), ahead: 2, ..Distance::default() };
+        let uncommitted = Digest { uncommitted: 1, ..Digest::default() };
+        let branch = Digest { distance: Some(distance), ..Digest::default() };
+        let none = Digest::default();
+
+        // When / Then
+        assert_eq!(
+            (uncommitted.review_scope(), branch.review_scope(), none.review_scope()),
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None)
+        );
     }
 }

@@ -30,6 +30,7 @@ use crate::shell::{Shell, gives_way};
 use crate::store::{HISTORY, Shelf, now, state_of};
 use crate::theme::{self, Palette, doing, dp};
 use crate::tool::tool;
+use crate::tour::Stop;
 
 /// From here on there is room for how long an agent has waited, beside what it waits for.
 const WIDE: f32 = 340.0;
@@ -125,6 +126,9 @@ impl Shell {
     pub(crate) fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
+        let news = self.news_left(cx).map(|count| self.news_top(count, cx).into_any_element());
+        // Where the tour points, without taking room when there is nothing to put off.
+        let tour_spot = div().absolute().top_0().left_0().w(dp(220.0)).h(dp(28.0)).child(self.spots.mark(Stop::Away));
         let mut rows: Vec<AnyElement> = Vec::new();
         for shelf in store.shelves() {
             if let Some(name) = shelf.name {
@@ -173,6 +177,7 @@ impl Shell {
             .child(t!("Add project"));
         div()
             .id("left-panel")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -180,6 +185,8 @@ impl Shell {
             .on_drop(cx.listener(|shell, files: &ExternalPaths, _, cx| {
                 shell.add_folders(files.paths().to_vec(), None, cx);
             }))
+            .children(news)
+            .child(tour_spot)
             .child(
                 div()
                     .id("projects")
@@ -193,6 +200,27 @@ impl Shell {
                     .child(Self::empty_space(cx)),
             )
             .child(add.flex_none())
+    }
+
+    /// What the user put off, at the top of the sidebar.
+    pub(crate) fn news_top(&self, count: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let waits = self.news_waits(cx);
+        let text = t!("To look at: {count}", count = count);
+        div()
+            .id("news-left")
+            .flex()
+            .items_center()
+            .gap(dp(6.0))
+            .mx(MARGIN)
+            .px(MARGIN)
+            .h(dp(26.0))
+            .rounded(theme::ROUND)
+            .cursor_pointer()
+            .when(waits, |row| row.bg(palette.waiting).hover(|style| style.bg(palette.waiting_hover)))
+            .when(!waits, |row| row.hover(|style| style.bg(palette.hover)))
+            .on_click(cx.listener(|shell, _, window, cx| shell.show_news(window, cx)))
+            .child(div().text_color(if waits { palette.signal } else { palette.text }).child(text))
     }
 
     /// The row of a project among those of the list.

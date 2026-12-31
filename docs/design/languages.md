@@ -26,7 +26,7 @@ In short:
 - `tn!(count, "{count} file", "{count} files")` has a form for one and one for more. Korean needs only `other`.
 - `later!("…")` marks a text in a constant, which is translated when it is drawn.
 - Behind a `|` stands what tells apart words that are the same only in English: `"open|pull request"`.
-- Each language has one file, `crates/kw-core/locales/en.json` and `ko.json`. A text that is missing there, or empty, is shown in English. <!-- sync: crates/kw-core/src/words.rs::find --> A conflict comparison's empty class diagram has its own sentence in both files.
+- Each language has one file, `crates/kw-core/locales/en.json` and `ko.json`. A text that is missing there, or empty, is shown in English. <!-- sync: crates/kw-core/src/words.rs::find --> A conflict comparison's empty class diagram has its own sentence in both files. The texts of the card, the line, the list, and the sidebar count are there in the same way.
 - A sentence is one text. Parts that are put together have another order in other languages.
 
 ## A new text
