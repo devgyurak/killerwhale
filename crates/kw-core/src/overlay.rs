@@ -1137,6 +1137,35 @@ mod tests {
     }
 
     #[rstest]
+    #[case::between_two_hidden_ones("cart", Fit::Fits)]
+    #[case::with_the_one_that_is_shown("docs", Fit::Unknown)]
+    fn given_truncated_conflict_of_a_capped_worktree_when_isolating_a_third_then_only_its_own_conflicts_count(
+        #[case] other: &str,
+        #[case] expected: Fit,
+    ) {
+        // Given
+        let login = [file("a.rs", None)];
+        let cart = [file("b.rs", None)];
+        let docs = [file("z.rs", None)];
+        let mut findings = findings(&["other.rs"], 51, &[]);
+        findings.clashes[0].one = id("login");
+        findings.clashes[0].other = Some(id(other));
+        findings.looked_at = [id("login"), id("cart"), id("docs")].to_vec();
+        let capped: HashSet<_> = [id("login"), id("cart")].into_iter().collect();
+
+        // When
+        let files = lay_files_isolated(
+            [(&id("login"), &login[..]), (&id("cart"), &cart[..]), (&id("docs"), &docs[..])],
+            Some(&findings),
+            &id("docs"),
+            &capped,
+        );
+
+        // Then
+        assert_eq!(files[0].fit, expected);
+    }
+
+    #[rstest]
     #[case::one_of_them_is_not_listed(&["a.rs"], Fit::Unknown)]
     #[case::all_of_them_are_listed(&["a.rs", "b.rs"], Fit::Fits)]
     fn given_conflict_in_two_files_of_a_capped_worktree_when_isolating_another_row_then_all_have_to_be_listed(
