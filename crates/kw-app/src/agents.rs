@@ -1544,7 +1544,7 @@ impl Agents {
         }
         let Some(cwd) = self.ports.processes.cwd(own.pid).or(said) else { return Met::Later };
         let now = self.ports.clock.now();
-        let mut began_at = self
+        let began_at = self
             .ports
             .processes
             .began(process.pid)
@@ -1557,22 +1557,6 @@ impl Agents {
             .session_of(process.pid)
             .and_then(|leader| places.iter().find(|place| place.leader == leader))
             .or(place);
-        if let Some(shell) =
-            self.table().shell_leaders.get(&process.pid).filter(|shell| shell.started == started).cloned()
-            && let Some(place) = own_place
-        {
-            let (title, title_at) = (place.title.as_str(), place.title_at);
-            let marked = title_has_own_mark(kind, title);
-            // Without a mark only the folder tells it from what the shell wrote right before.
-            let names_folder =
-                cwd.file_name().and_then(|name| name.to_str()).is_some_and(|name| folder_matches(title.trim(), name));
-            let old = !marked
-                && (title == shell.title
-                    || title_at <= shell.seen_at
-                    || !names_folder
-                    || looks_like_shell_title(kind, title));
-            began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
-        }
         let mut agent = Agent {
             id: AgentId::new(format!("{}_{}", AgentId::PREFIX, self.ports.ids.fresh())),
             kind,
@@ -1610,13 +1594,25 @@ impl Agents {
             None => drop(table.unplaced.insert(agent.id.clone(), 0)),
         }
         agent.folders = folder_names(&table.workspaces, &agent);
+        if let Some(shell) = table.shell_leaders.get(&process.pid).filter(|shell| shell.started == started)
+            && let Some(place) = own_place
+        {
+            let (title, title_at) = (place.title.as_str(), place.title_at);
+            // Without a mark only a folder tells it from what the shell wrote right before.
+            let old = !title_has_own_mark(kind, title)
+                && (title == shell.title
+                    || title_at <= shell.seen_at
+                    || !title_matches_folder(&agent, title)
+                    || looks_like_shell_title(kind, title));
+            agent.began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
+        }
         table.seen.insert(process.pid, Seen { started, root: Some(process.pid) });
         table.itself.insert(process.pid, self.body(process, own));
         let group = self.ports.processes.group_of(process.pid);
         let mut changes =
             place.map(|place| table.enter(&mut agent, place, now, group, &view, proxy)).unwrap_or_default();
         changes.extend(record(&agent));
-        table.front_since.insert(agent.id.clone(), began_at);
+        table.front_since.insert(agent.id.clone(), agent.began_at);
         table.records.insert(agent.id.clone(), agent);
         self.save(changes);
         drop(table);

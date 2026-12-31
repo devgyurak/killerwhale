@@ -15,6 +15,7 @@ use kw_app::sessions::Move;
 use kw_core::agent::{Activity, Agent, AgentKind, Crew, Need, Outcome, Parent, Signal};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
+use kw_core::project::Workspace;
 use kw_core::removal::Known;
 use rstest::rstest;
 use serde_json::json;
@@ -1661,6 +1662,52 @@ fn given_shell_that_execs_an_agent_when_an_unmarked_title_was_there_before_the_l
 
     // When
     s.agents.scan(&|| title(seen, seen_at), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+fn workspace(id: &str, path: &str) -> Workspace {
+    serde_json::from_value(json!({
+        "id": id, "project": "pr_1", "path": path, "name": "fix", "branch": "fix", "head": null, "is_main": false,
+        "locked": false, "present": true, "ignores_case": true, "created_by_us": true, "base_ref": null,
+        "port_base": 41000, "pinned": false, "note": "", "created_at": 0,
+    }))
+    .unwrap()
+}
+
+#[rstest]
+#[case::at_the_root("/w/app", "app", (true, Activity::Idle))]
+#[case::below_the_root_with_its_own_folder("/w/app/packages/web", "web", (true, Activity::Idle))]
+#[case::below_the_root_with_the_root("/w/app/packages/web", "app", (true, Activity::Idle))]
+#[case::below_a_worktree_with_its_root("/w/fix/packages/web", "fix", (true, Activity::Idle))]
+#[case::below_a_worktree_with_another_root("/w/fix/packages/web", "app", (false, Activity::Unknown))]
+fn given_shell_that_execs_an_agent_when_the_title_names_a_folder_up_to_the_workspace_then_it_is_the_agents(
+    #[case] dir: &str,
+    #[case] seen: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.agents.remember_workspaces(&[workspace("ws_app", "/w/app"), workspace("ws_fix", "/w/fix")]);
+    s.processes.run(200, 1, 200, "-zsh", dir);
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "codex");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title(seen, 150_000), &owner);
 
     // Then
     assert_eq!((s.only().title_owner, s.only().status.activity), expected);
