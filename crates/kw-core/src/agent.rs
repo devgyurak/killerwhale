@@ -16,7 +16,8 @@ pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, s
 pub use status::{Activity, Call, LONG_SILENCE, Need, Outcome, Signal, Source, Status, ToolChange};
 pub use title::{
     folder_matches, looks_like_shell_title, plain_title, read_title, read_title_in_folders, summary, summary_with,
-    title_has_distinct_mark, title_has_own_mark, title_marks_agent, title_shows_questions, title_shows_rest,
+    title_has_brand, title_has_distinct_mark, title_has_own_mark, title_marks_agent, title_shows_questions,
+    title_shows_rest,
 };
 
 use crate::id::{AgentId, SessionId, WorkspaceId};

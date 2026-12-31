@@ -1714,6 +1714,96 @@ fn given_shell_that_execs_an_agent_when_the_title_names_a_folder_up_to_the_works
 }
 
 #[rstest]
+#[case::the_folder_after_the_sign("π - app", (true, Activity::Idle))]
+#[case::the_work_after_the_sign("π - Fix login", (true, Activity::Idle))]
+#[case::another_word("pilot", (false, Activity::Unknown))]
+fn given_shell_that_execs_pi_when_its_title_was_there_before_the_look_then_its_sign_counts(
+    #[case] seen: &str,
+    #[case] expected: (bool, Activity),
+) {
+    // Given
+    let s = setup();
+    s.processes.run(200, 1, 200, "-zsh", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    let title = |text: &str, at: u64| {
+        vec![Place {
+            session: session(),
+            leader: 200,
+            title: text.into(),
+            title_at: at,
+            title_front: Some(200),
+            foreground: Some(200),
+        }]
+    };
+    s.agents.scan(&|| title("zsh", 100_000), &owner);
+    s.processes.become_program(200, "pi");
+    s.clock.0.store(200_000, Ordering::SeqCst);
+
+    // When
+    s.agents.scan(&|| title(seen, 150_000), &owner);
+
+    // Then
+    assert_eq!((s.only().title_owner, s.only().status.activity), expected);
+}
+
+/// The place of the only terminal, with this title and this group in front.
+fn place_with(title: &str, title_at: u64, title_front: u32, foreground: u32) -> Vec<Place> {
+    vec![Place {
+        session: session(),
+        leader: LEADER,
+        title: title.into(),
+        title_at,
+        title_front: Some(title_front),
+        foreground: Some(foreground),
+    }]
+}
+
+#[rstest]
+#[case::in_the_terminal_of_the_relay(400, "bash", 400, Some(session()))]
+#[case::in_a_terminal_of_another_app(500, "alacritty", 600, None)]
+#[case::behind_a_second_relay(500, "script -q /dev/null codex", 600, Some(session()))]
+fn given_program_behind_a_relay_when_it_starts_an_agent_then_only_terminals_of_relays_count(
+    #[case] parent: u32,
+    #[case] program: &str,
+    #[case] agent_session: u32,
+    #[case] expected: Option<SessionId>,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null zsh", "/w/app");
+    s.processes.run(400, 300, 400, "zsh", "/w/app");
+    s.processes.run(500, 400, 400, program, "/w/app");
+    s.processes.run(600, parent, agent_session, "codex", "/w/app");
+
+    // When
+    s.agents.scan(&|| place_with("", 0, 300, 300), &owner);
+
+    // Then
+    assert_eq!(s.only().session, expected);
+}
+
+#[test]
+fn given_held_title_when_another_agent_was_in_front_meanwhile_then_it_is_dropped() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app");
+    s.processes.run(201, LEADER, LEADER, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("", 0, LEADER, LEADER), &owner);
+    s.agents.titled(&session(), "Fix login", Some(200), Some(LEADER), 200_000);
+    s.clock.0.store(200_050, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 201), &owner);
+
+    // When
+    s.clock.0.store(201_000, Ordering::SeqCst);
+    s.agents.scan(&|| place_with("Fix login", 200_000, 200, 200), &owner);
+
+    // Then
+    let owners = s.agents.all().iter().filter(|agent| agent.title_owner).count();
+    assert_eq!(owners, 0);
+}
+
+#[rstest]
 #[case::with_nothing("", Some(200))]
 #[case::with_blanks("  ", Some(200))]
 #[case::while_the_group_in_front_is_unknown("", None)]

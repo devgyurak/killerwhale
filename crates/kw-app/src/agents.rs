@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use kw_core::agent::{
     Activity, Agent, AgentKind, Crew, CrewEvent, Origin, Outcome, Program, Signal, Source, Status, cut_off_in,
     folder_matches, is_script, looks_like_shell_title, read_hook, read_title_in_folders, recognize, runs_once,
-    summary_with, title_has_distinct_mark, title_has_own_mark,
+    summary_with, title_has_brand, title_has_distinct_mark, title_has_own_mark,
 };
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::limits::{Limits, Untold};
@@ -317,16 +317,18 @@ fn attached_place<'a>(processes: &dyn Processes, lookup: &'a Lookup<'_>, pid: u3
     if lookup.relays.is_empty() {
         return None;
     }
-    let mut parent = processes.parent_of(pid);
-    for _ in 0..64 {
-        let Some(current) = parent else { break };
-        if current <= 1 {
-            break;
-        }
-        if let Some(place) = lookup.relays.get(&current) {
+    // The first program of the terminal that a relay makes is a child of the relay. Another application that was started
+    // behind the relay has terminals of its own.
+    let mut inside = pid;
+    for _ in 0..8 {
+        let relay = processes.parent_of(processes.session_of(inside)?)?;
+        if let Some(place) = lookup.relays.get(&relay) {
             return Some(place);
         }
-        parent = processes.parent_of(current);
+        if !lookup.by_pid.get(&relay).is_some_and(|process| is_relay(&process.arguments)) {
+            return None;
+        }
+        inside = relay;
     }
     None
 }
@@ -753,11 +755,8 @@ impl Table {
                 .max_by_key(|agent| agent.started_at)
                 .map(|agent| agent.id.clone());
             let Some(id) = chosen else {
-                let any_front = self
-                    .records
-                    .values()
-                    .any(|agent| agent.is_alive() && agent.session.as_ref() == Some(&session) && agent.in_front);
-                if !any_front {
+                let waits = self.records.get(&held.owner).is_some_and(|agent| agent.is_alive() && agent.in_front);
+                if !waits {
                     self.held_titles.remove(&session);
                 }
                 continue;
@@ -1124,7 +1123,8 @@ impl Agents {
     }
 
     /// Reads the terminal state of agents in a session without holding either table lock.
-    pub fn prefetch_terminals(&self, session: &SessionId, front: Option<u32>) {
+    /// `fronts` are all groups that may have been in front.
+    pub fn prefetch_terminals(&self, session: &SessionId, fronts: &[Option<u32>]) {
         let (targets, relays): (Vec<(u32, Option<u64>)>, Vec<u32>) = {
             let table = self.table();
             let targets: Vec<(u32, Option<u64>)> = table
@@ -1146,8 +1146,10 @@ impl Agents {
                 .collect();
             (targets, relays)
         };
-        let relayed =
-            front.is_some_and(|front| relays.iter().any(|pid| self.ports.processes.group_of(*pid) == Some(front)));
+        let relayed = relays.iter().any(|pid| {
+            let group = self.ports.processes.group_of(*pid);
+            group.is_some() && fronts.contains(&group)
+        });
         if !relayed {
             lock(&self.terminals).remove(session);
             return;
@@ -1340,7 +1342,7 @@ impl Agents {
         let by_pid: HashMap<_, _> = processes.iter().map(|process| (process.pid, process)).collect();
         let places = places();
         for place in &places {
-            self.prefetch_terminals(&place.session, place.foreground);
+            self.prefetch_terminals(&place.session, &[place.foreground]);
         }
         let leaders = tops(&places);
         let (root, kind) = match family(self.ports.processes.as_ref(), &by_pid, &leaders, pid) {
@@ -1598,11 +1600,11 @@ impl Agents {
             && let Some(place) = own_place
         {
             let (title, title_at) = (place.title.as_str(), place.title_at);
-            // Without a mark only a folder tells it from what the shell wrote right before.
+            // Without a mark only a folder or a sign of the agent tells it from what the shell wrote right before.
             let old = !title_has_own_mark(kind, title)
                 && (title == shell.title
                     || title_at <= shell.seen_at
-                    || !title_matches_folder(&agent, title)
+                    || !(title_matches_folder(&agent, title) || title_has_brand(kind, title))
                     || looks_like_shell_title(kind, title));
             agent.began_at = began_at.max(if old { now } else { shell.seen_at.saturating_sub(OWN_TITLE_DELAY) });
         }
@@ -1744,7 +1746,7 @@ impl Agents {
         let title_versions = self.table().title_versions.clone();
         let places = places();
         for place in &places {
-            self.prefetch_terminals(&place.session, place.foreground);
+            self.prefetch_terminals(&place.session, &[place.foreground]);
         }
         let lookup = make_lookup(self.ports.processes.as_ref(), &places, &by_pid);
         self.settle_in(&lookup);
@@ -1803,7 +1805,7 @@ impl Agents {
             .collect();
 
         for place in &places {
-            self.prefetch_terminals(&place.session, place.foreground);
+            self.prefetch_terminals(&place.session, &[place.foreground]);
         }
         let cached_all: HashMap<SessionId, TerminalCache> = lock(&self.terminals).clone();
         let flat: TerminalCache =
@@ -2081,7 +2083,7 @@ impl Agents {
     }
 
     pub fn heard_at(&self, session: &SessionId, signal: Signal, front: Option<u32>) {
-        self.prefetch_terminals(session, front);
+        self.prefetch_terminals(session, &[front]);
         let now = self.ports.clock.now();
         let members = self.dead_group_members(session, front);
         let cached = self.cached(session);
@@ -2103,7 +2105,7 @@ impl Agents {
     }
 
     pub fn heard_unsure(&self, session: &SessionId, signal: Signal, front: Option<u32>, after: Option<u32>) {
-        self.prefetch_terminals(session, after.or(front));
+        self.prefetch_terminals(session, &[front, after]);
         let now = self.ports.clock.now();
         let front_members = self.dead_group_members(session, front);
         let after_members = self.dead_group_members(session, after);
@@ -2150,7 +2152,7 @@ impl Agents {
     }
 
     pub fn id_at(&self, session: &SessionId, front: Option<u32>) -> Option<AgentId> {
-        self.prefetch_terminals(session, front);
+        self.prefetch_terminals(session, &[front]);
         let members = self.dead_group_members(session, front);
         let cached = self.cached(session);
         let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };
@@ -2171,7 +2173,7 @@ impl Agents {
     }
 
     pub fn is_asking_at(&self, session: &SessionId, front: Option<u32>) -> bool {
-        self.prefetch_terminals(session, front);
+        self.prefetch_terminals(session, &[front]);
         let members = self.dead_group_members(session, front);
         let cached = self.cached(session);
         let view = CachedProcesses { inner: self.ports.processes.as_ref(), cached: &cached };

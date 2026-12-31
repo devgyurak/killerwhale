@@ -1101,6 +1101,43 @@ fn given_unstable_program_report_when_agent_is_suspended_then_it_does_not_receiv
     assert!(!matches!(after.status.activity, Activity::NeedsYou(_)));
 }
 
+#[rstest]
+#[case::report(
+    TerminalNotice::ProgramAt {
+        signal: Signal::NeedsYou(Need::Permission), foreground: Some(300), after: Some(LEADER), stable: false,
+    },
+    Activity::NeedsYou(Need::Permission),
+)]
+#[case::marked_title(
+    TerminalNotice::TitleAt {
+        title: "Codex | Action Required".into(), foreground: Some(300), after: Some(LEADER), stable: false, at: 200_000,
+    },
+    Activity::NeedsYou(Need::Permission),
+)]
+fn given_agent_behind_a_relay_when_the_relay_leaves_the_front_during_a_read_then_the_agent_receives_it(
+    #[case] notice: TerminalNotice,
+    #[case] expected: Activity,
+) {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(300, LEADER, LEADER, "script -q /dev/null codex", "/w/app");
+    s.processes.run(400, 300, 400, "codex", "/w/app");
+    s.clock.0.store(100_000, Ordering::SeqCst);
+    s.terminals.front.store(300, Ordering::SeqCst);
+    s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| None);
+    let agent = s.sessions.agents().all().remove(0);
+    s.clock.0.store(200_000, Ordering::SeqCst);
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+
+    // When
+    send_terminal_notice(&s, notice);
+
+    // Then
+    assert_eq!(s.sessions.agents().get(&agent.id).unwrap().status.activity, expected);
+}
+
 #[test]
 fn given_unstable_program_report_when_the_after_group_is_the_agents_then_it_receives_it() {
     // Given

@@ -239,7 +239,7 @@ impl Sessions {
                 .collect()
         };
         for (id, front) in &sessions {
-            self.agents.prefetch_terminals(id, *front);
+            self.agents.prefetch_terminals(id, &[*front]);
         }
         let table = self.table();
         let mut changed = false;
@@ -467,7 +467,7 @@ impl Sessions {
             }
             return;
         }
-        if matches!(notice, TerminalNotice::TitleAt { .. }) {
+        if let TerminalNotice::TitleAt { foreground, after, .. } = &notice {
             let front = {
                 let table = self.table();
                 if !table.records.contains_key(id) {
@@ -475,7 +475,7 @@ impl Sessions {
                 }
                 table.live.get(id).and_then(|live| live.terminal.foreground())
             };
-            self.agents.prefetch_terminals(id, front);
+            self.agents.prefetch_terminals(id, &[*foreground, *after, front]);
         }
         let now = self.ports.clock.now();
         let mut table = self.table();

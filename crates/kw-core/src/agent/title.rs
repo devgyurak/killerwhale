@@ -295,6 +295,11 @@ pub fn title_has_distinct_mark(kind: AgentKind, title: &str) -> bool {
     }
 }
 
+/// Whether a title begins with the sign of the agent itself, which no shell writes, though it tells no activity.
+pub fn title_has_brand(kind: AgentKind, title: &str) -> bool {
+    kind == AgentKind::Pi && title.trim_start().strip_prefix('π').is_some_and(pi_boundary)
+}
+
 /// Whether a title looks like one a shell or a launch command wrote, not like an agent summary.
 pub fn looks_like_shell_title(kind: AgentKind, title: &str) -> bool {
     let text = title.trim();
