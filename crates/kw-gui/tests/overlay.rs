@@ -847,6 +847,8 @@ fn given_isolated_worktree_when_its_comparison_fails_once_then_it_stays_alone() 
     assert!(!alone.is_empty() && alone.iter().all(|line| line.contains("ws_2")), "{alone:?}");
     // The base changed, so the old files are gone; the failed comparison must still keep other worktrees out.
     assert!(after_failure.is_empty(), "{after_failure:?}");
+    let overlay = desk.shell().read_with(&desk.cx, |shell, _| shell.overlay().clone());
+    assert!(overlay.read_with(&desk.cx, |all, _| all.has_chip(&WorkspaceId::new("ws_2"))));
     assert_eq!(after_recovery, alone);
 }
 

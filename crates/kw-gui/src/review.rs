@@ -434,8 +434,8 @@ impl Review {
                 self.left_out = tree.left_out;
                 self.receive(files, cx);
             }
-            // The first tree arrives together with the list that `new` asked for, unless that list is already old.
-            Scope::Since(_) if !is_first || self.is_listed => self.ask_files(cx),
+            // The first tree arrives together with the list that `new` asked for, unless a comparison side's list is already old.
+            Scope::Since(_) if !is_first || (self.is_listed && self.only.is_some()) => self.ask_files(cx),
             Scope::Since(_) | Scope::Incoming(_) | Scope::Commit(_) => {}
         }
     }
@@ -660,13 +660,10 @@ impl Review {
                 }
             }
             fetched.retain(|(file, _)| allowed.matches(file));
+            let mut seen = HashSet::new();
+            fetched.retain(|(file, _)| seen.insert((file.area, file.path.clone())));
             changed = old.len() != fetched.len()
                 || old.iter().any(|item| !fetched.iter().any(|other| other.0 == item.0 && other.1 == item.1));
-            let beyond = fetched
-                .iter()
-                .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
-                .count() as u32;
-            self.left_out = self.left_out.saturating_sub(beyond);
             self.only_fetched = fetched;
             self.only_pending = false;
             self.only_error = None;
@@ -1276,6 +1273,37 @@ impl Review {
     /// Why the capped fixed-path lookup of a conflict comparison failed.
     pub fn only_error(&self) -> Option<&str> {
         self.only_error.as_deref()
+    }
+
+    /// Whether the capped fixed-path lookup of a conflict comparison is on its way.
+    pub fn only_pending(&self) -> bool {
+        self.only_pending
+    }
+
+    /// How many changed files are not shown, after displayed pinned and fetched rows.
+    pub fn hidden_count(&self) -> u32 {
+        let pinned_not_listed = self
+            .extra
+            .iter()
+            .filter(|(file, _)| {
+                !self
+                    .listed
+                    .iter()
+                    .chain(self.only_fetched.iter())
+                    .any(|(own, _)| own.area == file.area && own.path == file.path)
+            })
+            .count() as u32;
+        let fetched_not_listed = self
+            .only_fetched
+            .iter()
+            .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
+            .count() as u32;
+        self.left_out.saturating_sub(pinned_not_listed + fetched_not_listed)
+    }
+
+    /// Paths in the rows shown now.
+    pub fn shown_paths(&self) -> Vec<PathBuf> {
+        self.sheet.sections().iter().map(|section| section.file.path.clone()).collect()
     }
 
     fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1911,18 +1939,7 @@ impl Render for Review {
             );
             Self::strip(text, palette)
         });
-        let pinned_not_listed = self
-            .extra
-            .iter()
-            .filter(|(file, _)| {
-                !self
-                    .listed
-                    .iter()
-                    .chain(self.only_fetched.iter())
-                    .any(|(own, _)| own.area == file.area && own.path == file.path)
-            })
-            .count() as u32;
-        let left_out = self.left_out.saturating_sub(pinned_not_listed);
+        let left_out = self.hidden_count();
         let left_out = (left_out > 0)
             .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = left_out), palette));
         div()

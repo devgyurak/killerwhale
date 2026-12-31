@@ -664,6 +664,13 @@ impl Overlay {
         notes
     }
 
+    /// Whether this worktree has a chip, including an isolated one whose changes failed to load.
+    pub fn has_chip(&self, workspace: &WorkspaceId) -> bool {
+        self.layers
+            .iter()
+            .any(|(id, layer)| id == workspace && (layer.has_changes() || self.isolated.as_ref() == Some(id)))
+    }
+
     /// The worktrees that have changed something. A click shows only one, and another click shows all again.
     fn chips(&self, cx: &Context<Self>) -> Div {
         let palette = Palette::get(cx);

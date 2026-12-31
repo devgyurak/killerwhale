@@ -1096,6 +1096,11 @@ impl Shell {
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
     }
 
+    /// The review of one side of the conflict comparison, for tests.
+    pub fn clash_review(&self, workspace: &WorkspaceId) -> Option<Entity<Review>> {
+        self.clash.as_ref()?.sides().find(|(id, _)| *id == workspace).map(|(_, review)| review.clone())
+    }
+
     /// Are changes in front, and as a class diagram? The settings do not tell: a refused change of them stays in the view.
     pub fn shows_classes(&self, cx: &App) -> bool {
         let store = self.store.read(cx);

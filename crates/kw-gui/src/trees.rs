@@ -102,7 +102,7 @@ impl Trees {
         let (tree, error) = match reply {
             Some(Ok(Reply::WorkingTree(tree))) => (Some(tree), None),
             Some(Err(failure)) => (None, Some(failure.message)),
-            Some(Ok(_)) => (None, None),
+            Some(Ok(_)) => (None, Some(t!("the daemon gave another answer").to_owned())),
             None => (None, Some(t!("the daemon did not answer").to_owned())),
         };
         let is_new = tree.as_deref().is_some_and(|tree| known.tree.as_deref() != Some(tree));

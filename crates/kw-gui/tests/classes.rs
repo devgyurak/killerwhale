@@ -196,6 +196,7 @@ fn delayed_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             told.lock().unwrap().recv().unwrap();
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
@@ -218,6 +219,7 @@ fn later_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let is_first = calls.fetch_add(1, Ordering::SeqCst) == 0;
             if !is_first {
@@ -248,6 +250,7 @@ fn retry_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let call = calls.fetch_add(1, Ordering::SeqCst);
             if call == 1 {
@@ -278,6 +281,7 @@ fn refresh_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let call = calls.fetch_add(1, Ordering::SeqCst);
             if call > 0 {
@@ -307,6 +311,7 @@ fn refresh_branch(
 
 fn plain_branch(request: &Request, report: &ClassReport, missing: bool) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
@@ -389,6 +394,7 @@ fn delayed_change_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), vec![changed(FILE)]);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
@@ -457,6 +463,7 @@ fn blocking_branch(
     report: &ClassReport,
 ) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             told.lock().unwrap().recv().unwrap();
             let mut files = vec![changed(EARLY_FILE)];
@@ -478,6 +485,7 @@ fn blocking_branch(
 
 fn failed_direct_branch(request: &Request, calls: &AtomicU32) -> Option<Result<Reply, Failure>> {
     match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         Request::Look { look: Look::Since { .. }, .. } => {
             let call = calls.fetch_add(1, Ordering::SeqCst);
             let files = if call == 0 {

@@ -5,7 +5,7 @@
 mod support;
 
 use gpui::MouseButton;
-use kw_app::api::{Failure, Look, Reply, Request};
+use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::classes::ClassAnswer;
 use kw_core::classes::ClassQuery;
@@ -18,7 +18,7 @@ use kw_gui::merges::conflicts;
 use kw_gui::shell::ReviewChanges;
 use rstest::rstest;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use support::desk::{Desk, busy, desk_with, selected, state};
 use support::shot;
@@ -501,28 +501,43 @@ fn given_conflict_classes_showing_when_an_alias_arrives_then_the_widened_query_s
 fn capped_third(request: &Request) -> Option<Result<Reply, Failure>> {
     match request {
         Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
-            let mut files: Vec<_> = (0..1000).map(|at| changed_file(&format!("a/d{at:04}.rs"), None)).collect();
+            let mut files: Vec<_> = (0..1002).map(|at| changed_file(&format!("a/d{at:04}.rs"), None)).collect();
             files.push(changed_file("packages/web/login.ts", None));
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
         }
         Request::Look { workspace, look: Look::ChangeAtMany { paths, .. } } if workspace.as_str() == "ws_3" => {
-            let files = paths
-                .iter()
-                .map(|path| {
-                    if path == std::path::Path::new("packages/web/login.ts") {
-                        changed_file("packages/web/session.ts", Some("packages/web/login.ts"))
-                    } else {
-                        changed_file(&path.to_string_lossy(), None)
-                    }
-                })
-                .collect();
+            let files = if paths.iter().any(|path| {
+                path == std::path::Path::new("packages/web/login.ts")
+                    || path == std::path::Path::new("packages/web/session.ts")
+            }) {
+                vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))]
+            } else {
+                Vec::new()
+            };
             let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
             Some(Ok(Reply::ChangeSet(Box::new(set))))
         }
         Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
         _ => compares(request),
     }
+}
+
+fn change_at_many_count(desk: &Desk, workspace: &str) -> usize {
+    desk.daemon.count(|request| {
+        matches!(request, Request::Look { workspace: own, look: Look::ChangeAtMany { .. } } if own.as_str() == workspace)
+    })
+}
+
+fn pass_until_only_looks_again(desk: &mut Desk, before: usize) {
+    for _ in 0..6 {
+        desk.pass(20_000);
+        if change_at_many_count(desk, "ws_3") > before {
+            return;
+        }
+    }
+    assert!(change_at_many_count(desk, "ws_3") > before, "the fixed paths were not asked again");
 }
 
 fn asks_capped_side(request: &Request) -> bool {
@@ -547,9 +562,72 @@ fn given_capped_conflict_side_when_clicking_a_file_then_its_path_is_read_and_wid
 
     // Then
     assert!(desk.daemon.asked(asks_capped_side));
+    let side = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_3"))).unwrap();
+    assert_eq!(side.read_with(&desk.cx, |view, _| view.hidden_count()), 2);
+    assert!(side.read_with(&desk.cx, |view, _| {
+        view.shown_paths().contains(&std::path::PathBuf::from("packages/web/session.ts"))
+    }));
+    let before = change_at_many_count(&desk, "ws_3");
+    pass_until_only_looks_again(&mut desk, before);
+    assert_eq!(side.read_with(&desk.cx, |view, _| view.hidden_count()), 2);
     desk.press("alt-c", "alt-c");
     desk.settle();
     assert!(asks_classes_in(&desk, "packages/web/session.ts"));
+}
+
+fn capped_third_then_fail(request: &Request, calls: &AtomicU32) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { workspace, look: Look::ChangeAtMany { .. } } if workspace.as_str() == "ws_3" => {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let files = vec![changed_file("packages/web/session.ts", Some("packages/web/login.ts"))];
+                let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+                Some(Ok(Reply::ChangeSet(Box::new(set))))
+            } else {
+                Some(Err(Failure::new(FailureKind::Unavailable, "the daemon cannot read")))
+            }
+        }
+        Request::Look { workspace, look: Look::Since { .. } } if workspace.as_str() == "ws_3" => {
+            let mut files: Vec<_> = (0..1002).map(|at| changed_file(&format!("a/d{at:04}.rs"), None)).collect();
+            files.push(changed_file("packages/web/login.ts", None));
+            let set = ChangeSet::new(Comparison::Since("a".repeat(40)), files);
+            Some(Ok(Reply::ChangeSet(Box::new(set))))
+        }
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::default()))),
+        Request::Look { look: Look::Classes { .. }, .. } => Some(Ok(class_answer())),
+        _ => compares(request),
+    }
+}
+
+#[test]
+fn given_fetched_capped_row_when_a_new_list_keeps_it_and_lookup_fails_then_row_and_count_stay() {
+    // Given
+    let calls = Arc::new(AtomicU32::new(0));
+    let own = calls.clone();
+    let mut desk = desk_with(selected("ws_2"), clashing(1), move |request| capped_third_then_fail(request, &own));
+    desk.press("cmd-shift-m", "ctrl-shift-m");
+    desk.settle();
+    desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    desk.settle();
+    let side = desk.shell().read_with(&desk.cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_3"))).unwrap();
+    assert!(side.read_with(&desk.cx, |view, _| {
+        view.shown_paths().contains(&std::path::PathBuf::from("packages/web/session.ts"))
+    }));
+
+    // When
+    let tree = Arc::new(WorkingTree::default());
+    side.update(&mut desk.cx, |view, cx| view.follow(&tree, cx));
+    desk.settle();
+
+    // Then
+    assert!(calls.load(Ordering::SeqCst) >= 2);
+    assert_eq!(
+        side.read_with(&desk.cx, |view, _| view.only_error().map(str::to_owned)),
+        Some("the daemon cannot read".to_owned())
+    );
+    assert!(side.read_with(&desk.cx, |view, _| {
+        view.shown_paths().contains(&std::path::PathBuf::from("packages/web/session.ts"))
+    }));
+    assert_eq!(side.read_with(&desk.cx, |view, _| view.hidden_count()), 2);
 }
 
 fn changing_third(request: &Request, changed: &Arc<Mutex<bool>>) -> Option<Result<Reply, Failure>> {
