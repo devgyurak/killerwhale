@@ -13,7 +13,7 @@ use kw_core::attendance::Attendance;
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::Layout;
+use kw_core::layout::{Border, Layout};
 use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
@@ -458,6 +458,15 @@ impl Store {
         let Some(workspace) = self.ui.selected.clone() else { return };
         change(self.ui.layouts.entry(workspace).or_default());
         self.save(cx);
+    }
+
+    /// Only when that changes something, because all of the window follows the layout.
+    pub fn move_border(&mut self, workspace: &WorkspaceId, border: &Border, to: i32, cx: &mut Context<Self>) {
+        let Some(layout) = self.ui.layouts.get_mut(workspace) else { return };
+        let before = layout.clone();
+        if layout.drag(border, to) && *layout != before {
+            self.save(cx);
+        }
     }
 
     pub fn notes(&self, workspace: &WorkspaceId) -> &[Note] {

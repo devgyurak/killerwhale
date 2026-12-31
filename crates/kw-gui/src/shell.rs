@@ -49,6 +49,7 @@ use crate::open_files::{KnownNames, OpenFile};
 use crate::outcomes::Outcomes;
 use crate::overlay::{OpenChange, Overlay};
 use crate::pane::{Link, PaneSignal, TerminalPane};
+use crate::panes::HeldBorder;
 use crate::review::{Review, ReviewSignal};
 use crate::settings::Part;
 use crate::sheet::Key;
@@ -233,8 +234,8 @@ pub(crate) struct OpenReview {
     _signals: Subscription,
 }
 
-struct Pane {
-    view: Entity<TerminalPane>,
+pub(crate) struct Pane {
+    pub(crate) view: Entity<TerminalPane>,
     /// Which run of the terminal is shown.
     run: u64,
     /// Which connection to the daemon it was opened with.
@@ -250,6 +251,8 @@ pub struct Shell {
     pub(crate) ghostty: Settings,
     pub(crate) places: Rc<Places>,
     pub(crate) agents_ground: Ground,
+    /// Between terminals.
+    pub(crate) held_border: Option<HeldBorder>,
     /// What was changed when `settings` were made.
     pub(crate) look: TerminalLook,
     /// Whoever is new here has been asked their questions, or need not be.
@@ -268,7 +271,7 @@ pub struct Shell {
     /// Was added, to a group or none, and is not there in the list yet.
     added: Option<(ProjectId, Option<String>)>,
     pub(crate) projects_scroll: ScrollHandle,
-    panes: HashMap<SessionId, Pane>,
+    pub(crate) panes: HashMap<SessionId, Pane>,
     trees: Entity<Trees>,
     pub(crate) outcomes: Entity<Outcomes>,
     pub(crate) merges: Entity<Merges>,
@@ -403,6 +406,7 @@ impl Shell {
                 shell.open_file(path.clone(), false, Some(*goal), window, cx);
             }),
             cx.observe_in(&store, window, |shell, _, window, cx| {
+                shell.check_held_border(cx);
                 shell.follow_ends(cx);
                 shell.follow(window, cx);
             }),
@@ -417,6 +421,10 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
                 let is_active = window.is_window_active();
+                // Another application may be told that the button is let go of.
+                if !is_active {
+                    shell.let_go_of_border(cx);
+                }
                 shell.store.update(cx, |store, cx| {
                     store.watch(is_active, cx);
                     store.note(if is_active { Sign::Front } else { Sign::Back }, now(), cx);
@@ -444,6 +452,7 @@ impl Shell {
             cx.observe_window_bounds(window, |shell, window, cx| shell.remember_place(window, cx)),
             // The application can go on without a window.
             cx.on_release(|shell, cx| {
+                shell.keep_held_border(cx);
                 shell.store.update(cx, |store, cx| {
                     store.watch(false, cx);
                     store.note(Sign::Closed, now(), cx);
@@ -451,6 +460,7 @@ impl Shell {
             }),
             Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
+                shell.keep_held_border(cx);
                 for open in &shell.reviews {
                     open.view.update(cx, Review::keep_draft);
                 }
@@ -486,6 +496,7 @@ impl Shell {
             ghostty: settings,
             places: Rc::default(),
             agents_ground: Ground::default(),
+            held_border: None,
             look: TerminalLook::default(),
             is_welcomed: false,
             is_new_here: false,
@@ -1928,6 +1939,8 @@ impl Render for Shell {
                 shell.step_workspace(Step::Previous, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &Zoom, _, cx| {
+                // One part alone has no borders.
+                shell.let_go_of_border(cx);
                 shell.is_zoomed = !shell.is_zoomed;
                 cx.notify();
             }))

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    App, AppContext, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font,
     FontFallbacks, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, Modifiers, ModifiersChangedEvent,
@@ -439,6 +439,7 @@ pub struct TerminalView {
     padding: Point<Pixels>,
     /// Size last asked for. The daemon tells when the terminal has it.
     wanted: Option<GridSize>,
+    keeps_size: bool,
     cell: CellSize,
     rows: Vec<Shaped>,
     /// Pixels of the screen in one of ours, when they were shaped.
@@ -506,6 +507,7 @@ impl TerminalView {
             cursor_text: settings.cursor_text,
             padding: padding(settings),
             wanted: None,
+            keeps_size: false,
             cell: CellSize { width: 8.0, height: 16.0 },
             rows: Vec::new(),
             scale: 0.0,
@@ -572,6 +574,14 @@ impl TerminalView {
             self.look_for_link(pointer, Modifiers::secondary_key(cx), cx);
         }
         cx.notify();
+    }
+
+    /// While its place changes all the time, its program is not told, or it would draw itself anew each time.
+    pub fn keep_size(&mut self, keeps_size: bool, cx: &mut Context<Self>) {
+        if self.keeps_size != keeps_size {
+            self.keeps_size = keeps_size;
+            cx.notify();
+        }
     }
 
     /// The daemon has changed the size of the terminal.
@@ -1000,7 +1010,9 @@ impl TerminalView {
         let columns = count(bounds.size.width - self.padding.x * 2.0, cell.width);
         let rows = count(bounds.size.height - self.padding.y * 2.0, cell.height);
         let fits = GridSize { cols: columns, rows };
-        if columns > 0 && rows > 0 && self.wanted.replace(fits) != Some(fits) {
+        // One without a size needs its first one.
+        let may_ask = !self.keeps_size || self.wanted.is_none();
+        if may_ask && columns > 0 && rows > 0 && self.wanted.replace(fits) != Some(fits) {
             self.wire.resize(fits);
         }
         if self.find.is_some() {
@@ -1456,7 +1468,9 @@ impl Element for TerminalElement {
         if let Some(frame) = frame {
             // Drawing needs the application, which holds the view.
             view.update(cx, |view, cx| {
-                view.draw(frame, bounds, window, cx);
+                // It has its old size until the daemon tells the new one, and what is around it has no ground. The field to
+                // find something may be wider, and is not cut off.
+                window.with_content_mask(Some(ContentMask { bounds }), |window| view.draw(frame, bounds, window, cx));
                 view.tell_place(frame, window);
             });
         }

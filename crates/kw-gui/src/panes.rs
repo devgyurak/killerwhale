@@ -1,17 +1,20 @@
 //! Tabs, and how they share the window.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, DragMoveEvent,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
 use kw_app::api::{FailureKind, Request};
 use kw_core::graph::NodeState;
-use kw_core::id::SessionId;
-use kw_core::layout::{Axis, Content, Edge, Group, GroupId, Layout, Node, Tab, TabId};
+use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::layout::{Axis, Border, Content, Edge, Group, GroupId, Layout, Node, Part, Tab, TabId};
 use kw_core::session::Session;
 
 use crate::assets::{BELL, CLOSE, PLUS, SPLIT_DOWN, SPLIT_RIGHT, icon, icon_of};
@@ -25,10 +28,40 @@ use crate::theme::{self, Palette, dp};
 use crate::tool::tool;
 use crate::tour::Stop;
 
-/// The border after part `at` of the split that `path` leads to, while it is dragged.
-struct Border {
+/// A border that the mouse holds. The window shows where it is, and the layout gets that when it is over.
+///
+/// It is no drag of gpui: that would begin with the next move when nobody has told that the mouse let go.
+pub(crate) struct HeldBorder {
+    pub(crate) workspace: WorkspaceId,
+    border: Border,
+    /// How far from the border it was pressed.
+    grip: Pixels,
+    /// The place where it was pressed, and the room of the split at that time.
+    pressed: (Pixels, (Pixels, Pixels)),
+    /// In thousandths of the split. None while it is where it was.
+    to: Option<i32>,
+}
+
+/// A split as the window has drawn it.
+struct DrawnSplit {
+    workspace: Option<WorkspaceId>,
     path: Vec<usize>,
-    at: usize,
+    is_row: bool,
+    /// Where each part ends, as a part of the whole.
+    ends: Vec<f32>,
+    bounds: Cell<Bounds<Pixels>>,
+}
+
+impl DrawnSplit {
+    fn along(&self, place: Point<Pixels>) -> Pixels {
+        if self.is_row { place.x } else { place.y }
+    }
+
+    /// Where it begins, and how long it is.
+    fn room(&self) -> (Pixels, Pixels) {
+        let bounds = self.bounds.get();
+        (self.along(bounds.origin), if self.is_row { bounds.size.width } else { bounds.size.height })
+    }
 }
 
 /// Other parts of the window beside one.
@@ -90,11 +123,10 @@ fn fallback_title(session: &Session, own: Option<String>) -> String {
 impl Shell {
     /// Everything right of the sidebar.
     pub(crate) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let store = self.store.read(cx);
-        if store.selected().is_none() {
+        if self.store.read(cx).selected().is_none() {
             return self.welcome(cx);
         }
-        let layout = store.layout().cloned().unwrap_or_default();
+        let layout = self.shown_layout(cx).unwrap_or_default();
         let is_empty = layout.tabs().next().is_none();
         if is_empty {
             return self.no_tabs(cx);
@@ -141,6 +173,17 @@ impl Shell {
         )
     }
 
+    /// The layout of the selected workspace, with the border that is held where the mouse has it.
+    pub fn shown_layout(&self, cx: &App) -> Option<Layout> {
+        let store = self.store.read(cx);
+        let mut layout = store.layout().cloned()?;
+        let held = self.held_border.as_ref().filter(|held| store.ui.selected.as_ref() == Some(&held.workspace));
+        if let Some((held, to)) = held.and_then(|held| Some((held, held.to?))) {
+            layout.drag(&held.border, to);
+        }
+        Some(layout)
+    }
+
     fn no_tabs(&self, cx: &Context<Self>) -> AnyElement {
         let terminal = self.button("empty-terminal", t!("New terminal"), false, cx);
         let terminal = terminal.on_click(cx.listener(|shell, _, window, cx| shell.new_terminal(None, window, cx)));
@@ -168,21 +211,18 @@ impl Shell {
         #[expect(clippy::cast_precision_loss, reason = "shares are at most a few thousand")]
         let shares: Vec<_> = parts.iter().map(|part| part.share as f32).collect();
         let whole = shares.iter().sum::<f32>().max(1.0);
+        let split = Rc::new(DrawnSplit {
+            workspace: self.store.read(cx).ui.selected.clone(),
+            path: path.to_vec(),
+            is_row,
+            ends: (0..parts.len()).map(|at| shares[..=at].iter().sum::<f32>() / whole).collect(),
+            bounds: Cell::default(),
+        });
         let mut children = Vec::new();
         for (at, part) in parts.iter().enumerate() {
             let inner = [path, &[at]].concat();
             let content = self.node(&part.node, &inner, focus, beside, window, cx);
             let share = relative(shares[at] / whole);
-            let border = (at + 1 < parts.len()).then(|| {
-                let handle = div().id(SharedString::from(format!("border-{path:?}-{at}"))).absolute();
-                let handle = if is_row {
-                    handle.top_0().right(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize()
-                } else {
-                    handle.left_0().bottom(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
-                };
-                // Or a scrollbar below it would be taken as well.
-                handle.occlude().on_drag(Border { path: path.to_vec(), at }, |_, _, _, cx| cx.new(|_| Empty))
-            });
             children.push(
                 div()
                     .relative()
@@ -192,30 +232,151 @@ impl Shell {
                         let part = part.border_color(palette.line);
                         if is_row { part.border_r_1() } else { part.border_b_1() }
                     })
-                    .child(content)
-                    .children(border),
+                    .child(content),
             );
         }
-        let own = path.to_vec();
-        let moved = cx.listener(move |shell, event: &DragMoveEvent<Border>, _, cx| {
-            let border = event.drag(cx);
-            if border.path != own {
-                return;
-            }
-            let at = border.at;
-            let (from, size, mouse) = if is_row {
-                (event.bounds.origin.x, event.bounds.size.width, event.event.position.x)
-            } else {
-                (event.bounds.origin.y, event.bounds.size.height, event.event.position.y)
-            };
-            let now = shares[..=at].iter().sum::<f32>() / whole;
-            #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
-            let by = (((mouse - from) / size - now) * 1000.0) as i32;
-            let path = own.clone();
-            shell.store.update(cx, |store, cx| store.change_layout(|layout| layout.drag(&path, at, by), cx));
+        // Above all parts, or what is in the next one would be held as well.
+        let borders: Vec<_> = (0..parts.len() - 1).map(|at| self.border(&split, parts, at, cx)).collect();
+        let watch = canvas(|_, _, _| (), Self::watch_border(split, cx)).absolute().size_full();
+        let whole = div().relative().flex().size_full();
+        let whole = if is_row { whole } else { whole.flex_col() };
+        whole.children(children).children(borders).child(watch).into_any_element()
+    }
+
+    /// What the mouse can take hold of between part `at` and the next one.
+    fn border(&self, split: &Rc<DrawnSplit>, parts: &[Part], at: usize, cx: &Context<Self>) -> AnyElement {
+        let (own, end) = (split.clone(), split.ends[at]);
+        let border = Border::new(&split.path, parts, at).zip(split.workspace.clone());
+        let pressed = cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
+            let (place, room) = (own.along(event.position), own.room());
+            let grip = place - room.0 - room.1 * end;
+            let Some((border, workspace)) = border.clone() else { return };
+            shell.held_border = Some(HeldBorder { workspace, border, grip, pressed: (place, room), to: None });
+            shell.keep_terminal_sizes(true, cx);
+            // The window may still show one that is gone.
+            shell.check_held_border(cx);
         });
-        let split = div().flex().size_full().on_drag_move(moved);
-        (if is_row { split } else { split.flex_col() }).children(children).into_any_element()
+        let handle = div().id(SharedString::from(format!("border-{:?}-{at}", split.path))).absolute();
+        let handle = if split.is_row {
+            handle.top_0().left(relative(end)).ml(dp(-3.0)).w(dp(6.0)).h_full().cursor_col_resize()
+        } else {
+            handle.left_0().top(relative(end)).mt(dp(-3.0)).h(dp(6.0)).w_full().cursor_row_resize()
+        };
+        // Or a scrollbar below it would be taken as well.
+        handle.occlude().on_mouse_down(MouseButton::Left, pressed).into_any_element()
+    }
+
+    /// Follows the mouse wherever it is in the window while it holds a border of this split.
+    fn watch_border(
+        split: Rc<DrawnSplit>,
+        cx: &Context<Self>,
+    ) -> impl FnOnce(Bounds<Pixels>, (), &mut Window, &mut App) + 'static {
+        let shell = cx.entity();
+        move |bounds, (), window, cx| {
+            split.bounds.set(bounds);
+            if shell.read(cx).holds_border_of(&split) {
+                let style = if split.is_row { CursorStyle::ResizeColumn } else { CursorStyle::ResizeRow };
+                window.set_window_cursor_style(style);
+                // The split may have got another size while the mouse stays where it is.
+                let (own, holder, mouse) = (split.clone(), shell.clone(), window.mouse_position());
+                cx.defer(move |cx| {
+                    holder.update(cx, |shell, cx| {
+                        if shell.holds_border_of(&own) {
+                            shell.move_border(&own, mouse, cx);
+                        }
+                    });
+                });
+            }
+            let (own, holder) = (split.clone(), shell.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || !holder.read(cx).holds_border_of(&own) {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    holder.update(cx, |shell, cx| shell.move_border(&own, event.position, cx));
+                    // It is nothing to what lies below the mouse.
+                    cx.stop_propagation();
+                } else {
+                    // Nobody has told that it let go.
+                    holder.update(cx, |shell, cx| shell.let_go_of_border(cx));
+                }
+            });
+            let holder = shell.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                // Nobody has told that it let go before. A border below the mouse is told about this press later.
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    holder.update(cx, |shell, cx| shell.let_go_of_border(cx));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                let is_it = phase == DispatchPhase::Capture && event.button == MouseButton::Left;
+                if is_it && shell.read(cx).holds_border_of(&split) {
+                    shell.update(cx, |shell, cx| {
+                        // It may have moved once more before.
+                        shell.move_border(&split, event.position, cx);
+                        shell.let_go_of_border(cx);
+                    });
+                }
+            });
+        }
+    }
+
+    fn holds_border_of(&self, split: &DrawnSplit) -> bool {
+        self.held_border
+            .as_ref()
+            .is_some_and(|held| split.workspace.as_ref() == Some(&held.workspace) && held.border.is_in(&split.path))
+    }
+
+    fn move_border(&mut self, split: &DrawnSplit, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(held) = &mut self.held_border else { return };
+        let (place, room) = (split.along(mouse), split.room());
+        #[expect(clippy::cast_possible_truncation, reason = "a part of a thousand")]
+        let to = ((place - held.grip - room.0) / room.1 * 1000.0).round() as i32;
+        let to = (held.pressed != (place, room)).then_some(to);
+        // The system repeats where the mouse is.
+        if held.to != to {
+            held.to = to;
+            // Again each time, because a terminal may have been connected anew meanwhile.
+            self.keep_terminal_sizes(true, cx);
+            cx.notify();
+        }
+    }
+
+    fn keep_terminal_sizes(&self, keeps_size: bool, cx: &mut App) {
+        for view in self.panes.values().filter_map(|pane| pane.view.read(cx).view().cloned()).collect::<Vec<_>>() {
+            view.update(cx, |view, cx| view.keep_size(keeps_size, cx));
+        }
+    }
+
+    /// Lets go of the border when another workspace is shown, and forgets it when it is no longer in its place, also when
+    /// it is again later.
+    pub(crate) fn check_held_border(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = &self.held_border else { return };
+        let ui = &self.store.read(cx).ui;
+        if ui.selected.as_ref() != Some(&held.workspace) {
+            self.let_go_of_border(cx);
+        } else if !ui.layouts.get(&held.workspace).is_some_and(|layout| layout.has(&held.border)) {
+            self.held_border = None;
+            self.keep_terminal_sizes(false, cx);
+            cx.notify();
+        }
+    }
+
+    /// Keeps the border where the window shows it.
+    pub(crate) fn let_go_of_border(&mut self, cx: &mut Context<Self>) {
+        if self.held_border.is_some() {
+            self.keep_held_border(cx);
+            cx.notify();
+        }
+    }
+
+    /// Also when the window goes away.
+    pub(crate) fn keep_held_border(&mut self, cx: &mut App) {
+        let Some(held) = self.held_border.take() else { return };
+        self.keep_terminal_sizes(false, cx);
+        if let Some(to) = held.to {
+            self.store.update(cx, |store, cx| store.move_border(&held.workspace, &held.border, to, cx));
+        }
     }
 
     fn group(

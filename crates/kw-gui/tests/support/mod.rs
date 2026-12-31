@@ -229,6 +229,14 @@ impl FakeDaemon {
         String::from_utf8(bytes.flatten().collect()).unwrap()
     }
 
+    /// The sizes that the newest view of a terminal has asked for since the last call. What was typed is gone then.
+    pub fn sizes(&self, session: &str) -> Vec<GridSize> {
+        let mut opened = self.opened.lock().unwrap();
+        let last = opened.get_mut(&SessionId::new(session)).unwrap().last_mut().unwrap();
+        let keys = std::iter::from_fn(|| last.typed.try_next());
+        keys.filter_map(|typed| if let Typed::Size(size) = typed { Some(size) } else { None }).collect()
+    }
+
     pub fn print(&self, session: &str, output: Output) {
         self.opened.lock().unwrap()[&SessionId::new(session)].last().unwrap().output.send_blocking(output).unwrap();
     }
