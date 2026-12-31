@@ -1137,6 +1137,15 @@ impl Review {
         .detach();
     }
 
+    fn failed_uncommitted(&mut self, why: String, cx: &mut Context<Self>) {
+        self.open_error = Some(why);
+        self.preview_lines = self.preview_before;
+        self.awaited = None;
+        self.awaited_lines = false;
+        self.wanted = None;
+        cx.notify();
+    }
+
     fn resolve_uncommitted(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
         let token = self.navigation.wrapping_add(1);
         self.navigation = token;
@@ -1149,11 +1158,7 @@ impl Review {
                     if review.navigation != token {
                         return;
                     }
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = review.preview_before;
-                    review.awaited = None;
-                    review.awaited_lines = false;
-                    cx.notify();
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
                 });
                 return;
             };
@@ -1164,19 +1169,11 @@ impl Review {
                 let tree = match reply {
                     Ok(Reply::WorkingTree(tree)) => *tree,
                     Err(failure) => {
-                        review.open_error = Some(failure.message);
-                        review.preview_lines = review.preview_before;
-                        review.awaited = None;
-                        review.awaited_lines = false;
-                        cx.notify();
+                        review.failed_uncommitted(failure.message, cx);
                         return;
                     }
                     Ok(_) => {
-                        review.open_error = Some(t!("the daemon gave another answer").to_owned());
-                        review.preview_lines = review.preview_before;
-                        review.awaited = None;
-                        review.awaited_lines = false;
-                        cx.notify();
+                        review.failed_uncommitted(t!("the daemon gave another answer").to_owned(), cx);
                         return;
                     }
                 };
@@ -1190,11 +1187,7 @@ impl Review {
                     })
                     .collect();
                 if files.is_empty() {
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = review.preview_before;
-                    review.awaited = None;
-                    review.awaited_lines = false;
-                    cx.notify();
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
                     return;
                 }
                 let mut added = true;
@@ -1210,10 +1203,8 @@ impl Review {
                     }
                     review.preview_before = review.preview_lines;
                 } else {
-                    review.open_error = Some(t!("The file could not be read").to_owned());
-                    review.preview_lines = review.preview_before;
-                    review.awaited = None;
-                    review.awaited_lines = false;
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
+                    return;
                 }
                 cx.notify();
             });
@@ -1509,8 +1500,10 @@ impl Review {
         let before = self.style;
         change(&mut self.style);
         if self.style.shows_classes != before.shows_classes {
+            self.clear_destination();
+            self.pending_target = false;
+            self.preview_before = false;
             self.preview_lines = false;
-            self.awaited_lines = false;
             self.local_classes = false;
         }
         if self.style.is_split != before.is_split {
