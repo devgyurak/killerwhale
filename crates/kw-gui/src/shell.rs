@@ -381,7 +381,9 @@ impl Shell {
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
-            cx.subscribe(&trees, |shell, _, &TreesSignal::Polled, cx| shell.poll_pinned(cx)),
+            cx.subscribe(&trees, |shell, _, TreesSignal::Polled(workspace), cx| {
+                shell.poll_pinned(workspace, cx);
+            }),
             cx.subscribe_in(&changes, window, |shell, _, signal, window, cx| match signal {
                 ChangesSignal::Review(file) => shell.review(Scope::Uncommitted, file.clone(), window, cx),
                 ChangesSignal::Discard(workspace, files) => {
@@ -910,13 +912,17 @@ impl Shell {
         }
     }
 
-    fn poll_pinned(&mut self, cx: &mut Context<Self>) {
+    fn poll_pinned(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         for open in &self.reviews {
-            open.view.update(cx, |view, cx| view.poll_pinned(cx));
+            if open.workspace == *workspace {
+                open.view.update(cx, |view, cx| view.poll_pinned(cx));
+            }
         }
         if let Some(clash) = &self.clash {
-            for review in clash.reviews() {
-                review.update(cx, |view, cx| view.poll_pinned(cx));
+            for (side, review) in clash.sides() {
+                if side == workspace {
+                    review.update(cx, |view, cx| view.poll_pinned(cx));
+                }
             }
         }
     }

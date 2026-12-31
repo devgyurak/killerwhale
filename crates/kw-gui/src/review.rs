@@ -164,6 +164,8 @@ pub struct Review {
     refresh_in_flight: bool,
     refresh_again: bool,
     refresh_ready: Option<Instant>,
+    /// When the capped fixed-path lookup may run again after the last answer.
+    only_ready: Option<Instant>,
     /// A selected destination could not be opened.
     open_error: Option<String>,
     /// A queued member destination should switch to lines once it resolves.
@@ -322,6 +324,7 @@ impl Review {
             refresh_in_flight: false,
             refresh_again: false,
             refresh_ready: None,
+            only_ready: None,
             open_error: None,
             awaited_lines: false,
             navigation: 0,
@@ -398,8 +401,28 @@ impl Review {
             return;
         }
         if self.only.is_some() && self.left_out > 0 && !self.only_pending {
-            self.only_lookup = self.only_lookup.wrapping_add(1);
-            self.request_only_lookup(cx);
+            if let Some(ready) = self.only_ready
+                && Instant::now() < ready
+            {
+                self.only_pending = true;
+                let token = self.only_lookup;
+                let wait = ready.saturating_duration_since(Instant::now());
+                cx.spawn(async move |review, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = review.update(cx, |review, cx| {
+                        if review.only_lookup != token {
+                            return;
+                        }
+                        review.only_pending = false;
+                        review.only_lookup = review.only_lookup.wrapping_add(1);
+                        review.request_only_lookup(cx);
+                    });
+                })
+                .detach();
+            } else {
+                self.only_lookup = self.only_lookup.wrapping_add(1);
+                self.request_only_lookup(cx);
+            }
         }
         if !self.extra.is_empty() {
             self.refresh_pinned(cx);
@@ -494,7 +517,7 @@ impl Review {
         }
         self.only_extra_asked = true;
         self.only_pending = true;
-        self.only_error = None;
+        let started = Instant::now();
         let token = self.only_lookup;
         let paths: Vec<PathBuf> = self
             .only
@@ -513,6 +536,7 @@ impl Review {
                         return;
                     }
                     review.only_pending = false;
+                    review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
                     review.only_error = Some(t!("the daemon did not answer").to_owned());
                     cx.notify();
                 });
@@ -522,11 +546,11 @@ impl Review {
                 if review.only_lookup != token {
                     return;
                 }
+                review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
                 match reply {
                     Ok(Reply::ChangeSet(set)) => {
                         if !review.in_view {
                             review.only_pending = false;
-                            review.only_error = None;
                             review.only_stale = true;
                             cx.notify();
                             return;
@@ -561,6 +585,7 @@ impl Review {
             self.only_fetched.clear();
             self.only_pending = false;
             self.only_error = None;
+            self.only_ready = None;
         }
         if looking_for_only {
             if !self.in_view {
@@ -1899,12 +1924,12 @@ impl Render for Review {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
-            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_pending => {
-                centered(t!("Looking for changes\u{2026}").to_owned())
-            }
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_error.is_some() => {
                 let why = self.only_error.as_deref().unwrap_or_default();
                 centered(t!("The changes could not be read: {why}", why = why))
+            }
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_pending => {
+                centered(t!("Looking for changes\u{2026}").to_owned())
             }
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered(t!("Nothing changed").to_owned()),
             _ => {

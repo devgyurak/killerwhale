@@ -26,7 +26,7 @@ pub struct Known {
 }
 
 pub enum TreesSignal {
-    Polled,
+    Polled(WorkspaceId),
 }
 
 impl EventEmitter<TreesSignal> for Trees {}
@@ -114,7 +114,7 @@ impl Trees {
             cx.notify();
         } else if known.tree.is_some() {
             // A pinned path beyond a cap may have changed while the capped snapshot stayed equal.
-            cx.emit(TreesSignal::Polled);
+            cx.emit(TreesSignal::Polled(workspace.clone()));
         }
     }
 
