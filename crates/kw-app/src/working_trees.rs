@@ -135,6 +135,22 @@ impl WorkingTrees {
     ) -> Result<Reply, Failure> {
         Ok(match look {
             Look::Changes => Reply::WorkingTree(Box::new(self.git.working_tree(worktree)?)),
+            Look::ChangesAt { path } => Reply::WorkingTree(Box::new(self.git.working_file(worktree, &path)?)),
+            Look::ChangesAtMany { paths } => Reply::WorkingTree(Box::new(self.git.working_files(worktree, &paths)?)),
+            Look::ChangeAt { scope, path } => {
+                let scope = match scope {
+                    Scope::Since(None) => Scope::Since(Some(base()?)),
+                    scope => scope,
+                };
+                Reply::ChangeSet(Box::new(self.git.change_at(worktree, &scope, &path)?))
+            }
+            Look::ChangeAtMany { scope, paths } => {
+                let scope = match scope {
+                    Scope::Since(None) => Scope::Since(Some(base()?)),
+                    scope => scope,
+                };
+                Reply::ChangeSet(Box::new(self.git.changes_at_many(worktree, &scope, &paths)?))
+            }
             Look::Versions { path, original, comparison } => {
                 Reply::Versions(Box::new(self.git.versions(worktree, &path, original.as_deref(), &comparison)?))
             }
@@ -173,6 +189,9 @@ impl WorkingTrees {
             Look::Classes { query } => {
                 let query = match query {
                     ClassQuery::Changes(Scope::Since(None)) => ClassQuery::Changes(Scope::Since(Some(base()?))),
+                    ClassQuery::ChangesIn { scope: Scope::Since(None), paths } => {
+                        ClassQuery::ChangesIn { scope: Scope::Since(Some(base()?)), paths }
+                    }
                     query => query,
                 };
                 let answer = self.classes.classes(worktree, &query);

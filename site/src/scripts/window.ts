@@ -120,12 +120,14 @@ const trees: Record<string, Tree> = {
   "shop/checkout": { path: "/code/shop-checkout", tabs: ["agent:checkout"], front: "agent:checkout" },
   "notes/main": { path: "/code/notes", tabs: ["agent:notes"], front: "agent:notes" },
 };
-const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order", worktrees: "All worktrees" };
+const VIEWS: Record<string, string> = { agents: "Agents", changes: "Changes", merges: "Merge order", worktrees: "All changes" };
 /** There is no more room for them below the window. */
 const MOST_STARTED = 2;
 
 let chosen = "shop/fix-login";
 let showsClasses = false;
+/** Worktrees whose open review was jumped to a file and shows lines until a switch is used. */
+const reviewPreview = new Set<string>();
 let watch = "tell";
 let zoom = 100;
 /** Whether the agents know that they are in each other's way. */
@@ -144,8 +146,8 @@ let returnedAt = 0;
 const looked = new Set<string>();
 const isNews = (agent: Agent, state: "needs" | "done") => (state === "needs" ? agent.state === state : agent.ended === agent.since);
 const newsOf = (agent: Agent) => `${agent.id} ${agent.since}`;
-/** The worktrees that are not laid over the others. */
-const hiddenLayers = new Set<string>();
+/** The one worktree whose changes are shown, or all of them. */
+let isolatedLayer: string | null = null;
 let notes: Note[] = [];
 /** The files that Codex has edited. */
 const edited = new Set<string>();
@@ -297,8 +299,7 @@ function show() {
   const pane = VIEWS[tree.front] ? tree.front : "terminal";
   for (const element of all("[data-pane]")) element.hidden = element.dataset.pane !== pane;
   for (const button of all(".views [data-view]")) {
-    const view = button.dataset.view === "classes" ? showsClasses && "changes" : button.dataset.view;
-    button.setAttribute("aria-pressed", String(view === tree.front));
+    button.setAttribute("aria-pressed", String(button.dataset.view === tree.front));
   }
   for (const element of all("[data-graph] [data-in]")) element.toggleAttribute("hidden", element.dataset.in !== project);
 
@@ -348,22 +349,36 @@ function showNews() {
 }
 
 function showWorktrees(project: string) {
-  const isShown = (share: HTMLElement) => project === "shop" && isChanged(share.dataset.share!, share.dataset.path!);
+  const hasShop = project === "shop";
+  const isShown = (share: HTMLElement) => hasShop && isChanged(share.dataset.share!, share.dataset.path!);
   const shares = all("[data-share]");
-  for (const share of shares) share.hidden = !isShown(share) || hiddenLayers.has(share.dataset.share!);
+  const changed = shares.filter(isShown);
+  if (isolatedLayer !== null && !changed.some((share) => share.dataset.share === isolatedLayer)) isolatedLayer = null;
+  for (const share of shares) share.hidden = !changed.includes(share) || (isolatedLayer !== null && share.dataset.share !== isolatedLayer);
   for (const group of all("[data-shared]")) {
-    const seen = [...group.querySelectorAll<HTMLElement>("[data-share]")].filter((share) => !share.hidden).length;
+    const own = [...group.querySelectorAll<HTMLElement>("[data-share]")];
+    const changedHere = own.filter(isShown).length;
+    const seen = own.filter((share) => !share.hidden).length;
     group.hidden = !seen;
-    group.querySelector("[data-both]")?.toggleAttribute("hidden", seen < 2);
+    group.querySelector("[data-both]")?.toggleAttribute("hidden", changedHere < 2);
   }
   for (const layer of all("[data-layer]")) {
-    const count = shares.filter((share) => share.dataset.share === layer.dataset.layer && isShown(share)).length;
+    const count = changed.filter((share) => share.dataset.share === layer.dataset.layer).length;
     layer.hidden = !count;
     layer.querySelector("small")!.textContent = String(count);
-    layer.setAttribute("aria-pressed", String(!hiddenLayers.has(layer.dataset.layer!)));
+    layer.setAttribute("aria-pressed", String(isolatedLayer === null || isolatedLayer === layer.dataset.layer));
   }
+  for (const sheet of all("[data-worktree-sheet]")) sheet.hidden = (sheet.dataset.worktreeSheet === "classes") !== showsClasses;
+  const rows = all("[data-all-by]");
+  const classTrees = [...new Set(rows.map((row) => row.dataset.allBy!).filter((tree) => hasShop && isChanged(tree, LOGIN_FILE)))];
+  const shownClassTrees = isolatedLayer === null ? classTrees : classTrees.filter((tree) => tree === isolatedLayer);
+  one("[data-all-diagram]").hidden = shownClassTrees.length === 0;
+  one("[data-all-empty]").hidden = shownClassTrees.length > 0;
+  for (const row of rows) row.hidden = !shownClassTrees.includes(row.dataset.allBy!);
+  const allBy = one("[data-all-names]");
+  allBy.textContent = shownClassTrees.map(nameOf).join(" · ");
   one("[data-unshared]").hidden = shares.some((share) => !share.hidden);
-  one("[data-unshared]").textContent = shares.some(isShown) ? "All worktrees with changes are hidden." : "No worktree has changed anything since it left origin/main.";
+  one("[data-unshared]").textContent = shares.some(isShown) ? "All changes are hidden." : "No worktree has changed anything since it left origin/main.";
 }
 
 function showChanges() {
@@ -372,16 +387,21 @@ function showChanges() {
   for (const entry of all("[data-entry-of]")) entry.hidden = !files.some((file) => file.dataset.of === entry.dataset.entryOf && file.dataset.file === entry.dataset.entryFile);
   const sum = (key: string) => files.reduce((total, file) => total + Number(file.dataset[key]), 0);
   const classes = files.some((file) => file.dataset.file === LOGIN_FILE) ? 1 : 0;
+  const reviewShowsClasses = showsClasses && !reviewPreview.has(chosen);
   one("[data-sum]").replaceChildren(
-    ...(showsClasses
+    ...(reviewShowsClasses
       ? [classes === 1 ? "1 class changed" : "0 classes changed"]
       : [files.length === 1 ? "1 file" : `${files.length} files`, ...(files.length ? [make("ins", "", `+${sum("added")}`), make("del", "", `−${sum("removed")}`)] : [])]),
   );
-  for (const button of all("[data-shows]")) button.setAttribute("aria-pressed", String((button.dataset.shows === "classes") === showsClasses));
-  for (const sheet of all("[data-sheet]")) sheet.hidden = (sheet.dataset.sheet === "classes") !== showsClasses;
-  one(".lines-only").hidden = showsClasses;
-  one(".classes-only").hidden = !showsClasses;
-  one("[data-zoombar]").hidden = !showsClasses;
+  for (const button of all("[data-shows]")) {
+    const inReview = button.closest('[data-pane="changes"]') !== null;
+    const shown = inReview ? reviewShowsClasses : showsClasses;
+    button.setAttribute("aria-pressed", String((button.dataset.shows === "classes") === shown));
+  }
+  for (const sheet of all("[data-sheet]")) sheet.hidden = (sheet.dataset.sheet === "classes") !== reviewShowsClasses;
+  one(".lines-only").hidden = reviewShowsClasses;
+  one(".classes-only").hidden = !reviewShowsClasses;
+  one("[data-zoombar]").hidden = !reviewShowsClasses;
   one('[data-empty="lines"]').hidden = files.length > 0;
   one('[data-empty="classes"]').hidden = classes > 0;
   one("[data-diagram]").hidden = classes === 0;
@@ -393,7 +413,7 @@ function showChanges() {
 
   const here = notes.filter((note) => note.row.closest<HTMLElement>("[data-file]")!.dataset.of === chosen);
   const [agent] = own(chosen);
-  one("[data-shelf]").hidden = showsClasses || !here.length || !agent;
+  one("[data-shelf]").hidden = reviewShowsClasses || !here.length || !agent;
   if (!here.length || !agent) return;
   one("[data-count]").textContent = here.length === 1 ? "1 note" : `${here.length} notes`;
   one("[data-send]").textContent = `Send to ${label(agent)} · ${agent.title}`;
@@ -489,6 +509,7 @@ function front(tab: string) {
 }
 /** Only this looks at what has happened there during an absence. Another tab of the same worktree does not. */
 function openTree(tree: string, tab = trees[tree].front) {
+  if (projectOf(tree) !== projectOf(chosen)) isolatedLayer = null;
   chosen = tree;
   seeWorktree();
   front(tab);
@@ -504,6 +525,7 @@ function closeTab(tab: string) {
   const tree = trees[chosen];
   const at = tree.tabs.indexOf(tab);
   tree.tabs.splice(at, 1);
+  if (tab === "changes") reviewPreview.delete(chosen);
   if (tree.front === tab) tree.front = tree.tabs[Math.max(0, at - 1)];
   front(tree.front);
 }
@@ -594,30 +616,39 @@ for (const button of all("[data-goes]")) button.addEventListener("click", () => 
 for (const button of all("[data-view], [data-entry-of]")) {
   button.addEventListener("click", () => {
     const view = button.dataset.view ?? "changes";
-    if (view === "classes" || view === "changes") showsClasses = view === "classes";
-    front(view === "classes" ? "changes" : view);
+    if (button.dataset.entryFile) reviewPreview.add(chosen);
+    front(view);
     if (button.dataset.entryFile) showFile(button.dataset.entryFile);
   });
 }
-function showFile(path: string) {
+function showFile(path: string, line?: number) {
   const file = one(`[data-file="${path}"][data-of="${chosen}"]`);
   heading(file).ariaExpanded = "true";
   show();
   const sheet = file.parentElement!;
-  sheet.scrollTop += file.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
+  const target = line === undefined ? file : file.querySelector<HTMLElement>(`[data-line="${line}"]`) ?? file;
+  sheet.scrollTop += target.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
 }
-// All worktrees: a name takes its changes out, and a line of a file goes to where it was changed.
+// All changes: a name shows only its worktree, a second click shows all, and a line goes to where it was changed.
 for (const layer of all("[data-layer]")) {
   layer.addEventListener("click", () => {
-    if (!hiddenLayers.delete(layer.dataset.layer!)) hiddenLayers.add(layer.dataset.layer!);
+    isolatedLayer = isolatedLayer === layer.dataset.layer ? null : layer.dataset.layer!;
     show();
   });
 }
 for (const share of all("[data-share]")) {
   share.addEventListener("click", () => {
-    showsClasses = false;
     openTree(share.dataset.share!, "changes");
+    reviewPreview.add(chosen);
     showFile(share.dataset.path!);
+    focusTab();
+  });
+}
+for (const member of all("[data-all-open]")) {
+  member.addEventListener("click", () => {
+    openTree(member.dataset.allOpen!, "changes");
+    reviewPreview.add(chosen);
+    showFile(member.dataset.allPath!, Number(member.dataset.allLine));
     focusTab();
   });
 }
@@ -674,7 +705,13 @@ for (const button of all("[data-answer]")) {
 const heading = (file: HTMLElement) => file.querySelector<HTMLElement>("[data-foldfile]")!;
 for (const button of all("[data-shows]")) {
   button.addEventListener("click", () => {
-    showsClasses = button.dataset.shows === "classes";
+    const shows = button.dataset.shows === "classes";
+    const inReview = button.closest('[data-pane="changes"]') !== null;
+    if (inReview) reviewPreview.delete(chosen);
+    if (shows !== showsClasses) {
+      showsClasses = shows;
+      reviewPreview.clear();
+    }
     show();
   });
 }

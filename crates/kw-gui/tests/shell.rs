@@ -1488,7 +1488,7 @@ fn given_terminal_when_clicking_on_the_button_that_splits_then_both_are_seen(#[c
 }
 
 /// Middles of what stands on the right of the title bar.
-const MORE: (f32, f32) = (758.0, 17.0);
+const MORE: (f32, f32) = (777.0, 17.0);
 const PANEL: (f32, f32) = (1156.0, 17.0);
 
 /// Chooses the nth entry of the menu beside the button for agents.

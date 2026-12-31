@@ -31,7 +31,7 @@
   <a href="assets/readme/film.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/film.jpg" />
-      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, one line says what happened, the agent in orange gets its answer, and a class diagram of all worktrees, a note at a line, and the order to merge follow." width="960" />
+      <img src="assets/readme/film.webp" alt="Three agents get work and the window is closed. Meanwhile two of them conflict and a test fails. Back again, one line says what happened, the agent in orange gets its answer, and a class diagram of all changes, a note at a line, and the order to merge follow." width="960" />
     </picture>
   </a>
 </p>
@@ -204,9 +204,9 @@ An agent can also coordinate others: it splits a goal into tasks and gives each 
 <tr>
 <td width="45%" valign="middle">
 
-### All worktrees in one view
+### All changes in one view
 
-The view "Worktrees" lays the changes of all worktrees over each other, by file or by class. Each change has the name of the worktree it comes from, and files that conflict come first.
+The view "All changes" lays the changes of all worktrees over each other, by file or by class. Each change has the name of the worktree it comes from, and files that conflict come first.
 
 A click opens the lines there, and a note goes to the agent of that worktree.
 

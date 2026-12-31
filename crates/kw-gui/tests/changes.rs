@@ -142,6 +142,26 @@ fn given_changes_when_reviewing_them_then_the_files_in_view_are_compared() {
 }
 
 #[test]
+fn given_classes_first_when_clicking_a_file_in_the_changes_panel_then_its_lines_are_shown_and_the_setting_stays() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.chooses(|settings| settings.review.shows_classes = true);
+
+    // When
+    click(&mut desk, 150.0, 100.0);
+    desk.settle();
+    desk.does(kw_gui::review::ToggleWrap);
+    desk.settle();
+
+    // Then
+    let settings = desk.store.read_with(&desk.cx, |store, _| store.settings.review);
+    assert!(settings.shows_classes);
+    assert!(settings.wraps);
+    assert!(!desk.shell().read_with(&desk.cx, |shell, cx| shell.shows_classes(cx)));
+}
+
+#[test]
 fn given_choice_to_see_both_sides_when_reviewing_then_they_are_next_to_each_other() {
     // Given
     let (mut desk, _) = changed(selected("ws_2"), several());

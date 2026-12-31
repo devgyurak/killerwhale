@@ -35,7 +35,7 @@ const BASE: &str = "refs/remotes/origin/main";
 const AWAY: u64 = 42;
 const OTHERS: &str = "import { Session } from \"./session\";\n\nexport class Login {\n  constructor(private session: Session) {}\n\n  redirect(wanted?: string): string {\n    if (this.session.cart) return \"/checkout\";\n    return wanted ?? \"/\";\n  }\n}\n";
 /// The button in the tab with the changes of all worktrees.
-const CLASSES: (f32, f32) = (1125.0, 92.0);
+const CLASSES: (f32, f32) = (362.0, 79.0);
 /// How much lower everything stands below the line that tells what has happened.
 const LINE: f32 = 41.0;
 const TASK: &str = "Fix the login redirect";

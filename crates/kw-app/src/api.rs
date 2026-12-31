@@ -26,7 +26,7 @@ use kw_core::removal::{Blocker, RemovalFacts, RemovalMode};
 use kw_core::session::{GridSize, Session};
 use kw_core::settings::Settings;
 use kw_core::source_control::{
-    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Versions, WorkingTree,
+    Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Scope, Versions, WorkingTree,
 };
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
@@ -152,6 +152,28 @@ pub enum Recipient {
 pub enum Look {
     /// What is not committed.
     Changes,
+    /// What is not committed for one path, also when the full list is capped.
+    ChangesAt {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    /// What is not committed for several paths in one scan.
+    ChangesAtMany {
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
+    /// What one scope changed at one path, also when the full list is capped.
+    ChangeAt {
+        scope: Scope,
+        #[serde(with = "any_path")]
+        path: PathBuf,
+    },
+    /// What one scope changed at several paths in one comparison.
+    ChangeAtMany {
+        scope: Scope,
+        #[serde(with = "any_path::list")]
+        paths: Vec<PathBuf>,
+    },
     /// A file before and after.
     Versions {
         #[serde(with = "any_path")]

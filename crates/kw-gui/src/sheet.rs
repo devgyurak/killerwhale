@@ -249,6 +249,16 @@ impl Sheet {
         self.sections.iter().position(|section| section.file.area == *area && section.file.path == *path)
     }
 
+    /// Adds a file that is not in the list, such as one reached from the class diagram beyond the cap.
+    pub fn add(&mut self, file: ChangedFile, comparison: Comparison) -> bool {
+        if self.find(&(file.area, file.path.clone())).is_some() {
+            return false;
+        }
+        self.sections.push(Section::new(file, comparison));
+        self.count();
+        true
+    }
+
     /// Takes a new list of files. What is loaded stays until its newer version has arrived. Returns false when the
     /// list looks the same as before.
     pub fn update(&mut self, files: Vec<(ChangedFile, Comparison)>) -> bool {

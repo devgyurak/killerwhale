@@ -3,7 +3,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -32,6 +33,7 @@ use crate::store::Store;
 use crate::syntax::draw;
 use crate::theme::{self, Palette, dp};
 use crate::tool::{toggle, tool};
+use crate::trees::pause;
 
 pub const CONTEXT: &str = "Review";
 const LINE: f32 = 19.0;
@@ -46,9 +48,57 @@ const BEFORE_LINE: f32 = 84.0;
 
 actions!(killerwhale, [NextChange, PreviousChange, ToggleWrap, ToggleSplit, ToggleWhitespace, ToggleClasses, AddNote]);
 
+/// The files a conflict comparison may show, plus rename aliases found on any side.
+#[derive(Default)]
+pub(crate) struct OnlySet {
+    pub(crate) paths: BTreeSet<PathBuf>,
+    pairs: Vec<(PathBuf, PathBuf)>,
+}
+
+impl OnlySet {
+    pub(crate) fn new(paths: BTreeSet<PathBuf>) -> Self {
+        Self { paths, pairs: Vec::new() }
+    }
+
+    fn alias(&mut self, path: &Path, original: &Path) -> bool {
+        let mut grew = self.paths.insert(path.to_path_buf()) | self.paths.insert(original.to_path_buf());
+        if !self.pairs.iter().any(|(a, b)| {
+            (a.as_path() == path && b.as_path() == original) || (a.as_path() == original && b.as_path() == path)
+        }) {
+            self.pairs.push((path.to_path_buf(), original.to_path_buf()));
+            grew = true;
+        }
+        grew
+    }
+
+    fn matches(&self, file: &ChangedFile) -> bool {
+        self.paths.contains(&file.path) || file.original.as_ref().is_some_and(|before| self.paths.contains(before))
+    }
+
+    fn targets(&self, first: &Path) -> BTreeSet<PathBuf> {
+        let mut targets = BTreeSet::from([first.to_path_buf()]);
+        loop {
+            let mut grew = false;
+            for (path, original) in &self.pairs {
+                if targets.contains(path) {
+                    grew |= targets.insert(original.clone());
+                }
+                if targets.contains(original) {
+                    grew |= targets.insert(path.clone());
+                }
+            }
+            if !grew {
+                return targets;
+            }
+        }
+    }
+}
+
 /// What another part of the window has to do.
 pub enum ReviewSignal {
     Styled(ReviewStyle),
+    Classes { shows: bool },
+    OnlyChanged,
 }
 
 impl gpui::EventEmitter<ReviewSignal> for Review {}
@@ -56,10 +106,17 @@ impl gpui::EventEmitter<ReviewSignal> for Review {}
 pub struct Review {
     workspace: WorkspaceId,
     scope: Scope,
+    store: Entity<Store>,
     backend: Shared,
     pub sheet: Sheet,
     list: ListState,
     style: ReviewStyle,
+    /// A file or member was opened, so this view shows lines while the saved preference stays as it is.
+    preview_lines: bool,
+    /// The preview state before the latest destination lookup, to restore if it fails.
+    preview_before: bool,
+    /// The dedicated class diagram command opened classes locally while the saved preference stays as it is.
+    local_classes: bool,
     font: Font,
     /// Files whose versions are on their way.
     loading: HashSet<Key>,
@@ -69,6 +126,8 @@ pub struct Review {
     cursor: Option<usize>,
     /// Shown as soon as it is in the list.
     goal: Option<Key>,
+    /// The conflict comparison's first file has not been selected yet.
+    pending_target: bool,
     /// A line to show as soon as its file is compared, and whether it is one of the old version. Without a line it is the
     /// file itself: before the files are compared the list is too short to go there.
     wanted: Option<(Key, Option<u32>, bool)>,
@@ -83,12 +142,50 @@ pub struct Review {
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
+    /// The latest working-tree look failed; the list may be out of date.
+    follow_error: Option<String>,
+    /// A pinned row could not be refreshed while the list was fine.
+    pinned_error: Option<String>,
     left_out: u32,
     conflicts: usize,
     /// The tree the list belongs to.
     tree: Option<Arc<WorkingTree>>,
+    /// Files opened beyond the list, kept while the review is open.
+    extra: Vec<(ChangedFile, Comparison)>,
+    /// The latest list without pinned files.
+    listed: Vec<(ChangedFile, Comparison)>,
+    /// Which pinned refresh round is newest.
+    refresh_id: u64,
+    /// Whether this review is in the visible tab.
+    in_view: bool,
+    /// Rename aliases widened while hidden and still need applying.
+    only_stale: bool,
+    /// Whether a pinned refresh is already running, and whether another one was asked for.
+    refresh_in_flight: bool,
+    refresh_again: bool,
+    refresh_ready: Option<Instant>,
+    /// When the capped fixed-path lookup may run again after the last answer.
+    only_ready: Option<Instant>,
+    /// A selected destination could not be opened.
+    open_error: Option<String>,
+    /// A queued member destination should switch to lines once it resolves.
+    awaited_lines: bool,
+    /// Changes whenever a newer destination supersedes an asynchronous lookup.
+    navigation: u64,
     /// None is all.
-    only: Option<(BTreeSet<PathBuf>, PathBuf)>,
+    only: Option<(Arc<Mutex<OnlySet>>, PathBuf)>,
+    /// Rows fetched by path for a capped conflict list.
+    only_fetched: Vec<(ChangedFile, Comparison)>,
+    /// Which capped-list path lookup for a conflict comparison is newest.
+    only_lookup: u64,
+    /// A capped fixed-path request is running.
+    only_in_flight: bool,
+    /// A newer list arrived while the capped fixed-path request was running.
+    only_again: bool,
+    /// The capped fixed-path lookup is waiting or on its way.
+    only_pending: bool,
+    /// Why the capped fixed-path lookup failed, if it did.
+    only_error: Option<String>,
     is_listing: bool,
     /// Something changed while the list was on its way.
     is_outdated: bool,
@@ -101,6 +198,26 @@ struct Half {
     line: Option<u32>,
     is_after: bool,
     is_change: bool,
+}
+
+fn exact_target<'a>(files: &'a [(ChangedFile, Comparison)], first: &Path) -> Option<&'a (ChangedFile, Comparison)> {
+    files.iter().find(|(file, _)| file.path.as_path() == first)
+}
+
+fn chosen_target<'a>(
+    files: &'a [(ChangedFile, Comparison)],
+    first: &Path,
+    targets: &BTreeSet<PathBuf>,
+) -> Option<&'a (ChangedFile, Comparison)> {
+    files
+        .iter()
+        .find(|(file, _)| file.path.as_path() == first)
+        .or_else(|| files.iter().find(|(file, _)| file.original.as_deref() == Some(first)))
+        .or_else(|| {
+            files.iter().find(|(file, _)| {
+                targets.contains(&file.path) || file.original.as_ref().is_some_and(|before| targets.contains(before))
+            })
+        })
 }
 
 pub fn name_of(scope: &Scope) -> String {
@@ -167,7 +284,7 @@ impl Review {
         sheet.split(style.is_split);
         let backend = store.read(cx).backend().clone();
         let focus = cx.focus_handle();
-        let notes = cx.new(|cx| Notes::new(workspace.clone(), store, focus.clone(), cx));
+        let notes = cx.new(|cx| Notes::new(workspace.clone(), store.clone(), focus.clone(), cx));
         let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
             NotesSignal::Resized => {
                 review.list.remeasure();
@@ -178,15 +295,20 @@ impl Review {
         let mut review = Self {
             workspace,
             scope,
+            store,
             backend,
             sheet,
             list: ListState::new(0, ListAlignment::Top, px(BEYOND)),
             style,
+            preview_lines: false,
+            preview_before: false,
+            local_classes: false,
             font,
             loading: HashSet::new(),
             sideways: Sideways::default(),
             cursor: None,
             goal: None,
+            pending_target: false,
             wanted: None,
             awaited: None,
             classes: None,
@@ -195,10 +317,30 @@ impl Review {
             _noted: noted,
             is_listed: false,
             error: None,
+            follow_error: None,
+            pinned_error: None,
             left_out: 0,
             conflicts: 0,
             tree: None,
+            extra: Vec::new(),
+            listed: Vec::new(),
+            refresh_id: 0,
+            in_view: true,
+            only_stale: false,
+            refresh_in_flight: false,
+            refresh_again: false,
+            refresh_ready: None,
+            only_ready: None,
+            open_error: None,
+            awaited_lines: false,
+            navigation: 0,
             only: None,
+            only_fetched: Vec::new(),
+            only_lookup: 0,
+            only_in_flight: false,
+            only_again: false,
+            only_pending: false,
+            only_error: None,
             is_listing: false,
             is_outdated: false,
             is_dark: Palette::get(cx).is_dark,
@@ -211,21 +353,86 @@ impl Review {
     }
 
     /// Shows only these files, and one of them first. There is no room for more than the lines.
-    pub fn only(mut self, files: BTreeSet<PathBuf>, first: PathBuf) -> Self {
+    pub fn only(self, files: BTreeSet<PathBuf>, first: PathBuf) -> Self {
+        self.only_shared(Arc::new(Mutex::new(OnlySet::new(files))), first)
+    }
+
+    /// Shows only these files, sharing rename aliases found by any side of a conflict comparison.
+    pub(crate) fn only_shared(mut self, files: Arc<Mutex<OnlySet>>, first: PathBuf) -> Self {
         self.only = Some((files, first));
+        self.pending_target = true;
         self
+    }
+
+    /// Whether this review is in the visible tab.
+    pub fn is_in_view(&self) -> bool {
+        self.in_view
+    }
+
+    /// Tells whether this review is in the visible tab, so hidden ones do not poll pinned files.
+    pub fn set_in_view(&mut self, is_in_view: bool, cx: &mut Context<Self>) {
+        if self.in_view != is_in_view {
+            self.in_view = is_in_view;
+            if is_in_view {
+                if std::mem::take(&mut self.only_stale) {
+                    let paths = self
+                        .only
+                        .as_ref()
+                        .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+                    if let (Some((view, _)), Some(paths)) = (&self.classes, paths) {
+                        view.update(cx, |view, cx| view.set_only(paths, cx));
+                    }
+                    self.ask_files(cx);
+                }
+                if !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+                    self.refresh_pinned(cx);
+                }
+            }
+        }
+    }
+
+    /// A working-tree look failed and the list may be out of date.
+    pub fn follow_failed(&mut self, why: String, cx: &mut Context<Self>) {
+        if matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+            return;
+        }
+        if self.follow_error.as_deref() != Some(why.as_str()) {
+            self.follow_error = Some(why);
+            cx.notify();
+        }
+    }
+
+    /// A working-tree poll finished without a new snapshot.
+    pub fn poll_pinned(&mut self, cx: &mut Context<Self>) {
+        if !self.in_view {
+            return;
+        }
+        let immutable = matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_));
+        let needs_lookup = self.only.is_some() && self.left_out > 0 && (!immutable || self.only_error.is_some());
+        if needs_lookup {
+            self.schedule_only_lookup(cx);
+        }
+        if !immutable && !self.extra.is_empty() {
+            self.refresh_pinned(cx);
+        }
     }
 
     /// The working tree is like this now.
     pub fn follow(&mut self, tree: &Arc<WorkingTree>, cx: &mut Context<Self>) {
+        if self.follow_error.take().is_some() {
+            cx.notify();
+        }
         if self.tree.as_ref().is_some_and(|known| Arc::ptr_eq(known, tree)) {
+            if !self.extra.is_empty() && self.in_view && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
+                self.refresh_pinned(cx);
+            }
             return;
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             match &self.classes {
-                Some((view, _)) if self.style.shows_classes => view.update(cx, ClassView::refresh),
+                Some((view, _)) if self.shows_classes() => view.update(cx, ClassView::refresh),
                 _ => self.classes = None,
             }
         }
@@ -238,8 +445,8 @@ impl Review {
                 self.left_out = tree.left_out;
                 self.receive(files, cx);
             }
-            // The first tree arrives together with the list that `new` asked for.
-            Scope::Since(_) if !is_first => self.ask_files(cx),
+            // The first tree arrives together with the list that `new` asked for, unless a comparison side's list is already old.
+            Scope::Since(_) if !is_first || (self.is_listed && self.only.is_some()) => self.ask_files(cx),
             Scope::Since(_) | Scope::Incoming(_) | Scope::Commit(_) => {}
         }
     }
@@ -292,27 +499,532 @@ impl Review {
         .detach();
     }
 
+    fn schedule_only_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() || self.left_out == 0 || matches!(self.scope, Scope::Uncommitted) {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
+            return;
+        }
+        if self.only_in_flight {
+            self.only_again = true;
+            return;
+        }
+        if self.only_pending {
+            return;
+        }
+        if let Some(ready) = self.only_ready
+            && Instant::now() < ready
+        {
+            self.only_pending = true;
+            let token = self.only_lookup;
+            let wait = ready.saturating_duration_since(Instant::now());
+            cx.spawn(async move |review, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = review.update(cx, |review, cx| {
+                    if review.only_lookup != token || !review.only_pending {
+                        return;
+                    }
+                    review.only_pending = false;
+                    if !review.in_view {
+                        review.only_stale = true;
+                        cx.notify();
+                        return;
+                    }
+                    if review.only.is_none() || review.left_out == 0 {
+                        return;
+                    }
+                    review.request_only_lookup(cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        self.request_only_lookup(cx);
+    }
+
+    fn fallback_pending_target(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_target || !self.in_view {
+            return;
+        }
+        let Some((only, first)) = self.only.clone() else { return };
+        let mut files = self.listed.clone();
+        for (file, comparison) in &self.only_fetched {
+            let key = (file.area, file.path.clone());
+            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                files.push((file.clone(), comparison.clone()));
+            }
+        }
+        let targets = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).targets(&first);
+        if let Some((file, _)) = chosen_target(&files, &first, &targets) {
+            let goal = (file.area, file.path.clone());
+            self.pending_target = false;
+            self.place_file(goal, cx);
+        }
+    }
+
+    fn request_only_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() || self.only_in_flight {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
+            self.only_pending = false;
+            return;
+        }
+        self.only_lookup = self.only_lookup.wrapping_add(1);
+        let token = self.only_lookup;
+        self.only_in_flight = true;
+        self.only_pending = true;
+        self.only_again = false;
+        let started = Instant::now();
+        let paths: Vec<PathBuf> = self
+            .only
+            .as_ref()
+            .map(|(only, _)| {
+                only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.iter().cloned().collect()
+            })
+            .unwrap_or_default();
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let look = Look::ChangeAtMany { scope, paths };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.only_lookup != token {
+                        return;
+                    }
+                    review.only_in_flight = false;
+                    review.only_pending = false;
+                    review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
+                    review.only_error = Some(t!("the daemon did not answer").to_owned());
+                    review.fallback_pending_target(cx);
+                    let again = std::mem::take(&mut review.only_again);
+                    cx.notify();
+                    if again {
+                        review.schedule_only_lookup(cx);
+                    }
+                });
+                return;
+            };
+            let _ = review.update(cx, |review, cx| {
+                if review.only_lookup != token {
+                    return;
+                }
+                review.only_in_flight = false;
+                review.only_pending = false;
+                review.only_ready = Some(Instant::now() + pause(started.elapsed(), true));
+                let again = std::mem::take(&mut review.only_again);
+                match reply {
+                    Ok(Reply::ChangeSet(set)) => {
+                        if !review.in_view {
+                            review.only_stale = true;
+                            review.only_again = false;
+                            cx.notify();
+                            return;
+                        }
+                        let set = *set;
+                        review.apply_only_extra(set.files, set.comparison, cx);
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
+                    }
+                    Err(failure) => {
+                        review.only_error = Some(failure.message);
+                        review.fallback_pending_target(cx);
+                        cx.notify();
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
+                    }
+                    Ok(_) => {
+                        review.only_error = Some(t!("the daemon gave another answer").to_owned());
+                        review.fallback_pending_target(cx);
+                        cx.notify();
+                        if again {
+                            review.schedule_only_lookup(cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
-        let is_first = !std::mem::replace(&mut self.is_listed, true);
+        // A jump that leads out of the comparison goes on waiting, and so does the reason why nothing opens.
+        let leads_out = self.awaited.as_ref().is_some_and(|(path, ..)| !self.is_allowed(path));
+        if !leads_out {
+            self.open_error = None;
+        }
+        let looking_for_only = self.only.is_some() && self.left_out > 0 && !matches!(self.scope, Scope::Uncommitted);
+        if self.only.is_some() && !looking_for_only {
+            self.only_fetched.clear();
+            self.only_pending = false;
+            self.only_in_flight = false;
+            self.only_lookup = self.only_lookup.wrapping_add(1);
+            self.only_again = false;
+            self.only_error = None;
+            self.only_ready = None;
+        } else if looking_for_only {
+            if !self.in_view {
+                self.only_stale = true;
+            } else {
+                self.schedule_only_lookup(cx);
+            }
+        }
+        let _ = std::mem::replace(&mut self.is_listed, true);
         let mut files = files;
-        if let Some((only, first)) = &self.only {
-            files.retain(|(file, _)| {
-                only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
-            });
-            let shown = files.iter().find(|(file, _)| file.path == *first).filter(|_| is_first);
-            self.goal = shown.map(|(file, _)| (file.area, file.path.clone())).or(self.goal.take());
+        let mut expanded = false;
+        if let Some((only, first)) = self.only.clone() {
+            let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (file, _) in &files {
+                if let Some(before) = &file.original
+                    && allowed.matches(file)
+                {
+                    expanded |= allowed.alias(&file.path, before);
+                }
+            }
+            let targets = allowed.targets(&first);
+            let shown = if self.pending_target {
+                if looking_for_only {
+                    exact_target(&files, &first).map(|(file, _)| (file.area, file.path.clone()))
+                } else {
+                    chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
+                }
+            } else {
+                None
+            };
+            if self.pending_target && shown.is_some() {
+                self.goal = shown;
+                self.pending_target = false;
+            }
+            files.retain(|(file, _)| allowed.matches(file));
+        }
+        if expanded {
+            cx.emit(ReviewSignal::OnlyChanged);
+        }
+        self.listed = files.clone();
+        let before_extra = self.extra.len();
+        self.extra.retain(|(file, _)| !files.iter().any(|(own, _)| own.area == file.area && own.path == file.path));
+        if self.extra.len() != before_extra || self.extra.is_empty() {
+            self.pinned_error = None;
+            self.refresh_ready = None;
+        }
+        let mut display = files;
+        for (file, comparison) in &self.only_fetched {
+            let key = (file.area, file.path.clone());
+            if !display.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                display.push((file.clone(), comparison.clone()));
+            }
+        }
+        for (file, comparison) in &self.extra {
+            let key = (file.area, file.path.clone());
+            if !display.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                display.push((file.clone(), comparison.clone()));
+            }
+        }
+        self.keep_place(|sheet| {
+            sheet.update(display);
+        });
+        self.refresh_pinned(cx);
+        if let Some(goal) = self.goal.take() {
+            self.place_file(goal, cx);
+        }
+        if let Some((path, line, is_gone)) = self.awaited.take() {
+            let is_shown = self.show_place(&path, line, is_gone, cx);
+            let staged_only = is_shown && self.shows_only_staged(&path);
+            if is_shown && !staged_only {
+                self.navigation = self.navigation.wrapping_add(1);
+                self.open_error = None;
+                if std::mem::take(&mut self.awaited_lines) {
+                    self.show_lines(cx);
+                }
+                self.preview_before = self.preview_lines;
+            } else if is_shown && staged_only {
+                // The staged row is there already, so its lines stay when the lookup of a newer one fails.
+                if self.awaited_lines {
+                    self.show_lines(cx);
+                }
+                self.preview_before = self.preview_lines;
+                self.awaited = Some((path.clone(), line, is_gone));
+                self.resolve_uncommitted(path, line, is_gone, cx);
+            } else if self.is_outdated {
+                self.awaited = Some((path, line, is_gone));
+            } else if self.scope == Scope::Uncommitted {
+                self.awaited = Some((path.clone(), line, is_gone));
+                self.resolve_uncommitted(path, line, is_gone, cx);
+            } else {
+                if self.only.is_some() && !self.is_allowed(&path) {
+                    self.awaited = Some((path.clone(), line, is_gone));
+                }
+                self.resolve_change(path, line, is_gone, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
+    fn apply_only_extra(&mut self, extra: Vec<ChangedFile>, comparison: Comparison, cx: &mut Context<Self>) {
+        if !self.in_view {
+            self.only_pending = false;
+            self.only_stale = true;
+            cx.notify();
+            return;
+        }
+        let Some((only, first)) = self.only.clone() else { return };
+        let mut expanded = false;
+        let mut fetched: Vec<(ChangedFile, Comparison)> =
+            extra.into_iter().map(|file| (file, comparison.clone())).collect();
+        let old = std::mem::take(&mut self.only_fetched);
+        let mut files = self.listed.clone();
+        let changed: bool;
+        {
+            let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (file, _) in &fetched {
+                if let Some(before) = &file.original
+                    && allowed.matches(file)
+                {
+                    expanded |= allowed.alias(&file.path, before);
+                }
+            }
+            fetched.retain(|(file, _)| allowed.matches(file));
+            let mut seen = HashSet::new();
+            fetched.retain(|(file, _)| seen.insert((file.area, file.path.clone())));
+            changed = old.len() != fetched.len()
+                || old.iter().any(|item| !fetched.iter().any(|other| other.0 == item.0 && other.1 == item.1));
+            self.only_fetched = fetched;
+            self.only_pending = false;
+            self.only_error = None;
+            for (file, comparison) in &self.only_fetched {
+                let key = (file.area, file.path.clone());
+                if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                    files.push((file.clone(), comparison.clone()));
+                }
+            }
+            let targets = allowed.targets(&first);
+            let shown = if self.pending_target {
+                chosen_target(&files, &first, &targets).map(|(file, _)| (file.area, file.path.clone()))
+            } else {
+                None
+            };
+            if self.pending_target && shown.is_some() {
+                self.goal = shown;
+                self.pending_target = false;
+            }
+        }
+        if expanded {
+            cx.emit(ReviewSignal::OnlyChanged);
+        }
+        for (file, comparison) in &self.extra {
+            let key = (file.area, file.path.clone());
+            if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                files.push((file.clone(), comparison.clone()));
+            }
         }
         self.keep_place(|sheet| {
             sheet.update(files);
         });
         if let Some(goal) = self.goal.take() {
-            self.show(goal, cx);
+            self.place_file(goal, cx);
         }
-        if let Some((path, line, is_gone)) = self.awaited.take() {
-            self.show_place(&path, line, is_gone, cx);
+        if expanded && let Some((view, _)) = &self.classes {
+            let paths = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone();
+            view.update(cx, |view, cx| view.set_only(paths, cx));
+        } else if changed {
+            match &self.classes {
+                Some((view, _)) if self.shows_classes() => view.update(cx, ClassView::refresh),
+                _ => self.classes = None,
+            }
         }
         cx.notify();
+    }
+
+    /// The pinned files could not be read again.
+    fn failed_pinned(&mut self, why: String, started: Instant, cx: &mut Context<Self>) {
+        self.refresh_again = false;
+        // The normal list has them all by now, so nothing on the screen is older because of this.
+        if self.extra.is_empty() {
+            return;
+        }
+        self.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
+        self.pinned_error = Some(why);
+        cx.notify();
+    }
+
+    /// Tells the other side of a conflict comparison about a rename that was found for a single path.
+    fn widen_only(&mut self, file: &ChangedFile, cx: &mut Context<Self>) {
+        let (Some((only, _)), Some(before)) = (&self.only, &file.original) else { return };
+        let mut allowed = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if allowed.matches(file) && allowed.alias(&file.path, before) {
+            cx.emit(ReviewSignal::OnlyChanged);
+        }
+    }
+
+    fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
+        if self.extra.is_empty() || !self.in_view {
+            return;
+        }
+        if let Some(ready) = self.refresh_ready
+            && Instant::now() < ready
+        {
+            if !self.refresh_in_flight {
+                self.refresh_in_flight = true;
+                let wait = ready.saturating_duration_since(Instant::now());
+                cx.spawn(async move |review, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = review.update(cx, |review, cx| {
+                        review.refresh_in_flight = false;
+                        review.refresh_ready = None;
+                        if review.in_view && !review.extra.is_empty() {
+                            review.refresh_pinned(cx);
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.refresh_again = true;
+            }
+            return;
+        }
+        self.refresh_ready = None;
+        if self.refresh_in_flight {
+            self.refresh_again = true;
+            return;
+        }
+        self.refresh_in_flight = true;
+        self.refresh_again = false;
+        let started = Instant::now();
+        self.refresh_id = self.refresh_id.wrapping_add(1);
+        let token = self.refresh_id;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for (file, _) in &self.extra {
+            if !paths.contains(&file.path) {
+                paths.push(file.path.clone());
+            }
+        }
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let is_uncommitted = scope == Scope::Uncommitted;
+        let look = if is_uncommitted {
+            Look::ChangesAtMany { paths: paths.clone() }
+        } else {
+            Look::ChangeAtMany { scope, paths: paths.clone() }
+        };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    review.refresh_in_flight = false;
+                    review.failed_pinned(t!("The file could not be read").to_owned(), started, cx);
+                });
+                return;
+            };
+            let _ = review.update(cx, |review, cx| {
+                review.refresh_in_flight = false;
+                if review.refresh_id != token {
+                    return;
+                }
+                let matches = |file: &ChangedFile| {
+                    paths.iter().any(|path| file.path == *path || file.original.as_deref() == Some(path.as_path()))
+                };
+                let only = review
+                    .only
+                    .as_ref()
+                    .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+                let is_allowed = |file: &ChangedFile| match &only {
+                    None => true,
+                    Some(only) => {
+                        only.contains(&file.path) || file.original.as_ref().is_some_and(|before| only.contains(before))
+                    }
+                };
+                let replacements: Vec<(ChangedFile, Comparison)> = match (is_uncommitted, reply) {
+                    (true, Ok(Reply::WorkingTree(tree))) => tree
+                        .files
+                        .into_iter()
+                        .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
+                        .map(|file| {
+                            let comparison =
+                                if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                            (file, comparison)
+                        })
+                        .collect(),
+                    (false, Ok(Reply::ChangeSet(set))) => set
+                        .files
+                        .into_iter()
+                        .filter(|file| file.area != Area::Conflicts && matches(file) && is_allowed(file))
+                        .map(|file| (file, set.comparison.clone()))
+                        .collect(),
+                    (_, Err(failure)) => {
+                        review.failed_pinned(failure.message, started, cx);
+                        return;
+                    }
+                    (_, Ok(_)) => {
+                        review.failed_pinned(t!("the daemon gave another answer").to_owned(), started, cx);
+                        return;
+                    }
+                };
+                let replacements: Vec<_> = replacements
+                    .into_iter()
+                    .filter(|(file, _)| {
+                        !review.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path)
+                    })
+                    .collect();
+                review.pinned_error = None;
+                for (file, _) in &replacements {
+                    review.widen_only(file, cx);
+                }
+                let old = review.extra.clone();
+                let changed_keys: Vec<Key> = replacements
+                    .iter()
+                    .filter(|(file, comparison)| {
+                        !old.iter().any(|(old_file, old_comparison)| {
+                            old_file.area == file.area
+                                && old_file.path == file.path
+                                && old_file == file
+                                && old_comparison == comparison
+                        })
+                    })
+                    .map(|(file, _)| (file.area, file.path.clone()))
+                    .collect();
+                review.extra.retain(|(file, _)| !matches(file) && is_allowed(file));
+                review.extra.extend(replacements);
+                let mut files: Vec<_> = review.listed.iter().filter(|(file, _)| is_allowed(file)).cloned().collect();
+                for (file, comparison) in &review.only_fetched {
+                    let key = (file.area, file.path.clone());
+                    if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                        files.push((file.clone(), comparison.clone()));
+                    }
+                }
+                for (file, comparison) in &review.extra {
+                    let key = (file.area, file.path.clone());
+                    if !files.iter().any(|(own, _)| (own.area, own.path.clone()) == key) {
+                        files.push((file.clone(), comparison.clone()));
+                    }
+                }
+                review.keep_place(|sheet| {
+                    sheet.update(files);
+                });
+                for key in changed_keys {
+                    if let Some(section) = review.sheet.find(&key)
+                        && !matches!(
+                            review.sheet.sections()[section].load,
+                            Load::Waiting | Load::Loading | Load::OnDemand(_) | Load::Failed(_)
+                        )
+                    {
+                        review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
+                    }
+                }
+                review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
+                let again = std::mem::take(&mut review.refresh_again);
+                if again && !review.extra.is_empty() && review.in_view {
+                    review.refresh_pinned(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Changes the list without moving what the user looks at, or the line they have stepped to.
@@ -328,8 +1040,75 @@ impl Review {
         }
     }
 
-    /// Goes to a file, now or when it is listed.
+    /// Shows lines in this view while the setting for how changes open stays as it is.
+    pub fn show_lines(&mut self, cx: &mut Context<Self>) {
+        if self.shows_classes() {
+            self.preview_before = false;
+            self.preview_lines = true;
+            cx.notify();
+        }
+    }
+
+    fn clear_destination(&mut self) {
+        if !self.preview_lines {
+            self.preview_before = self.preview_lines;
+        }
+        self.awaited = None;
+        self.wanted = None;
+        self.goal = None;
+        self.awaited_lines = false;
+        self.open_error = None;
+        self.navigation = self.navigation.wrapping_add(1);
+    }
+
+    /// Whether a file belongs to this view: a conflict comparison keeps only the files it opened with.
+    fn is_allowed_file(&self, file: &ChangedFile) -> bool {
+        let Some((only, _)) = &self.only else { return true };
+        only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).matches(file)
+    }
+
+    /// Whether this view may show a path: a conflict comparison keeps only the files it opened with.
+    fn is_allowed(&self, path: &Path) -> bool {
+        let Some((only, _)) = &self.only else { return true };
+        let only = only.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        only.paths.contains(path)
+            || self
+                .listed
+                .iter()
+                .chain(self.only_fetched.iter())
+                .chain(self.extra.iter())
+                .any(|(file, _)| only.matches(file) && (file.path == path || file.original.as_deref() == Some(path)))
+    }
+
+    /// Rename aliases widened on the other sides, or a sibling asked to apply the new set.
+    pub fn only_changed(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_none() {
+            return;
+        }
+        if !self.in_view {
+            self.only_stale = true;
+            return;
+        }
+        let paths = self
+            .only
+            .as_ref()
+            .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+        if let (Some((view, _)), Some(paths)) = (&self.classes, paths) {
+            view.update(cx, |view, cx| view.set_only(paths, cx));
+        }
+        self.ask_files(cx);
+    }
+
+    /// Goes to a file, now or when it is listed, without changing the display mode again.
     pub fn show(&mut self, file: Key, cx: &mut Context<Self>) {
+        self.pending_target = false;
+        self.clear_destination();
+        self.open_error = None;
+        self.preview_before = self.preview_lines;
+        self.place_file(file, cx);
+    }
+
+    fn place_file(&mut self, file: Key, cx: &mut Context<Self>) {
         match self.sheet.find(&file) {
             Some(section) => {
                 if self.sheet.sections()[section].is_folded {
@@ -350,7 +1129,11 @@ impl Review {
         }
         let (workspace, scope, backend) = (self.workspace.clone(), self.scope.clone(), self.backend.clone());
         let ground = self.ground.clone();
-        let view = cx.new(|cx| ClassView::new(workspace, scope, backend, ground, cx));
+        let only = self
+            .only
+            .as_ref()
+            .map(|(only, _)| only.lock().unwrap_or_else(std::sync::PoisonError::into_inner).paths.clone());
+        let view = cx.new(|cx| ClassView::new(workspace, scope, only, backend, ground, cx));
         let signals = cx.subscribe(&view, |review, _, ClassSignal::Open { path, line, is_gone }, cx| {
             review.show_line(path, *line, *is_gone, cx);
         });
@@ -360,20 +1143,254 @@ impl Review {
 
     /// Goes to a file or a line of it that somebody has seen elsewhere, now or when the list has it.
     pub fn go_to(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
-        self.style(|style| style.shows_classes = false, cx);
+        self.pending_target = false;
+        self.clear_destination();
+        self.open_error = None;
         let is_shown = self.show_place(&path, line, is_gone, cx);
-        // Nobody asks for the list of what is not committed, because it comes by itself.
-        if !is_shown || self.scope != Scope::Uncommitted {
-            self.awaited = Some((path, line, is_gone));
+        if is_shown {
+            if self.shows_only_staged(&path) {
+                self.awaited_lines = true;
+                self.resolve_uncommitted(path.clone(), line, is_gone, cx);
+            }
+            self.show_lines(cx);
+            self.preview_before = self.preview_lines;
+        } else if !self.is_listed || self.scope == Scope::Uncommitted {
+            self.show_lines(cx);
+            if self.scope == Scope::Uncommitted {
+                self.resolve_uncommitted(path.clone(), line, is_gone, cx);
+            }
+        } else {
+            self.awaited_lines = true;
+            self.resolve_change(path.clone(), line, is_gone, cx);
         }
+        // Nobody asks for the list of what is not committed, because it comes by itself.
+        self.awaited = (self.scope != Scope::Uncommitted || !is_shown).then_some((path, line, is_gone));
         // This list may be older than what was seen, and so may be the lines of the file.
         if self.is_listed {
             self.ask_files(cx);
         }
+        cx.notify();
+    }
+
+    /// Whether a capped list has only the staged version of a file, which may have a newer one that is not listed.
+    fn shows_only_staged(&self, path: &Path) -> bool {
+        let mut files = self.sheet.sections().iter().map(|section| &section.file);
+        self.scope == Scope::Uncommitted
+            && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+            && !files.any(|file| file.area == Area::Changes && file.path == path)
     }
 
     fn show_line(&mut self, path: &Path, line: u32, is_gone: bool, cx: &mut Context<Self>) {
-        self.show_place(path, Some(line), is_gone, cx);
+        let pending_alias = self.only.is_some() && !self.is_allowed(path);
+        self.pending_target = false;
+        self.clear_destination();
+        self.open_error = None;
+        let is_shown = self.show_place(path, Some(line), is_gone, cx);
+        if is_shown {
+            if self.shows_only_staged(path) {
+                self.awaited_lines = true;
+                self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
+            }
+            self.show_lines(cx);
+            self.preview_before = self.preview_lines;
+        } else if !self.is_listed {
+            self.show_lines(cx);
+            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+        } else if self.scope == Scope::Uncommitted {
+            self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+            self.awaited_lines = true;
+            self.resolve_uncommitted(path.to_path_buf(), Some(line), is_gone, cx);
+            cx.notify();
+        } else {
+            if pending_alias {
+                self.awaited = Some((path.to_path_buf(), Some(line), is_gone));
+                if self.is_listed {
+                    self.ask_files(cx);
+                }
+            }
+            self.awaited_lines = true;
+            self.resolve_change(path.to_path_buf(), Some(line), is_gone, cx);
+            cx.notify();
+        }
+    }
+
+    fn resolve_change(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        let token = self.navigation.wrapping_add(1);
+        self.navigation = token;
+        let (backend, workspace, scope) = (self.backend.clone(), self.workspace.clone(), self.scope.clone());
+        let look = Look::ChangeAt { scope, path: path.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.navigation != token {
+                        return;
+                    }
+                    if review.awaited.is_none() {
+                        review.open_error = Some(t!("The file could not be read").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+            let _ = review.update(cx, |review, cx| {
+                if review.navigation != token {
+                    return;
+                }
+                let set = match reply {
+                    Ok(Reply::ChangeSet(set)) => *set,
+                    Err(failure) => {
+                        if review.awaited.is_none() {
+                            review.open_error = Some(failure.message);
+                            review.preview_lines = review.preview_before;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    Ok(_) => {
+                        if review.awaited.is_none() {
+                            review.open_error = Some(t!("the daemon gave another answer").to_owned());
+                            review.preview_lines = review.preview_before;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                };
+                let file = set
+                    .files
+                    .into_iter()
+                    .filter(|file| {
+                        file.area != Area::Conflicts
+                            && review.is_allowed_file(file)
+                            && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    })
+                    .min_by_key(|file| file.area == Area::Staged);
+                let Some(file) = file else {
+                    if !review.is_allowed(&path) {
+                        // The other side may still find a rename that brings the file in, so the jump goes on waiting.
+                        review.open_error = Some(t!("This comparison shows only the files that conflict").to_owned());
+                        review.preview_lines = review.preview_before;
+                        cx.notify();
+                    } else if review.awaited.is_none() {
+                        review.open_error = Some(t!("The file could not be read").to_owned());
+                        review.preview_lines = review.preview_before;
+                        review.awaited_lines = false;
+                        cx.notify();
+                    }
+                    return;
+                };
+                if review.add_pinned(file, set.comparison, cx) && review.show_place(&path, line, is_gone, cx) {
+                    review.open_error = None;
+                    review.awaited = None;
+                    if std::mem::take(&mut review.awaited_lines) {
+                        review.show_lines(cx);
+                    }
+                    review.preview_before = review.preview_lines;
+                } else if review.awaited.is_none() {
+                    review.open_error = Some(t!("The file could not be read").to_owned());
+                    review.preview_lines = review.preview_before;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn failed_uncommitted(&mut self, why: String, cx: &mut Context<Self>) {
+        self.open_error = Some(why);
+        self.preview_lines = self.preview_before;
+        self.awaited = None;
+        self.awaited_lines = false;
+        // A file that is listed keeps the line it goes to, also while its lines are still on their way.
+        if self.wanted.as_ref().is_some_and(|(key, ..)| self.sheet.find(key).is_none()) {
+            self.wanted = None;
+        }
+        cx.notify();
+    }
+
+    fn resolve_uncommitted(&mut self, path: PathBuf, line: Option<u32>, is_gone: bool, cx: &mut Context<Self>) {
+        let token = self.navigation.wrapping_add(1);
+        self.navigation = token;
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let look = Look::ChangesAt { path: path.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else {
+                let _ = review.update(cx, |review, cx| {
+                    if review.navigation != token {
+                        return;
+                    }
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
+                });
+                return;
+            };
+            let _ = review.update(cx, |review, cx| {
+                if review.navigation != token {
+                    return;
+                }
+                let tree = match reply {
+                    Ok(Reply::WorkingTree(tree)) => *tree,
+                    Err(failure) => {
+                        review.failed_uncommitted(failure.message, cx);
+                        return;
+                    }
+                    Ok(_) => {
+                        review.failed_uncommitted(t!("the daemon gave another answer").to_owned(), cx);
+                        return;
+                    }
+                };
+                let files: Vec<_> = tree
+                    .files
+                    .into_iter()
+                    .filter(|file| {
+                        file.area != Area::Conflicts
+                            && review.is_allowed_file(file)
+                            && (file.path == path || is_gone && file.original.as_deref() == Some(path.as_path()))
+                    })
+                    .collect();
+                if files.is_empty() {
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
+                    return;
+                }
+                let mut added = true;
+                for file in files {
+                    let comparison = if file.area == Area::Staged { Comparison::Staged } else { Comparison::Unstaged };
+                    added &= review.add_pinned(file, comparison, cx);
+                }
+                if added && review.show_place(&path, line, is_gone, cx) {
+                    review.open_error = None;
+                    review.awaited = None;
+                    if std::mem::take(&mut review.awaited_lines) {
+                        review.show_lines(cx);
+                    }
+                    review.preview_before = review.preview_lines;
+                } else {
+                    review.failed_uncommitted(t!("The file could not be read").to_owned(), cx);
+                    return;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn add_pinned(&mut self, file: ChangedFile, comparison: Comparison, cx: &mut Context<Self>) -> bool {
+        if file.area == Area::Conflicts || !self.is_allowed_file(&file) {
+            return false;
+        }
+        self.widen_only(&file, cx);
+        let key = (file.area, file.path.clone());
+        if self.sheet.find(&key).is_some() {
+            return true;
+        }
+        self.extra.push((file.clone(), comparison.clone()));
+        if !self.sheet.add(file, comparison) {
+            return false;
+        }
+        self.list.reset(self.sheet.len());
+        cx.notify();
+        true
     }
 
     /// Leaves the classes for the lines of a file. False when the file is not in the list.
@@ -383,8 +1400,7 @@ impl Review {
         // What is not staged is newer.
         let Some(file) = files.min_by_key(|file| file.area == Area::Staged) else { return false };
         let key = (file.area, file.path.clone());
-        self.style(|style| style.shows_classes = false, cx);
-        self.show(key.clone(), cx);
+        self.place_file(key.clone(), cx);
         self.wanted = Some((key, line, is_gone));
         self.show_wanted();
         true
@@ -406,6 +1422,59 @@ impl Review {
     pub fn is_loading(&self) -> bool {
         !self.is_listed
             || self.sheet.sections().iter().any(|section| matches!(section.load, Load::Waiting | Load::Loading))
+    }
+
+    /// The file and the row in it that the user is at.
+    pub fn place(&self) -> Option<(&Path, usize)> {
+        let cursor = self.cursor?;
+        let section = (0..self.sheet.sections().len()).find(|at| self.sheet.items(*at).contains(&cursor))?;
+        Some((&self.sheet.sections()[section].file.path, cursor - self.sheet.items(section).start))
+    }
+
+    /// Why a selected file could not be opened, while it stays open.
+    pub fn open_error(&self) -> Option<&str> {
+        self.open_error.as_deref()
+    }
+
+    /// Why the capped fixed-path lookup of a conflict comparison failed.
+    pub fn only_error(&self) -> Option<&str> {
+        self.only_error.as_deref()
+    }
+
+    /// Why files beyond the cap that stay open could not be read again.
+    pub fn pinned_error(&self) -> Option<&str> {
+        self.pinned_error.as_deref()
+    }
+
+    /// Whether the capped fixed-path lookup of a conflict comparison is on its way.
+    pub fn only_pending(&self) -> bool {
+        self.only_pending
+    }
+
+    /// How many changed files are not shown, after displayed pinned and fetched rows.
+    pub fn hidden_count(&self) -> u32 {
+        let pinned_not_listed = self
+            .extra
+            .iter()
+            .filter(|(file, _)| {
+                !self
+                    .listed
+                    .iter()
+                    .chain(self.only_fetched.iter())
+                    .any(|(own, _)| own.area == file.area && own.path == file.path)
+            })
+            .count() as u32;
+        let fetched_not_listed = self
+            .only_fetched
+            .iter()
+            .filter(|(file, _)| !self.listed.iter().any(|(own, _)| own.area == file.area && own.path == file.path))
+            .count() as u32;
+        self.left_out.saturating_sub(pinned_not_listed + fetched_not_listed)
+    }
+
+    /// Paths in the rows shown now.
+    pub fn shown_paths(&self) -> Vec<PathBuf> {
+        self.sheet.sections().iter().map(|section| section.file.path.clone()).collect()
     }
 
     fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -515,12 +1584,101 @@ impl Review {
     }
 
     pub fn shows_classes(&self) -> bool {
-        self.style.shows_classes
+        !self.preview_lines && (self.local_classes || self.style.shows_classes)
+    }
+
+    /// A switch or the command for classes: conflict comparisons ask the shell to switch every side together.
+    pub fn ask_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            cx.emit(ReviewSignal::Classes { shows });
+        } else {
+            self.choose_classes(shows, cx);
+        }
+    }
+
+    /// A switch or the command for classes, which changes the saved preference.
+    pub fn choose_classes(&mut self, shows: bool, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            if self.shows_classes() == shows {
+                return;
+            }
+            self.pending_target = false;
+            self.clear_destination();
+            let before = self.shows_classes();
+            self.preview_lines = !shows && self.style.shows_classes;
+            self.local_classes = shows && !self.style.shows_classes;
+            if before != self.shows_classes() {
+                cx.notify();
+            }
+            return;
+        }
+        let may_change = self.store.read(cx).may_change_settings();
+        if !may_change && self.shows_classes() == shows {
+            return;
+        }
+        self.clear_destination();
+        if !may_change {
+            let before = self.shows_classes();
+            self.awaited_lines = false;
+            if shows {
+                self.preview_lines = false;
+                self.preview_before = false;
+                self.local_classes = !self.style.shows_classes;
+            } else {
+                self.local_classes = false;
+                self.preview_lines = self.style.shows_classes;
+                self.preview_before = self.preview_lines;
+            }
+            self.store.update(cx, |store, cx| store.change_settings(|_| {}, cx));
+            if before != self.shows_classes() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.store.read(cx).settings.review.shows_classes != shows {
+            self.store.update(cx, |store, cx| {
+                store.change_settings(|settings| settings.review.shows_classes = shows, cx);
+            });
+        }
+        if self.store.read(cx).settings.review.shows_classes != shows {
+            return;
+        }
+        self.preview_lines = false;
+        self.awaited_lines = false;
+        self.local_classes = false;
+        self.style.shows_classes = shows;
+        // Also when the mode was shown already, because the reason why a jump had failed is gone.
+        cx.notify();
+    }
+
+    /// The command that opens the diagram keeps working when the settings cannot be saved.
+    pub(crate) fn show_classes_command(&mut self, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            return;
+        }
+        if self.store.read(cx).may_change_settings() {
+            self.choose_classes(true, cx);
+            return;
+        }
+        self.clear_destination();
+        let before = self.shows_classes();
+        self.preview_lines = false;
+        self.local_classes = !self.style.shows_classes;
+        if before != self.shows_classes() {
+            cx.notify();
+        }
     }
 
     pub fn style(&mut self, change: impl FnOnce(&mut ReviewStyle), cx: &mut Context<Self>) {
         let before = self.style;
         change(&mut self.style);
+        if self.style.shows_classes != before.shows_classes {
+            self.clear_destination();
+            self.pending_target = false;
+            self.preview_before = false;
+            self.preview_lines = false;
+            self.local_classes = false;
+        }
         if self.style.is_split != before.is_split {
             let is_split = self.style.is_split;
             self.keep_place(|sheet| sheet.split(is_split));
@@ -539,6 +1697,9 @@ impl Review {
     }
 
     fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
+        self.pending_target = false;
+        self.clear_destination();
+        self.preview_before = self.preview_lines;
         let from = self.cursor.unwrap_or_else(|| self.list.logical_scroll_top().item_ix);
         let next = if is_forward { self.sheet.next_change(Some(from)) } else { self.sheet.previous_change(from) };
         if let Some(at) = next {
@@ -549,8 +1710,14 @@ impl Review {
         }
     }
 
-    fn scroll_sideways(&self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(theme::pixels(LINE, cx));
+        if delta.x == px(0.0) && delta.y == px(0.0) {
+            return;
+        }
+        self.pending_target = false;
+        self.clear_destination();
+        self.preview_before = self.preview_lines;
         if self.style.wraps || delta.x.abs() <= delta.y.abs() {
             return;
         }
@@ -814,11 +1981,11 @@ impl Review {
         };
         let lines = LineCount { added: sum(|lines| lines.added), removed: sum(|lines| lines.removed) };
         let toggle = |id, label, is_on| toggle(id, label, is_on, palette);
-        let ReviewStyle { is_split, wraps, shows_whitespace, shows_classes } = self.style;
+        let shows_classes = self.shows_classes();
+        let ReviewStyle { is_split, wraps, shows_whitespace, .. } = self.style;
         let is_part = self.only.is_some();
         let is_folded = self.sheet.sections().iter().all(|section| section.is_folded);
-        let switch =
-            |shows: bool| cx.listener(move |review, _, _, cx| review.style(|style| style.shows_classes = shows, cx));
+        let switch = |shows: bool| cx.listener(move |review, _, _, cx| review.ask_classes(shows, cx));
         let bar = div()
             .flex()
             .flex_none()
@@ -885,12 +2052,23 @@ impl Render for Review {
         let centered = |text: String| {
             div().flex_1().flex().items_center().justify_center().text_color(palette.dim).child(text).into_any_element()
         };
-        let classes = self.style.shows_classes.then(|| self.class_view(cx));
+        let classes = self.shows_classes().then(|| self.class_view(cx));
         let classes_shown = classes.is_some();
-        let content = match (&self.error, self.is_listed) {
+        let unlisted_error = self
+            .error
+            .as_ref()
+            .or_else(|| (self.scope == Scope::Uncommitted).then_some(self.follow_error.as_ref()).flatten());
+        let content = match (unlisted_error, self.is_listed) {
             _ if classes.is_some() => div().flex_1().min_h_0().children(classes).into_any_element(),
             (Some(why), false) => centered(t!("The changes could not be read: {why}", why = why)),
             (None, false) => centered(t!("Looking for changes\u{2026}").to_owned()),
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_error.is_some() => {
+                let why = self.only_error.as_deref().unwrap_or_default();
+                centered(t!("The changes could not be read: {why}", why = why))
+            }
+            (_, true) if self.sheet.is_empty() && self.conflicts == 0 && self.only_pending => {
+                centered(t!("Looking for changes\u{2026}").to_owned())
+            }
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered(t!("Nothing changed").to_owned()),
             _ => {
                 let review = cx.entity();
@@ -918,8 +2096,14 @@ impl Render for Review {
             }
         };
         let shelf = if classes_shown { None } else { self.notes.update(cx, |notes, cx| notes.shelf(cx)) };
-        let stale = self.error.as_ref().filter(|_| self.is_listed);
+        let stale = self.error.as_ref().or(self.follow_error.as_ref()).filter(|_| self.is_listed);
         let stale = stale.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let stale_pinned = self.pinned_error.as_ref().filter(|_| self.is_listed);
+        let stale_pinned =
+            stale_pinned.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let only_error = self.only_error.as_ref().filter(|_| self.is_listed);
+        let only_error = only_error.map(|why| Self::strip(t!("This may be out of date: {why}", why = why), palette));
+        let open_error = self.open_error.as_ref().map(|why| Self::strip(why.clone(), palette));
         let conflicts = (self.conflicts > 0).then(|| {
             let text = tn!(
                 self.conflicts,
@@ -928,8 +2112,9 @@ impl Render for Review {
             );
             Self::strip(text, palette)
         });
-        let left_out = (self.left_out > 0)
-            .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = self.left_out), palette));
+        let left_out = self.hidden_count();
+        let left_out = (left_out > 0)
+            .then(|| Self::strip(t!("{count} more files changed and are not shown.", count = left_out), palette));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -948,7 +2133,8 @@ impl Render for Review {
                 review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
             }))
             .on_action(cx.listener(|review, _: &ToggleClasses, _, cx| {
-                review.style(|style| style.shows_classes = !style.shows_classes, cx);
+                let shows = !review.shows_classes();
+                review.ask_classes(shows, cx);
             }))
             .size_full()
             .flex()
@@ -956,9 +2142,86 @@ impl Render for Review {
             .bg(palette.ground)
             .child(self.toolbar(cx))
             .children(stale)
+            .children(stale_pinned)
+            .children(only_error)
+            .children(open_error)
             .children(conflicts)
             .children(left_out)
             .children(shelf)
             .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_rename_alias_when_resolving_the_first_target_then_both_names_match() {
+        // Given
+        let mut set = OnlySet::new(BTreeSet::from([PathBuf::from("old.ts")]));
+        let file = ChangedFile {
+            path: "new.ts".into(),
+            original: Some("old.ts".into()),
+            area: Area::Changes,
+            kind: ChangeKind::Renamed,
+            conflict: None,
+            submodule: None,
+            lines: None,
+            stamp: 0,
+            on_disk: 0,
+        };
+
+        // When
+        let grew = set.matches(&file) && set.alias(&file.path, Path::new("old.ts"));
+
+        // Then
+        assert!(grew);
+        assert_eq!(
+            set.targets(Path::new("old.ts")),
+            BTreeSet::from([PathBuf::from("old.ts"), PathBuf::from("new.ts")])
+        );
+        assert!(set.matches(&file));
+    }
+
+    #[test]
+    fn given_clicked_file_and_its_alias_when_choosing_target_then_the_clicked_file_wins() {
+        // Given
+        let renamed = (
+            ChangedFile {
+                path: "a.rs".into(),
+                original: Some("z.rs".into()),
+                area: Area::Changes,
+                kind: ChangeKind::Renamed,
+                conflict: None,
+                submodule: None,
+                lines: None,
+                stamp: 0,
+                on_disk: 0,
+            },
+            Comparison::Since("a".repeat(40)),
+        );
+        let modified = (
+            ChangedFile {
+                path: "z.rs".into(),
+                original: None,
+                area: Area::Changes,
+                kind: ChangeKind::Modified,
+                conflict: None,
+                submodule: None,
+                lines: None,
+                stamp: 0,
+                on_disk: 0,
+            },
+            Comparison::Since("a".repeat(40)),
+        );
+        let files = vec![renamed, modified];
+        let targets = BTreeSet::from([PathBuf::from("a.rs"), PathBuf::from("z.rs")]);
+
+        // When
+        let chosen = chosen_target(&files, Path::new("z.rs"), &targets).map(|(file, _)| file.path.clone());
+
+        // Then
+        assert_eq!(chosen, Some(PathBuf::from("z.rs")));
     }
 }

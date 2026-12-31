@@ -57,7 +57,7 @@ use crate::store::{Connection, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
-use crate::trees::Trees;
+use crate::trees::{Trees, TreesSignal};
 
 const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
@@ -381,6 +381,9 @@ impl Shell {
         let changes = cx.new(|cx| ChangesPanel::new(store.clone(), trees.clone(), outcomes.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&trees, |shell, _, cx| shell.follow_tree(cx)),
+            cx.subscribe(&trees, |shell, _, TreesSignal::Polled(workspace), cx| {
+                shell.poll_pinned(workspace, cx);
+            }),
             cx.subscribe_in(&changes, window, |shell, _, signal, window, cx| match signal {
                 ChangesSignal::Review(file) => shell.review(Scope::Uncommitted, file.clone(), window, cx),
                 ChangesSignal::Discard(workspace, files) => {
@@ -574,6 +577,7 @@ impl Shell {
         let (shows_merges, shows_all) = (shown.contains(&&Content::Merges), shown.contains(&&Content::Overlay));
         self.merges.update(cx, |merges, cx| merges.show(shows_merges, cx));
         self.overlay.update(cx, |all, cx| all.show(shows_all, cx));
+        self.mark_review_views(cx);
         // A view without a tab is not kept in memory.
         let layouts = &self.store.read(cx).ui.layouts;
         let has_tab = |open: &OpenReview| {
@@ -623,6 +627,7 @@ impl Shell {
         for open in &self.reviews {
             open.view.update(cx, |view, cx| view.style(|own| *own = style, cx));
         }
+        self.overlay.update(cx, |all, cx| all.sync_shows_classes(style.shows_classes, cx));
         self.follow_clash_style(style, cx);
     }
 
@@ -832,11 +837,13 @@ impl Shell {
         let (store, style) = (self.store.clone(), self.store.read(cx).settings.review);
         let font = terminal::font(&self.settings, cx);
         let view = cx.new(|cx| Review::new(workspace.clone(), scope.clone(), store, style, font, cx));
-        let signals = cx.subscribe(&view, |shell, _, ReviewSignal::Styled(style), cx| {
-            shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
-            shell.keep_style(cx);
-            // The title bar says what is in front.
-            cx.notify();
+        let signals = cx.subscribe(&view, |shell, _, signal, cx| {
+            if let ReviewSignal::Styled(style) = signal {
+                shell.store.update(cx, |store, cx| store.change_settings(|settings| settings.review = *style, cx));
+                shell.keep_style(cx);
+                // The title bar says what is in front.
+                cx.notify();
+            }
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
         if self.reviews.len() > MOST_REVIEWS {
@@ -859,13 +866,103 @@ impl Shell {
         selected.is_some_and(|it| outcomes.digest(&it.id).is_some() && outcomes.pull(&it.id).is_some())
     }
 
-    /// Hands the newest state of the working tree to the views of its changes.
-    fn follow_tree(&mut self, cx: &mut Context<Self>) {
-        self.tell_changes(cx);
+    fn mark_review_views(&mut self, cx: &mut Context<Self>) {
+        let (selected, project, shown) = {
+            let store = self.store.read(cx);
+            let selected = store.selected().map(|workspace| workspace.id.clone());
+            let project = store.selected().map(|workspace| workspace.project.clone());
+            let shown: Vec<_> = store
+                .layout()
+                .into_iter()
+                .flat_map(Layout::groups)
+                .filter_map(|group| Some(group.visible()?.content.clone()))
+                .collect();
+            (selected, project, shown)
+        };
         for open in &self.reviews {
-            let tree = self.trees.read(cx).of(&open.workspace).and_then(|known| known.tree.clone());
+            let in_view = selected.as_ref() == Some(&open.workspace)
+                && shown.iter().any(|content| matches!(content, Content::Review(scope) if *scope == open.scope));
+            open.view.update(cx, |view, cx| view.set_in_view(in_view, cx));
+        }
+        let merges = shown.iter().any(|content| matches!(content, Content::Merges));
+        let clash_sides: Vec<_> = self
+            .clash
+            .iter()
+            .flat_map(|clash| {
+                let in_view = merges && project.as_ref() == Some(&clash.project);
+                clash.sides().map(move |(workspace, review)| (workspace.clone(), review.clone(), in_view))
+            })
+            .collect();
+        for (workspace, review, in_view) in clash_sides {
+            let was = review.read(cx).is_in_view();
+            review.update(cx, |view, cx| view.set_in_view(in_view, cx));
+            if in_view && !was {
+                let (tree, error) = self
+                    .trees
+                    .read(cx)
+                    .of(&workspace)
+                    .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
+                if let Some(tree) = tree {
+                    review.update(cx, |view, cx| view.follow(&tree, cx));
+                }
+                if let Some(why) = error {
+                    review.update(cx, |view, cx| view.follow_failed(why, cx));
+                }
+            }
+        }
+    }
+
+    fn poll_pinned(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            if open.workspace == *workspace {
+                open.view.update(cx, |view, cx| view.poll_pinned(cx));
+            }
+        }
+        if let Some(clash) = &self.clash {
+            for (side, review) in clash.sides() {
+                if side == workspace {
+                    review.update(cx, |view, cx| view.poll_pinned(cx));
+                }
+            }
+        }
+    }
+
+    /// Hands the newest state of the working tree to the views of its changes.
+    pub(crate) fn follow_tree(&mut self, cx: &mut Context<Self>) {
+        self.tell_changes(cx);
+        self.mark_review_views(cx);
+        for open in &self.reviews {
+            let (tree, error) = self
+                .trees
+                .read(cx)
+                .of(&open.workspace)
+                .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
             if let Some(tree) = tree {
                 open.view.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+            if let Some(why) = error {
+                open.view.update(cx, |view, cx| view.follow_failed(why, cx));
+            }
+        }
+        let sides: Vec<_> = self
+            .clash
+            .iter()
+            .flat_map(|clash| clash.sides().map(|(workspace, review)| (workspace.clone(), review.clone())))
+            .collect();
+        for (workspace, review) in sides {
+            if !review.read(cx).is_in_view() {
+                continue;
+            }
+            let (tree, error) = self
+                .trees
+                .read(cx)
+                .of(&workspace)
+                .map_or((None, None), |known| (known.tree.clone(), known.error.clone()));
+            if let Some(tree) = tree {
+                review.update(cx, |view, cx| view.follow(&tree, cx));
+            }
+            if let Some(why) = error {
+                review.update(cx, |view, cx| view.follow_failed(why, cx));
             }
         }
     }
@@ -889,7 +986,10 @@ impl Shell {
     pub(crate) fn review(&mut self, scope: Scope, file: Option<Key>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_tab(Content::Review(scope.clone()), window, cx);
         if let (Some(view), Some(file)) = (self.review_of(&scope, cx), file) {
-            view.update(cx, |view, cx| view.show(file, cx));
+            view.update(cx, |view, cx| {
+                view.show_lines(cx);
+                view.show(file, cx);
+            });
         }
     }
 
@@ -912,12 +1012,12 @@ impl Shell {
     pub(crate) fn review_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review(Scope::Uncommitted, None, window, cx);
         if let Some(view) = self.review_of(&Scope::Uncommitted, cx) {
-            view.update(cx, |view, cx| view.style(|style| style.shows_classes = true, cx));
+            view.update(cx, |view, cx| view.show_classes_command(cx));
         }
     }
 
     /// git is asked only while somebody sees what it says.
-    fn watch_tree(&self, cx: &mut Context<Self>) {
+    pub(crate) fn watch_tree(&self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         // Language servers hear from us what others write.
         let asks_servers = store.settings.edit.asks_servers;
@@ -933,7 +1033,27 @@ impl Shell {
         // The names of files have the colors of their changes.
         let needs_marks = matches!(store.ui.side, Some(Side::Changes | Side::Files));
         let is_seen = store.connection == Connection::Live && (needs_marks || is_shown);
-        let watched = store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone());
+        let mut watched: Vec<_> =
+            store.selected().filter(|_| is_seen).map(|workspace| workspace.id.clone()).into_iter().collect();
+        let merges = store.connection == Connection::Live
+            && store.layout().is_some_and(|layout| {
+                layout
+                    .groups()
+                    .into_iter()
+                    .filter_map(|group| group.visible())
+                    .any(|tab| matches!(tab.content, Content::Merges))
+            });
+        if merges && let Some(clash) = &self.clash {
+            let selected = store.selected().map(|workspace| &workspace.project);
+            let known: HashSet<&WorkspaceId> = store.state.workspaces.iter().map(|workspace| &workspace.id).collect();
+            if selected == Some(&clash.project) {
+                for (workspace, _) in clash.sides() {
+                    if known.contains(workspace) && !watched.contains(workspace) {
+                        watched.push(workspace.clone());
+                    }
+                }
+            }
+        }
         self.trees.update(cx, |trees, cx| trees.watch(watched, cx));
     }
 
@@ -982,15 +1102,50 @@ impl Shell {
         if let Content::Review(scope) = content { self.review_of(&scope, cx) } else { None }
     }
 
+    /// The review of one side of the conflict comparison, for tests.
+    pub fn clash_review(&self, workspace: &WorkspaceId) -> Option<Entity<Review>> {
+        self.clash.as_ref()?.sides().find(|(id, _)| *id == workspace).map(|(_, review)| review.clone())
+    }
+
     /// Are changes in front, and as a class diagram? The settings do not tell: a refused change of them stays in the view.
     pub fn shows_classes(&self, cx: &App) -> bool {
         let store = self.store.read(cx);
         let front = store.layout().and_then(Layout::current).map(|tab| &tab.content);
+        if matches!(front, Some(Content::Merges))
+            && let Some(clash) = self.clash.as_ref().filter(|clash| {
+                store.selected().map(|workspace| workspace.project.clone()) == Some(clash.project.clone())
+            })
+            && let Some(side) = clash.reviews().next()
+        {
+            return side.read(cx).shows_classes();
+        }
         let (Some(Content::Review(scope)), Some(workspace)) = (front, store.selected()) else { return false };
         let is_it = |open: &&OpenReview| open.workspace == workspace.id && open.scope == *scope;
         let open = self.reviews.iter().find(is_it);
         // One that is not made yet begins with the settings.
         open.map_or(store.settings.review.shows_classes, |open| open.view.read(cx).shows_classes())
+    }
+
+    /// Switches the class diagram of a conflict comparison locally, away from the saved preference.
+    fn toggle_clash_classes(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let selected = store.selected().map(|workspace| workspace.project.clone());
+        if !matches!(store.layout().and_then(Layout::current).map(|tab| &tab.content), Some(Content::Merges))
+            || self.clash.as_ref().is_none_or(|clash| Some(&clash.project) != selected.as_ref())
+        {
+            return;
+        }
+        let Some(shows) =
+            self.clash.as_ref().and_then(|clash| clash.reviews().next()).map(|review| !review.read(cx).shows_classes())
+        else {
+            return;
+        };
+        if let Some(clash) = self.clash.as_ref() {
+            for review in clash.reviews() {
+                review.update(cx, |review, cx| review.choose_classes(shows, cx));
+            }
+        }
+        cx.notify();
     }
 
     pub fn overlay(&self) -> &Entity<Overlay> {
@@ -1026,7 +1181,20 @@ impl Shell {
                 Some(view) => view.focus_handle(cx),
                 None => match self.file_shown(window, cx) {
                     Some(view) => view.focus_handle(cx),
-                    None => self.focus.clone(),
+                    None => {
+                        let store = self.store.read(cx);
+                        let merges = matches!(
+                            store.layout().and_then(Layout::current).map(|tab| &tab.content),
+                            Some(Content::Merges)
+                        );
+                        let project = store.selected().map(|workspace| workspace.project.clone());
+                        let clash = merges
+                            .then(|| self.clash.as_ref().filter(|clash| Some(&clash.project) == project.as_ref()))
+                            .flatten()
+                            .and_then(|clash| clash.reviews().next())
+                            .map(|view| view.focus_handle(cx));
+                        clash.unwrap_or_else(|| self.focus.clone())
+                    }
                 },
             },
         };
@@ -1843,6 +2011,17 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewClasses, window, cx| shell.review_classes(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ReviewBranch, window, cx| {
                 shell.review_branch(window, cx);
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &crate::review::ToggleClasses, _, cx| {
+                if matches!(
+                    shell.store.read(cx).layout().and_then(Layout::current).map(|tab| &tab.content),
+                    Some(Content::Merges)
+                ) {
+                    shell.toggle_clash_classes(cx);
+                } else if let Some(view) = shell.review_shown(cx) {
+                    let shows = !view.read(cx).shows_classes();
+                    view.update(cx, |view, cx| view.choose_classes(shows, cx));
+                }
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &AddProject, window, cx| shell.add_project(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowArchives, window, cx| shell.show_archives(window, cx)))

@@ -349,6 +349,31 @@ impl WorkingTree {
         }
     }
 
+    /// The staged and unstaged entries of one path, keeping rename sources and without the list cap.
+    pub fn for_path(status: Status, operation: Option<Operation>, counts: &Counts, path: &Path) -> Self {
+        Self::for_paths(status, operation, counts, &[path.to_path_buf()])
+    }
+
+    /// The staged and unstaged entries of several paths, keeping rename sources and without the list cap.
+    pub fn for_paths(status: Status, operation: Option<Operation>, counts: &Counts, paths: &[PathBuf]) -> Self {
+        let Status { head, branch, upstream, ahead, behind, changes } = status;
+        let all: Vec<_> = changes.into_iter().flat_map(|change| listed(change, counts)).collect();
+        let wanted = |path: &Path| paths.iter().any(|wanted| wanted == path);
+        let renamed: Vec<_> = all
+            .iter()
+            .filter(|file| file.original.as_deref().is_some_and(wanted))
+            .map(|file| file.path.clone())
+            .collect();
+        let mut files: Vec<_> = all
+            .into_iter()
+            .filter(|file| {
+                wanted(&file.path) || file.original.as_deref().is_some_and(wanted) || renamed.contains(&file.path)
+            })
+            .collect();
+        files.sort_by(|a, b| a.area.cmp(&b.area).then_with(|| by_number(&a.path, &b.path)));
+        Self { head, branch, upstream, ahead, behind, operation, files, left_out: 0 }
+    }
+
     pub fn of(&self, area: Area) -> impl Iterator<Item = &ChangedFile> {
         self.files.iter().filter(move |file| file.area == area)
     }

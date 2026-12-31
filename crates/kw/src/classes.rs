@@ -190,9 +190,12 @@ fn linked<'t>(texts: impl Iterator<Item = &'t Text>) -> ClassMap {
 }
 
 fn find(question: &Question) -> Result<ClassAnswer> {
-    let git = SystemGit::default();
+    find_with(&SystemGit::default(), question)
+}
+
+fn find_with(git: &SystemGit, question: &Question) -> Result<ClassAnswer> {
     let scope = match &question.query {
-        ClassQuery::Changes(scope) => Some(scope),
+        ClassQuery::Changes(scope) | ClassQuery::ChangesIn { scope, .. } => Some(scope),
         ClassQuery::Around(_) | ClassQuery::Names => None,
     };
     let files = git.sources(&question.worktree, scope, wants)?;
@@ -204,7 +207,7 @@ fn find(question: &Question) -> Result<ClassAnswer> {
     // What stayed the same is parsed only once.
     let changed = files.iter().filter(|file| file.is_changed());
     let before: Vec<_> = changed.filter_map(|file| Some((file.path.as_path(), file.before.as_ref()?))).collect();
-    let texts = parsed(&git, &question.worktree, &[&after[..], &before[..]].concat())?;
+    let texts = parsed(git, &question.worktree, &[&after[..], &before[..]].concat())?;
     let (new, old) = texts.split_at(after.len());
     let map = linked(new.iter().flatten());
 
@@ -219,10 +222,14 @@ fn find(question: &Question) -> Result<ClassAnswer> {
             return Ok(ClassAnswer::Names(names.collect()));
         }
         ClassQuery::Around(ids) => around(&map, &ids.iter().cloned().collect()),
-        ClassQuery::Changes(_) => {
+        ClassQuery::Changes(_) | ClassQuery::ChangesIn { .. } => {
             let same = after.iter().zip(new).filter(|((path, _), _)| !changed.contains(path));
             let old = linked(same.map(|(_, text)| text).chain(old).flatten());
-            let changes = compare(&old, &map);
+            let mut changes = compare(&old, &map);
+            if let ClassQuery::ChangesIn { paths, .. } = &question.query {
+                let paths: BTreeSet<_> = paths.iter().cloned().collect();
+                changes.keep_paths(&paths);
+            }
             let is_changed = |class: &&ClassChange| class.change != Change::Same;
             let names: HashSet<_> = changes.classes.iter().filter(is_changed).map(|it| it.class.name.clone()).collect();
             // A class can have moved away from a file that is still there. One that the file still has is another one of that
@@ -364,6 +371,61 @@ mod tests {
         // Then
         let kept: Vec<_> = kept.iter().map(|file| file.path.to_str().unwrap()).collect();
         assert_eq!((kept, left_out), (vec!["b/c/changed.py", "b/c/near.py", "b/other/close.py"], 2));
+    }
+
+    fn isolated_git(root: &Path, home: &Path, args: &[&str]) {
+        let mut command = Command::new("git");
+        for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_")) {
+            command.env_remove(key);
+        }
+        let output = command
+            .current_dir(root)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn given_two_changed_files_when_asking_for_one_then_the_other_class_is_not_shown() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let git = |args: &[&str]| isolated_git(root, &home, args);
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("old.ts"), "export class Order { total() { return 1; } }\n").unwrap();
+        std::fs::write(root.join("other.ts"), "export class Other { other() { return 1; } }\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["mv", "old.ts", "new.ts"]);
+        std::fs::write(root.join("new.ts"), "export class Order { total() { return 2; } }\n").unwrap();
+        std::fs::write(root.join("other.ts"), "export class Other { other() { return 2; } }\n").unwrap();
+        let worktree = CanonicalPath::new(root).unwrap();
+        let query = ClassQuery::ChangesIn { scope: Scope::Uncommitted, paths: vec![PathBuf::from("new.ts")] };
+
+        // When
+        let git = SystemGit::with_env(vec![
+            ("HOME".into(), home.clone().into_os_string()),
+            ("XDG_CONFIG_HOME".into(), home.clone().into_os_string()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]);
+        let answer = find_with(&git, &Question { worktree, query }).unwrap();
+
+        // Then
+        let ClassAnswer::Report(report) = answer else { panic!("expected a class report") };
+        let names: Vec<_> = report.changes.classes.iter().map(|class| class.class.name.as_str()).collect();
+        assert!(names.contains(&"Order"), "{names:?}");
+        assert!(!names.contains(&"Other"), "{names:?}");
     }
 
     #[rstest]

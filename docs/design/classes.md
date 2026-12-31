@@ -5,7 +5,7 @@ In short:
 - A diff of classes, members, and relations instead of lines.
 - It says only what the source says, and names what it cannot read.
 
-A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. "Classes" at the top of the window goes there directly.
+A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. The command "Class diagram of the changes" opens it for the selected worktree, and the Classes switch and "Show changes as a class diagram first" setting apply to both the review and [All changes](overlay.md).
 
 ## Languages
 
@@ -58,10 +58,11 @@ Before and after are read from git and from the disk, each file that stayed the 
 - Supertypes stand above, wide rows are divided, and lines from one class share their way. <!-- sync: crates/kw-core/src/classes/layout.rs::arrange -->
 - A changed class lists its changed members and counts the others.
 - A click on a class or a member goes to its lines.
+- A conflict comparison asks for classes changed, or with a changed relation, in its fixed file set and their neighbours before the 300-class limit, shows them in the picture, keeps its member jumps within that set, says so when a click leads to another file while a rename that the other side finds can still bring that file in, hides the class finder, and limits what it looks around to that set; rename sources and destinations found on either side join the set before the query and lines are filtered. A failed uncommitted member lookup clears the pending jump, an unreadable setting lets a class switch change the view locally while saying why it was not saved, and an empty conflict diagram says only that no class changed in its files instead of naming the hidden finder. A changed relation keeps a class in the fixed set when either end of the relation touches it, a class answer for an older fixed set is discarded and asked again at once when rename aliases widen it, bypassing the rest after the previous answer, and an unchanged fixed set asks nothing, and the widened main answer asks the selected class's neighbours again.
 - Any class can be found by name and shown with what is around it, also when nothing has changed.
 - It is moved and magnified as described in [the window](window.md#agents-tab). <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
 - When it becomes smaller while somebody looks at its end, it moves back into sight.
-- [All worktrees](overlay.md) together are drawn in the same way, with their names. <!-- sync: crates/kw-gui/src/diagram.rs::Drawing -->
+- [All changes](overlay.md) together are drawn in the same way, with their names. <!-- sync: crates/kw-gui/src/diagram.rs::Drawing -->
 - What the picture leaves out is said above it. <!-- sync: crates/kw-gui/src/classes.rs::ClassView -->
 
 ## When it is read

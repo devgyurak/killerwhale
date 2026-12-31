@@ -47,6 +47,8 @@ struct Finder {
 pub struct ClassView {
     workspace: WorkspaceId,
     scope: Scope,
+    /// Only changes in these files, such as the conflict comparison's fixed file set.
+    only: Option<BTreeSet<PathBuf>>,
     backend: Shared,
     report: Option<ClassReport>,
     /// Classes somebody picked, to see what is next to them.
@@ -59,6 +61,12 @@ pub struct ClassView {
     finder: Option<Finder>,
     ground: Ground,
     is_asking: bool,
+    /// The answer arrived and the view rests before asking again.
+    is_resting: bool,
+    /// Invalidates a rest that a newer fixed file set bypassed.
+    rest_token: u64,
+    /// A newer fixed file set supersedes an answer still on its way.
+    generation: u64,
     /// Something changed after the question.
     is_outdated: bool,
     error: Option<String>,
@@ -124,10 +132,18 @@ fn draw_up(changes: &ClassChanges, opened: &HashSet<String>) -> Drawing {
 }
 
 impl ClassView {
-    pub fn new(workspace: WorkspaceId, scope: Scope, backend: Shared, ground: Ground, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: WorkspaceId,
+        scope: Scope,
+        only: Option<BTreeSet<PathBuf>>,
+        backend: Shared,
+        ground: Ground,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self {
             workspace,
             scope,
+            only,
             backend,
             report: None,
             chosen: BTreeSet::new(),
@@ -138,6 +154,9 @@ impl ClassView {
             finder: None,
             ground,
             is_asking: false,
+            is_resting: false,
+            rest_token: 0,
+            generation: 0,
             is_outdated: false,
             error: None,
         };
@@ -164,15 +183,58 @@ impl ClassView {
         .detach();
     }
 
-    /// The files are others now.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        // One that is under way may have missed the last change, so it is followed by another.
-        if std::mem::replace(&mut self.is_asking, true) {
-            self.is_outdated = true;
+    /// A conflict comparison's fixed file set gained another name.
+    pub fn set_only(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
+        if self.only.as_ref() == Some(&paths) {
             return;
         }
+        self.only = Some(paths);
+        self.generation = self.generation.wrapping_add(1);
+        self.nearby = None;
+        self.arrange();
+        cx.notify();
+        self.refresh_now(cx);
+    }
+
+    /// The files are others now.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_after_rest(false, cx);
+    }
+
+    /// A widened fixed set is asked for at once, even during the rest after an answer.
+    fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.refresh_after_rest(true, cx);
+    }
+
+    fn refresh_after_rest(&mut self, now: bool, cx: &mut Context<Self>) {
+        if self.is_asking {
+            if now && self.is_resting {
+                self.rest_token = self.rest_token.wrapping_add(1);
+                self.is_asking = false;
+                self.is_resting = false;
+                self.is_outdated = false;
+            } else {
+                self.is_outdated = true;
+                return;
+            }
+        }
+        self.is_asking = true;
+        self.is_resting = false;
         let asked = Instant::now();
-        self.ask(ClassQuery::Changes(self.scope.clone()), cx, move |view, answer, cx| {
+        let generation = self.generation;
+        let query = match &self.only {
+            Some(paths) => ClassQuery::ChangesIn { scope: self.scope.clone(), paths: paths.iter().cloned().collect() },
+            None => ClassQuery::Changes(self.scope.clone()),
+        };
+        self.ask(query, cx, move |view, answer, cx| {
+            if view.generation != generation {
+                view.is_asking = false;
+                view.is_resting = false;
+                view.is_outdated = false;
+                view.refresh(cx);
+                cx.notify();
+                return;
+            }
             match answer {
                 Ok(ClassAnswer::Report(report)) => {
                     view.error = None;
@@ -186,10 +248,17 @@ impl ClassView {
             cx.notify();
             // Reading takes several cores for a moment, so it rests while an agent keeps writing.
             let pause = PAUSE.max(asked.elapsed() * 5);
+            let token = view.rest_token.wrapping_add(1);
+            view.rest_token = token;
+            view.is_resting = true;
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(pause).await;
                 let _ = view.update(cx, |view, cx| {
+                    if view.rest_token != token {
+                        return;
+                    }
                     view.is_asking = false;
+                    view.is_resting = false;
                     if std::mem::take(&mut view.is_outdated) {
                         view.refresh(cx);
                     }
@@ -207,13 +276,19 @@ impl ClassView {
             return;
         }
         let chosen = self.chosen.clone();
+        let generation = self.generation;
         self.ask(ClassQuery::Around(chosen.iter().cloned().collect()), cx, move |view, answer, cx| {
             // Somebody may have picked another one since.
-            if view.chosen != chosen {
+            if view.chosen != chosen || view.generation != generation {
                 return;
             }
             match answer {
-                Ok(ClassAnswer::Report(report)) => view.nearby = Some(*report),
+                Ok(ClassAnswer::Report(mut report)) => {
+                    if let Some(only) = &view.only {
+                        report.changes.keep_places(only);
+                    }
+                    view.nearby = Some(*report);
+                }
                 Ok(ClassAnswer::Names(_)) => {}
                 Err(failure) => view.error = Some(failure.message),
             }
@@ -231,6 +306,9 @@ impl ClassView {
     }
 
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.only.is_some() {
+            return;
+        }
         if self.finder.take().is_some() {
             cx.notify();
             return;
@@ -294,10 +372,12 @@ impl ClassView {
                     view.look_around(cx);
                 })))
             })
-            .child(
-                button("classes-find", t!("Find class"))
-                    .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
-            )
+            .when(self.only.is_none(), |bar| {
+                bar.child(
+                    button("classes-find", t!("Find class"))
+                        .on_click(cx.listener(|view, _, window, cx| view.find(window, cx))),
+                )
+            })
     }
 
     /// What the picture does not show, so that nobody takes it for everything.
@@ -368,6 +448,9 @@ impl Render for ClassView {
         let empty = match (&self.report, &self.error) {
             (None, None) => Some(t!("Reading the classes\u{2026}")),
             (None, Some(_)) => Some(t!("The classes could not be read")),
+            (Some(_), _) if self.drawing.cards.is_empty() && self.only.is_some() => {
+                Some(t!("No class changed in the conflicting files."))
+            }
             (Some(_), _) if self.drawing.cards.is_empty() => {
                 Some(t!("No class changed. Pick one with \u{201c}Find class\u{201d} to see what is around it."))
             }

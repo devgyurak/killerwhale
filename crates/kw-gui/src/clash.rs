@@ -1,7 +1,8 @@
 //! What two sides do to the files they conflict in, next to each other, and the agent that puts them together.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gpui::Focusable;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -16,7 +17,7 @@ use kw_core::source_control::{Scope, short_ref};
 use kw_core::ui::ReviewStyle;
 
 use crate::dialogs::Modal;
-use crate::review::{Review, ReviewSignal};
+use crate::review::{OnlySet, Review, ReviewSignal};
 use crate::shell::Shell;
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
@@ -25,8 +26,8 @@ use crate::theme::{self, Palette, dp};
 pub(crate) struct Clash {
     pub(crate) project: ProjectId,
     pub(crate) own: WorkspaceId,
-    /// Each with its name.
-    sides: Vec<(String, Entity<Review>)>,
+    /// Each with its name and workspace.
+    sides: Vec<(String, WorkspaceId, Entity<Review>)>,
     /// What the two conflicted in when the comparison was opened, which shows that moment.
     then: Option<Conflict>,
     _signals: Vec<Subscription>,
@@ -34,7 +35,11 @@ pub(crate) struct Clash {
 
 impl Clash {
     pub(crate) fn reviews(&self) -> impl Iterator<Item = &Entity<Review>> {
-        self.sides.iter().map(|(_, review)| review)
+        self.sides.iter().map(|(_, _, review)| review)
+    }
+
+    pub(crate) fn sides(&self) -> impl Iterator<Item = (&WorkspaceId, &Entity<Review>)> {
+        self.sides.iter().map(|(_, workspace, review)| (workspace, review))
     }
 }
 
@@ -46,6 +51,7 @@ fn narrow(style: ReviewStyle) -> ReviewStyle {
 impl Shell {
     /// Compares what both sides did to these files, and goes to one of them. Without another side there is only the work of
     /// the worktree itself.
+    #[expect(clippy::too_many_arguments, reason = "the two sides, file set, clicked file and window of one comparison")]
     pub(crate) fn show_clash(
         &mut self,
         own: &WorkspaceId,
@@ -53,6 +59,7 @@ impl Shell {
         base: &str,
         files: &[FileName],
         file: &FileName,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.store.read(cx).selected().map(|selected| selected.project.clone()) else { return };
@@ -63,32 +70,62 @@ impl Shell {
             Some(None) => sides.push((short_ref(base).to_owned(), own.clone(), Scope::Incoming(base.to_owned()))),
             None => {}
         }
-        let only: BTreeSet<PathBuf> = files.iter().map(|file| file.0.clone()).collect();
+        let only: Arc<Mutex<OnlySet>> =
+            Arc::new(Mutex::new(OnlySet::new(files.iter().map(|file| file.0.clone()).collect())));
         let (store, style) = (self.store.clone(), narrow(self.store.read(cx).settings.review));
         let font = terminal::font(&self.settings, cx);
         let mut signals = Vec::new();
         let sides = sides.into_iter().map(|(name, workspace, scope)| {
             let (store, font, only) = (store.clone(), font.clone(), only.clone());
-            let review = cx.new(|cx| Review::new(workspace, scope, store, style, font, cx).only(only, file.0.clone()));
-            signals.push(cx.subscribe(&review, |shell, _, ReviewSignal::Styled(style), cx| {
-                let ReviewStyle { wraps, shows_whitespace, .. } = *style;
-                shell.store.update(cx, |store, cx| {
-                    store.change_settings(
-                        |settings| {
-                            (settings.review.wraps, settings.review.shows_whitespace) = (wraps, shows_whitespace);
-                        },
-                        cx,
-                    );
-                });
-                shell.keep_style(cx);
+            let review = cx.new(|cx| {
+                Review::new(workspace.clone(), scope, store, style, font, cx).only_shared(only, file.0.clone())
+            });
+            signals.push(cx.subscribe(&review, |shell, _, signal, cx| match signal {
+                ReviewSignal::Styled(style) => {
+                    let ReviewStyle { wraps, shows_whitespace, .. } = *style;
+                    shell.store.update(cx, |store, cx| {
+                        store.change_settings(
+                            |settings| {
+                                (settings.review.wraps, settings.review.shows_whitespace) = (wraps, shows_whitespace);
+                            },
+                            cx,
+                        );
+                    });
+                    shell.keep_style(cx);
+                }
+                ReviewSignal::Classes { shows } => {
+                    if let Some(clash) = &shell.clash {
+                        for side in clash.reviews() {
+                            side.update(cx, |review, cx| review.choose_classes(*shows, cx));
+                        }
+                    }
+                    cx.notify();
+                }
+                ReviewSignal::OnlyChanged => {
+                    if let Some(clash) = &shell.clash {
+                        for side in clash.reviews() {
+                            side.update(cx, |review, cx| review.only_changed(cx));
+                        }
+                    }
+                    cx.notify();
+                }
             }));
-            (name, review)
+            (name, workspace, review)
         });
         let sides = sides.collect();
         let order = self.merges.read(cx).answer(&project).and_then(|answer| answer.as_ref().ok());
         let step = order.and_then(|order| order.steps.iter().find(|step| step.workspace == *own));
         let then = step.and_then(|step| step.conflict.clone());
         self.clash = Some(Clash { project, then, own: own.clone(), sides, _signals: signals });
+        if let Some(review) = self.clash.as_ref().and_then(|clash| clash.reviews().next()).cloned() {
+            window.focus(&review.focus_handle(cx), cx);
+            window.on_next_frame(move |window, cx| {
+                let handle = review.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            });
+        }
+        self.follow_tree(cx);
+        self.watch_tree(cx);
         cx.notify();
     }
 
@@ -103,11 +140,12 @@ impl Shell {
         let back = self.button("back-to-merges", t!("\u{2039} Merge order"), false, cx);
         let back = back.on_click(cx.listener(|shell, _, _, cx| {
             shell.clash = None;
+            shell.watch_tree(cx);
             cx.notify();
         }));
         let names = match &clash.sides[..] {
-            [(one, _), (other, _)] => t!("{one} and {other}", one = one, other = other),
-            sides => sides.iter().map(|(name, _)| name.as_str()).collect(),
+            [(one, _, _), (other, _, _)] => t!("{one} and {other}", one = one, other = other),
+            sides => sides.iter().map(|(name, _, _)| name.as_str()).collect(),
         };
         let step = steps.iter().find(|step| step.workspace == clash.own);
         let is_old = step.is_some_and(|step| step.conflict.is_some() && step.conflict != clash.then);
@@ -128,7 +166,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(names))
             .children(is_old)
             .children(step.map(|step| self.solve_button(step, steps, base, cx)));
-        let sides = clash.sides.iter().enumerate().map(|(nth, (name, review))| {
+        let sides = clash.sides.iter().enumerate().map(|(nth, (name, _, review))| {
             let title = div().flex_none().px(dp(12.0)).py(dp(5.0)).text_size(theme::SMALL).text_color(palette.dim);
             div()
                 .flex_1()
