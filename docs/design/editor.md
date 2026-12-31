@@ -71,6 +71,19 @@ In short:
 - Files with unsaved text and the sixteen seen last stay in memory. <!-- sync: crates/kw-gui/src/open_files.rs::MOST_CLEAN=16 -->
 - The application does not end without the daemon while text is unsaved, unless the user gives it up.
 
+### Outline of a file
+
+- The outline lists the classes, interfaces, enums, structs, types, modules, functions, methods, fields, and top-level constants of an open file, nested as they are written, without local variables and without a language server.
+- It reads the twelve languages of the [class diagram](classes.md): Java, Kotlin, C#, TypeScript, JavaScript with JSX, Python, C++, Rust, Go, Swift, PHP, and Ruby. Header files `.h` are read as C++. Other files, Markdown included, have no outline and the window says that the language has none.
+- One file has at most 500 declarations; fields fill only the room that types, functions, and methods leave, and how many declarations were left out is shown below the list. A file with syntax errors shows what could still be read. C++ macros that hide classes are blanked as in the class diagram, and functions and methods outside a type, reopened Ruby classes, Swift extensions, Rust `impl` blocks, and Go receiver methods are read.
+- The text is read in the background with a parser of its own, from the same guarded grammars that the colors use. A newer edit cancels the reading in progress; the next reading applies the editor's incremental edits to the old tree. A reading that takes longer than five seconds says so. The editor library keeps its syntax tree private, so nothing is taken from it and the text is read directly from the `Rope` without copying all of it.
+- `cmd+shift+o`, on Linux `ctrl+shift+o`, or "Go to symbol in file…" opens a search dialog shaped like "Open file…". A few letters find declarations by name, arrows choose, and Enter or a click goes to the declaration's name. Escape closes it and gives the keyboard back to the file.
+- Before moving, the window checks the version of the text. If the text changed since the outline was read, it reads again and finds the same declaration by kind, surrounding names, and occurrence, so overloads, several `impl` blocks, and same-named methods stay distinct.
+- Lines count from 1 and columns in characters for [`Goal`], also with CRLF and names after Hangul or emoji in the file. Unsaved text, files that are not UTF-8 (read only), and files with mistakes in them have an outline too.
+- Above the text a fixed row shows the declarations around the cursor, such as `Login › redirect`, and a click on one goes there. The row never moves the text when the cursor leaves a declaration, drops outer names first in a narrow tab, uses no orange, and is left out for Markdown and unsupported languages. The timeout and read-failure messages take the same fixed row.
+- On this computer a release build reads a 75 KB Rust file of 190 declarations in about 9 ms and reads it again after one edit in about 2.3 ms. A 10 MiB file of a million declarations takes about 1.7 s at first and about 1 s after one edit. An edit reaches the reader in about 10 microseconds for the small file and under 1.5 ms for the large one, while copying the 10 MiB text once takes 1.2 to 2.1 ms.
+- Tests cover all twelve languages, broken and deep text, dangerous Ruby and Kotlin texts from the grammar guard, character and CRLF positions, duplicate names, changes while the list is open, 10 MiB files, cancellation, narrow and split views, light and dark pictures, and keyboard-only use.
+
 ### Markdown
 
 - A tab of a Markdown file has three views: Source, Side by side, and Preview. <!-- sync: crates/kw-gui/src/editor.rs::Reading --> It opens with the preview, and with the source when it is empty, has unsaved text from before, or is opened at a line.

@@ -433,15 +433,20 @@ impl FileView {
                 self.outline.status = OutlineStatus::Ready;
             }
             Answer::Stopped { version, why } => {
-                if version != self.outline.version {
-                    return;
+                if why == Stuck::Unavailable {
+                    self.outline.latest = None;
+                    self.outline.status = OutlineStatus::Unavailable;
+                } else {
+                    if version != self.outline.version {
+                        return;
+                    }
+                    self.outline.latest = None;
+                    self.outline.status = match why {
+                        Stuck::Timeout => OutlineStatus::Timeout,
+                        Stuck::Cancelled => return,
+                        Stuck::Unavailable => OutlineStatus::Unavailable,
+                    };
                 }
-                self.outline.latest = None;
-                self.outline.status = match why {
-                    Stuck::Timeout => OutlineStatus::Timeout,
-                    Stuck::Cancelled => return,
-                    Stuck::Unavailable => OutlineStatus::Unavailable,
-                };
             }
         }
         self.land_pending(cx);

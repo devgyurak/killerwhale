@@ -18,6 +18,7 @@ Status: `candidate` (scope not settled) → `planned` → `in progress` → `don
 | Agent orchestration | `src/shared/orchestration`, `src/main/runtime/orchestration` | done | `kw-core`, `kw-app`, `kw` |
 | Diffs and source control | `src/main/git`, `src/renderer/src/components/{source-control,right-sidebar,diff-comments}` | done | `kw-core`, `kw-app`, `kw-git`, `kw-gui` |
 | File explorer, editor, preview of Markdown, quick open, search in files | `src/main/filesystem`, `src/renderer/src/components/{editor,right-sidebar,file-actions}` | done | `kw-core`, `kw-app`, `kw-host`, `kw-gui` |
+| Outline of a file and cursor names | `src/renderer/src/lib/editor/navigation/{tree-sitter-document-queries,tree-sitter-document-symbol-kinds,monaco-navigation-providers}.ts` | done | `kw-core`, `kw-gui` |
 | Computer use | `src/main/computer`, `native/computer-use-{macos,linux}` | done | `kw-core`, `kw-app`, `kw-desktop`, `kw` |
 | CLI | `src/cli` | done | `kw` |
 | Window: sidebar, tabs, splits, terminals, notifications | `src/renderer/src` | done | `kw-gui`, `kw-core` |
@@ -154,6 +155,7 @@ If porting introduces a difference, record it here with the reason. Features Orc
 | One tour goes through the whole window, darkens the rest of it, and leaves out what is not there; Orca has several short ones that point at a tab, a split, or a new worktree while the window can be used, and end when their part goes away | The user asked for every button to be explained at the first project |
 | Only owners on github.com have a picture | Orca also knows other hosts by their issue trackers, which are not ported |
 | Enter alone does not confirm the end of a terminal or a paste that could run commands. Tab and Enter do, or a click | These questions can appear while the user is typing for the terminal |
+| Outline of a file in twelve languages of the class diagram, nested as written, with fields under their types and a fixed name row above the text whose outer names clip first in narrow places; Orca reads twelve grammars including Bash, lists definitions flat from its queries, fills the room left with fields after 500 declarations, and has no name row here. Kotlin and Swift are read too because the class diagram has them, local variables stay out, and a declaration chosen before an edit is found again by kind, path, and occurrence | Issue #27 asks for nested declarations, fields, and names at the cursor for the languages of the class diagram; core rules live in `kw-core` and the background reader in `kw-gui`, with the guarded grammars the colors already use |
 
 ### Subfolder recognition
 

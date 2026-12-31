@@ -232,14 +232,20 @@ pub struct Found {
 
 /// Builds the nested outline from declarations that are in no special order. Keeps every declaration that is not a
 /// field first, so that many fields cannot push functions out.
-pub fn build(mut found: Vec<Found>, has_errors: bool) -> Outline {
+pub fn build(found: Vec<Found>, has_errors: bool) -> Outline {
+    build_counted(found, 0, has_errors)
+}
+
+/// Builds the outline when the parser already left some declarations out. `omitted` is how many, in addition to those
+/// cut here.
+pub fn build_counted(mut found: Vec<Found>, already_omitted: usize, has_errors: bool) -> Outline {
     found.sort_by_key(|item| (item.span.start, item.span.end, item.at));
     let total = found.len();
     let (mut primary, mut fields): (Vec<_>, Vec<_>) = found.into_iter().partition(|item| !item.is_field);
     primary.truncate(MOST);
     let room = MOST - primary.len();
     fields.truncate(room);
-    let omitted = total - primary.len() - fields.len();
+    let omitted = already_omitted + total - primary.len() - fields.len();
     primary.extend(fields);
     primary.sort_by_key(|item| (item.span.start, item.span.end, item.at));
     nested(primary, omitted, has_errors)

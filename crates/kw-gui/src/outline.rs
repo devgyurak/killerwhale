@@ -256,7 +256,7 @@ fn compile(language: Language) -> Result<(tree_sitter::Language, Query), Stuck> 
 }
 
 /// How long one file may take to read before the outline says why it has none.
-const PATIENCE: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// When a reading has to stop, and why.
 struct Limit<'a> {
@@ -525,9 +525,6 @@ fn work(
         {
             let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.edits.retain(|(revision, _)| *revision > target);
-            if reset && last_started == Some(target) {
-                // The reset was done by the full parse above.
-            }
         }
         if closed.load(Ordering::Relaxed) || latest.load(Ordering::Relaxed) != target {
             continue;
@@ -614,8 +611,8 @@ fn parse_tree(
 }
 
 fn extract(language: Language, query: &Query, tree: &Tree, text: &Rope, limit: &Limit<'_>) -> Result<Outline, Stuck> {
-    let found = collect(language, query, tree.root_node(), text, limit)?;
-    Ok(core_outline::build(found, tree.root_node().has_error()))
+    let (found, omitted) = collect(language, query, tree.root_node(), text, limit)?;
+    Ok(core_outline::build_counted(found, omitted, tree.root_node().has_error()))
 }
 
 fn copy_bytes(rope: &Rope, range: Range<usize>, out: &mut Vec<u8>) {
@@ -691,7 +688,7 @@ fn collect(
     root: Node<'_>,
     rope: &Rope,
     limit: &Limit<'_>,
-) -> Result<Vec<Found>, Stuck> {
+) -> Result<(Vec<Found>, usize), Stuck> {
     let mut cursor = QueryCursor::new();
     let mut over = |_: &tree_sitter::QueryCursorState| {
         if limit.reason().is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
@@ -700,78 +697,88 @@ fn collect(
     let names = query.capture_names();
     let mut seen = HashSet::new();
     let mut found = Vec::new();
+    let (mut primary_count, mut field_count, mut omitted) = (0usize, 0usize, 0usize);
     let mut matches = cursor.matches_with_options(query, root, |_: Node| std::iter::empty::<&[u8]>(), options);
     while let Some(matched) = matches.next() {
         let mut decl = None;
-        let mut captured = Vec::new();
+        let mut name_capture = None;
         for capture in matched.captures() {
             let name = names.get(capture.index as usize).copied().unwrap_or_default();
             match name {
                 "decl" => decl = Some(capture.node),
-                "name" | "field" => captured.push((capture.node, name == "field")),
+                "name" | "field" => name_capture = Some((capture.node, name == "field")),
                 _ => {}
             }
         }
         let Some(decl) = decl else { continue };
-        for (node, is_field) in captured {
-            let range = node.byte_range();
-            if !seen.insert((range.start, range.end)) {
+        let Some((node, is_field)) = name_capture else { continue };
+        if language == Language::TypeScript || language == Language::Tsx || language == Language::JavaScript {
+            if decl.kind() == "variable_declarator" && !include_js_variable(decl) {
                 continue;
             }
-            let mut name = text_of(rope, node.byte_range());
-            if name.is_empty() {
+            if decl.kind() == "function_signature" && is_overload_signature(decl) {
                 continue;
             }
-            if decl.kind() == "destructor_declaration" && !name.starts_with('~') {
-                name = format!("~{name}");
+            if decl.kind() == "function_expression" && ancestor(decl, &["ERROR"]).is_none() {
+                continue;
             }
-            if decl.kind() == "impl_item" {
-                let mut shown = String::from("impl");
-                shown.push(' ');
-                shown.push_str(&name);
-                name = shown;
-            }
-            if language == Language::Swift
-                && decl.kind() == "class_declaration"
-                && field_text(rope, decl, "declaration_kind").as_deref() == Some("extension")
-            {
-                let mut shown = String::from("extension");
-                shown.push(' ');
-                shown.push_str(&name);
-                name = shown;
-            }
-            if language == Language::TypeScript || language == Language::Tsx || language == Language::JavaScript {
-                if decl.kind() == "variable_declarator" && !include_js_variable(decl, rope) {
-                    continue;
-                }
-                if decl.kind() == "function_signature" && is_overload_signature(decl) {
-                    continue;
-                }
-                if decl.kind() == "function_expression" && ancestor(decl, &["ERROR"]).is_none() {
-                    continue;
-                }
-            }
-            let (kind, is_field) = classify(language, decl, is_field, rope);
-            let owner = owner(language, decl);
-            let position = rope.offset_to_position(node.start_byte());
-            let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
-            found.push(Found {
-                name,
-                kind,
-                line: position.line.saturating_add(1),
-                letter: position.character,
-                letters,
-                span: owner.byte_range(),
-                at: node.start_byte(),
-                is_field,
-            });
         }
+        let full = if is_field { field_count >= core_outline::MOST } else { primary_count >= core_outline::MOST };
+        if full {
+            omitted += 1;
+            continue;
+        }
+        let range = node.byte_range();
+        if !seen.insert((range.start, range.end)) {
+            continue;
+        }
+        let mut name = text_of(rope, range);
+        if name.is_empty() {
+            continue;
+        }
+        if decl.kind() == "destructor_declaration" && !name.starts_with('~') {
+            name = format!("~{name}");
+        }
+        if decl.kind() == "impl_item" {
+            let mut shown = String::from("impl");
+            shown.push(' ');
+            shown.push_str(&name);
+            name = shown;
+        }
+        if language == Language::Swift
+            && decl.kind() == "class_declaration"
+            && field_text(rope, decl, "declaration_kind").as_deref() == Some("extension")
+        {
+            let mut shown = String::from("extension");
+            shown.push(' ');
+            shown.push_str(&name);
+            name = shown;
+        }
+        let (kind, is_field) = classify(language, decl, is_field, rope);
+        let owner = owner(language, decl);
+        let position = rope.offset_to_position(node.start_byte());
+        let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
+        if is_field {
+            field_count += 1;
+        } else {
+            primary_count += 1;
+        }
+        found.push(Found {
+            name,
+            kind,
+            line: position.line.saturating_add(1),
+            letter: position.character,
+            letters,
+            span: owner.byte_range(),
+            at: node.start_byte(),
+            is_field,
+        });
     }
     drop(matches);
     if let Some(why) = limit.reason() {
         return Err(why);
     }
-    Ok(found)
+    Ok((found, omitted))
 }
 
 fn text_of(rope: &Rope, range: Range<usize>) -> String {
@@ -830,7 +837,7 @@ fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope) -> 
     }
     let kind = match language {
         Language::TypeScript | Language::Tsx | Language::JavaScript => classify_script(decl, rope),
-        Language::Python => classify_python(decl),
+        Language::Python => classify_python(decl, rope),
         Language::Go => classify_go(decl),
         Language::Rust => classify_rust(decl),
         Language::Java => classify_java(decl),
@@ -870,7 +877,7 @@ fn classify_script(decl: Node<'_>, rope: &Rope) -> Kind {
     }
 }
 
-fn include_js_variable(decl: Node<'_>, rope: &Rope) -> bool {
+fn include_js_variable(decl: Node<'_>) -> bool {
     if let Some(value) = decl.child_by_field_name("value") {
         let kind = value.kind();
         if kind.contains("function") || kind.contains("arrow") || kind.contains("class") {
@@ -878,7 +885,6 @@ fn include_js_variable(decl: Node<'_>, rope: &Rope) -> bool {
         }
     }
     let Some(statement) = decl.parent() else { return false };
-    let _ = rope;
     let Some(scope) = statement.parent() else { return false };
     matches!(scope.kind(), "program" | "export_statement" | "module" | "internal_module" | "ambient_declaration")
         || scope.kind() == "statement_block"
@@ -891,7 +897,7 @@ fn is_overload_signature(decl: Node<'_>) -> bool {
     decl.kind() == "function_signature" && ancestor(decl, &["ambient_declaration"]).is_none()
 }
 
-fn classify_python(decl: Node<'_>) -> Kind {
+fn classify_python(decl: Node<'_>, rope: &Rope) -> Kind {
     match decl.kind() {
         "class_definition" => Kind::Class,
         "function_definition" => {
@@ -916,7 +922,14 @@ fn classify_python(decl: Node<'_>) -> Kind {
                             && block.parent().is_some_and(|parent| parent.kind() == "class_definition")
                     })
             });
-            if in_class { Kind::Property } else { Kind::Constant }
+            if in_class {
+                Kind::Property
+            } else {
+                let name = decl.child_by_field_name("left").map(|left| node_text(rope, left)).unwrap_or_default();
+                let is_constant =
+                    name.chars().any(char::is_alphabetic) && !name.chars().any(|letter| letter.is_lowercase());
+                if is_constant { Kind::Constant } else { Kind::Variable }
+            }
         }
         _ => Kind::Variable,
     }
@@ -1347,6 +1360,24 @@ mod tests {
     }
 
     #[test]
+    fn given_cpp_pointer_reference_and_array_fields_when_reading_then_all_of_them_are_listed() {
+        // Given
+        let code = "class W {\n  int count;\n  static const char* name;\n  int& ref;\n  char** argv;\n  int* items[4];\n  int grid[2][3];\n};\nstruct Point { int x, y; };\n";
+
+        // When
+        let outline = outline_of("w.hpp", code);
+
+        // Then
+        let fields: Vec<_> = outline
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.kind == Kind::Property)
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(fields, ["count", "name", "ref", "argv", "items", "grid", "x", "y"]);
+    }
+
+    #[test]
     fn given_missing_brace_when_reading_then_what_was_read_is_still_shown() {
         // Given
         let code = "fn broken() {\n    let x = 1;\nfn next() {}\n";
@@ -1649,6 +1680,18 @@ mod tests {
         // Then
         assert!(spent < Duration::from_millis(250), "starting took {spent:?}");
         drop(reader);
+    }
+
+    #[test]
+    fn given_python_module_assignments_when_reading_then_upper_case_is_a_constant_and_other_names_are_variables() {
+        // Given
+        let code = "MAX_ITEMS = 10\nname = 'shop'\n";
+
+        // When
+        let outline = outline_of("config.py", code);
+
+        // Then
+        assert_eq!(names(&outline), ["MAX_ITEMS:Constant", "name:Variable"]);
     }
 
     #[test]

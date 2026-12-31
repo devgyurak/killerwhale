@@ -106,6 +106,10 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
+| Shortcut for the outline | `cmd+shift+o`, on Linux `ctrl+shift+o`, as in Orca. It is used by no other command or editor key, and "Go to symbol in file…" is in the `Go` menu |
+| Outline code and list | Nested data, search, and cursor lookup are pure in `kw-core::outline`; reading is in `kw-gui::outline` and the window state in `editor.rs`. It opens as the same search dialog as "Open file…" and there is no side panel for it |
+| What the outline lists | Types, functions, methods, fields, and top-level constants, without local variables, up to 500 declarations. Fields fill the room left after other declarations first, and the number left out is shown |
+| Reading an outline | In the background from the guarded grammars the colors use, so no grammar is linked twice. A newer edit cancels the reading, incremental edits revisit the tree, and after five seconds the window says it stopped. A fixed name row above the text uses no orange and keeps the text still |
 
 ## Window
 

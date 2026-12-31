@@ -255,6 +255,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - A pull request begins with a title and a text made from the commits, or with the template of the project. <!-- sync: crates/kw-core/src/pull_request.rs::draft -->
 - What was written into a form that is closed is there again when it is opened the next time for the same project or worktree. <!-- sync: crates/kw-gui/src/forms.rs::Kept -->
 - Who closes the one of a new worktree while it is made stays where they are, and the agent starts there all the same.
+- The outline of a file opens as the same search dialog as "Open file…", one declaration per row with its nesting and kind, and Enter or a click goes there. The arrows move the choice, Escape closes it, and the keyboard returns to the file.
 
 ## Look
 

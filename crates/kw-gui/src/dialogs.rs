@@ -762,6 +762,13 @@ impl Shell {
             }
             let mut changed = dialog.status != status;
             dialog.status = status;
+            if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
+                dialog.outline = None;
+                dialog.found.clear();
+                dialog.at = 0;
+                dialog.snapshot_version = 0;
+                changed = true;
+            }
             if let Some((version, outline)) = snapshot
                 && (dialog.outline.is_none() || dialog.snapshot_version != version)
             {
