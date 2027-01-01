@@ -83,7 +83,8 @@ pub fn step_line(focus: u32, down: bool, commentable: &Commentable) -> Option<u3
 /// Moves a chosen line range through one refresh of its file, as Orca's `remapDiffCommentDraft`.
 ///
 /// The refresh is the one edit between the common first and last lines, so repeated lines do not attract a note. A
-/// range with an end inside the edited part keeps its carried place, clamped to the refreshed file.
+/// range with an end inside the edited part keeps its carried place, clamped to the refreshed file as Orca's
+/// `clampDiffCommentDraft` does, with the inner endpoint bounding the outer one for a reversed selection.
 pub fn remap_lines(from: u32, to: u32, old: &Text, new: &Text) -> (u32, u32) {
     let shared = old.len().min(new.len());
     let mut prefix = 0;
@@ -108,7 +109,8 @@ pub fn remap_lines(from: u32, to: u32, old: &Text, new: &Text) -> (u32, u32) {
     if let (Some(from), Some(to)) = (map(from), map(to)) {
         return (from, to);
     }
-    (from.min(new.len()), to.min(new.len()))
+    let to = to.min(new.len());
+    (from.min(to), to)
 }
 
 /// What an agent is told, in the form Orca uses. Each remark is in quotes, so that it cannot be taken for the next field.
@@ -201,6 +203,8 @@ mod tests {
         assert_eq!(remap_lines(2, 3, &lines, &edited), (2, 3));
         assert_eq!(remap_lines(3, 3, &lines, &edited), (3, 3));
         assert_eq!(remap_lines(4, 5, &lines, &shorter), (2, 2));
+        assert_eq!(remap_lines(4, 5, &lines, &removed), (2, 3));
+        assert_eq!(remap_lines(5, 2, &lines, &shorter), (2, 2));
         assert_eq!(remap_lines(4, 4, &repeated, &inserted), (5, 5));
         assert_eq!(remap_lines(2, 2, &repeated, &inserted), (3, 3));
     }

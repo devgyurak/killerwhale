@@ -323,6 +323,11 @@ impl Notes {
         }
     }
 
+    /// Is an open note with text waiting for its staged row to be verified again?
+    pub fn has_held_draft(&self, cx: &App) -> bool {
+        self.draft_held && self.draft.as_ref().is_some_and(|draft| !draft.text(cx).trim().is_empty())
+    }
+
     /// Starts a selection or extends the open field with Shift.
     pub fn pick(
         &mut self,
@@ -361,6 +366,7 @@ impl Notes {
     /// The mouse is over this line with its button down.
     pub fn extend(&mut self, path: &Path, line: u32, available: &Commentable, cx: &mut Context<Self>) {
         if let Some(lines) = self.picking.as_mut().filter(|lines| lines.path == path) {
+            self.picking_available = available.clone();
             let focus = clamp_focus_line(lines.from, line, available);
             if lines.to != focus {
                 lines.to = focus;
@@ -462,7 +468,9 @@ impl Notes {
 
     /// Makes a note of what is in the field, if there is something.
     pub fn keep_draft(&mut self, cx: &mut App) {
-        self.draft_held = false;
+        if self.draft_held {
+            return;
+        }
         let Some(draft) = self.draft.take() else { return };
         let text = draft.text(cx).trim().to_owned();
         if text.is_empty() {

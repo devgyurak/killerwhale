@@ -1609,6 +1609,11 @@ impl Review {
         self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
     }
 
+    /// Does an open note with text wait for its staged row to be verified again?
+    pub fn has_held_draft(&self, cx: &App) -> bool {
+        self.notes.read(cx).has_held_draft(cx)
+    }
+
     /// Is a file still on its way?
     /// Where a line of the new version is in the window, inside its number, for a test that points at it.
     pub fn line_place(&self, path: &Path, line: u32) -> Option<(f32, f32)> {
@@ -1829,6 +1834,7 @@ impl Review {
         // Frames at the edge end when they no longer belong to a drag.
         self.drag = None;
         self.notes.update(cx, |notes, cx| notes.picked(window, cx));
+        self.reconcile_draft(cx);
         cx.notify();
     }
 

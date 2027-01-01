@@ -436,34 +436,13 @@ impl Engine {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
     }
 
-    /// Workspace of a live folder by the same git-aware rule as a scan, without changing the workspace list. None when
-    /// the folder belongs to none, is an unlisted worktree, or git cannot verify it.
+    /// Workspace of a live folder by the same git-aware rule as a scan, refusing a folder whose identity cannot be
+    /// verified. Unlisted worktrees are refreshed into the view by the scan rule, so they no longer match their parent.
     fn live_owner(&self, dir: &Path) -> Option<WorkspaceId> {
-        let real = self.canonical(dir).ok()?;
-        let view = self.view();
-        let known = self.owner_in(&real, &view.workspaces).cloned();
-        let is_plain = |workspace: &Workspace| {
-            view.projects.iter().any(|project| project.id == workspace.project && project.kind != ProjectKind::Git)
-        };
-        let place = match self.git.locate(&real) {
-            Ok(place) => place,
-            Err(GitError::NotARepository(_)) => return known.filter(is_plain).map(|workspace| workspace.id),
-            Err(_) => return None,
-        };
-        let Some(top) = place.toplevel else {
-            return known.filter(is_plain).map(|workspace| workspace.id);
-        };
-        let found = view
-            .workspaces
-            .iter()
-            .filter(|workspace| workspace.present && workspace.path.may_have_been(&top, workspace.ignores_case))
-            .max_by_key(|workspace| workspace.path.as_path().components().count())?;
-        if let (Some(now), Some(was)) = (self.files.identity(found.path.as_path()), found.identity.as_ref())
-            && &now != was
-        {
-            return None;
-        }
-        Some(found.id.clone())
+        let workspace = self.sure_owner_of(dir).ok().flatten().flatten()?;
+        let now = self.files.identity(workspace.path.as_path())?;
+        let was = workspace.identity.as_ref()?;
+        (&now == was).then_some(workspace.id)
     }
 
     /// None when git fails, which tells nothing about the folder.
@@ -707,6 +686,10 @@ impl Engine {
                         && agent.started_at >= session.started_at
                 };
                 if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
+                    if agent.workspace.is_none() && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
                     if agent.workspace != expected {
                         return Err(Failure::new(
                             FailureKind::Conflict,

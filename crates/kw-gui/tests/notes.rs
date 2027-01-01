@@ -2256,8 +2256,13 @@ fn given_failed_recheck_with_open_note_on_staged_row_when_polled_then_it_stays_o
     desk.press("enter", "enter");
     click_at(&mut desk, two, false);
     desk.settle();
+    view.update(&mut desk.cx, |review, cx| review.keep_draft(cx));
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.settle();
 
     // Then
     assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some("Keep".to_owned()));
+    assert!(view.read_with(&desk.cx, |review, cx| review.has_held_draft(cx)));
+    assert!(desk.tabs().iter().any(|tab| tab == "review"));
     assert!(notes(&desk).is_empty());
 }

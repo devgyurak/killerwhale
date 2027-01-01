@@ -906,6 +906,7 @@ while read -r line; do
     case "$line" in
         *nested*) cd "$HOME/app/nested";;
         *away*) cd "$HOME/away";;
+        *sibling*) cd "$HOME/app-old";;
     esac
     echo "heard $line"
 done
@@ -913,6 +914,7 @@ done
     world.tool("claude", script);
     world.kw("app", &["project", "add"]);
     std::fs::create_dir_all(world.path("away")).unwrap();
+    std::fs::create_dir_all(world.path("app-old")).unwrap();
     let terminal = world.id("app", &["agent", "start", "claude"]);
     world.until_listed("idle");
     world.until_shown(&terminal, "ready");
@@ -962,6 +964,9 @@ done
     world.kw("", &["terminal", "send", &terminal, "away", "--enter"]);
     world.until_shown(&terminal, "heard away");
     let cli = world.refusal("", &["agent", "send", "claude", "secret-five", "--review"]);
+    world.kw("", &["terminal", "send", &terminal, "sibling", "--enter"]);
+    world.until_shown(&terminal, "heard sibling");
+    let sibling = world.refusal("", &["agent", "send", "claude", "secret-six", "--review"]);
 
     // Then
     assert!(before.contains("worktree"), "{before}");
@@ -969,12 +974,67 @@ done
     assert!(missing.contains("needs its worktree"), "{missing}");
     assert!(old.contains("needs its worktree"), "{old}");
     assert!(cli.contains("worktree"), "{cli}");
+    assert!(sibling.contains("worktree"), "{sibling}");
     let screen = world.kw("", &["terminal", "read", &terminal]);
     assert!(!screen.contains("secret-one"), "{screen}");
     assert!(!screen.contains("secret-two"), "{screen}");
     assert!(!screen.contains("secret-three"), "{screen}");
     assert!(!screen.contains("secret-four"), "{screen}");
     assert!(!screen.contains("secret-five"), "{screen}");
+    assert!(!screen.contains("secret-six"), "{screen}");
+}
+
+#[test]
+fn given_agent_in_an_unregistered_nested_repository_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    let nested = world.path("app/vendor/lib");
+    std::fs::create_dir_all(&nested).unwrap();
+    let mut init = Command::new("git");
+    isolated(&mut init, &world.path(""));
+    assert!(init.current_dir(&nested).args(["init", "-q"]).status().unwrap().success());
+    let terminal = world.id("app/vendor/lib", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "nested note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "nested note");
+}
+
+#[test]
+fn given_agent_in_a_plain_folder_inside_a_git_repository_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("app/notes/sub")).unwrap();
+    world.kw("app", &["project", "add", "--folder", "notes"]);
+    let terminal = world.id("app/notes/sub", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "plain note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "plain note");
+}
+
+#[test]
+fn given_agent_in_a_linked_worktree_subfolder_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let terminal = world.id("kw/worktrees/app/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "linked note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "linked note");
 }
 
 #[test]

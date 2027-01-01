@@ -728,13 +728,20 @@ impl Shell {
 
     /// Ends what runs in the tab, after a question when that could lose something.
     pub(crate) fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
+        let (content, selected) = {
+            let store = self.store.read(cx);
+            let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
+            (content, store.ui.selected.clone())
+        };
+        let refuses_held = matches!(content, Some(Content::Merges | Content::Review(_)));
         let session = match content {
             Some(Content::Terminal(session)) => session,
             Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
             Some(Content::Agents | Content::Merges | Content::Overlay | Content::Review(_)) => {
-                let Some(workspace) = store.ui.selected.clone() else { return };
+                if refuses_held && self.refuse_held_draft(cx) {
+                    return;
+                }
+                let Some(workspace) = selected else { return };
                 self.end_page(&workspace, tab, cx);
                 self.focus_tab(window, cx);
                 return;

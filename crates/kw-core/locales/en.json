@@ -739,6 +739,7 @@
   "The new tests also pass without the change": "The new tests also pass without the change",
   "The new tests fail without the change": "The new tests fail without the change",
   "The one it uses anyway": "The one it uses anyway",
+  "The open note waits for its staged row to be checked": "The open note waits for its staged row to be checked",
   "The order is not known: {why}": "The order is not known: {why}",
   "The other worktree is gone.": "The other worktree is gone.",
   "The password is missing.": "The password is missing.",

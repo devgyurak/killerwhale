@@ -994,6 +994,24 @@ impl Shell {
         }
     }
 
+    /// Does any open review have a held note waiting for staged-row verification?
+    pub(crate) fn has_held_review_draft(&self, cx: &App) -> bool {
+        let in_reviews = self.reviews.iter().any(|open| open.view.read(cx).has_held_draft(cx));
+        let in_clash =
+            self.clash.as_ref().is_some_and(|clash| clash.reviews().any(|review| review.read(cx).has_held_draft(cx)));
+        in_reviews || in_clash
+    }
+
+    /// Refuses to close or leave while a held note waits, saying why.
+    pub(crate) fn refuse_held_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_held_review_draft(cx) {
+            self.trouble = Some(t!("The open note waits for its staged row to be checked").into());
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Shows changes, beginning with a file.
     pub(crate) fn review(&mut self, scope: Scope, file: Option<Key>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_tab(Content::Review(scope.clone()), window, cx);
