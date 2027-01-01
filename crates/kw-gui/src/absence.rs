@@ -361,7 +361,12 @@ impl Shell {
         }
         let unknown = unknown.into_iter().filter(|id| {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
-            if stage == Stage::PutOff { is_there } else { is_there && outcomes.trouble_with(id).is_some() }
+            if stage == Stage::PutOff {
+                is_there
+            } else {
+                let waiting = saved.contains(id) && outcomes.pull(id).is_none();
+                is_there && (outcomes.trouble_with(id).is_some() || waiting)
+            }
         });
         let events: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)
@@ -678,17 +683,21 @@ impl Shell {
     fn entry_live(&self, entry: &Entry, cx: &App) -> bool {
         let store = self.store.read(cx);
         if let Entry::Event(event) = entry {
-            let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace);
-            if !is_there {
-                return false;
-            }
             if let Subject::Agent(id) = &event.subject {
                 let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id) else {
                     return false;
                 };
-                if agent.workspace.is_none() && !self.has_terminal(id, cx) {
+                let has_terminal = self.has_terminal(id, cx);
+                let agent_there = agent
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|workspace| store.state.workspaces.iter().any(|own| own.id == *workspace));
+                let event_there = store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace);
+                if (agent.workspace.is_none() && !has_terminal) || (!event_there && !agent_there && !has_terminal) {
                     return false;
                 }
+            } else if !store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace) {
+                return false;
             }
             if matches!(event.subject, Subject::Check) {
                 return self.entry_is_live(entry, cx);
@@ -717,6 +726,9 @@ impl Shell {
                 Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
                 Subject::Check => {
                     let matches = |card: &kw_core::evidence::Card| {
+                        if card.stage.is_some() {
+                            return false;
+                        }
                         let Some(evidence) = &card.evidence else { return false };
                         let is_ending = match event.what {
                             What::CheckPassed => matches!(evidence.ending, Ending::Passed),

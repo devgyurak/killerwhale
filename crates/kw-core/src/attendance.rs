@@ -311,12 +311,17 @@ impl Attendance {
         }
     }
 
-    /// Shows a card even when the window had not yet reported that it is in front.
-    fn ensure_card(&mut self, now: Millis) {
+    /// Keeps the return that the window had not yet reported as started.
+    fn ensure_home(&mut self, now: Millis) {
         if self.home.is_none() {
             let since = self.presence.last_input().unwrap_or(now).min(now);
             self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
         }
+    }
+
+    /// Shows a card even when the window had not yet reported that it is in front.
+    fn ensure_card(&mut self, now: Millis) {
+        self.ensure_home(now);
         if self.reminder.stage == Stage::Idle {
             self.reminder.stage = Stage::Card;
         }
@@ -416,6 +421,7 @@ impl Attendance {
                 self.reminder.going = Some(going);
                 self.reminder.told = Vec::new();
                 self.reminder.told_unknown = Vec::new();
+                self.ensure_home(now);
                 self.presence.arrived(now);
             }
             Stage::Idle => {}
@@ -589,16 +595,26 @@ impl Attendance {
     pub fn late(&mut self, events: &[Event], now: Millis) -> Vec<LookedAt> {
         self.forget_later_than(now);
         let has_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
-        let is_late = |id: &WorkspaceId, until: Millis| {
-            events.iter().any(|event| {
-                event.workspace == *id
-                    && event.at <= until
-                    && !Self::has_same(&self.known, event)
-                    && self.open_saw(id, event)
-            })
-        };
-        let late = self.seen.iter().filter(|(id, until)| !has_kept(id) && is_late(id, **until));
-        late.map(|(id, until)| LookedAt::Worktree { workspace: id.clone(), until: *until }).collect()
+        let mut late = Vec::new();
+        for (id, until) in &self.seen {
+            if has_kept(id) {
+                continue;
+            }
+            let ones: Vec<Event> = events
+                .iter()
+                .filter(|event| {
+                    event.workspace == *id
+                        && event.at <= *until
+                        && !Self::has_same(&self.known, event)
+                        && self.open_saw(id, event)
+                })
+                .cloned()
+                .collect();
+            if !ones.is_empty() {
+                late.push(LookedAt::These(ones));
+            }
+        }
+        late
     }
 
     /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
@@ -992,7 +1008,7 @@ mod tests {
         let after = user.late(&[check("ws_1", 30)], 32 * MINUTE);
 
         // Then
-        assert_eq!((before, after), (vec![], vec![LookedAt::Worktree { workspace: own, until: 31 * MINUTE }]));
+        assert_eq!((before, after), (vec![], vec![LookedAt::These(vec![check("ws_1", 30)])]));
     }
 
     #[test]
@@ -1723,5 +1739,39 @@ mod tests {
             (news, late, user.news(std::slice::from_ref(&moved)), user.unread(std::slice::from_ref(&moved))),
             (vec![moved], Vec::new(), Vec::new(), Vec::new())
         );
+    }
+    #[test]
+    fn given_saved_walk_when_the_window_was_not_front_then_the_return_is_kept_for_pull_requests() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut going = Going::new(vec![Entry::Event(event.clone())]);
+        going.went_to(&Entry::Event(event.clone()));
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let pull = WorkspaceId::new("ws_2");
+        let mut opened = Attendance::default();
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, std::slice::from_ref(&event), 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.unheard(std::slice::from_ref(&pull))), (Stage::Line, vec![&pull]));
+    }
+
+    #[test]
+    fn given_late_check_and_moved_completion_when_late_then_only_the_late_check_is_acknowledged() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
+        let late = check("ws_2", 30);
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_2"), std::slice::from_ref(&old), 31 * MINUTE);
+
+        // When
+        let told = user.late(&[moved.clone(), late.clone()], 31 * MINUTE);
+
+        // Then
+        assert_eq!(told, vec![LookedAt::These(vec![late])]);
     }
 }

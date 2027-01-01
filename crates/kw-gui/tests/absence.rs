@@ -485,7 +485,7 @@ fn given_worktree_that_was_opened_when_the_daemon_tells_only_then_what_was_befor
     desk.settle();
 
     // Then
-    assert_eq!((before, seen(&desk)), (1, vec!["ws_2".to_owned(); 2]));
+    assert_eq!((before, seen(&desk)), (1, vec!["ws_2".to_owned(), "The check has failed".to_owned()]));
 }
 
 #[test]
@@ -2576,4 +2576,95 @@ fn given_put_off_decision_when_it_was_answered_elsewhere_then_opening_it_says_it
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
     assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
+
+#[test]
+fn given_saved_completion_from_removed_worktree_when_terminal_remains_then_it_opens() {
+    // Given
+    let at = now() - 120_000;
+    let old: kw_core::absence::Event =
+        serde_json::from_value(event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(old)])), ..Reminder::default() };
+    let mut value = busy();
+    value["agents"][2]["workspace"] = Value::Null;
+    value["agents"][2]["session"] = json!("se_3");
+    value["agents"][2]["status"]["since"] = json!(at);
+    value["news"] = json!({"events": []});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    value["sessions"].as_array_mut().unwrap().retain(|session| session["id"] != json!("se_4"));
+    let mut desk = desk(ui, value);
+    front(&mut desk);
+    desk.settle();
+
+    // When
+    next(&mut desk);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_3");
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_3"))));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_saved_unknown_pull_when_new_news_comes_then_later_keeps_the_unknown() {
+    // Given
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::PutOff, told: Vec::new(), told_unknown: vec![WorkspaceId::new("ws_3")], going: None };
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk(ui, value);
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(listed(&desk).iter().any(|(what, where_)| what == "Pull request not known" && where_ == "shop / checkout"));
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(2)));
+    assert_eq!(listed(&desk).len(), 2);
+    assert!(listed(&desk).iter().any(|(what, _)| what == "Pull request not known"));
+}
+
+#[test]
+fn given_put_off_failed_check_when_its_rerun_is_active_then_opening_it_says_it_is_gone() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let mut value = busy();
+    let mut session = value["sessions"][0].clone();
+    session["id"] = json!("se_5");
+    session["workspace"] = json!("ws_2");
+    value["sessions"].as_array_mut().unwrap().push(session);
+    value["news"] = json!({"events": [event_at("ws_2", json!("check"), json!("check_failed"), failed_at)]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_5", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["checks"][0]["stage"] = json!("checking");
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+    let before = shown(&desk);
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert_eq!(shown(&desk), before);
 }
