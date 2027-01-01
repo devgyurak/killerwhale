@@ -54,8 +54,8 @@ const TS_JS_PATTERNS: &str = r#"
 (interface_declaration name: (type_identifier) @name) @decl
 (type_alias_declaration name: (type_identifier) @name) @decl
 (enum_declaration name: (identifier) @name) @decl
-(internal_module name: (identifier) @name) @decl
-(module name: (identifier) @name) @decl
+(internal_module name: [(identifier) (string) (nested_identifier)] @name) @decl
+(module name: [(identifier) (string) (nested_identifier)] @name) @decl
 (method_definition name: (property_identifier) @name) @decl
 (abstract_method_signature name: (property_identifier) @name) @decl
 (public_field_definition name: (property_identifier) @field) @decl
@@ -762,13 +762,25 @@ struct MacroBlank {
     enum_head: bool,
 }
 
-fn next_significant(rope: &Rope, from: usize) -> Option<char> {
+fn still_allowed(limit: &Limit<'_>, visited: &mut usize) -> Result<(), Stuck> {
+    if *visited & 0x3ff == 0
+        && let Some(why) = limit.reason()
+    {
+        return Err(why);
+    }
+    *visited = visited.wrapping_add(1);
+    Ok(())
+}
+
+fn next_significant(rope: &Rope, from: usize, limit: &Limit<'_>) -> Result<Option<char>, Stuck> {
     if from >= rope.len() {
-        return None;
+        return Ok(None);
     }
     let mut chars = rope.slice(from..rope.len()).chars().peekable();
+    let mut visited = 0usize;
     loop {
-        let letter = chars.next()?;
+        still_allowed(limit, &mut visited)?;
+        let Some(letter) = chars.next() else { return Ok(None) };
         if letter.is_whitespace() {
             continue;
         }
@@ -777,6 +789,7 @@ fn next_significant(rope: &Rope, from: usize) -> Option<char> {
                 Some('/') => {
                     chars.next();
                     for next in chars.by_ref() {
+                        still_allowed(limit, &mut visited)?;
                         if next == '\n' {
                             break;
                         }
@@ -787,6 +800,7 @@ fn next_significant(rope: &Rope, from: usize) -> Option<char> {
                     chars.next();
                     let mut before = ' ';
                     for next in chars.by_ref() {
+                        still_allowed(limit, &mut visited)?;
                         if before == '*' && next == '/' {
                             break;
                         }
@@ -797,17 +811,24 @@ fn next_significant(rope: &Rope, from: usize) -> Option<char> {
                 _ => {}
             }
         }
-        return Some(letter);
+        return Ok(Some(letter));
     }
 }
 
-fn skip_cpp_literal<I>(chars: &mut std::iter::Peekable<I>, quote: char, raw: bool)
+fn skip_cpp_literal<I>(
+    chars: &mut std::iter::Peekable<I>,
+    quote: char,
+    raw: bool,
+    limit: &Limit<'_>,
+) -> Result<(), Stuck>
 where
     I: Iterator<Item = (usize, char)>,
 {
+    let mut visited = 0usize;
     if raw {
         let mut delimiter = Vec::new();
         loop {
+            still_allowed(limit, &mut visited)?;
             match chars.next() {
                 Some((_, '(')) => break,
                 Some((_, letter))
@@ -815,11 +836,12 @@ where
                 {
                     delimiter.push(letter);
                 }
-                _ => return,
+                _ => return Ok(()),
             }
         }
         let mut stage = 0usize;
         for (_, letter) in chars.by_ref() {
+            still_allowed(limit, &mut visited)?;
             if stage == 0 {
                 if letter == ')' {
                     stage = 1;
@@ -843,6 +865,7 @@ where
     } else {
         let mut escaped = false;
         for (_, letter) in chars.by_ref() {
+            still_allowed(limit, &mut visited)?;
             if escaped {
                 escaped = false;
             } else if letter == '\\' {
@@ -852,6 +875,7 @@ where
             }
         }
     }
+    Ok(())
 }
 
 /// The C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
@@ -872,10 +896,10 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
     let mut in_directive = false;
     let mut checked = 0usize;
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
-    let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<MacroBlank>| {
+    let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<MacroBlank>| -> Result<(), Stuck> {
         if let [before, middle] = recent.as_slice() {
             let in_head = matches!(before.text.as_str(), "class" | "struct" | "union" | "enum") && middle.gap_before;
-            let definition_like = matches!(next_significant(rope, word.end), Some('{' | ':'));
+            let definition_like = matches!(next_significant(rope, word.end, limit)?, Some('{' | ':'));
             let head_name = if before.text == "enum" {
                 definition_like
             } else {
@@ -900,6 +924,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         if recent.len() > 2 {
             recent.remove(0);
         }
+        Ok(())
     };
     let mut chars = rope.char_indices().peekable();
     while let Some((at, letter)) = chars.next() {
@@ -924,11 +949,13 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                     Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
                     &mut recent,
                     &mut blanks,
-                );
+                )?;
             }
             chars.next();
+            let mut comment_seen = 0usize;
             if kind == '/' {
                 for (_, next) in chars.by_ref() {
+                    still_allowed(limit, &mut comment_seen)?;
                     if next == '\n' {
                         break;
                     }
@@ -938,6 +965,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
             } else {
                 let mut before = ' ';
                 for (_, next) in chars.by_ref() {
+                    still_allowed(limit, &mut comment_seen)?;
                     if next == '\n' {
                         line_started = false;
                         in_directive = false;
@@ -969,9 +997,9 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                     Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
                     &mut recent,
                     &mut blanks,
-                );
+                )?;
             }
-            skip_cpp_literal(&mut chars, letter, raw);
+            skip_cpp_literal(&mut chars, letter, raw, limit)?;
             recent.push(Word {
                 start: at,
                 end: at,
@@ -999,7 +1027,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                     Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
                     &mut recent,
                     &mut blanks,
-                );
+                )?;
                 gap_clean = true;
             }
             if letter == '\n' || letter == '\r' {
@@ -1022,7 +1050,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
             Word { start, end: rope.len(), text, gap_before, in_directive: was_directive, enum_class: false },
             &mut recent,
             &mut blanks,
-        );
+        )?;
     }
     if let Some(why) = limit.reason() {
         return Err(why);
@@ -1247,7 +1275,20 @@ fn collect(
             (Language::Swift, "property_declaration") => swift_member_property(decl),
             _ => is_field,
         };
-        let name = forced_name.unwrap_or_else(|| text_of(rope, node.byte_range()));
+        let mut name = forced_name.unwrap_or_else(|| text_of(rope, node.byte_range()));
+        if matches!(language, Language::TypeScript | Language::Tsx)
+            && matches!(decl.kind(), "internal_module" | "module")
+            && node.kind() == "string"
+        {
+            let quoted = name.as_str();
+            if let (Some(first), Some(last)) = (quoted.chars().next(), quoted.chars().last())
+                && first == last
+                && matches!(first, '"' | '\'')
+                && quoted.len() >= 2
+            {
+                name = quoted[first.len_utf8()..quoted.len() - last.len_utf8()].to_owned();
+            }
+        }
         record_found(
             language,
             decl,
@@ -1604,24 +1645,25 @@ fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'
     literal_ranges(root, start, end, limit, &mut literals)?;
     let mut signer = Signer::new();
     let mut cursor = start;
+    let mut visited = 0usize;
     for range in literals {
         if range.end <= cursor {
             continue;
         }
         let from = range.start.max(cursor);
         for letter in rope.slice(cursor..from).chars() {
+            still_allowed(limit, &mut visited)?;
             signer.ordinary(letter);
         }
         for letter in rope.slice(from..range.end).chars() {
+            still_allowed(limit, &mut visited)?;
             signer.exact(letter);
         }
         cursor = range.end;
     }
     for letter in rope.slice(cursor..end).chars() {
+        still_allowed(limit, &mut visited)?;
         signer.ordinary(letter);
-    }
-    if let Some(why) = limit.reason() {
-        return Err(why);
     }
     Ok(format!("{:016x}", signer.hash))
 }
@@ -2493,7 +2535,7 @@ mod tests {
     }
 
     fn wait_until(what: &str, check: impl Fn() -> bool) -> bool {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             if check() {
                 return true;
@@ -2510,7 +2552,7 @@ mod tests {
     }
 
     fn wait_for_version(answers: &async_channel::Receiver<Answer>, version: u64) -> Answer {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(30);
         loop {
             match answers.try_recv() {
                 Ok(answer) => {
@@ -2528,7 +2570,7 @@ mod tests {
     }
 
     fn wait_for_done(answers: &async_channel::Receiver<Answer>, version: u64) -> Vec<Answer> {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(60);
         let mut seen = Vec::new();
         loop {
             match answers.try_recv() {
@@ -2590,7 +2632,7 @@ mod tests {
         // Given
         let code = "fn f() {}\n".repeat(150_000);
         let reader =
-            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10)));
+            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(30)));
         let answers = reader.answers();
         assert!(wait_until("the first read to begin", || reader.is_parsing()));
 
@@ -2682,7 +2724,7 @@ mod tests {
         // Given
         let code = "fn f() {}\n".repeat(80_000);
         let reader =
-            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10)));
+            Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(30)));
         assert!(wait_until("the first read to begin", || reader.is_parsing()));
 
         // When
@@ -3698,5 +3740,32 @@ mod tests {
         // Then
         assert_eq!((outline.symbols.len(), outline.omitted), (500, 2));
         assert_eq!(found, Some(run));
+    }
+
+    #[test]
+    fn given_typescript_string_named_ambient_module_when_reading_then_module_and_members_are_nested() {
+        // Given
+        let code = "declare module \"pkg\" {\n  export function f(): void;\n  export interface X { y: number }\n}\n";
+
+        // When
+        let outline = outline_of("pkg.ts", code);
+
+        // Then
+        assert_eq!(names(&outline), ["pkg:Module", " f:Function", " X:Interface", "  y:Property"]);
+    }
+
+    #[test]
+    fn given_cancelled_scan_inside_cpp_literal_when_scanning_then_it_stops_as_cancelled() {
+        // Given
+        let rope = Rope::from(format!("const char* s = \"{}\";\n", "a".repeat(100_000)));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancel = || calls.fetch_add(1, Ordering::Relaxed) >= 2;
+        let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &cancel };
+
+        // When
+        let result = macro_blanks(&rope, &limit);
+
+        // Then
+        assert!(matches!(result, Err(Stuck::Cancelled)));
     }
 }

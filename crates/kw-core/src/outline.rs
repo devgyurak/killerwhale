@@ -740,6 +740,26 @@ mod tests {
     }
 
     #[test]
+    fn given_a_far_identical_declaration_after_a_change_when_finding_then_none_is_chosen() {
+        // Given
+        let before = Outline { symbols: vec![leaf("run", Kind::Function, 10, 20, 30, None)], ..Outline::default() };
+        let wanted = before.identity(0).unwrap();
+        let after = Outline {
+            symbols: vec![
+                leaf("run", Kind::Function, 10, 20, 30, None),
+                leaf("run", Kind::Function, 100, 200, 210, None),
+            ],
+            ..Outline::default()
+        };
+
+        // When
+        let found = after.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(found, None);
+    }
+
+    #[test]
     fn given_a_unique_declaration_after_a_change_when_finding_then_it_is_found_where_it_moved() {
         // Given
         let before = Outline { symbols: vec![leaf("run", Kind::Function, 2, 21, 30, None)], ..Outline::default() };
