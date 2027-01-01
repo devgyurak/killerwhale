@@ -1278,7 +1278,7 @@ fn collect(
             && decl.kind() == "field_declaration"
             && node.kind() == "field_identifier"
             && decl.has_error()
-            && text_of(rope, node.end_byte()..node.end_byte().saturating_add(2).min(rope.len())) == "::"
+            && starts_with_at(rope, node.end_byte(), "::")
         {
             continue;
         }
@@ -1466,10 +1466,21 @@ fn text_of(rope: &Rope, range: Range<usize>) -> String {
     rope.slice(range).to_string()
 }
 
+fn starts_with_at(rope: &Rope, from: usize, word: &str) -> bool {
+    if from > rope.len() || !rope.is_char_boundary(from) {
+        return false;
+    }
+    let mut chars = rope.slice(from..rope.len()).chars();
+    word.chars().all(|wanted| chars.next() == Some(wanted))
+}
+
 fn starts_with_word(rope: &Rope, node: Node<'_>, word: &str) -> bool {
-    let start = node.start_byte();
-    let end = start.saturating_add(word.len());
-    end <= node.end_byte() && end <= rope.len() && text_of(rope, start..end) == word
+    let (start, end) = (node.start_byte(), node.end_byte().min(rope.len()));
+    if start >= end || start > rope.len() || !rope.is_char_boundary(start) || !rope.is_char_boundary(end) {
+        return false;
+    }
+    let mut chars = rope.slice(start..end).chars();
+    word.chars().all(|wanted| chars.next() == Some(wanted))
 }
 
 fn node_text(rope: &Rope, node: Node<'_>) -> String {
@@ -3883,5 +3894,31 @@ mod tests {
 
         // Then
         assert_eq!(names(&outline), ["fps:Variable", "FnArray:Type", "ptr:Variable", "A:Class", " ptrs:Property"]);
+    }
+
+    #[test]
+    fn given_typescript_unicode_identifier_after_let_when_reading_then_kinds_are_read_without_panicking() {
+        // Given
+        let code = "let 서울 = 1;\nconst 부산 = 2;\nlet\t대구 = 3;\n";
+
+        // When
+        let outline = outline_of("names.ts", code);
+
+        // Then
+        assert_eq!(names(&outline), ["서울:Variable", "부산:Constant", "대구:Variable"]);
+    }
+
+    #[test]
+    fn given_cpp_malformed_field_before_multibyte_text_when_reading_then_it_does_not_panic() {
+        // Given
+        let cases = ["class A { int x😀; };\n", "struct S { int a…b; };\n"];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|code| outline_of("broken.hpp", code)).collect();
+
+        // Then
+        assert!(outlines.iter().all(|outline| outline.has_errors));
+        assert!(outlines[0].symbols.iter().any(|symbol| symbol.name == "A"));
+        assert!(outlines[1].symbols.iter().any(|symbol| symbol.name == "S"));
     }
 }
