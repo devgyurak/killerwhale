@@ -414,6 +414,14 @@ impl Shell {
         Some((text, events.first().map_or(NodeState::Unknown, |event| state_of(event.what.group()))))
     }
 
+    /// A saved step, rewritten to the live row of the same result so its current worktree is shown.
+    fn resolved_entry(&self, entry: &Entry, cx: &App) -> Entry {
+        self.news_rows(cx)
+            .into_iter()
+            .find(|row| row.entry().same(entry))
+            .map_or_else(|| entry.clone(), |row| row.entry())
+    }
+
     fn entry_words(&self, entry: &Entry, cx: &App) -> (NodeState, String, bool) {
         let row = Row::from_entry(entry);
         let (state, what, _) = self.told(&row, cx);
@@ -425,10 +433,11 @@ impl Shell {
             return t!("You have looked at everything").to_owned();
         }
         let Some(current) = going.current() else { return String::new() };
+        let current = self.resolved_entry(current, cx);
         let position = going.position().unwrap_or(1);
         let total = going.len();
         let where_ = self.worktree_name(current.workspace(), cx);
-        let what = self.entry_words(current, cx).1;
+        let what = self.entry_words(&current, cx).1;
         if going.is_over() {
             t!(
                 "{position} of {total} · {what} · {where} · no longer there",

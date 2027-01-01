@@ -2392,6 +2392,7 @@ fn given_saved_walk_from_removed_worktree_when_completion_moved_then_its_review_
     let mut desk = desk_with(ui, value, answers_any_digest(Digest { uncommitted: 1, ..Digest::default() }));
     front(&mut desk);
     desk.settle();
+    let line = words(&desk);
 
     // When
     next(&mut desk);
@@ -2402,6 +2403,7 @@ fn given_saved_walk_from_removed_worktree_when_completion_moved_then_its_review_
     });
 
     // Then
+    assert_eq!(line.as_deref(), Some("1 of 1 · Claude Code is done · fix-login"));
     assert_eq!(desk.selected(), "ws_2");
     assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
 }

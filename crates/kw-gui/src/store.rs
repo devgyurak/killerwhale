@@ -421,16 +421,11 @@ impl Store {
         let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id && self.is_shown(w));
         if !self.ui.selected.as_ref().is_some_and(is_there) {
             self.ui.selected = self.state.workspaces.iter().find(|w| self.is_shown(w)).map(|w| w.id.clone());
-            self.view_turn = self.view_turn.wrapping_add(1);
         }
         for id in self.state.workspaces.iter().map(|w| w.id.clone()).collect::<Vec<_>>() {
             let terminals = self.terminals(&id);
             if !terminals.is_empty() || self.ui.layouts.contains_key(&id) {
-                let before = self.ui.layouts.get(&id).cloned();
                 self.ui.layout(&id, &terminals);
-                if self.ui.layouts.get(&id) != before.as_ref() && self.ui.selected.as_ref() == Some(&id) {
-                    self.view_turn = self.view_turn.wrapping_add(1);
-                }
             }
         }
         // Otherwise what is new now could not be told from the rest the next time.

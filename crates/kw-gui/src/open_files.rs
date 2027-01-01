@@ -648,11 +648,7 @@ impl Shell {
                 _ => false,
             };
             let gone: Vec<_> = layout.tabs().filter(|tab| is_gone(&tab.content)).map(|tab| tab.id).collect();
-            let had_gone = !gone.is_empty();
             gone.into_iter().for_each(|tab| layout.close(tab));
-            if had_gone {
-                store.view_turn = store.view_turn.wrapping_add(1);
-            }
             store.save(cx);
         });
     }

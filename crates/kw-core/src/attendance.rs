@@ -181,6 +181,15 @@ impl Going {
             .map(|(_, entry)| entry)
     }
 
+    /// Entries that were already handled.
+    pub fn done(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| self.done.get(*at).copied().unwrap_or(false))
+            .map(|(_, entry)| entry)
+    }
+
     /// Adds entries that came after the snapshot, at the end.
     pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
@@ -382,6 +391,24 @@ impl Attendance {
                 going.extend(carried);
                 going.extend(carried_unknown);
                 going.extend(extra);
+                let done: Vec<Event> = going
+                    .done()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => Some(
+                            events
+                                .iter()
+                                .find(|live| Self::is_same(live, event))
+                                .cloned()
+                                .unwrap_or_else(|| event.clone()),
+                        ),
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect();
+                for event in done {
+                    if !Self::has_same(&self.known, &event) {
+                        self.known.push(event);
+                    }
+                }
                 self.reminder.stage = Stage::Line;
                 self.reminder.going = Some(going);
                 self.reminder.told = Vec::new();
@@ -1629,5 +1656,27 @@ mod tests {
 
         // Then
         assert!(opened.going().is_some_and(|going| going.entries().iter().any(|entry| entry.same(&carried_entry))));
+    }
+    #[test]
+    fn given_saved_walk_with_a_handled_event_when_restored_then_it_is_not_unseen_again() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut going = Going::new(vec![Entry::Event(event.clone())]);
+        going.went_to(&Entry::Event(event.clone()));
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&event), 31 * MINUTE);
+        let unread = opened.unread(std::slice::from_ref(&event));
+        opened.put_off(std::slice::from_ref(&event), &[]);
+
+        // Then
+        assert_eq!(
+            (unread, opened.stage(), opened.news(std::slice::from_ref(&event))),
+            (Vec::new(), Stage::Idle, Vec::new())
+        );
     }
 }
