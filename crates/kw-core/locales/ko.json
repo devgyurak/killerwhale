@@ -1179,7 +1179,7 @@
   "{operation} in progress": "{operation} 진행 중",
   "{passed} of {checked} passed ({share}%)": "{checked}번 중 {passed}번 통과 ({share}%)",
   "{position} of {total} · {what} · {where}": "{total}개 중 {position} · {what} · {where}",
-  "{position} of {total} · {what} · {where} · no longer there": "{total}개 중 {position} · {what} · {where} · 이미 끝남",
+  "{position} of {total} · {what} · {where} · no longer there": "{total}개 중 {position} · {what} · {where} · 더 이상 없음",
   "{programs} not installed": "{programs} 설치되지 않음",
   "{selected} selected": "{selected}자 선택됨",
   "{share}% changed again, {count} reviews": {
