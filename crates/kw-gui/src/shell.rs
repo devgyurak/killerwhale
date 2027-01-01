@@ -1006,6 +1006,21 @@ impl Shell {
             .any(|open| open.workspace == workspace && open.scope == *scope && open.view.read(cx).has_held_draft(cx))
     }
 
+    /// Does the open conflict comparison in any project have a held note?
+    pub(crate) fn held_clash_draft(&self, cx: &App) -> bool {
+        self.clash.as_ref().is_some_and(|clash| clash.reviews().any(|review| review.read(cx).has_held_draft(cx)))
+    }
+
+    /// Refuses to leave or replace the conflict comparison while it holds a note.
+    pub(crate) fn refuse_clash_held_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.held_clash_draft(cx) {
+            self.trouble = Some(t!("The open note waits for its staged row to be checked").into());
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Do the conflict-comparison reviews of the selected project have a held note?
     pub(crate) fn clash_has_held_draft(&self, cx: &App) -> bool {
         let Some(project) = self.store.read(cx).selected().map(|workspace| workspace.project.clone()) else {

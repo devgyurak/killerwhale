@@ -14,7 +14,7 @@ use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
 use crate::ports::TerminalError;
-use crate::sessions::{Sessions, Target, TerminalInput, WorktreeCheck, terminal_failure};
+use crate::sessions::{Paste, Sessions, Target, TerminalInput, WorktreeCheck, terminal_failure};
 
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
@@ -86,9 +86,9 @@ impl Manner {
 }
 
 /// The worktree a review note belongs to, and how the current folder of a live process is resolved to its owner.
-pub type Where<'a> = WorktreeCheck<'a>;
+pub type Where = WorktreeCheck;
 
-fn target<'a>(id: &'a AgentId, front: u32, place: Option<Where<'a>>, manner: Manner) -> Target<'a> {
+fn target<'a>(id: &'a AgentId, front: u32, place: Option<Where>, manner: Manner) -> Target<'a> {
     Target {
         agent: id,
         front,
@@ -116,7 +116,7 @@ fn ready(
     sessions: &Arc<Sessions>,
     id: &AgentId,
     manner: Manner,
-    place: Option<Where<'_>>,
+    place: Option<Where>,
 ) -> Result<(Agent, TerminalInput, u32), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
@@ -126,8 +126,8 @@ fn ready(
     }
     if let Some(place) = place {
         let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet"))?;
-        match (place.owner)(&cwd) {
-            Some(workspace) if workspace == *place.workspace => {}
+        match place.owner.owner(&cwd) {
+            Some(workspace) if workspace == place.workspace => {}
             Some(_) => return Err(conflict("belongs to another worktree now")),
             None => return Err(conflict("belongs to no verifiable worktree now")),
         }
@@ -140,6 +140,9 @@ fn ready(
             return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal"));
         }
         _ => {}
+    }
+    if sessions.input_unknown(&session) {
+        return Err(conflict("has a partial paste on its input line; look at its terminal"));
     }
     // What was looked at and what is typed into is the same run of the terminal, also if somebody restarts it now.
     let input = sessions.input(&session)?;
@@ -156,7 +159,7 @@ fn free(
     sessions: &Arc<Sessions>,
     id: &AgentId,
     manner: Manner,
-    place: Option<Where<'_>>,
+    place: Option<Where>,
 ) -> Result<(Agent, TerminalInput, u32), Failure> {
     let (agent, input, front) = ready(sessions, id, manner, place)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
@@ -203,7 +206,7 @@ impl Prompts {
         sessions: &Arc<Sessions>,
         id: &AgentId,
         text: &str,
-        place: Option<Where<'_>>,
+        place: Option<Where>,
         unsure: bool,
     ) -> Result<(), Unsent> {
         let manner = if unsure { Manner::ReviewUnsure } else { Manner::Review };
@@ -229,17 +232,18 @@ impl Prompts {
         id: &AgentId,
         text: &str,
         manner: Manner,
-        place: Option<Where<'_>>,
+        place: Option<Where>,
         wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
-        let _turn = self.turn(free(sessions, id, manner, place).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let _turn =
+            self.turn(free(sessions, id, manner, place.clone()).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
         let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
         // After `wanted`, which can take long: the agent may ask something since.
-        let (_, input, front) = free(sessions, id, manner, place).map_err(not_typed)?;
+        let (_, input, front) = free(sessions, id, manner, place.clone()).map_err(not_typed)?;
         if matches!(manner, Manner::Review | Manner::ReviewUnsure) && !input.bracketed_paste().map_err(not_typed)? {
             return Err(not_typed(Failure::new(
                 FailureKind::Conflict,
@@ -249,13 +253,24 @@ impl Prompts {
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
         if manner.needs_free_line() {
-            let target = target(id, front, place, manner);
-            let pasted = input.paste_untouched(&target, untouched - 1, &bytes).map_err(not_typed)?;
-            if !pasted {
-                return Err(not_typed(Failure::new(
-                    FailureKind::Conflict,
-                    format!("agent {id} is busy, or somebody is typing there"),
-                )));
+            let target = target(id, front, place.clone(), manner);
+            match input.paste_untouched_status(&target, untouched - 1, &bytes).map_err(not_typed)? {
+                Paste::All => {}
+                Paste::Rejected => {
+                    return Err(not_typed(Failure::new(
+                        FailureKind::Conflict,
+                        format!("agent {id} is busy, or somebody is typing there"),
+                    )));
+                }
+                Paste::Partial => {
+                    return Err(Unsent {
+                        failure: Failure::new(
+                            FailureKind::Conflict,
+                            format!("only part of the text may have reached agent {id}; look at its terminal"),
+                        ),
+                        text: Text::Typed,
+                    });
+                }
             }
         } else {
             input.write_whole(&bytes).map_err(not_typed)?;
@@ -274,7 +289,7 @@ impl Prompts {
         let agent = loop {
             let shown = input.output_count();
             let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
-            let (agent, now, front) = ready(sessions, id, manner, place).map_err(typed)?;
+            let (agent, now, front) = ready(sessions, id, manner, place.clone()).map_err(typed)?;
             if !now.is_same_run(&input) {
                 return Err(conflict("the terminal was restarted"));
             }
@@ -283,7 +298,7 @@ impl Prompts {
             {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            let target = target(id, front, place, manner);
+            let target = target(id, front, place.clone(), manner);
             match input.submit_untouched(&target, untouched, |line| !has_news(shown) && is_ours(line)) {
                 Ok(true) => break agent,
                 Ok(false) if has_news(shown) && Instant::now() < until => drop(permit),
@@ -293,7 +308,7 @@ impl Prompts {
                 }
                 Ok(false) => {
                     // It may have begun to ask something just now, or moved to another process.
-                    ready(sessions, id, manner, place).map_err(typed)?;
+                    ready(sessions, id, manner, place.clone()).map_err(typed)?;
                     return Err(conflict("somebody is typing there, too, or the agent is no longer in front"));
                 }
                 // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
@@ -324,11 +339,11 @@ impl Prompts {
         while let Some(permit) = is_silent().then(look).flatten()
             && is_silent()
         {
-            let Ok((_, now, front)) = ready(sessions, id, manner, place) else { break };
+            let Ok((_, now, front)) = ready(sessions, id, manner, place.clone()) else { break };
             if !now.is_same_run(&input) {
                 break;
             }
-            let target = target(id, front, place, manner);
+            let target = target(id, front, place.clone(), manner);
             match input.submit_untouched(&target, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
                 Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),
                 // The program has not read since, so it has not lost the first one either.

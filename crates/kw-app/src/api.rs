@@ -611,6 +611,10 @@ pub enum Request {
     FindAgents,
     /// Which agents are installed.
     InstalledAgents,
+    /// Which agents are installed when the login shell starts in this workspace's start folder.
+    InstalledAgentsIn {
+        workspace: WorkspaceId,
+    },
     /// Whether our entries are in the settings of the agents.
     Hooks,
     /// Adds them to one of these, or takes them out. Only for the user.

@@ -49,7 +49,7 @@ use crate::ports::{
 use crate::prompts::{Manner, Prompts, Where};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
-use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
+use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput, WorkspaceOracle};
 use crate::settings::Preferences;
 use crate::teams::Teams;
 use crate::ui::Window;
@@ -68,6 +68,79 @@ struct View {
     projects: Vec<Project>,
     workspaces: Vec<Workspace>,
     archives: Vec<Archive>,
+}
+
+/// Read-only, git-aware live-folder ownership bound to the engine's current workspace list.
+struct LiveOwner {
+    view: Arc<RwLock<Arc<View>>>,
+    git: Arc<dyn Git>,
+    files: Arc<dyn Files>,
+}
+
+impl WorkspaceOracle for LiveOwner {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId> {
+        let real = self.files.canonicalize_lossy(dir).ok()?;
+        let view = self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let owner_in = |workspaces: &[Workspace]| -> Option<Workspace> {
+            let is_respelled = |workspace: &&Workspace| {
+                workspace.present
+                    && !workspace.path.contains(&real)
+                    && workspace.path.may_have_contained(&real, workspace.ignores_case)
+                    && self.files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now.contains(&real))
+            };
+            let found = workspaces.iter().filter(is_respelled).chain(project::owner(&real, workspaces));
+            found.max_by_key(|workspace| (workspace.present, workspace.path.as_path().components().count())).cloned()
+        };
+        let known = owner_in(&view.workspaces);
+        let is_plain = |workspace: &Workspace| {
+            view.projects.iter().any(|p| p.id == workspace.project && p.kind != ProjectKind::Git)
+        };
+        let place = match self.git.locate(&real) {
+            Ok(place) => place,
+            Err(GitError::NotARepository(_)) => return known.filter(is_plain).map(|workspace| workspace.id),
+            Err(_) => return None,
+        };
+        let Some(top) = place.toplevel.clone() else {
+            return known.filter(is_plain).map(|workspace| workspace.id);
+        };
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let found_project = project_of(&*self.git, &*self.files, &view.projects, &place);
+        let is_other_folder = |workspace: &Workspace| {
+            let now = self.files.identity(workspace.path.as_path());
+            now.is_some() && workspace.identity.is_some() && now != workspace.identity
+        };
+        let is_of_other = |workspace: &Workspace| found_project.is_some_and(|project| project.id != workspace.project);
+        let is_replaced = |workspace: &Workspace| {
+            workspace.path.may_have_been(&top, workspace.ignores_case)
+                && (is_of_other(workspace) || is_other_folder(workspace))
+        };
+        let is_part = |workspace: &Workspace| {
+            top.may_have_contained(&workspace.path, workspace.ignores_case)
+                && !workspace.path.may_have_been(&top, workspace.ignores_case)
+        };
+        let is_stale = |workspace: &&Workspace| {
+            workspace.present && is_git(&workspace.project) && (is_part(workspace) || is_replaced(workspace))
+        };
+        let stale: Vec<_> = view
+            .workspaces
+            .iter()
+            .filter(|workspace| workspace.path.may_have_contained(&real, workspace.ignores_case))
+            .filter(is_stale)
+            .collect();
+        let is_listed = |id: &ProjectId| {
+            view.workspaces
+                .iter()
+                .any(|workspace| workspace.present && workspace.path == top && workspace.project == *id)
+        };
+        let unlisted = found_project.map(|project| &project.id).is_some_and(|id| !is_listed(id));
+        if !stale.is_empty() || unlisted {
+            return None;
+        }
+        let workspace = owner_in(&view.workspaces)?;
+        let now = self.files.identity(workspace.path.as_path())?;
+        let was = workspace.identity.as_ref()?;
+        (&now == was).then_some(workspace.id)
+    }
 }
 
 /// A program that may not keep the computer awake has ended by then.
@@ -105,7 +178,7 @@ pub struct Parts {
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
-    view: RwLock<Arc<View>>,
+    view: Arc<RwLock<Arc<View>>>,
     sessions: Arc<Sessions>,
     prompts: Prompts,
     teams: Teams,
@@ -210,7 +283,7 @@ impl Engine {
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
-            view: RwLock::new(Arc::new(stored)),
+            view: Arc::new(RwLock::new(Arc::new(stored))),
             sessions,
             prompts: Prompts::default(),
             teams,
@@ -436,13 +509,9 @@ impl Engine {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
     }
 
-    /// Workspace of a live folder by the same git-aware rule as a scan, refusing a folder whose identity cannot be
-    /// verified. Unlisted worktrees are refreshed into the view by the scan rule, so they no longer match their parent.
-    fn live_owner(&self, dir: &Path) -> Option<WorkspaceId> {
-        let workspace = self.sure_owner_of(dir).ok().flatten().flatten()?;
-        let now = self.files.identity(workspace.path.as_path())?;
-        let was = workspace.identity.as_ref()?;
-        (&now == was).then_some(workspace.id)
+    /// Read-only live-folder ownership oracle bound to the current workspace list.
+    fn live_owner(&self) -> Arc<dyn WorkspaceOracle> {
+        Arc::new(LiveOwner { view: self.view.clone(), git: self.git.clone(), files: self.files.clone() })
     }
 
     /// None when git fails, which tells nothing about the folder.
@@ -703,8 +772,7 @@ impl Engine {
                             format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
                         ));
                     };
-                    let owner = |dir: &Path| self.live_owner(dir);
-                    let place = Where { workspace, owner: &owner };
+                    let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
                     match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
                         Ok(()) => return Ok(session),
                         Err(unsent)
@@ -1391,8 +1459,7 @@ impl Engine {
                 let Some(workspace) = workspace.as_ref() else {
                     return Err(Failure::new(FailureKind::Invalid, "a review note needs its worktree"));
                 };
-                let owner = |dir: &Path| self.live_owner(dir);
-                let place = Where { workspace, owner: &owner };
+                let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
                 self.prompts.send_review(&self.sessions, &agent, &text, Some(place), unsure)?;
                 self.note_review(&agent);
                 Reply::Done
@@ -1406,6 +1473,11 @@ impl Engine {
                 Reply::Done
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::InstalledAgentsIn { workspace } => {
+                let workspace = self.workspace(&workspace)?;
+                let dir = self.real(&self.start_dir(&workspace))?;
+                Reply::Installed(self.programs.installed_in(&dir))
+            }
             Request::Hooks => Reply::Hooks(self.programs.hooks()),
             Request::SetHooks { kind, installed } => {
                 self.check_user(caller, "change the settings of agents")?;

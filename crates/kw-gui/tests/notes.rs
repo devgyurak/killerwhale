@@ -136,6 +136,10 @@ fn starts_agent(request: &Request) -> bool {
     matches!(request, Request::StartAgentWithNotes(_))
 }
 
+fn asks_installed_in(request: &Request) -> bool {
+    matches!(request, Request::InstalledAgentsIn { workspace } if *workspace == WorkspaceId::new("ws_2"))
+}
+
 fn starts_agent_without_notes(request: &Request) -> bool {
     matches!(request, Request::StartAgent(_))
 }
@@ -1463,6 +1467,47 @@ fn given_note_when_starting_a_new_agent_then_the_note_is_held_by_its_identity() 
     let requests = desk.daemon.requests.lock().unwrap();
     let launched = requests.iter().any(|request| launches_note(request, &text_of(&note(3, 3, "Once"))));
     assert!(launched);
+}
+
+fn start_folder_answers(request: &Request, asked: &WorkspaceId, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgentsIn { workspace } if *workspace == *asked => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::InstalledAgents => Some(Ok(Reply::Installed(Vec::new()))),
+        Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        _ => None,
+    }
+}
+
+#[test]
+fn given_agent_found_only_in_the_worktrees_start_folder_when_starting_from_a_note_then_it_is_offered() {
+    // Given
+    let workspace = WorkspaceId::new("ws_2");
+    let asked_workspace = workspace.clone();
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    let mut desk = changed_with(
+        selected("ws_2"),
+        several(),
+        versions,
+        Arc::new(move |request| start_folder_answers(request, &asked_workspace, &new)),
+    );
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Once");
+    collect(&mut desk);
+    desk.settle();
+
+    // When
+    desk.does(StartWithNotes(workspace));
+    desk.asked("the worktree's installed agents", asks_installed_in);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the launch", starts_agent);
+    let requests = desk.daemon.requests.lock().unwrap();
+    assert!(!requests.iter().any(|request| matches!(request, Request::InstalledAgents)), "{requests:?}");
 }
 
 #[test]

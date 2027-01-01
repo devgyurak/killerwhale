@@ -41,10 +41,27 @@ struct Live {
     saved_at: u64,
     /// How often somebody has typed something.
     typed: u64,
+    /// A guarded paste is queued or being written; its bytes are reserved in the draft and automated sends stay out.
+    pasting: bool,
+    /// A partial paste left the input line unknown until the user clears it.
+    unknown: bool,
+    /// The draft before the reserved paste bytes, to roll back a rejected paste.
+    paste_before: Draft,
+    /// What the user typed while the reserved paste was in flight, to roll back a rejected paste.
+    typed_during: Vec<u8>,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
     /// Somebody has ended it before the daemon did.
     is_stopped: bool,
+}
+
+/// What became of a guarded paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paste {
+    All,
+    Rejected,
+    /// Some bytes may have reached the terminal; its input line is unknown until the user clears it.
+    Partial,
 }
 
 #[derive(Default)]
@@ -377,7 +394,20 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder, is_stopped: false });
+                    table.live.insert(
+                        id,
+                        Live {
+                            terminal,
+                            saved_at: 0,
+                            typed: 0,
+                            pasting: false,
+                            unknown: false,
+                            paste_before: Draft::default(),
+                            typed_during: Vec::new(),
+                            folder,
+                            is_stopped: false,
+                        },
+                    );
                 }
                 Ok(session)
             }
@@ -636,6 +666,12 @@ impl Sessions {
                 }
             }
         }
+        if only_if.is_none() && is_ctrl_c(bytes) {
+            live.unknown = false;
+        }
+        if only_if.is_none() && live.pasting {
+            live.typed_during.extend_from_slice(bytes);
+        }
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
@@ -656,14 +692,22 @@ impl Sessions {
         Ok(true)
     }
 
-    /// Text typed now would be mixed with what somebody is writing.
+    /// Text typed now would be mixed with what somebody is writing, or a partial paste left the line unknown.
     pub fn has_draft(&self, id: &SessionId) -> bool {
-        self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
+        let table = self.table();
+        table.live.get(id).is_some_and(|live| live.unknown || live.pasting)
+            || table.drafts.get(id).is_some_and(|draft| !draft.is_empty())
+    }
+
+    /// Did a partial paste leave the input line unknown?
+    pub fn input_unknown(&self, id: &SessionId) -> bool {
+        self.table().live.get(id).is_some_and(|live| live.unknown)
     }
 
     /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked. The
-    /// delivery guard is checked by the terminal writer before writing, and the sessions lock is released while waiting
-    /// for its result.
+    /// delivery guard is checked by the terminal writer before writing, the sessions lock is released while waiting for
+    /// its result, the paste bytes are reserved in the draft while in flight so user typing stays after them, and a
+    /// rejected paste rolls the reservation back.
     pub(crate) fn paste_untouched(
         self: &Arc<Self>,
         id: &SessionId,
@@ -672,57 +716,81 @@ impl Sessions {
         verified_cwd: Option<&Path>,
         typed: u64,
         bytes: &[u8],
-    ) -> Result<bool, TerminalError> {
-        let interrupt = self.agents.id_at(id, terminal.foreground());
+    ) -> Result<Paste, TerminalError> {
         let receipt = {
-            let table = self.table();
+            let mut table = self.table();
             let now_front = terminal.foreground();
             let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
             let draft = table.drafts.get(id).cloned().unwrap_or_default();
+            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste) else {
+                return Ok(Paste::Rejected);
+            };
             let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
                 return Err(TerminalError::Ended);
             };
-            if !bound || live.typed != typed || !draft.is_empty() {
-                return Ok(false);
+            if !bound || live.typed != typed || !draft.is_empty() || live.pasting || live.unknown {
+                return Ok(Paste::Rejected);
             }
-            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste) else {
-                return Ok(false);
+            let receipt = terminal.write_guarded(bytes, delivery)?;
+            let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                receipt.cancel();
+                return Err(TerminalError::Ended);
             };
-            terminal.write_guarded(bytes, delivery)?
+            live.pasting = true;
+            live.paste_before = draft.clone();
+            live.typed_during.clear();
+            let mut reserved = draft;
+            reserved.type_in(bytes);
+            if reserved == Draft::default() {
+                table.drafts.remove(id);
+            } else {
+                table.drafts.insert(id.clone(), reserved);
+            }
+            receipt
         };
-        let Some(outcome) = receipt.wait(std::time::Duration::from_secs(10)) else {
-            return Err(TerminalError::InputFull);
-        };
-        match outcome {
-            Ok(Delivered::All) => {}
-            Ok(Delivered::Rejected | Delivered::Partial) => return Ok(false),
-            Err(e) => return Err(e),
+        let outcome = receipt.wait(std::time::Duration::from_secs(10));
+        if outcome.is_none() {
+            receipt.cancel();
         }
         let mut table = self.table();
-        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
-        if !draft.is_empty() {
-            return Ok(false);
-        }
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if live.typed != typed {
-            return Ok(false);
+        live.pasting = false;
+        let rejected = matches!(outcome, Some(Ok(Delivered::Rejected)) | Some(Err(TerminalError::InputFull)));
+        if matches!(outcome, None | Some(Ok(Delivered::Partial))) {
+            live.unknown = true;
+            live.paste_before = Draft::default();
+            live.typed_during.clear();
+            return Ok(Paste::Partial);
+        }
+        if rejected {
+            let mut back = std::mem::take(&mut live.paste_before);
+            let during = std::mem::take(&mut live.typed_during);
+            back.type_in(&during);
+            if back == Draft::default() {
+                table.drafts.remove(id);
+            } else {
+                table.drafts.insert(id.clone(), back);
+            }
+            return Ok(Paste::Rejected);
+        }
+        if let Some(Err(e)) = outcome {
+            live.paste_before = Draft::default();
+            live.typed_during.clear();
+            return Err(e);
         }
         live.typed += 1;
-        draft.type_in(bytes);
-        if draft == Draft::default() {
-            table.drafts.remove(id);
-        } else {
-            table.drafts.insert(id.clone(), draft);
-        }
+        live.paste_before = Draft::default();
+        live.typed_during.clear();
         drop(table);
-        if is_interrupt(bytes)
-            && let Some(target) = interrupt.as_ref()
-        {
-            self.agents.interrupt_agent(target, is_ctrl_c(bytes));
+        if is_interrupt(bytes) {
+            let target = self.agents.id_at(id, terminal.foreground());
+            if let Some(target) = target.as_ref() {
+                self.agents.interrupt_agent(target, is_ctrl_c(bytes));
+            }
         }
-        Ok(true)
+        Ok(Paste::All)
     }
 
     fn delivery(
@@ -740,7 +808,7 @@ impl Sessions {
             agent: target.agent.clone(),
             front: target.front,
             harness,
-            worktree: target.worktree.map(|_| verified_cwd.map(Path::to_path_buf)),
+            worktree: target.worktree.clone().map(|worktree| (worktree, verified_cwd.map(Path::to_path_buf))),
             checks_asking: target.checks_asking,
             needs_paste,
         }))
@@ -1177,20 +1245,39 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
 /// Decides by the terminal and what is on its input line.
 type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
 
+/// Resolves the workspace a live folder belongs to by git-aware ownership.
+pub trait WorkspaceOracle: Send + Sync {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId>;
+}
+
+struct OwnerFn<F>(F);
+
+impl<F: Fn(&Path) -> Option<WorkspaceId> + Send + Sync> WorkspaceOracle for OwnerFn<F> {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId> {
+        (self.0)(dir)
+    }
+}
+
 /// The worktree a review note belongs to, and how a live folder resolves to its owner.
-#[derive(Clone, Copy)]
-pub struct WorktreeCheck<'a> {
-    pub workspace: &'a WorkspaceId,
-    pub owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>,
+#[derive(Clone)]
+pub struct WorktreeCheck {
+    pub workspace: WorkspaceId,
+    pub owner: Arc<dyn WorkspaceOracle>,
+}
+
+impl WorktreeCheck {
+    pub fn new(workspace: WorkspaceId, owner: impl Fn(&Path) -> Option<WorkspaceId> + Send + Sync + 'static) -> Self {
+        Self { workspace, owner: Arc::new(OwnerFn(owner)) }
+    }
 }
 
 /// The agent, foreground group, and worktree a guarded write is bound to.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Target<'a> {
     pub agent: &'a AgentId,
     /// Foreground process group checked before the key; the terminal must still have it in front.
     pub front: u32,
-    pub worktree: Option<WorktreeCheck<'a>>,
+    pub worktree: Option<WorktreeCheck>,
     /// Refuse an agent that may be asking something, as `ready` did.
     pub checks_asking: bool,
     /// The paste needs bracketed paste mode, checked again by the queued writer.
@@ -1219,7 +1306,7 @@ fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>, ve
     if !agents.is_in_front(&agent, now_front) {
         return false;
     }
-    match (target.worktree, verified_cwd, agents.live_cwd(&agent)) {
+    match (&target.worktree, verified_cwd, agents.live_cwd(&agent)) {
         (Some(_), Some(verified), Some(now)) => verified == now,
         (Some(_), _, _) => false,
         (None, _, _) => true,
@@ -1234,8 +1321,8 @@ struct BoundDelivery {
     front: u32,
     /// The harness process and start time the write belongs to.
     harness: (u32, Option<u64>),
-    /// Outer None: no worktree check; inner None: worktree needed but not verified.
-    worktree: Option<Option<PathBuf>>,
+    /// No check, or the worktree rule with the verified folder path (None when it could not be verified).
+    worktree: Option<(WorktreeCheck, Option<PathBuf>)>,
     checks_asking: bool,
     needs_paste: bool,
 }
@@ -1260,8 +1347,11 @@ impl Delivery for BoundDelivery {
             return false;
         }
         match &self.worktree {
-            Some(Some(path)) => agents.live_cwd(&agent).as_ref() == Some(path),
-            Some(None) => false,
+            Some((worktree, Some(path))) => {
+                agents.live_cwd(&agent).as_ref() == Some(path)
+                    && worktree.owner.owner(path).as_ref() == Some(&worktree.workspace)
+            }
+            Some(_) => false,
             None => true,
         }
     }
@@ -1282,20 +1372,24 @@ impl TerminalInput {
 
     /// Resolves the live folder against the target's worktree outside the sessions lock.
     fn verified_cwd(&self, target: &Target<'_>) -> Option<Option<PathBuf>> {
-        let Some(worktree) = target.worktree else { return Some(None) };
+        let Some(worktree) = target.worktree.as_ref() else { return Some(None) };
         let agent = self.sessions.agents().get(target.agent).ok()?;
         let cwd = self.sessions.agents().live_cwd(&agent)?;
-        let owner = (worktree.owner)(&cwd)?;
-        (owner == *worktree.workspace).then_some(Some(cwd))
+        let owner = worktree.owner.owner(&cwd)?;
+        (owner == worktree.workspace).then_some(Some(cwd))
     }
 
     /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
-    /// is still empty, and nobody typed since `typed`.
-    pub fn paste_untouched(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
-        let Some(verified) = self.verified_cwd(target) else { return Ok(false) };
+    /// is still empty, and nobody typed since `typed`, telling whether all, none, or only part may have been written.
+    pub fn paste_untouched_status(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<Paste, Failure> {
+        let Some(verified) = self.verified_cwd(target) else { return Ok(Paste::Rejected) };
         self.sessions
             .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes)
             .map_err(terminal_failure)
+    }
+
+    pub fn paste_untouched(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
+        Ok(self.paste_untouched_status(target, typed, bytes)? == Paste::All)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -1350,7 +1444,7 @@ impl TerminalInput {
     ) -> Result<bool, TerminalError> {
         let Some(verified) = self.verified_cwd(target) else { return Ok(false) };
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        let guard = KeyCheck { target: *target, verified_cwd: verified.as_deref(), allows: &is_untouched };
+        let guard = KeyCheck { target: target.clone(), verified_cwd: verified.as_deref(), allows: &is_untouched };
         self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(guard))
     }
 

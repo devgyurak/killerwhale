@@ -82,17 +82,22 @@ enum Request {
 struct Waiting {
     outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
     ready: Condvar,
+    cancelled: AtomicBool,
 }
 
 impl Waiting {
     fn new() -> Self {
-        Self { outcome: Mutex::new(None), ready: Condvar::new() }
+        Self { outcome: Mutex::new(None), ready: Condvar::new(), cancelled: AtomicBool::new(false) }
     }
 
     fn set(&self, outcome: Result<Delivered, TerminalError>) {
         let mut slot = lock(&self.outcome);
         *slot = Some(outcome);
         self.ready.notify_all();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -104,6 +109,10 @@ impl DeliveryReceipt for Waiting {
             .wait_timeout_while(slot, timeout, |outcome| outcome.is_none())
             .unwrap_or_else(PoisonError::into_inner);
         slot.clone()
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -330,24 +339,58 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
     shared.has_reader.store(false, Ordering::SeqCst);
 }
 
-fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, until: Instant) -> bool {
+/// Why a bounded wait for the terminal stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    Ready,
+    TimedOut,
+    Closed,
+}
+
+fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, until: Instant) -> Waited {
     loop {
         let now = Instant::now();
         if now >= until {
-            return false;
+            return Waited::TimedOut;
         }
         let left = until - now;
         let timeout =
             Timespec { tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX), tv_nsec: left.subsec_nanos().into() };
         let mut fds = [PollFd::new(&shared.master, interest), PollFd::new(woken, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => return false,
-            Ok(_) if !fds[1].revents().is_empty() => return false,
-            Ok(_) => return true,
+            Ok(0) => return Waited::TimedOut,
+            Ok(_) if !fds[1].revents().is_empty() => return Waited::Closed,
+            Ok(_) => return Waited::Ready,
             Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return false,
+            Err(_) => return Waited::Closed,
         }
     }
+}
+
+/// None when the queued write may proceed. Cancelled, expired, or no longer allowed writes stop before the next bytes:
+/// timeout before any byte is `InputFull`, after some bytes it is `Partial`, and a refused guard is `Rejected`.
+fn stopped_before_write(
+    reply: Option<&Arc<Waiting>>,
+    deadline: Option<Instant>,
+    delivery: Option<&Arc<dyn Delivery>>,
+    now: Instant,
+    total: usize,
+    remaining: usize,
+) -> Option<Result<Delivered, TerminalError>> {
+    let cancelled = reply.is_some_and(|reply| reply.cancelled());
+    let expired = deadline.is_some_and(|until| now >= until);
+    if cancelled || expired {
+        return Some(if remaining == total { Err(TerminalError::InputFull) } else { Ok(Delivered::Partial) });
+    }
+    if delivery.is_some_and(|delivery| !delivery.allowed()) {
+        return Some(Ok(if remaining == total { Delivered::Rejected } else { Delivered::Partial }));
+    }
+    None
+}
+
+/// Only an ended terminal stops the writer thread; a timed-out guarded write leaves it running for later input.
+fn stops_writer(outcome: &Result<Delivered, TerminalError>) -> bool {
+    matches!(outcome, Err(TerminalError::Ended))
 }
 
 fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
@@ -356,22 +399,32 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
         let mut rest = queued.bytes.as_slice();
         let mut outcome = Ok(Delivered::All);
         while !rest.is_empty() {
-            if queued.delivery.as_ref().is_some_and(|delivery| !delivery.allowed()) {
-                outcome = Ok(if rest.len() == total { Delivered::Rejected } else { Delivered::Partial });
+            if let Some(stop) = stopped_before_write(
+                queued.reply.as_ref(),
+                queued.deadline,
+                queued.delivery.as_ref(),
+                Instant::now(),
+                total,
+                rest.len(),
+            ) {
+                outcome = stop;
                 break;
             }
             match rustix::io::write(&shared.master, rest) {
                 Ok(size) => rest = &rest[size..],
                 Err(rustix::io::Errno::AGAIN) => {
-                    let ready = match queued.deadline {
+                    let waited = match queued.deadline {
                         Some(until) => wait_ready_before(shared, woken, PollFlags::OUT, until),
-                        None => wait_ready(shared, woken, PollFlags::OUT),
+                        None if wait_ready(shared, woken, PollFlags::OUT) => Waited::Ready,
+                        None => Waited::Closed,
                     };
-                    if !ready {
-                        outcome = if rest.len() == total && queued.deadline.is_some() {
-                            Err(TerminalError::InputFull)
-                        } else if rest.len() == total {
-                            Err(TerminalError::Ended)
+                    if waited != Waited::Ready {
+                        outcome = if rest.len() == total {
+                            if waited == Waited::TimedOut {
+                                Err(TerminalError::InputFull)
+                            } else {
+                                Err(TerminalError::Ended)
+                            }
                         } else {
                             Ok(Delivered::Partial)
                         };
@@ -386,10 +439,10 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
             }
         }
         shared.input.pending.fetch_sub(total, Ordering::AcqRel);
+        let fatal = stops_writer(&outcome);
         if let Some(reply) = queued.reply {
-            let failed = outcome.is_err();
-            reply.set(outcome.clone());
-            if failed {
+            reply.set(outcome);
+            if fatal {
                 return;
             }
         } else if outcome.is_err() {
@@ -937,5 +990,76 @@ mod tests {
         // Then
         end(shared, &mut child);
         assert_eq!(has_output, reading);
+    }
+
+    struct Allowed(bool);
+
+    impl Delivery for Allowed {
+        fn allowed(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn given_cancelled_guarded_write_when_checked_then_it_stops_before_its_first_byte() {
+        // Given
+        let reply = Arc::new(Waiting::new());
+        reply.cancel();
+
+        // When
+        let stop = stopped_before_write(Some(&reply), None, None, Instant::now(), 6, 6);
+        let part = stopped_before_write(Some(&reply), None, None, Instant::now(), 6, 2);
+
+        // Then
+        assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_expired_guarded_write_when_checked_then_it_stops_before_its_first_byte() {
+        // Given
+        let now = Instant::now();
+
+        // When
+        let stop = stopped_before_write(None, Some(now), None, now, 6, 6);
+        let part = stopped_before_write(None, Some(now), None, now, 6, 2);
+
+        // Then
+        assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_delivery_guard_when_checked_then_refusal_is_rejected_and_allowed_proceeds() {
+        // Given
+        let denied: Arc<dyn Delivery> = Arc::new(Allowed(false));
+        let allowed: Arc<dyn Delivery> = Arc::new(Allowed(true));
+        let now = Instant::now();
+        let until = now + Duration::from_secs(5);
+
+        // When
+        let refused = stopped_before_write(None, Some(until), Some(&denied), now, 6, 6);
+        let part = stopped_before_write(None, Some(until), Some(&denied), now, 6, 2);
+        let go = stopped_before_write(None, Some(until), Some(&allowed), now, 6, 6);
+
+        // Then
+        assert!(matches!(refused, Some(Ok(Delivered::Rejected))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+        assert!(go.is_none());
+    }
+
+    #[test]
+    fn given_recoverable_write_outcome_when_deciding_the_writer_then_it_keeps_running() {
+        // Given
+        let recoverable =
+            [Err(TerminalError::InputFull), Ok(Delivered::Partial), Ok(Delivered::Rejected), Ok(Delivered::All)];
+
+        // When
+        let keeps_running = recoverable.iter().all(|outcome| !stops_writer(outcome));
+        let stops = stops_writer(&Err(TerminalError::Ended));
+
+        // Then
+        assert!(keeps_running);
+        assert!(stops);
     }
 }

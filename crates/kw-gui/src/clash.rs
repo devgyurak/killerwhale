@@ -62,6 +62,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_clash_held_draft(cx) {
+            return;
+        }
         let Some(project) = self.store.read(cx).selected().map(|selected| selected.project.clone()) else { return };
         let since = || Scope::Since(Some(base.to_owned()));
         let mut sides = vec![(self.worktree_name(own, cx), own.clone(), since())];
@@ -139,6 +142,9 @@ impl Shell {
         let palette = Palette::get(cx);
         let back = self.button("back-to-merges", t!("\u{2039} Merge order"), false, cx);
         let back = back.on_click(cx.listener(|shell, _, _, cx| {
+            if shell.refuse_clash_held_draft(cx) {
+                return;
+            }
             shell.clash = None;
             shell.watch_tree(cx);
             cx.notify();

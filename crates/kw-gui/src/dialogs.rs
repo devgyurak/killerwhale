@@ -518,13 +518,26 @@ impl Shell {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
-        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes, offered: None }, window, cx);
+        self.show(
+            Modal::Agent { workspace: workspace.clone(), kinds: Vec::new(), chosen: 0, prompt, notes, offered: None },
+            window,
+            cx,
+        );
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
-        let installed = off_thread(move || backend.request(Request::InstalledAgents));
+        let scoped = backend.clone();
+        let asked = workspace.clone();
+        let installed = off_thread(move || scoped.request(Request::InstalledAgentsIn { workspace: asked }));
         cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
+            let found = match installed.recv().await {
+                Ok(Ok(Reply::Installed(found))) => found,
+                _ => {
+                    let old = off_thread(move || backend.request(Request::InstalledAgents));
+                    let Ok(Ok(Reply::Installed(found))) = old.recv().await else { return };
+                    found
+                }
+            };
             let _ = shell.update(cx, |shell, cx| {
                 let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).settings.starts_with);
                 if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {

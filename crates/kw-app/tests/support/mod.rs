@@ -5,12 +5,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use kw_app::ports::{
-    Attachment, Change, Clock, Files, HeldFolder, Ids, NoticeSink, Process, Processes, Screens, Store, StoreError,
-    Terminal, TerminalError, TerminalSpec, TerminalUse, Terminals,
+    Attachment, Change, Clock, Delivered, Delivery, DeliveryReceipt, Files, HeldFolder, Ids, NoticeSink, Process,
+    Processes, Screens, Store, StoreError, Terminal, TerminalError, TerminalSpec, TerminalUse, Terminals,
 };
 use kw_core::id::SessionId;
 use kw_core::path::CanonicalPath;
@@ -261,6 +261,72 @@ pub struct FakeTerminals {
     pub while_looking: Arc<Mutex<Option<Hook>>>,
     /// How much the programs have written.
     pub output: Arc<AtomicU64>,
+    /// Guarded writes wait in `guarded` until the test settles them.
+    pub defer_guarded: Arc<AtomicBool>,
+    /// Guarded writes queued while `defer_guarded` is on.
+    pub guarded: Arc<Mutex<VecDeque<HeldGuarded>>>,
+}
+
+/// A guarded write that a test releases when it chooses.
+pub struct HeldGuarded {
+    bytes: Vec<u8>,
+    delivery: Arc<dyn Delivery>,
+    receipt: Arc<HeldReceipt>,
+    typed: Arc<Mutex<Vec<u8>>>,
+}
+
+impl HeldGuarded {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Checks the guard now and writes all or nothing, as the terminal writer does when it reaches the write.
+    pub fn settle(&self) {
+        if self.delivery.allowed() {
+            self.typed.lock().unwrap().extend_from_slice(&self.bytes);
+            self.receipt.set(Ok(Delivered::All));
+        } else {
+            self.receipt.set(Ok(Delivered::Rejected));
+        }
+    }
+
+    /// Writes only the first `written` bytes before the program stops reading.
+    pub fn settle_partly(&self, written: usize) {
+        let written = written.min(self.bytes.len());
+        self.typed.lock().unwrap().extend_from_slice(&self.bytes[..written]);
+        self.receipt.set(Ok(Delivered::Partial));
+    }
+
+    /// Settles with a timeout before any byte was written.
+    pub fn settle_full(&self) {
+        self.receipt.set(Err(TerminalError::InputFull));
+    }
+}
+
+struct HeldReceipt {
+    outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
+    ready: Condvar,
+}
+
+impl HeldReceipt {
+    fn new(outcome: Option<Result<Delivered, TerminalError>>) -> Self {
+        Self { outcome: Mutex::new(outcome), ready: Condvar::new() }
+    }
+
+    fn set(&self, outcome: Result<Delivered, TerminalError>) {
+        *self.outcome.lock().unwrap() = Some(outcome);
+        self.ready.notify_all();
+    }
+}
+
+impl DeliveryReceipt for HeldReceipt {
+    fn wait(&self, timeout: Duration) -> Option<Result<Delivered, TerminalError>> {
+        let slot = self.outcome.lock().unwrap();
+        let (slot, _) = self.ready.wait_timeout_while(slot, timeout, |outcome| outcome.is_none()).unwrap();
+        slot.clone()
+    }
+
+    fn cancel(&self) {}
 }
 
 struct FakeTerminal {
@@ -272,6 +338,8 @@ struct FakeTerminal {
     refuse_input: Arc<AtomicU64>,
     no_paste: Arc<AtomicBool>,
     typed: Arc<Mutex<Vec<u8>>>,
+    defer_guarded: Arc<AtomicBool>,
+    guarded: Arc<Mutex<VecDeque<HeldGuarded>>>,
 }
 
 impl Terminals for FakeTerminals {
@@ -290,6 +358,8 @@ impl Terminals for FakeTerminals {
             front: self.front.clone(),
             while_looking: self.while_looking.clone(),
             output: self.output.clone(),
+            defer_guarded: self.defer_guarded.clone(),
+            guarded: self.guarded.clone(),
         }))
     }
 
@@ -315,6 +385,28 @@ impl Terminal for FakeTerminal {
         }
         self.typed.lock().unwrap().extend_from_slice(bytes);
         Ok(())
+    }
+
+    fn write_guarded(
+        &self,
+        bytes: &[u8],
+        delivery: Arc<dyn Delivery>,
+    ) -> Result<Arc<dyn DeliveryReceipt>, TerminalError> {
+        if self.defer_guarded.load(Ordering::SeqCst) {
+            let receipt = Arc::new(HeldReceipt::new(None));
+            self.guarded.lock().unwrap().push_back(HeldGuarded {
+                bytes: bytes.to_vec(),
+                delivery,
+                receipt: receipt.clone(),
+                typed: self.typed.clone(),
+            });
+            return Ok(receipt);
+        }
+        if !delivery.allowed() {
+            return Ok(Arc::new(HeldReceipt::new(Some(Ok(Delivered::Rejected)))));
+        }
+        let outcome = self.write(bytes).map(|()| Delivered::All);
+        Ok(Arc::new(HeldReceipt::new(Some(outcome))))
     }
 
     fn press(&self, key: u8) -> Result<(), TerminalError> {

@@ -1184,7 +1184,6 @@ impl Review {
                 review.keep_place(|sheet| {
                     sheet.update(files);
                 });
-                review.reconcile_draft(cx);
                 for key in changed_keys {
                     if let Some(section) = review.sheet.find(&key)
                         && !matches!(
@@ -1195,6 +1194,7 @@ impl Review {
                         review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
                     }
                 }
+                review.reconcile_draft(cx);
                 review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                 let again = std::mem::take(&mut review.refresh_again);
                 if again && !review.extra.is_empty() && review.in_view {
@@ -2049,6 +2049,17 @@ impl Review {
         })
     }
 
+    /// Starts loading the note-taking body of `path` even when the review is hidden or the section folded.
+    fn start_note_body_load(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let section = (0..self.sheet.sections().len()).find(|section| {
+            let own = &self.sheet.sections()[*section];
+            own.file.path == path && self.takes_notes(*section) && (own.is_stale || matches!(own.load, Load::Waiting))
+        });
+        if let Some(section) = section {
+            self.load(section, cx);
+        }
+    }
+
     /// Tells the store whether this review holds a draft that must keep its workspace and tab.
     fn sync_held_draft(&mut self, cx: &mut Context<Self>) {
         let held = self.notes.read(cx).has_held_draft(cx);
@@ -2069,6 +2080,7 @@ impl Review {
             return;
         }
         if self.awaiting_note_body(&path) && self.draft_base.as_ref().is_some_and(|(own, _)| *own == path) {
+            self.start_note_body_load(&path, cx);
             self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
             self.sync_held_draft(cx);
             return;

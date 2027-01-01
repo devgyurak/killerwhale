@@ -5,7 +5,7 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kw_app::agents::AgentPorts;
@@ -44,8 +44,8 @@ fn app_owner(dir: &Path) -> Option<WorkspaceId> {
     }
 }
 
-fn in_worktree<'a>(workspace: &'a WorkspaceId, owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>) -> Option<Where<'a>> {
-    Some(Where { workspace, owner })
+fn in_worktree(workspace: &WorkspaceId, owner: fn(&Path) -> Option<WorkspaceId>) -> Option<Where> {
+    Some(Where::new(workspace.clone(), owner))
 }
 
 fn report(sessions: &Sessions, event: &str) {
@@ -599,7 +599,7 @@ fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_the
 
     // When
     let sent = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message);
 
     // Then
@@ -617,7 +617,7 @@ fn given_text_on_the_agents_line_when_sending_a_review_note_then_neither_text_is
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -634,7 +634,7 @@ fn given_agent_moved_to_another_worktree_when_sending_a_review_note_then_nothing
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&other, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&other, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -651,11 +651,11 @@ fn given_unknown_agent_when_sending_an_unsure_review_note_then_it_is_typed_on_an
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
     let sent = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), true)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), true)
         .map_err(|e| Failure::from(e).message);
 
     // Then
@@ -672,7 +672,7 @@ fn given_process_in_another_folder_than_the_recorded_worktree_when_sending_a_rev
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -690,7 +690,7 @@ fn given_process_whose_folder_cannot_be_verified_when_sending_a_review_note_then
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -710,7 +710,7 @@ fn given_process_moved_before_paste_when_pasting_a_review_note_then_nothing_is_t
     let target = Target {
         agent: &s.agent,
         front,
-        worktree: in_worktree(&workspace, &app_owner),
+        worktree: in_worktree(&workspace, app_owner),
         checks_asking: true,
         needs_paste: false,
     };
@@ -735,7 +735,7 @@ fn given_agent_that_may_be_asking_before_paste_when_pasting_a_review_note_then_n
     let target = Target {
         agent: &s.agent,
         front,
-        worktree: in_worktree(&workspace, &app_owner),
+        worktree: in_worktree(&workspace, app_owner),
         checks_asking: true,
         needs_paste: false,
     };
@@ -757,13 +757,188 @@ fn given_process_in_folder_with_similar_name_when_sending_a_review_note_then_not
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
     // Then
     assert!(refused.contains("no verifiable worktree"), "{refused}");
     assert_eq!(s.typed(), "");
+}
+
+fn owner_of_review(nested: bool, dir: &Path) -> Option<WorkspaceId> {
+    if !dir.starts_with("/w/app") {
+        return None;
+    }
+    if nested { Some(WorkspaceId::new("ws_other")) } else { Some(WorkspaceId::new("ws_app")) }
+}
+
+/// Takes the queued guarded write a review note is waiting on.
+fn held_guarded(s: &Setup) -> support::HeldGuarded {
+    use std::collections::VecDeque;
+    support::eventually(|| !s.terminals.guarded.lock().unwrap().is_empty());
+    let mut queue: std::sync::MutexGuard<'_, VecDeque<support::HeldGuarded>> = s.terminals.guarded.lock().unwrap();
+    queue.pop_front().unwrap()
+}
+
+#[test]
+fn given_owner_changed_after_review_paste_was_queued_when_writer_checks_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let nested = Arc::new(AtomicBool::new(false));
+    let owner = nested.clone();
+    let place = Some(Where::new(WorkspaceId::new("ws_app"), move |dir: &Path| {
+        owner_of_review(owner.load(Ordering::SeqCst), dir)
+    }));
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    nested.store(true, Ordering::SeqCst);
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_guarded_paste_that_times_out_before_writing_when_sending_review_note_then_line_stays_clear() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    held.settle_full();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+    let session = s.sessions.all()[0].id.clone();
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert!(!failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(!s.sessions.input_unknown(&session));
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_partial_paste_when_sending_review_note_then_it_says_text_may_have_arrived_and_refuses_sends() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    held.settle_partly(6);
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+    let session = s.sessions.all()[0].id.clone();
+    let before = s.typed();
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(failure.message.contains("only part of the text may have reached"), "{}", failure.message);
+    assert!(s.sessions.input_unknown(&session));
+    assert_eq!(s.typed(), "\x1b[200~");
+    assert!(refused.contains("partial paste"), "{refused}");
+    assert_eq!(s.typed(), before);
+}
+
+#[test]
+fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    held.settle_partly(3);
+    let _ = sending.join().unwrap();
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"\x03").unwrap();
+    s.terminals.defer_guarded.store(false, Ordering::SeqCst);
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(!s.sessions.input_unknown(&session));
+    assert_eq!(sent, Ok(()));
+    assert_eq!(s.typed(), format!("\x1b[2\x03{TYPED}\r"));
+}
+
+#[test]
+fn given_user_types_while_review_paste_is_rejected_when_it_settles_then_their_text_stays_in_the_draft() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"mine").unwrap();
+    s.processes.move_to(AGENT, "/w/other/packages");
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert_eq!(s.typed(), "mine");
+    assert!(!s.sessions.input_unknown(&session));
+    assert!(s.sessions.has_draft(&session));
+    assert_eq!(held.bytes(), TYPED.as_bytes());
+}
+
+#[test]
+fn given_user_types_while_review_paste_is_written_when_it_settles_then_the_note_is_not_submitted_and_reports_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"mine").unwrap();
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(failure.message.contains("typing there, too"), "{}", failure.message);
+    assert_eq!(s.typed(), format!("mine{TYPED}"));
+    assert!(s.sessions.has_draft(&session));
 }
 
 #[test]
@@ -775,7 +950,7 @@ fn given_program_that_does_not_take_bracketed_paste_when_sending_a_review_note_t
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
