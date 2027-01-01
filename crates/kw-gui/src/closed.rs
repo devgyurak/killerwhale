@@ -152,6 +152,7 @@ impl Shell {
             store.closed.extend(closed);
             if let Some(layout) = store.ui.layouts.get_mut(workspace) {
                 layout.close(tab);
+                store.view_turn = store.view_turn.wrapping_add(1);
                 store.save(cx);
             }
         });

@@ -2361,3 +2361,114 @@ fn given_open_list_when_a_permission_agent_moves_worktree_then_enter_still_opens
     assert_eq!(trouble, None);
     assert_eq!(desk.selected(), "ws_3");
 }
+
+#[test]
+fn given_saved_walk_from_removed_worktree_when_completion_moved_then_its_review_opens() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old: kw_core::absence::Event =
+        serde_json::from_value(event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(old)])), ..Reminder::default() };
+    let mut value = busy();
+    value["agents"][2]["workspace"] = json!("ws_2");
+    value["news"] = json!({"events": [event_at("ws_2", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    let mut desk = desk_with(ui, value, answers_any_digest(Digest { uncommitted: 1, ..Digest::default() }));
+    front(&mut desk);
+    desk.settle();
+
+    // When
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+}
+
+#[test]
+fn given_walk_when_a_late_result_is_replaced_before_next_then_it_is_shown_as_over() {
+    // Given
+    let at = now();
+    let first_at = at - 10 * MINUTE;
+    let late_at = at + 60_000;
+    let passed_at = at + 61_000;
+    let card = |ending: Value, when: Millis| {
+        json!({
+            "workspace": "ws_1", "standing": "fresh", "stage": null,
+            "evidence": {
+                "workspace": "ws_1", "session": null, "command": "npm test", "mark": {"head": "h", "tree": "t"},
+                "was_disturbed": false, "ending": ending, "began": when - 1, "took": 1, "swap": null, "tests": [],
+            },
+        })
+    };
+    let mut value = busy();
+    value["news"] = json!({"events": [event_at("ws_1", json!("check"), json!("check_failed"), first_at)]});
+    value["checks"] = json!([card(json!({"failed": 1}), first_at)]);
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+
+    // When
+    value["news"] = json!({"events": [
+        event_at("ws_1", json!("check"), json!("check_failed"), first_at),
+        event_at("ws_1", json!("check"), json!("check_failed"), late_at),
+    ]});
+    value["checks"] = json!([card(json!({"failed": 1}), late_at)]);
+    desk.learns(value.clone());
+    value["news"] = json!({"events": [event_at("ws_1", json!("check"), json!("check_passed"), passed_at)]});
+    value["checks"] = json!([card(json!("passed"), passed_at)]);
+    desk.learns(value);
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("2 of 3 · The check has failed · main · no longer there"));
+}
+
+#[test]
+fn given_over_walk_entry_after_worktree_opened_when_later_then_it_is_not_put_off() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let passed_at = at - MINUTE;
+    let card = |ending: Value, when: Millis| {
+        json!({
+            "workspace": "ws_1", "standing": "fresh", "stage": null,
+            "evidence": {
+                "workspace": "ws_1", "session": null, "command": "npm test", "mark": {"head": "h", "tree": "t"},
+                "was_disturbed": false, "ending": ending, "began": when - 1, "took": 1, "swap": null, "tests": [],
+            },
+        })
+    };
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), at - 20 * MINUTE),
+        event_at("ws_1", json!("check"), json!("check_failed"), failed_at),
+    ]});
+    value["checks"] = json!([card(json!({"failed": 1}), failed_at)]);
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_1"), cx));
+    desk.settle();
+
+    // When
+    value["news"] = json!({"events": []});
+    value["checks"] = json!([card(json!("passed"), passed_at)]);
+    desk.learns(value);
+    next(&mut desk);
+    let over = words(&desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(over.as_deref(), Some("2 of 2 · The check has failed · main · no longer there"));
+    assert_eq!((stage(&desk), unlooked(&desk), words(&desk)), (Stage::Idle, None, None));
+}

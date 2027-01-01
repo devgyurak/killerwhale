@@ -637,8 +637,9 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(entry) = going.current().cloned() else { return };
-        let current = rows.iter().find(|row| row.entry().same(&entry)).cloned();
+        let Some(stored) = going.current().cloned() else { return };
+        let current = rows.iter().find(|row| row.entry().same(&stored)).cloned();
+        let entry = current.as_ref().map_or_else(|| stored.clone(), Row::entry);
         if !self.entry_live(&entry, cx) {
             self.store.update(cx, |store, cx| {
                 if let Some(going) = store.attendance.going_mut() {
@@ -646,6 +647,7 @@ impl Shell {
                 }
                 if let Entry::Event(event) = &entry {
                     store.look_at_event(event, cx);
+                    store.attendance.note_over(event);
                 }
                 store.save(cx);
             });
@@ -742,6 +744,7 @@ impl Shell {
                 store.attendance.opened_entry(entries, &entry);
                 if let Row::Event(event) = &row {
                     store.look_at_event(event, cx);
+                    store.attendance.note_over(event);
                 }
                 store.save(cx);
             });

@@ -130,13 +130,21 @@ impl Going {
         true
     }
 
-    /// Marks this entry as over when it is the current one.
+    /// Marks this entry as over when it is the current one, and as handled when it is a later one.
     pub fn mark_over_entry(&mut self, entry: &Entry) -> bool {
         let is_current = self.current().is_some_and(|current| current.same(entry));
         if is_current {
             self.is_over = true;
+            return true;
         }
-        is_current
+        let Some(at) = self.entries.iter().position(|own| own.same(entry)) else {
+            return false;
+        };
+        if self.done.len() < self.entries.len() {
+            self.done.resize(self.entries.len(), false);
+        }
+        self.done[at] = true;
+        true
     }
 
     /// The current entry was opened, or one that was over is left behind.
@@ -156,8 +164,11 @@ impl Going {
             if self.done.len() < self.entries.len() {
                 self.done.resize(self.entries.len(), false);
             }
+            let was_current = self.outstanding() == Some(at);
             self.done[at] = true;
-            self.is_over = false;
+            if was_current {
+                self.is_over = false;
+            }
         }
     }
 
@@ -238,8 +249,27 @@ impl Attendance {
 
     fn come_home(&mut self, since: Option<Millis>, now: Millis) -> bool {
         let Some(since) = since else { return false };
-        let told = std::mem::take(&mut self.reminder.told);
-        let told_unknown = std::mem::take(&mut self.reminder.told_unknown);
+        let previous = std::mem::take(&mut self.reminder);
+        let mut told = previous.told;
+        let mut told_unknown = previous.told_unknown;
+        if let Some(going) = &previous.going {
+            for entry in going.left() {
+                match entry {
+                    Entry::Event(event) => {
+                        let is_known = self.known.iter().any(|own| Self::is_same(own, event));
+                        let is_told = told.iter().any(|own| Self::is_same(own, event));
+                        if !is_known && !is_told {
+                            told.push(event.clone());
+                        }
+                    }
+                    Entry::Unknown(workspace) => {
+                        if !told_unknown.contains(workspace) {
+                            told_unknown.push(workspace.clone());
+                        }
+                    }
+                }
+            }
+        }
         self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
         self.reminder = Reminder { stage: Stage::Card, told, told_unknown, going: None };
         true
@@ -422,7 +452,7 @@ impl Attendance {
             is_own && self.is_unseen(event) && !self.kept.contains(event)
         };
         let is_told = |event: &Event| match self.reminder.stage {
-            Stage::PutOff => self.reminder.told.contains(event),
+            Stage::PutOff => self.reminder.told.iter().any(|own| Self::is_same(own, event)),
             _ => self.home.as_ref().is_some_and(|home| home.is_about(event)),
         };
         let (kept, over): (Vec<_>, Vec<_>) = events.iter().filter(is_new).cloned().partition(is_told);
@@ -541,6 +571,18 @@ impl Attendance {
     /// Which pull requests were told as not known yet and are still put off.
     pub fn put_off_unknown(&self) -> &[WorkspaceId] {
         &self.reminder.told_unknown
+    }
+
+    /// Adds events that are shown in an active walk to its saved steps before the daemon can replace them.
+    pub fn keep_walk(&mut self, events: &[Event]) -> bool {
+        if self.reminder.going.is_none() {
+            return false;
+        }
+        let extra: Vec<Entry> = self.unread(events).into_iter().map(Entry::Event).collect();
+        let Some(going) = &mut self.reminder.going else { return false };
+        let before = going.len();
+        going.extend(extra);
+        going.len() != before
     }
 
     /// GitHub has answered about a worktree.
@@ -1424,5 +1466,67 @@ mod tests {
 
         // Then
         assert_eq!((user.stage(), user.news(std::slice::from_ref(&event))), (Stage::Idle, Vec::new()));
+    }
+    #[test]
+    fn given_walk_with_acknowledged_entry_when_locked_and_unlocked_then_it_stays_in_the_card() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_1", 12)];
+        let mut user = back();
+        let entries = events.iter().cloned().map(Entry::Event).collect();
+        user.begin_going(entries);
+        user.going_mut().unwrap().advance();
+        user.open(&WorkspaceId::new("ws_1"), 31 * MINUTE);
+
+        // When
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // Then
+        assert_eq!((user.stage(), user.news(&events).contains(&events[1])), (Stage::Card, true));
+    }
+
+    #[test]
+    fn given_going_over_current_when_a_later_entry_is_opened_then_current_stays_over() {
+        // Given
+        let entries: Vec<_> = [check("ws_1", 10), check("ws_2", 12)].into_iter().map(Entry::Event).collect();
+        let mut going = Going::new(entries.clone());
+        going.mark_over();
+
+        // When
+        going.went_to(&entries[1]);
+
+        // Then
+        assert_eq!((going.is_over(), going.current()), (true, Some(&entries[0])));
+    }
+    #[test]
+    fn given_put_off_moved_completion_when_user_types_in_new_worktree_then_it_stays() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+
+        // When
+        let looked = user.look(&WorkspaceId::new("ws_2"), std::slice::from_ref(&moved), 31 * MINUTE);
+
+        // Then
+        assert_eq!((looked, user.reminder().told.clone()), (None, vec![old]));
+    }
+
+    #[test]
+    fn given_going_when_a_later_entry_is_marked_over_then_it_is_done() {
+        // Given
+        let entries: Vec<_> = [check("ws_1", 10), check("ws_2", 12)].into_iter().map(Entry::Event).collect();
+        let mut going = Going::new(entries.clone());
+
+        // When
+        let marked = going.mark_over_entry(&entries[1]);
+
+        // Then
+        assert_eq!(
+            (marked, going.is_over(), going.current(), going.left().count()),
+            (true, false, Some(&entries[0]), 1)
+        );
     }
 }

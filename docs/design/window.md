@@ -207,7 +207,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 ### After an absence
 
-A card over the terminal, then a line above the terminals or a count in the sidebar, tells what has happened while the user was away: [While you were away](absence.md).
+A card over the terminal, then a line above the terminals or a count in the sidebar, tells what has happened while the user was away: [While you were away](absence.md). New results join a saved walk as the daemon reports them. <!-- sync: crates/kw-gui/src/store.rs::receive -->
 
 ### New versions
 
