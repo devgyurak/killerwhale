@@ -1225,3 +1225,19 @@ fn given_foreground_changed_before_submit_when_submitting_a_review_note_then_no_
     assert!(!submitted);
     assert_eq!(*s.terminals.typed.lock().unwrap(), before);
 }
+
+#[test]
+fn given_shell_with_typed_text_when_closing_it_untouched_then_it_is_refused() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.write(&session.id, b"mine").unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}

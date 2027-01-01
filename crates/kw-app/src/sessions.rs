@@ -18,8 +18,8 @@ use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError,
-    Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Delivery, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store,
+    StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -593,7 +593,7 @@ impl Sessions {
     /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
     /// condition it is our own Enter, which does not count as typing, and never answers a question.
     fn type_in(
-        &self,
+        self: &Arc<Self>,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         bytes: &[u8],
@@ -623,9 +623,16 @@ impl Sessions {
                 target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
             }
         };
-        match only_if {
+        match &only_if {
             None => terminal.write(bytes)?,
-            Some(_) => bytes.iter().try_for_each(|key| terminal.press(*key))?,
+            Some(guard) => {
+                let delivery = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd);
+                for key in bytes {
+                    if !terminal.press_guarded(*key, delivery.clone())? {
+                        return Ok(false);
+                    }
+                }
+            }
         }
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
@@ -654,7 +661,7 @@ impl Sessions {
 
     /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked.
     pub(crate) fn paste_untouched(
-        &self,
+        self: &Arc<Self>,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         target: &Target<'_>,
@@ -673,7 +680,10 @@ impl Sessions {
         if !bound || live.typed != typed || !draft.is_empty() {
             return Ok(false);
         }
-        terminal.write(bytes)?;
+        let delivery = self.delivery(terminal.clone(), target, verified_cwd);
+        if !terminal.write_guarded(bytes, delivery)? {
+            return Ok(false);
+        }
         live.typed += 1;
         draft.type_in(bytes);
         if draft == Draft::default() {
@@ -688,6 +698,22 @@ impl Sessions {
             self.agents.interrupt_agent(target, is_ctrl_c(bytes));
         }
         Ok(true)
+    }
+
+    fn delivery(
+        self: &Arc<Self>,
+        terminal: Arc<dyn Terminal>,
+        target: &Target<'_>,
+        verified_cwd: Option<&Path>,
+    ) -> Arc<dyn Delivery> {
+        Arc::new(BoundDelivery {
+            sessions: self.clone(),
+            terminal,
+            agent: target.agent.clone(),
+            front: target.front,
+            worktree: target.worktree.map(|_| verified_cwd.map(Path::to_path_buf)),
+            checks_asking: target.checks_asking,
+        })
     }
 
     /// The terminal as it runs now. It stays that one when somebody starts the session again.
@@ -753,6 +779,24 @@ impl Sessions {
             terminal.terminate();
             self.await_end(id);
         }
+        self.forget(id)
+    }
+
+    /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup.
+    pub fn close_terminal_untouched(&self, id: &SessionId) -> Result<(), Failure> {
+        let live = {
+            let table = self.table();
+            table.live.get(id).map(|live| {
+                let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
+                (live.terminal.clone(), typed)
+            })
+        };
+        let Some((terminal, typed)) = live else { return self.close_terminal(id, false) };
+        if typed || !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+        }
+        terminal.terminate();
+        self.await_end(id);
         self.forget(id)
     }
 
@@ -1140,6 +1184,38 @@ fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>, ve
     }
 }
 
+/// Binds queued bytes to the verified recipient even after the sessions lock is released.
+struct BoundDelivery {
+    sessions: Arc<Sessions>,
+    terminal: Arc<dyn Terminal>,
+    agent: AgentId,
+    front: u32,
+    /// Outer None: no worktree check; inner None: worktree needed but not verified.
+    worktree: Option<Option<PathBuf>>,
+    checks_asking: bool,
+}
+
+impl Delivery for BoundDelivery {
+    fn allowed(&self) -> bool {
+        let agents = self.sessions.agents();
+        let Ok(agent) = agents.get(&self.agent) else { return false };
+        if !agent.is_alive() || agent.is_asking() {
+            return false;
+        }
+        if self.checks_asking && may_be_asking(&agent) {
+            return false;
+        }
+        if self.terminal.foreground() != Some(self.front) || !agents.is_in_front(&agent, Some(self.front)) {
+            return false;
+        }
+        match &self.worktree {
+            Some(Some(path)) => agents.live_cwd(&agent).as_ref() == Some(path),
+            Some(None) => false,
+            None => true,
+        }
+    }
+}
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -1192,6 +1268,11 @@ impl TerminalInput {
     /// Process group that reads what is typed.
     pub fn foreground(&self) -> Option<u32> {
         self.terminal.foreground()
+    }
+
+    /// Does the program in front take bracketed paste?
+    pub fn bracketed_paste(&self) -> Result<bool, Failure> {
+        self.terminal.bracketed_paste().map_err(terminal_failure)
     }
 
     pub fn is_same_run(&self, other: &Self) -> bool {

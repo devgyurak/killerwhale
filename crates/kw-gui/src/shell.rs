@@ -596,7 +596,7 @@ impl Shell {
             let tabs = layouts.get(&open.workspace).into_iter().flat_map(Layout::tabs);
             tabs.into_iter().any(|tab| matches!(&tab.content, Content::Review(scope) if *scope == open.scope))
         };
-        self.reviews.retain(has_tab);
+        self.reviews.retain(|open| has_tab(open) || open.view.read(cx).has_held_draft(cx));
         self.forget_files(cx);
         self.reveal_shown(cx);
         if self.store.read(cx).is_ready() {
@@ -858,8 +858,10 @@ impl Shell {
             }
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
-        if self.reviews.len() > MOST_REVIEWS {
-            self.reviews.remove(0);
+        if self.reviews.len() > MOST_REVIEWS
+            && let Some(at) = self.reviews.iter().position(|open| !open.view.read(cx).has_held_draft(cx))
+        {
+            self.reviews.remove(at);
         }
         self.follow_tree(cx);
         Some(view)
@@ -992,6 +994,26 @@ impl Shell {
             let touched = touched(&old, &self.stamps.1);
             self.languages.update(cx, |languages, _| languages.changed_on_disk(root.as_path(), &touched));
         }
+    }
+
+    /// Does the review of this scope in the selected workspace have a held note?
+    pub(crate) fn scope_has_held_draft(&self, scope: &Scope, cx: &App) -> bool {
+        let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else {
+            return false;
+        };
+        self.reviews
+            .iter()
+            .any(|open| open.workspace == workspace && open.scope == *scope && open.view.read(cx).has_held_draft(cx))
+    }
+
+    /// Do the conflict-comparison reviews of the selected project have a held note?
+    pub(crate) fn clash_has_held_draft(&self, cx: &App) -> bool {
+        let Some(project) = self.store.read(cx).selected().map(|workspace| workspace.project.clone()) else {
+            return false;
+        };
+        self.clash.as_ref().is_some_and(|clash| {
+            clash.project == project && clash.reviews().any(|review| review.read(cx).has_held_draft(cx))
+        })
     }
 
     /// Does any open review have a held note waiting for staged-row verification?

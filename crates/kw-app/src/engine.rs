@@ -745,7 +745,7 @@ impl Engine {
                             ),
                         ));
                     }
-                    match self.sessions.close_terminal(&session.id, false) {
+                    match self.sessions.close_terminal_untouched(&session.id) {
                         Ok(()) => {
                             return Err(Failure::new(
                                 FailureKind::Unavailable,
@@ -756,7 +756,7 @@ impl Engine {
                             return Err(Failure::new(
                                 FailureKind::Unavailable,
                                 format!(
-                                    "{} did not appear in its terminal and the terminal is not idle; the notes and \
+                                    "{} did not appear in its terminal and the terminal was used; the notes and \
                                      terminal were kept",
                                     kind.label()
                                 ),

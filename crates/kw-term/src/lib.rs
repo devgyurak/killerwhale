@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kw_app::ports::{
-    Attachment, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Delivery, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
@@ -74,25 +74,31 @@ enum Request {
     Attach(SyncSender<Result<Attachment, TerminalError>>),
     Text(SyncSender<Result<String, TerminalError>>),
     Snapshot(SyncSender<Result<Vec<u8>, TerminalError>>),
+    BracketedPaste(SyncSender<Result<bool, TerminalError>>),
     ChildExited(Option<i32>),
     OutputEnded,
 }
 
+struct Queued {
+    bytes: Vec<u8>,
+    delivery: Option<Arc<dyn Delivery>>,
+}
+
 struct Input {
     /// Taken when the terminal ends, which ends the writer.
-    queue: Mutex<Option<Sender<Vec<u8>>>>,
+    queue: Mutex<Option<Sender<Queued>>>,
     pending: AtomicUsize,
 }
 
 impl Input {
-    fn push(&self, bytes: Vec<u8>) -> Result<(), TerminalError> {
+    fn push(&self, bytes: Vec<u8>, delivery: Option<Arc<dyn Delivery>>) -> Result<(), TerminalError> {
         let size = bytes.len();
         if self.pending.fetch_add(size, Ordering::AcqRel) + size > MAX_PENDING_INPUT {
             self.pending.fetch_sub(size, Ordering::AcqRel);
             return Err(TerminalError::InputFull);
         }
         let queue = lock(&self.queue);
-        let sent = queue.as_ref().and_then(|queue| queue.send(bytes).ok());
+        let sent = queue.as_ref().and_then(|queue| queue.send(Queued { bytes, delivery }).ok());
         if sent.is_none() {
             self.pending.fetch_sub(size, Ordering::AcqRel);
         }
@@ -150,7 +156,7 @@ impl Shared {
         child: Option<Pid>,
         requests: SyncSender<Request>,
         size: GridSize,
-    ) -> (Self, Receiver<Vec<u8>>) {
+    ) -> (Self, Receiver<Queued>) {
         let (queue, input) = mpsc::channel();
         let shared = Self {
             master,
@@ -285,10 +291,13 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
     shared.has_reader.store(false, Ordering::SeqCst);
 }
 
-fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Vec<u8>>) {
-    while let Ok(bytes) = queue.recv() {
-        let mut rest = bytes.as_slice();
+fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
+    while let Ok(queued) = queue.recv() {
+        let mut rest = queued.bytes.as_slice();
         while !rest.is_empty() {
+            if queued.delivery.as_ref().is_some_and(|delivery| !delivery.allowed()) {
+                break;
+            }
             match rustix::io::write(&shared.master, rest) {
                 Ok(size) => rest = &rest[size..],
                 Err(rustix::io::Errno::AGAIN) => {
@@ -300,7 +309,7 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Vec<u8>>) {
                 Err(_) => return,
             }
         }
-        shared.input.pending.fetch_sub(bytes.len(), Ordering::AcqRel);
+        shared.input.pending.fetch_sub(queued.bytes.len(), Ordering::AcqRel);
     }
 }
 
@@ -355,7 +364,7 @@ impl ScreenLoop {
         let (replies, notices) = self.screen.feed(bytes);
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
-            let _ = self.shared.input.push(replies);
+            let _ = self.shared.input.push(replies, None);
         }
         self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
@@ -415,6 +424,7 @@ impl ScreenLoop {
                 Request::Attach(reply) => drop(reply.send(self.attach())),
                 Request::Text(reply) => drop(reply.send(self.screen.text())),
                 Request::Snapshot(reply) => drop(reply.send(self.screen.snapshot())),
+                Request::BracketedPaste(reply) => drop(reply.send(self.screen.bracketed_paste())),
                 Request::ChildExited(code) => exited = Some((code, Instant::now() + DRAIN)),
                 Request::OutputEnded => drained = true,
             }
@@ -444,7 +454,15 @@ impl Terminal for PtyTerminal {
         if self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        self.0.input.push(bytes.to_vec())
+        self.0.input.push(bytes.to_vec(), None)
+    }
+
+    fn write_guarded(&self, bytes: &[u8], delivery: Arc<dyn Delivery>) -> Result<bool, TerminalError> {
+        if self.0.ended.load(Ordering::Acquire) {
+            return Err(TerminalError::Ended);
+        }
+        self.0.input.push(bytes.to_vec(), Some(delivery))?;
+        Ok(true)
     }
 
     fn press(&self, key: u8) -> Result<(), TerminalError> {
@@ -474,6 +492,10 @@ impl Terminal for PtyTerminal {
 
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError> {
         self.0.ask(Request::Snapshot)
+    }
+
+    fn bracketed_paste(&self) -> Result<bool, TerminalError> {
+        self.0.ask(Request::BracketedPaste)
     }
 
     fn output_count(&self) -> u64 {

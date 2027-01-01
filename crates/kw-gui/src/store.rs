@@ -109,6 +109,8 @@ pub struct Store {
     sending_notes: HashMap<WorkspaceId, Vec<(NoteId, u64)>>,
     /// Why the last note could not be sent, and what was typed without being submitted.
     note_errors: HashMap<WorkspaceId, String>,
+    /// Workspaces with a review draft held for staged-row verification, whose tab and layout must stay.
+    held_reviews: HashSet<WorkspaceId>,
     /// What the user has chosen, also what the daemon has not heard yet.
     pub settings: Settings,
     /// The settings the daemon has told, or taken from us.
@@ -279,6 +281,7 @@ impl Store {
             note_revisions: HashMap::new(),
             sending_notes: HashMap::new(),
             note_errors: HashMap::new(),
+            held_reviews: HashSet::new(),
             settings: Settings::default(),
             settled: Settings::default(),
             settings_revision: 0,
@@ -452,7 +455,8 @@ impl Store {
     /// Fits the tabs and the selection to what there is.
     fn arrange(&mut self, projects_before: &[Project], cx: &mut Context<Self>) {
         let archived = self.state.archives.iter().map(|archive| archive.workspace.id.clone());
-        let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
+        let mut known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
+        known.extend(self.held_reviews.iter().cloned());
         self.ui.keep(&known);
         self.ui.project_order.retain(|id| self.state.projects.iter().any(|project| project.id == *id));
         let is_there = |id: &WorkspaceId| self.state.workspaces.iter().any(|w| w.id == *id && self.is_shown(w));
@@ -814,6 +818,17 @@ impl Store {
     }
 
     /// Is there a commit message or a remark that the daemon does not have as it is now?
+    /// Keeps or releases a workspace whose review holds a draft waiting for verification.
+    pub fn hold_review(&mut self, workspace: &WorkspaceId, held: bool) {
+        let changed =
+            if held { self.held_reviews.insert(workspace.clone()) } else { self.held_reviews.remove(workspace) };
+        if changed && !held {
+            let archived = self.state.archives.iter().map(|archive| archive.workspace.id.clone());
+            let known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
+            self.ui.keep(&known);
+        }
+    }
+
     pub fn has_unkept_remarks(&self) -> bool {
         !self.is_kept() && !(self.ui.messages.is_empty() && self.ui.notes.is_empty())
     }

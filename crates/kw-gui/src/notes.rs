@@ -366,10 +366,28 @@ impl Notes {
     /// The mouse is over this line with its button down.
     pub fn extend(&mut self, path: &Path, line: u32, available: &Commentable, cx: &mut Context<Self>) {
         if let Some(lines) = self.picking.as_mut().filter(|lines| lines.path == path) {
+            if !available.contains(lines.from) {
+                self.cancel_pick(cx);
+                return;
+            }
             self.picking_available = available.clone();
             let focus = clamp_focus_line(lines.from, line, available);
             if lines.to != focus {
                 lines.to = focus;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Updates an active drag to the lines shown now, cancelling it when its anchor or end vanished.
+    pub fn refresh_pick(&mut self, path: &Path, available: &Commentable, cx: &mut Context<Self>) {
+        if let Some(lines) = self.picking.as_mut().filter(|lines| lines.path == path) {
+            if !available.contains_range(lines.from.min(lines.to), lines.from.max(lines.to)) {
+                self.cancel_pick(cx);
+                return;
+            }
+            if self.picking_available != *available {
+                self.picking_available = available.clone();
                 cx.notify();
             }
         }
@@ -798,6 +816,13 @@ impl Notes {
     pub fn draft_end(&self) -> Option<(PathBuf, u32)> {
         let draft = self.draft.as_ref()?;
         Some((draft.lines.path.clone(), *draft.lines.range().end()))
+    }
+
+    /// The open note's path and ordered range, while there is one.
+    pub fn draft_span(&self) -> Option<(PathBuf, u32, u32)> {
+        let draft = self.draft.as_ref()?;
+        let (first, last) = draft.lines.ordered();
+        Some((draft.lines.path.clone(), first, last))
     }
 
     /// Moves an open note through a refreshed file, as Orca remaps a draft. When no line is left, the text becomes a note.

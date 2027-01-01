@@ -239,6 +239,12 @@ impl Prompts {
         let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
         // After `wanted`, which can take long: the agent may ask something since.
         let (_, input, front) = free(sessions, id, manner, place).map_err(not_typed)?;
+        if matches!(manner, Manner::Review | Manner::ReviewUnsure) && !input.bracketed_paste().map_err(not_typed)? {
+            return Err(not_typed(Failure::new(
+                FailureKind::Conflict,
+                format!("agent {id} does not take bracketed paste, so a review note cannot be sent safely"),
+            )));
+        }
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
         if manner.needs_free_line() {

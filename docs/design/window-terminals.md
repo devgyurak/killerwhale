@@ -33,7 +33,7 @@ In short:
 - A file comes back with the cursor where it was. When it was closed before its text was there, that is the line it was to be opened at, if one was given.
 - A terminal starts anew in the same folder, because closing it has ended its program. With an agent in it, the conversation goes on. When that cannot be, the window says why, and a shell opens in the folder. It opens in the workspace when the folder is gone or not in it, because nobody would see a terminal that belongs to no workspace. <!-- sync: crates/kw-gui/src/closed.rs::successors -->
 - A shell that somebody has left with `exit` is not remembered.
-- A review tab whose open note has text and waits for its staged row to be verified again is not closed, and the window says why; the note stays open until the lookup succeeds.
+- A review tab whose own open note has text and waits for its staged row to be verified again is not closed, and the window says why; other review tabs can close, and the note stays open until the lookup succeeds.
 
 ## An agent that does not start
 

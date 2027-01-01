@@ -252,6 +252,8 @@ pub struct FakeTerminals {
     pub terminated: Arc<AtomicU64>,
     /// How many of the next writes find the queue full.
     pub refuse_input: Arc<AtomicU64>,
+    /// The program in front does not take bracketed paste.
+    pub no_paste: Arc<AtomicBool>,
     pub typed: Arc<Mutex<Vec<u8>>>,
     /// Process group in front of every terminal.
     pub front: Arc<AtomicU32>,
@@ -268,6 +270,7 @@ struct FakeTerminal {
     while_saving: Arc<Mutex<Option<Hook>>>,
     terminated: Arc<AtomicU64>,
     refuse_input: Arc<AtomicU64>,
+    no_paste: Arc<AtomicBool>,
     typed: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -282,6 +285,7 @@ impl Terminals for FakeTerminals {
             while_saving: self.while_saving.clone(),
             terminated: self.terminated.clone(),
             refuse_input: self.refuse_input.clone(),
+            no_paste: self.no_paste.clone(),
             typed: self.typed.clone(),
             front: self.front.clone(),
             while_looking: self.while_looking.clone(),
@@ -297,6 +301,10 @@ impl Terminals for FakeTerminals {
 impl Terminal for FakeTerminal {
     fn attach(&self) -> Result<Attachment, TerminalError> {
         Err(TerminalError::Ended)
+    }
+
+    fn bracketed_paste(&self) -> Result<bool, TerminalError> {
+        Ok(!self.no_paste.load(Ordering::SeqCst))
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {

@@ -663,13 +663,36 @@ pub enum TerminalError {
     Failed(String),
 }
 
+/// Whether a guarded paste or Enter may still go to the recipient it was checked for.
+pub trait Delivery: Send + Sync {
+    fn allowed(&self) -> bool;
+}
+
 pub trait Terminal: Send + Sync {
     fn attach(&self) -> Result<Attachment, TerminalError>;
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError>;
+    /// Writes bytes that may only reach the terminal if the delivery guard still allows it right before writing.
+    fn write_guarded(&self, bytes: &[u8], delivery: Arc<dyn Delivery>) -> Result<bool, TerminalError> {
+        if !delivery.allowed() {
+            return Ok(false);
+        }
+        self.write(bytes)?;
+        Ok(true)
+    }
     /// Gives the program a key before this returns, or fails with `InputFull` while it has not taken what came before. What
     /// `write` takes may wait, and cannot be taken back when the user says no meanwhile. A short text that the system holds
     /// for the program counts as taken: nobody is told when it has read that.
     fn press(&self, key: u8) -> Result<(), TerminalError>;
+    /// Presses a key only if the delivery guard still allows it.
+    fn press_guarded(&self, key: u8, delivery: Arc<dyn Delivery>) -> Result<bool, TerminalError> {
+        if !delivery.allowed() {
+            return Ok(false);
+        }
+        self.press(key)?;
+        Ok(true)
+    }
+    /// Does the program in front take bracketed paste, so line breaks in a paste do not submit it?
+    fn bracketed_paste(&self) -> Result<bool, TerminalError>;
     fn resize(&self, size: GridSize) -> Result<(), TerminalError>;
     /// Screen and scrollback as plain text.
     fn text(&self) -> Result<String, TerminalError>;

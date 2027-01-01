@@ -9,6 +9,7 @@ use kw_core::agent::{Need, Outcome, Signal};
 use kw_core::session::GridSize;
 use libghostty_vt::effect::{self, DesktopNotification, ProgramStatus, ProgramStatusKind, ProgramStatusState};
 use libghostty_vt::fmt::{Extras, Format, Formatter};
+use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::screen::CellContentTag;
 use libghostty_vt::snapshot::Decoder;
@@ -219,6 +220,10 @@ impl Screen {
 
     pub(crate) fn text(&self) -> Result<String, TerminalError> {
         text_of(&self.terminal)
+    }
+
+    pub(crate) fn bracketed_paste(&self) -> Result<bool, TerminalError> {
+        self.terminal.mode(Mode::BRACKETED_PASTE).map_err(failed)
     }
 }
 

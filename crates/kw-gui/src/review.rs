@@ -158,8 +158,6 @@ pub struct Review {
     capped_generation: u64,
     /// An exact-entry lookup is on its way.
     capped_in_flight: bool,
-    /// A poll asked again while a lookup was already on its way.
-    capped_again: bool,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -331,6 +329,7 @@ impl Review {
             NotesSignal::Resized => {
                 review.list.remeasure();
                 review.reveal_draft(cx);
+                review.sync_held_draft(cx);
                 cx.notify();
             }
             NotesSignal::Refocus => review.refocus_home = true,
@@ -369,7 +368,6 @@ impl Review {
             capped_pending: HashSet::new(),
             capped_generation: 0,
             capped_in_flight: false,
-            capped_again: false,
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -483,7 +481,6 @@ impl Review {
     fn reset_capped(&mut self) {
         self.capped_generation = self.capped_generation.wrapping_add(1);
         self.capped_in_flight = false;
-        self.capped_again = false;
         self.capped_checked.clear();
         self.capped_newer.clear();
         self.capped_pending.clear();
@@ -876,7 +873,6 @@ impl Review {
                 || !self.capped_newer.is_empty()
                 || !self.capped_pending.is_empty()
                 || self.capped_in_flight
-                || self.capped_again
             {
                 self.reset_capped();
                 self.reconcile_draft(cx);
@@ -885,7 +881,6 @@ impl Review {
             return;
         }
         if self.capped_in_flight {
-            self.capped_again = true;
             return;
         }
         let mut changed = false;
@@ -911,10 +906,6 @@ impl Review {
                     return;
                 }
                 review.capped_in_flight = false;
-                if std::mem::take(&mut review.capped_again) {
-                    review.verify_capped_staged(cx);
-                    return;
-                }
                 let Ok(Ok(Reply::WorkingTree(tree))) = reply else {
                     // The rows stay pending and unchecked; only an already open note stays alive, and the next poll retries.
                     cx.notify();
@@ -1824,11 +1815,13 @@ impl Review {
         {
             let viewport = self.list.viewport_bounds();
             let y = pointer.y.max(viewport.top() + px(1.0)).min(viewport.bottom() - px(1.0));
+            let available = self.commentable_lines(&path);
             if let Some((found, line)) = self.line_at_y(y)
                 && found == path
             {
-                let available = self.commentable_lines(&path);
                 self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+            } else {
+                self.notes.update(cx, |notes, cx| notes.refresh_pick(&path, &available, cx));
             }
         }
         // Frames at the edge end when they no longer belong to a drag.
@@ -2010,16 +2003,24 @@ impl Review {
         }
     }
 
+    /// Tells the store whether this review holds a draft that must keep its workspace and tab.
+    fn sync_held_draft(&mut self, cx: &mut Context<Self>) {
+        let held = self.notes.read(cx).has_held_draft(cx);
+        let workspace = self.workspace.clone();
+        self.store.update(cx, |store, _| store.hold_review(&workspace, held));
+    }
+
     /// Keeps an open note hosted on its line, or saves its text as a note when its row or line is gone.
     fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
-        let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
+        let Some((path, first, last)) = self.notes.read(cx).draft_span() else { return };
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
         self.notes.update(cx, |notes, cx| notes.hold_draft(pending, cx));
+        self.sync_held_draft(cx);
         if pending {
             return;
         }
         let available = self.commentable_lines(&path);
-        if !available.contains(line) {
+        if !available.contains_range(first, last) {
             self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
             self.list.remeasure();
             self.refocus_home = true;
@@ -2288,7 +2289,11 @@ impl Review {
                 let Load::Ready(body) = &self.sheet.sections()[section].load else { return div().into_any_element() };
                 let is_current = self.cursor == Some(at);
                 let row = self.line(at, section, &body.clone(), line, is_current, window, cx);
-                let Some(after) = line.after().filter(|_| self.takes_notes(section)) else { return row };
+                let Some(after) = line.after() else { return row };
+                let held = self.notes.read(cx).has_held_draft(cx);
+                if !self.takes_notes(section) && !held {
+                    return row;
+                }
                 let path = self.sheet.sections()[section].file.path.clone();
                 if !self.notes.read(cx).has_below(&path, after + 1) {
                     return row;

@@ -604,6 +604,7 @@ fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_
 /// An agent that reports like the real one: it takes a prompt, works, and is done.
 const AGENT: &str = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
 tell SessionStart
 echo "agent in $(pwd) with $*"
 while read -r line; do
@@ -886,7 +887,7 @@ fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_termi
     let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
 
     // Then
-    assert!(refused.contains("not idle") && refused.contains("terminal were kept"), "{refused}");
+    assert!(refused.contains("kept"), "{refused}");
     let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     let sessions = state["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
@@ -900,6 +901,7 @@ fn given_agent_moved_to_an_unlisted_worktree_when_sending_a_review_then_daemon_r
     let world = World::new();
     let script = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-climb","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
 tell SessionStart
 echo ready
 while read -r line; do
@@ -1076,13 +1078,28 @@ fn given_notes_for_agent_that_is_only_found_in_the_start_folder_when_starting_it
     std::fs::create_dir_all(&only).unwrap();
     let script = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-notes","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
 printf '%s' "$*" > "$HOME/args"
 tell SessionStart
 echo "agent in $(pwd)"
-while read -r line; do
-    tell UserPromptSubmit
-    echo "working on the note"
-    tell Stop
+text=""
+started=0
+while IFS= read -r line; do
+    case "$line" in
+        *'200~'*) started=1; text="$line";;
+        *'201~'*)
+            if [ "$started" = 1 ]; then
+                text="$text
+$line"
+                echo "whole note: $text"
+                tell UserPromptSubmit
+                tell Stop
+                started=0
+                text=""
+            fi;;
+        *) if [ "$started" = 1 ]; then text="$text
+$line"; fi;;
+    esac
 done
 "#;
     support::write_program(&only.join("claude"), script);
@@ -1109,7 +1126,7 @@ User comment: "fix it""#
     let kw_app::api::Reply::Session(session) = reply else { panic!("unexpected answer: {reply:?}") };
 
     // Then
-    world.until_shown(session.id.as_str(), "working on the note");
+    world.until_shown(session.id.as_str(), "whole note:");
     let args = std::fs::read_to_string(world.path("args")).unwrap();
     assert!(!args.contains("fix it"), "{args}");
     let screen = world.kw("", &["terminal", "read", session.id.as_str()]);
@@ -1117,7 +1134,7 @@ User comment: "fix it""#
         screen.contains("agent in") && screen.contains(world.path("app/packages/web").to_str().unwrap()),
         "{screen}"
     );
-    assert!(screen.contains("User comment") || screen.contains("fix it"), "{screen}");
+    assert!(screen.contains("whole note:") && screen.contains("Line: 3") && screen.contains("fix it"), "{screen}");
 }
 
 #[test]

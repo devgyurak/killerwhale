@@ -753,3 +753,21 @@ fn given_process_in_folder_with_similar_name_when_sending_a_review_note_then_not
     assert!(refused.contains("no verifiable worktree"), "{refused}");
     assert_eq!(s.typed(), "");
 }
+
+#[test]
+fn given_program_that_does_not_take_bracketed_paste_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.no_paste.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("bracketed paste"), "{refused}");
+    assert_eq!(s.typed(), "");
+}

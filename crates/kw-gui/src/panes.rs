@@ -733,7 +733,11 @@ impl Shell {
             let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
             (content, store.ui.selected.clone())
         };
-        let refuses_held = matches!(content, Some(Content::Merges | Content::Review(_)));
+        let refuses_held = match &content {
+            Some(Content::Review(scope)) => self.scope_has_held_draft(scope, cx),
+            Some(Content::Merges) => self.clash_has_held_draft(cx),
+            _ => false,
+        };
         let session = match content {
             Some(Content::Terminal(session)) => session,
             Some(Content::File(file)) => return self.close_file(tab, file, window, cx),

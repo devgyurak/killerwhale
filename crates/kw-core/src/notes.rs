@@ -39,6 +39,19 @@ impl Commentable {
         self.lines.contains(&line)
     }
 
+    /// Every line from `first` to `last` can take a note and no stop separates them.
+    pub fn contains_range(&self, first: u32, last: u32) -> bool {
+        if first > last || !self.contains(first) || !self.contains(last) {
+            return false;
+        }
+        let mut line = first;
+        while line < last {
+            let Some(next) = self.step(line, true) else { return false };
+            line = next;
+        }
+        true
+    }
+
     pub fn clear(&mut self) {
         self.lines.clear();
         self.stops.clear();
@@ -106,11 +119,16 @@ pub fn remap_lines(from: u32, to: u32, old: &Text, new: &Text) -> (u32, u32) {
             None
         }
     };
-    if let (Some(from), Some(to)) = (map(from), map(to)) {
-        return (from, to);
-    }
-    let to = to.min(new.len());
-    (from.min(to), to)
+    let reversed = from > to;
+    let (start, end) = if reversed { (to, from) } else { (from, to) };
+    let (start, end) = match (map(start), map(end)) {
+        (Some(start), Some(end)) => (start, end),
+        _ => {
+            let end = end.min(new.len());
+            (start.min(end), end)
+        }
+    };
+    if reversed { (end, start) } else { (start, end) }
 }
 
 /// What an agent is told, in the form Orca uses. Each remark is in quotes, so that it cannot be taken for the next field.
@@ -191,6 +209,7 @@ mod tests {
         let lines = old("one\ntwo\nthree\nfour\nfive\n");
         let shifted = old("one\ntwo\ninserted\nalso inserted\nthree\nfour\nfive\n");
         let removed = old("one\nfour\nfive\n");
+        let four = old("one\ntwo\nthree\nfour\n");
         let edited = old("one\ntwo\nthree edited\nfour\nfive\n");
         let shorter = old("one\ntwo edited\n");
         let repeated = old("a\nreturn null;\nb\nreturn null;\nc\n");
@@ -205,6 +224,7 @@ mod tests {
         assert_eq!(remap_lines(4, 5, &lines, &shorter), (2, 2));
         assert_eq!(remap_lines(4, 5, &lines, &removed), (2, 3));
         assert_eq!(remap_lines(5, 2, &lines, &shorter), (2, 2));
+        assert_eq!(remap_lines(5, 2, &lines, &four), (4, 2));
         assert_eq!(remap_lines(4, 4, &repeated, &inserted), (5, 5));
         assert_eq!(remap_lines(2, 2, &repeated, &inserted), (3, 3));
     }
