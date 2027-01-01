@@ -5,17 +5,16 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, may_be_asking};
-use kw_core::id::{AgentId, SessionId, WorkspaceId};
+use kw_core::id::{AgentId, SessionId};
 use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
 use crate::ports::TerminalError;
-use crate::sessions::{Sessions, TerminalInput, terminal_failure};
+use crate::sessions::{Sessions, Target, TerminalInput, WorktreeCheck, terminal_failure};
 
 /// Some agents take an Enter that comes together with the paste for a part of it.
 const PASTE_PAUSE: Duration = Duration::from_millis(50);
@@ -87,10 +86,15 @@ impl Manner {
 }
 
 /// The worktree a review note belongs to, and how the current folder of a live process is resolved to its owner.
-#[derive(Clone, Copy)]
-pub struct Where<'a> {
-    pub workspace: &'a WorkspaceId,
-    pub owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>,
+pub type Where<'a> = WorktreeCheck<'a>;
+
+fn target<'a>(id: &'a AgentId, front: u32, place: Option<Where<'a>>, manner: Manner) -> Target<'a> {
+    Target {
+        agent: id,
+        front,
+        worktree: place,
+        checks_asking: !matches!(manner, Manner::Unsure | Manner::ReviewUnsure),
+    }
 }
 
 const UNWANTED: &str = "it is not wanted any more";
@@ -235,7 +239,8 @@ impl Prompts {
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
         if manner.needs_free_line() {
-            let pasted = input.paste_untouched(id, front, untouched - 1, &bytes).map_err(not_typed)?;
+            let target = target(id, front, place, manner);
+            let pasted = input.paste_untouched(&target, untouched - 1, &bytes).map_err(not_typed)?;
             if !pasted {
                 return Err(not_typed(Failure::new(
                     FailureKind::Conflict,
@@ -268,7 +273,8 @@ impl Prompts {
             {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            match input.submit_untouched(id, front, untouched, |line| !has_news(shown) && is_ours(line)) {
+            let target = target(id, front, place, manner);
+            match input.submit_untouched(&target, untouched, |line| !has_news(shown) && is_ours(line)) {
                 Ok(true) => break agent,
                 Ok(false) if has_news(shown) && Instant::now() < until => drop(permit),
                 Ok(false) if has_news(shown) => {
@@ -312,7 +318,8 @@ impl Prompts {
             if !now.is_same_run(&input) {
                 break;
             }
-            match input.submit_untouched(id, front, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
+            let target = target(id, front, place, manner);
+            match input.submit_untouched(&target, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
                 Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),
                 // The program has not read since, so it has not lost the first one either.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),

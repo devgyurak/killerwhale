@@ -161,6 +161,8 @@ pub struct Notes {
     is_clearing: bool,
     /// With several agents, which one the shelf is choosing.
     shelf_choosing: bool,
+    /// The open note waits for its row to be verified again; its text stays, but it cannot be saved or sent yet.
+    draft_held: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -220,6 +222,7 @@ impl Notes {
             is_folded: false,
             is_clearing: false,
             shelf_choosing: false,
+            draft_held: false,
             _subscriptions: subscriptions,
         }
     }
@@ -310,6 +313,14 @@ impl Notes {
     /// What is written in the open field now.
     pub fn draft_text(&self, cx: &App) -> Option<String> {
         self.draft.as_ref().map(|draft| draft.text(cx))
+    }
+
+    /// Holds or releases the open note while its row is looked up again.
+    pub fn hold_draft(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.draft_held != held {
+            self.draft_held = held;
+            cx.notify();
+        }
     }
 
     /// Starts a selection or extends the open field with Shift.
@@ -403,6 +414,7 @@ impl Notes {
         let initial = replaces.as_ref().map(|(_, note)| note.text.clone()).unwrap_or_default();
         let text = initial.clone();
         let editing = replaces.is_some();
+        self.draft_held = false;
         let start_revision =
             replaces.as_ref().and_then(|(id, _)| self.store.read(cx).note_revision(&self.workspace, *id));
         let input = cx.new(|cx| {
@@ -444,6 +456,7 @@ impl Notes {
 
     /// Makes a note of what is in the field, if there is something.
     pub fn keep_draft(&mut self, cx: &mut App) {
+        self.draft_held = false;
         let Some(draft) = self.draft.take() else { return };
         let text = draft.text(cx).trim().to_owned();
         if text.is_empty() {
@@ -472,6 +485,7 @@ impl Notes {
 
     /// Saves the field as a note and closes it. The id is for sending it at once.
     fn commit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<NoteId> {
+        self.draft_held = false;
         let draft = self.draft.take()?;
         self.close_draft(window, cx);
         let text = draft.text(cx).trim().to_owned();
@@ -500,11 +514,13 @@ impl Notes {
 
     fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
+        self.draft_held = false;
         self.close_draft(window, cx);
     }
 
     fn close_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
+        self.draft_held = false;
         self.home.focus(window, cx);
         cx.emit(NotesSignal::Resized);
         cx.notify();
@@ -557,6 +573,9 @@ impl Notes {
     }
 
     fn start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft_held {
+            return;
+        }
         if self.draft.is_some() {
             let _ = self.commit_draft(window, cx);
         }
@@ -566,11 +585,16 @@ impl Notes {
     fn button_enabled(&self, button: &DraftButton, cx: &App) -> bool {
         let Some(draft) = self.draft.as_ref() else { return false };
         match button {
-            DraftButton::Cancel | DraftButton::StartAgent => true,
-            DraftButton::Collect => !draft.text(cx).trim().is_empty(),
-            DraftButton::Send => !draft.text(cx).trim().is_empty() && Self::send_reason(&self.targets(cx)).is_none(),
+            DraftButton::Cancel => true,
+            DraftButton::StartAgent => !self.draft_held,
+            DraftButton::Collect => !self.draft_held && !draft.text(cx).trim().is_empty(),
+            DraftButton::Send => {
+                !self.draft_held && !draft.text(cx).trim().is_empty() && Self::send_reason(&self.targets(cx)).is_none()
+            }
             DraftButton::KeepWriting | DraftButton::Discard | DraftButton::Back => true,
-            DraftButton::Agent(id) => self.targets(cx).iter().any(|target| target.id == *id && target.reason.is_none()),
+            DraftButton::Agent(id) => {
+                !self.draft_held && self.targets(cx).iter().any(|target| target.id == *id && target.reason.is_none())
+            }
         }
     }
 
@@ -591,10 +615,15 @@ impl Notes {
         if let Some(button) = draft.button.clone() {
             let enabled = match &button {
                 DraftButton::Agent(id) => {
-                    targets.len() > 1 && targets.iter().any(|target| target.id == *id && target.reason.is_none())
+                    !self.draft_held
+                        && targets.len() > 1
+                        && targets.iter().any(|target| target.id == *id && target.reason.is_none())
                 }
-                DraftButton::Send => !draft.text(cx).trim().is_empty() && Self::send_reason(&targets).is_none(),
-                DraftButton::Collect => !draft.text(cx).trim().is_empty(),
+                DraftButton::Send => {
+                    !self.draft_held && !draft.text(cx).trim().is_empty() && Self::send_reason(&targets).is_none()
+                }
+                DraftButton::Collect => !self.draft_held && !draft.text(cx).trim().is_empty(),
+                DraftButton::StartAgent => !self.draft_held,
                 _ => true,
             };
             if !enabled {
@@ -701,7 +730,7 @@ impl Notes {
             self.keep_writing(cx);
             return;
         }
-        if draft.text(cx).trim().is_empty() {
+        if self.draft_held || draft.text(cx).trim().is_empty() {
             return;
         }
         if draft.replaces.is_some() {
@@ -722,6 +751,9 @@ impl Notes {
     }
 
     fn extend_keyboard(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if self.draft_held {
+            return true;
+        }
         let Some(draft) = self.draft.as_mut() else { return false };
         if !draft.text(cx).is_empty() || draft.input.read(cx).is_composing() {
             return false;

@@ -2201,3 +2201,63 @@ fn given_collapsed_removed_lines_between_new_lines_when_dragging_across_them_the
     // Then
     assert_eq!(notes(&desk), [Note { path: COLLAPSE.into(), first: 5, last: 5, text: "Stops".into() }]);
 }
+
+#[test]
+fn given_open_note_on_verified_staged_row_when_a_new_tree_arrives_then_it_stays_open_after_recheck() {
+    // Given
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+    desk.write("Keep");
+    let view = shown(&mut desk);
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 1, 0);
+    let newer = Arc::new(WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged],
+        left_out: 5,
+        ..WorkingTree::default()
+    });
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&newer, cx));
+    desk.settle();
+    desk.cx.run_until_parked();
+
+    // Then
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some("Keep".to_owned()));
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_failed_recheck_with_open_note_on_staged_row_when_polled_then_it_stays_open_but_cannot_be_collected_or_replaced()
+ {
+    // Given
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), fail.clone());
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let (one, two) = (place_staged_when_ready(&mut desk, CAPPED, 1), place_staged_when_ready(&mut desk, CAPPED, 2));
+    click_at(&mut desk, one, false);
+    desk.write("Keep");
+    let view = shown(&mut desk);
+    fail.store(true, Ordering::SeqCst);
+
+    // When
+    let before = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }));
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    wait_for(&mut desk.cx, "the failed recheck", |_| {
+        desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })) > before
+    });
+    desk.settle();
+    desk.cx.run_until_parked();
+    desk.press("enter", "enter");
+    click_at(&mut desk, two, false);
+    desk.settle();
+
+    // Then
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some("Keep".to_owned()));
+    assert!(notes(&desk).is_empty());
+}

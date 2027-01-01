@@ -894,6 +894,36 @@ fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_termi
 }
 
 #[test]
+fn given_notes_outside_a_workspace_or_empty_when_starting_with_notes_then_refused_without_a_terminal() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let outside = world.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(outside),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let empty = NewAgent { dir: Some(world.path("app")), prompt: Some("   ".into()), ..new.clone() };
+
+    // When
+    let no_workspace = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+    let no_text = world.client().request(&Request::StartAgentWithNotes(empty)).unwrap_err().to_string();
+
+    // Then
+    assert!(no_workspace.contains("not in a workspace"), "{no_workspace}");
+    assert!(no_text.contains("no notes"), "{no_text}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn given_notes_for_agent_that_is_only_found_in_the_start_folder_when_starting_it_then_they_arrive_after_verification() {
     // Given
     let world = World::new();

@@ -152,6 +152,8 @@ pub struct Review {
     capped_checked: HashSet<PathBuf>,
     /// Staged paths known to have an unstaged entry outside the capped list.
     capped_newer: HashSet<PathBuf>,
+    /// Staged paths whose exact entry is being looked up again; new notes wait, an open note stays until the answer.
+    capped_pending: HashSet<PathBuf>,
     /// Generation of the newest exact-entry lookup; replies from older rounds are ignored.
     capped_generation: u64,
     /// An exact-entry lookup is on its way.
@@ -362,6 +364,7 @@ impl Review {
             commentable: HashMap::new(),
             capped_checked: HashSet::new(),
             capped_newer: HashSet::new(),
+            capped_pending: HashSet::new(),
             capped_generation: 0,
             capped_in_flight: false,
             refocus_home: false,
@@ -479,6 +482,7 @@ impl Review {
         self.capped_in_flight = false;
         self.capped_checked.clear();
         self.capped_newer.clear();
+        self.capped_pending.clear();
         self.commentable.clear();
     }
 
@@ -832,47 +836,54 @@ impl Review {
                 self.resolve_change(path, line, is_gone, cx);
             }
         }
+        if let Some((path, _)) = self.notes.read(cx).draft_end()
+            && self.capped_staged_only_paths().contains(&path)
+        {
+            self.capped_pending.insert(path);
+        }
         self.reconcile_draft(cx);
         self.verify_capped_staged(cx);
         cx.notify();
     }
 
+    /// Staged rows shown without a newer unstaged row of the same path, when the list is capped.
+    fn capped_staged_only_paths(&self) -> HashSet<PathBuf> {
+        if !self.tree.as_ref().is_some_and(|tree| tree.left_out > 0) {
+            return HashSet::new();
+        }
+        let sections = self.sheet.sections();
+        sections
+            .iter()
+            .filter(|section| {
+                section.file.area == Area::Staged
+                    && !sections
+                        .iter()
+                        .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
+            })
+            .map(|section| section.file.path.clone())
+            .collect()
+    }
+
     /// Asks for the exact entries of staged rows when the capped list may hide a newer unstaged one.
     fn verify_capped_staged(&mut self, cx: &mut Context<Self>) {
-        let capped = self.tree.as_ref().is_some_and(|tree| tree.left_out > 0);
-        let paths: Vec<PathBuf> = if capped {
-            let sections = self.sheet.sections();
-            sections
-                .iter()
-                .filter(|section| {
-                    section.file.area == Area::Staged
-                        && !sections
-                            .iter()
-                            .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
-                })
-                .map(|section| section.file.path.clone())
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let paths: Vec<PathBuf> = self.capped_staged_only_paths().into_iter().collect();
         if paths.is_empty() {
-            if !self.capped_checked.is_empty() || !self.capped_newer.is_empty() || self.capped_in_flight {
+            if !self.capped_checked.is_empty()
+                || !self.capped_newer.is_empty()
+                || !self.capped_pending.is_empty()
+                || self.capped_in_flight
+            {
                 self.reset_capped();
                 self.reconcile_draft(cx);
                 cx.notify();
             }
             return;
         }
-        // Keep a verified row available to an open note until this lookup answers; new rows wait for it.
-        let draft_path = self.notes.read(cx).draft_end().map(|(path, _)| path);
         let mut changed = false;
         for path in &paths {
-            if draft_path.as_ref() != Some(path) {
-                changed |= self.capped_checked.remove(path);
-                changed |= self.capped_newer.remove(path);
-            }
+            changed |= self.capped_pending.insert(path.clone());
+            changed |= self.capped_checked.remove(path);
+            changed |= self.capped_newer.remove(path);
         }
         if changed {
             self.commentable.clear();
@@ -892,13 +903,14 @@ impl Review {
                 }
                 review.capped_in_flight = false;
                 let Ok(Ok(Reply::WorkingTree(tree))) = reply else {
-                    // The row stays unchecked and the next poll tries again.
+                    // The rows stay pending and unchecked; only an already open note stays alive, and the next poll retries.
                     cx.notify();
                     return;
                 };
                 let newer: HashSet<PathBuf> =
                     tree.files.into_iter().filter(|file| file.area == Area::Changes).map(|file| file.path).collect();
                 for path in paths {
+                    review.capped_pending.remove(&path);
                     review.capped_checked.insert(path.clone());
                     if newer.contains(&path) {
                         review.capped_newer.insert(path);
@@ -1566,6 +1578,9 @@ impl Review {
         let file = &self.sheet.sections()[section].file;
         let listed = self.sheet.find(&(Area::Changes, file.path.clone())).is_some();
         let has_newer = listed || self.capped_newer.contains(&file.path);
+        if file.area == Area::Staged && self.capped_pending.contains(&file.path) {
+            return false;
+        }
         if file.area == Area::Staged
             && !has_newer
             && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
@@ -1766,6 +1781,9 @@ impl Review {
         cx: &mut Context<Self>,
     ) {
         let available = self.commentable_lines(path);
+        if !available.contains(line) {
+            return;
+        }
         let starts =
             self.notes.update(cx, |notes, cx| notes.pick(path, line, event.modifiers.shift, &available, window, cx));
         if starts {
@@ -1976,6 +1994,11 @@ impl Review {
     /// Keeps an open note hosted on its line, or saves its text as a note when its row or line is gone.
     fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
         let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
+        let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
+        self.notes.update(cx, |notes, cx| notes.hold_draft(pending, cx));
+        if pending {
+            return;
+        }
         let available = self.commentable_lines(&path);
         if !available.contains(line) {
             self.notes.update(cx, |notes, cx| notes.keep_draft(cx));

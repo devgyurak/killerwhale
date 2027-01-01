@@ -436,9 +436,9 @@ impl Engine {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
     }
 
-    /// Workspace of a live folder, or None when git cannot verify it or it belongs to none.
+    /// Workspace of a live folder, or None when it belongs to none or cannot be read.
     fn live_owner(&self, dir: &Path) -> Option<WorkspaceId> {
-        self.sure_owner_of(dir).ok().flatten().flatten().map(|workspace| workspace.id)
+        self.owner_of(dir).ok().flatten().map(|workspace| workspace.id)
     }
 
     /// None when git fails, which tells nothing about the folder.
@@ -638,7 +638,16 @@ impl Engine {
         }
         let kind = new.kind;
         if notes {
-            let (dir, _) = self.launch_place(caller, new.dir.clone(), new.workspace.as_ref())?;
+            if new.prompt.as_deref().is_none_or(|text| text.trim().is_empty()) {
+                return Err(Failure::new(FailureKind::Invalid, "there are no notes to send"));
+            }
+            let (dir, workspace) = self.launch_place(caller, new.dir.clone(), new.workspace.as_ref())?;
+            if workspace.is_none() {
+                return Err(Failure::new(
+                    FailureKind::Conflict,
+                    format!("{} is not in a workspace, so no notes can be sent there", dir.display()),
+                ));
+            }
             if !self.programs.installed_in(&dir).contains(&kind) {
                 return Err(Failure::new(
                     FailureKind::Unavailable,

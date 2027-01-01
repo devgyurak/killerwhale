@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kw_core::agent::Agent;
+use kw_core::agent::{Agent, may_be_asking};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
@@ -602,30 +602,25 @@ impl Sessions {
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
         let front = terminal.foreground();
         let target = self.agents.id_at(id, front);
-        let is_answer = match only_if.as_ref() {
-            // Another one can be in the background of the same terminal, and ask something there.
-            Some(guard) => self.agents.get(guard.agent).is_ok_and(|agent| agent.is_alive() && agent.is_asking()),
-            None => {
-                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
-            }
-        };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         // The terminal may have been restarted, and the line of the new one is another.
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if let Some(guard) = &only_if {
-            let now_front = terminal.foreground();
-            let bound = now_front.is_some_and(|now| now == guard.front)
-                && self
-                    .agents
-                    .get(guard.agent)
-                    .is_ok_and(|agent| agent.is_alive() && self.agents.is_in_front(&agent, now_front));
-            if is_answer || !bound || !(guard.allows)(live, &draft) {
-                return Ok(false);
+        let is_answer = match only_if.as_ref() {
+            Some(guard) => {
+                let now_front = terminal.foreground();
+                if !guard_allows(&self.agents, &guard.target, now_front) || !(guard.allows)(live, &draft) {
+                    return Ok(false);
+                }
+                false
             }
-        }
+            // Another one can be in the background of the same terminal, and ask something there.
+            None => {
+                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
+            }
+        };
         match only_if {
             None => terminal.write(bytes)?,
             Some(_) => bytes.iter().try_for_each(|key| terminal.press(*key))?,
@@ -655,27 +650,24 @@ impl Sessions {
         self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
     }
 
-    /// Pastes bytes only while the input line is still empty and nobody typed since `typed`, under the same lock.
+    /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked.
     pub(crate) fn paste_untouched(
         &self,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
-        agent: &AgentId,
-        front: u32,
+        target: &Target<'_>,
         typed: u64,
         bytes: &[u8],
     ) -> Result<bool, TerminalError> {
-        let target = self.agents.id_at(id, terminal.foreground());
+        let interrupt = self.agents.id_at(id, terminal.foreground());
         let mut table = self.table();
         let now_front = terminal.foreground();
-        let bound = now_front == Some(front)
-            && self.agents.get(agent).is_ok_and(|agent| agent.is_alive() && self.agents.is_in_front(&agent, now_front));
-        let is_answer = self.agents.get(agent).is_ok_and(|agent| agent.is_alive() && agent.is_asking());
+        let bound = guard_allows(&self.agents, target, now_front);
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if !bound || is_answer || live.typed != typed || !draft.is_empty() {
+        if !bound || live.typed != typed || !draft.is_empty() {
             return Ok(false);
         }
         terminal.write(bytes)?;
@@ -688,7 +680,7 @@ impl Sessions {
         }
         drop(table);
         if is_interrupt(bytes)
-            && let Some(target) = target.as_ref()
+            && let Some(target) = interrupt.as_ref()
         {
             self.agents.interrupt_agent(target, is_ctrl_c(bytes));
         }
@@ -1098,11 +1090,48 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
 /// Decides by the terminal and what is on its input line.
 type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
 
-struct KeyCheck<'a> {
-    agent: &'a AgentId,
+/// The worktree a review note belongs to, and how a live folder resolves to its owner.
+#[derive(Clone, Copy)]
+pub struct WorktreeCheck<'a> {
+    pub workspace: &'a WorkspaceId,
+    pub owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>,
+}
+
+/// The agent, foreground group, and worktree a guarded write is bound to.
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub agent: &'a AgentId,
     /// Foreground process group checked before the key; the terminal must still have it in front.
-    front: u32,
+    pub front: u32,
+    pub worktree: Option<WorktreeCheck<'a>>,
+    /// Refuse an agent that may be asking something, as `ready` did.
+    pub checks_asking: bool,
+}
+
+struct KeyCheck<'a> {
+    target: Target<'a>,
     allows: LineCheck<'a>,
+}
+
+/// Checks the bound agent under the sessions lock, right before the write or Enter.
+fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>) -> bool {
+    if now_front != Some(target.front) {
+        return false;
+    }
+    let Ok(agent) = agents.get(target.agent) else { return false };
+    if !agent.is_alive() || agent.is_asking() {
+        return false;
+    }
+    if target.checks_asking && may_be_asking(&agent) {
+        return false;
+    }
+    if !agents.is_in_front(&agent, now_front) {
+        return false;
+    }
+    match target.worktree {
+        Some(worktree) => agents.live_workspace(&agent, worktree.owner).as_ref() == Some(worktree.workspace),
+        None => true,
+    }
 }
 
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
@@ -1118,10 +1147,10 @@ impl TerminalInput {
         self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
     }
 
-    /// Puts a prompt on the line only while `agent` is still the verified foreground process, it is still empty and
-    /// nobody typed since `typed`.
-    pub fn paste_untouched(&self, agent: &AgentId, front: u32, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
-        self.sessions.paste_untouched(&self.id, &self.terminal, agent, front, typed, bytes).map_err(terminal_failure)
+    /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
+    /// is still empty, and nobody typed since `typed`.
+    pub fn paste_untouched(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
+        self.sessions.paste_untouched(&self.id, &self.terminal, target, typed, bytes).map_err(terminal_failure)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -1165,13 +1194,12 @@ impl TerminalInput {
     /// `line` allows. Tells whether it did. It does not count as typing. The program has it when this returns.
     pub fn submit_untouched(
         &self,
-        agent: &AgentId,
-        front: u32,
+        target: &Target<'_>,
         count: u64,
         line: impl Fn(&Draft) -> bool,
     ) -> Result<bool, TerminalError> {
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        let guard = KeyCheck { agent, front, allows: &is_untouched };
+        let guard = KeyCheck { target: *target, allows: &is_untouched };
         self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(guard))
     }
 

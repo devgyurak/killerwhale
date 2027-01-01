@@ -13,7 +13,7 @@ use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::ports::TerminalNotice;
 use kw_app::prompts::{Manner, Prompts, Where};
-use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{NewTerminal, SessionPorts, Sessions, Target};
 use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::session::GridSize;
@@ -696,5 +696,42 @@ fn given_process_whose_folder_cannot_be_verified_when_sending_a_review_note_then
 
     // Then
     assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_moved_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+    let workspace = WorkspaceId::new("ws_app");
+    let front = input.foreground().unwrap();
+    let target = Target { agent: &s.agent, front, worktree: in_worktree(&workspace, &app_owner), checks_asking: true };
+    s.processes.move_to(AGENT, "/w/other/packages");
+
+    // When
+    let pasted = input.paste_untouched(&target, input.typing_count(), b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_agent_that_may_be_asking_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", None);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+    let workspace = WorkspaceId::new("ws_app");
+    let front = input.foreground().unwrap();
+    let target = Target { agent: &s.agent, front, worktree: in_worktree(&workspace, &app_owner), checks_asking: true };
+
+    // When
+    let pasted = input.paste_untouched(&target, input.typing_count(), b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
     assert_eq!(s.typed(), "");
 }

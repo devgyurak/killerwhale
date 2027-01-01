@@ -12,7 +12,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
-use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions, Target};
 use kw_core::agent::{Activity, Need, Outcome, Signal};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -1195,8 +1195,10 @@ fn given_foreground_changed_before_paste_when_pasting_a_review_note_then_nothing
     let typed = input.typing_count();
     s.terminals.front.store(LEADER, Ordering::SeqCst);
 
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false };
+
     // When
-    let pasted = input.paste_untouched(&agent.id, front, typed, b"review").unwrap();
+    let pasted = input.paste_untouched(&target, typed, b"review").unwrap();
 
     // Then
     assert!(!pasted);
@@ -1211,13 +1213,13 @@ fn given_foreground_changed_before_submit_when_submitting_a_review_note_then_no_
     let input = s.sessions.input(&session).unwrap();
     let front = input.foreground().unwrap();
     let untouched = input.typing_count() + 1;
-    assert!(input.paste_untouched(&agent.id, front, untouched - 1, b"review").unwrap());
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false };
+    assert!(input.paste_untouched(&target, untouched - 1, b"review").unwrap());
     s.terminals.front.store(LEADER, Ordering::SeqCst);
     let before = s.terminals.typed.lock().unwrap().clone();
 
     // When
-    let submitted =
-        input.submit_untouched(&agent.id, front, untouched, |line| line.len() == Some(b"review".len())).unwrap();
+    let submitted = input.submit_untouched(&target, untouched, |line| line.len() == Some(b"review".len())).unwrap();
 
     // Then
     assert!(!submitted);
