@@ -461,7 +461,11 @@ impl Outcomes {
         let rest = match answer {
             Ok(answer) => {
                 if is_since {
-                    self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
+                    self.store.update(cx, |store, cx| {
+                        if store.attendance.hear(&workspace, now()) {
+                            store.save(cx);
+                        }
+                    });
                 }
                 let was_asked = matches!(answer, PullAnswer::None | PullAnswer::Found(_));
                 known.answer = Some(answer);

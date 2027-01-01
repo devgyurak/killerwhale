@@ -483,9 +483,9 @@ impl Attendance {
                     .collect();
                 let extra: Vec<_> =
                     fresh.iter().filter(|event| !in_snapshot(event)).cloned().map(Entry::Event).collect();
-                going.extend(carried);
+                going.extend_late(carried);
                 going.extend(carried_unknown);
-                going.extend(extra);
+                going.extend_late(extra);
                 let done: Vec<Event> = going
                     .done()
                     .filter_map(|entry| match entry {
@@ -896,14 +896,18 @@ impl Attendance {
         true
     }
 
-    /// GitHub has answered about a worktree.
-    pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) {
+    /// GitHub has answered about a worktree. Tells whether an unknown step of the walk was done.
+    pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) -> bool {
         if let Some(home) = &mut self.home {
             home.heard.entry(workspace.clone()).or_insert(now);
         }
-        if let Some(going) = &mut self.reminder.going {
-            going.went_to(&Entry::Unknown(workspace.clone()));
+        let Some(going) = &mut self.reminder.going else { return false };
+        let entry = Entry::Unknown(workspace.clone());
+        if !going.left().any(|own| own.same(&entry)) {
+            return false;
         }
+        going.went_to(&entry);
+        true
     }
 
     /// The daemon may not have heard what was told last.
@@ -2229,10 +2233,11 @@ mod tests {
         user.begin_going(vec![Entry::Unknown(pull.clone()), Entry::Event(other.clone())]);
 
         // When
-        user.hear(&pull, 31 * MINUTE);
+        let heard = user.hear(&pull, 31 * MINUTE);
+        let again = user.hear(&pull, 32 * MINUTE);
 
         // Then
-        assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
+        assert_eq!((heard, again, user.going().and_then(Going::current)), (true, false, Some(&Entry::Event(other))));
     }
     #[test]
     fn given_over_walk_step_when_a_newer_agent_event_replaces_it_then_it_is_not_over() {
@@ -2268,5 +2273,24 @@ mod tests {
 
         // Then
         assert_eq!((opened.stage(), opened.going().is_some(), news), (Stage::Card, false, vec![new]));
+    }
+    #[test]
+    fn given_saved_walk_with_unopened_agent_step_when_newer_event_comes_then_step_is_replaced_on_restore() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let saved =
+            Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(old)])), ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, std::slice::from_ref(&newer), 31 * MINUTE);
+
+        // Then
+        let going = opened.going().unwrap();
+        assert_eq!(going.entries(), [Entry::Event(newer.clone())]);
+        assert_eq!(going.current(), Some(&Entry::Event(newer)));
     }
 }
