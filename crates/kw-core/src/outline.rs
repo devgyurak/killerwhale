@@ -72,7 +72,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
-    /// The declaration heading without its body, to tell overloads apart.
+    /// A fingerprint of the declaration heading without its body, to tell overloads apart.
     pub signature: String,
     pub kind: Kind,
     /// Where the name is, in lines and characters.
@@ -107,7 +107,7 @@ pub const MOST: usize = 500;
 pub struct Identity {
     pub name: String,
     pub kind: Kind,
-    /// The heading of the declaration, to tell overloads apart.
+    /// A fingerprint of the declaration heading, to tell overloads apart.
     pub signature: String,
     /// The declarations around it, from the outermost to its parent.
     pub path: Vec<(Kind, String)>,
@@ -175,7 +175,7 @@ impl Outline {
                 continue;
             }
             if self.path_of(at) == wanted.path {
-                if symbol.at == wanted.at && exact.is_none() {
+                if symbol.at == wanted.at && symbol.line == wanted.line && exact.is_none() {
                     exact = Some(at);
                 }
                 matches.push(at);
@@ -198,6 +198,25 @@ impl Outline {
             }
         }
         if is_tied { None } else { best.map(|(_, at)| at) }
+    }
+
+    /// The declaration that [`Identity`] meant after the text changed. A declaration that cannot be told apart from
+    /// another with the same path, kind, name, and signature is not chosen.
+    pub fn find_after_change(&self, wanted: &Identity) -> Option<usize> {
+        let mut found = None;
+        for (at, symbol) in self.symbols.iter().enumerate() {
+            if symbol.kind == wanted.kind
+                && symbol.name == wanted.name
+                && symbol.signature == wanted.signature
+                && self.path_of(at) == wanted.path
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(at);
+            }
+        }
+        found
     }
 
     /// The declarations around this one, from the outermost to its parent.
@@ -618,5 +637,56 @@ mod tests {
         assert_eq!(outline.symbols.len(), MOST);
         assert_eq!(outline.symbols[MOST - 1].depth, u32::try_from(MOST - 1).unwrap());
         assert_eq!(outline.symbols[MOST - 1].parent, Some(MOST - 2));
+    }
+
+    #[test]
+    fn given_a_moved_twin_at_the_old_byte_when_finding_by_identity_then_the_nearest_line_wins() {
+        // Given
+        let before = Outline {
+            symbols: vec![leaf("run", Kind::Function, 2, 21, 30, None), leaf("run", Kind::Function, 3, 41, 50, None)],
+            ..Outline::default()
+        };
+        let wanted = before.identity(0).unwrap();
+        let after = Outline {
+            symbols: vec![leaf("run", Kind::Function, 2, 10, 20, None), leaf("run", Kind::Function, 3, 21, 30, None)],
+            ..Outline::default()
+        };
+
+        // When
+        let found = after.find(&wanted);
+
+        // Then
+        assert_eq!(found, Some(0));
+    }
+
+    #[test]
+    fn given_two_indistinguishable_declarations_after_a_change_when_finding_then_no_choice_is_made() {
+        // Given
+        let before = Outline { symbols: vec![leaf("run", Kind::Function, 2, 21, 30, None)], ..Outline::default() };
+        let wanted = before.identity(0).unwrap();
+        let after = Outline {
+            symbols: vec![leaf("run", Kind::Function, 1, 0, 10, None), leaf("run", Kind::Function, 2, 21, 30, None)],
+            ..Outline::default()
+        };
+
+        // When
+        let found = after.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn given_a_unique_declaration_after_a_change_when_finding_then_it_is_found_where_it_moved() {
+        // Given
+        let before = Outline { symbols: vec![leaf("run", Kind::Function, 2, 21, 30, None)], ..Outline::default() };
+        let wanted = before.identity(0).unwrap();
+        let after = Outline { symbols: vec![leaf("run", Kind::Function, 5, 4, 10, None)], ..Outline::default() };
+
+        // When
+        let found = after.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(found, Some(0));
     }
 }

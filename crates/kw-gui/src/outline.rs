@@ -581,44 +581,56 @@ fn parse_tree(
     old_tree: Option<&Tree>,
     limit: &Limit<'_>,
 ) -> Result<Tree, Stuck> {
-    let tree = if language == Language::Cpp {
-        let blanks = macro_blanks(text, limit)?;
-        let mut read_input = |offset: usize, _: Point| -> Vec<u8> {
-            let end = offset.saturating_add(64 * 1024).min(text.len());
-            let mut bytes = Vec::new();
-            if offset < end {
-                copy_bytes(text, offset..end, &mut bytes);
-                let first = blanks.partition_point(|blank| blank.end <= offset);
-                for blank in &blanks[first..] {
-                    if blank.start >= end {
-                        break;
-                    }
-                    let from = blank.start.max(offset) - offset;
-                    let to = blank.end.min(end) - offset;
-                    bytes[from..to].fill(b' ');
-                }
+    if language == Language::Cpp {
+        let blanks = match macro_blanks(text, limit) {
+            Ok(blanks) => blanks,
+            Err(why) => {
+                parser.reset();
+                return Err(why);
             }
-            bytes
         };
-        let mut over =
-            |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
-        let options = ParseOptions::new().progress_callback(&mut over);
-        parser.parse_with_options(&mut read_input, old_tree, Some(options))
-    } else {
-        let len = text.len();
-        let mut read_input = |offset: usize, _: Point| -> &[u8] {
-            if offset >= len {
-                return &[];
+        // Valid text is read as written; masks are used for syntax errors and for macros hiding a class head.
+        let original = parse_cpp(parser, text, old_tree, &[], limit);
+        if let Some(why) = limit.reason() {
+            parser.reset();
+            return Err(why);
+        }
+        let Some(original) = original else {
+            parser.reset();
+            return Err(Stuck::Unavailable);
+        };
+        let needs_masks = original.root_node().has_error() || blanks.iter().any(|blank| blank.in_head);
+        if !needs_masks || blanks.is_empty() {
+            return Ok(original);
+        }
+        let masked = parse_cpp(parser, text, None, &blanks, limit);
+        if let Some(why) = limit.reason() {
+            parser.reset();
+            return Err(why);
+        }
+        return match masked {
+            Some(masked) if original.root_node().has_error() || !masked.root_node().has_error() => Ok(masked),
+            Some(_) => Ok(original),
+            None if !original.root_node().has_error() => Ok(original),
+            None => {
+                parser.reset();
+                Err(Stuck::Unavailable)
             }
-            let (chunk, start) = text.chunk(offset);
-            let from = offset.saturating_sub(start);
-            &chunk.as_bytes()[from..]
         };
-        let mut over =
-            |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
-        let options = ParseOptions::new().progress_callback(&mut over);
-        parser.parse_with_options(&mut read_input, old_tree, Some(options))
+    }
+    let len = text.len();
+    let mut read_input = |offset: usize, _: Point| -> &[u8] {
+        if offset >= len {
+            return &[];
+        }
+        let (chunk, start) = text.chunk(offset);
+        let from = offset.saturating_sub(start);
+        &chunk.as_bytes()[from..]
     };
+    let mut over =
+        |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
+    let options = ParseOptions::new().progress_callback(&mut over);
+    let tree = parser.parse_with_options(&mut read_input, old_tree, Some(options));
     if let Some(why) = limit.reason() {
         parser.reset();
         return Err(why);
@@ -630,6 +642,38 @@ fn parse_tree(
             Err(Stuck::Unavailable)
         }
     }
+}
+
+fn parse_cpp(
+    parser: &mut Parser,
+    text: &Rope,
+    old_tree: Option<&Tree>,
+    blanks: &[MacroBlank],
+    limit: &Limit<'_>,
+) -> Option<Tree> {
+    let mut read_input = |offset: usize, _: Point| -> Vec<u8> {
+        let end = offset.saturating_add(64 * 1024).min(text.len());
+        let mut bytes = Vec::new();
+        if offset < end {
+            copy_bytes(text, offset..end, &mut bytes);
+            if !blanks.is_empty() {
+                let first = blanks.partition_point(|blank| blank.range.end <= offset);
+                for blank in &blanks[first..] {
+                    if blank.range.start >= end {
+                        break;
+                    }
+                    let from = blank.range.start.max(offset) - offset;
+                    let to = blank.range.end.min(end) - offset;
+                    bytes[from..to].fill(b' ');
+                }
+            }
+        }
+        bytes
+    };
+    let mut over =
+        |_: &tree_sitter::ParseState| limit.reason().map_or(ControlFlow::Continue(()), |_| ControlFlow::Break(()));
+    let options = ParseOptions::new().progress_callback(&mut over);
+    parser.parse_with_options(&mut read_input, old_tree, Some(options))
 }
 
 fn extract(language: Language, query: &Query, tree: &Tree, text: &Rope, limit: &Limit<'_>) -> Result<Outline, Stuck> {
@@ -654,8 +698,21 @@ fn word_macro(word: &str) -> bool {
         && word.chars().all(|letter| letter.is_ascii_uppercase() || letter.is_ascii_digit() || letter == '_')
 }
 
-/// The byte ranges of C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
-fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<Range<usize>>, Stuck> {
+/// One C++ macro word to blank for the parser, and whether it hid a class head.
+struct MacroBlank {
+    range: Range<usize>,
+    in_head: bool,
+}
+
+fn next_significant(rope: &Rope, from: usize) -> Option<char> {
+    if from >= rope.len() {
+        return None;
+    }
+    rope.slice(from..rope.len()).chars().find(|letter| !letter.is_whitespace())
+}
+
+/// The C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
+fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck> {
     struct Word {
         start: usize,
         end: usize,
@@ -671,18 +728,21 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<Range<usize>>, Stu
     let mut in_directive = false;
     let mut checked = 0usize;
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
-    let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<Range<usize>>| {
+    let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<MacroBlank>| {
         if let [before, middle] = recent.as_slice() {
-            let in_head = matches!(before.text.as_str(), "class" | "struct" | "union");
+            let in_head = matches!(before.text.as_str(), "class" | "struct" | "union") && middle.gap_before;
+            let head_name = word.text.starts_with(|letter: char| letter.is_ascii_uppercase())
+                || matches!(next_significant(rope, word.end), Some('{' | ':'));
+            let hides_head = in_head && head_name;
             let is_marked = ["_EXPORT", "_API", "_DLL", "_PUBLIC"].iter().any(|end| middle.text.ends_with(end));
             let is_followed = word.text != "final";
             if !middle.in_directive
                 && word.gap_before
                 && is_followed
-                && ((in_head && middle.gap_before) || is_marked)
+                && (hides_head || is_marked)
                 && word_macro(&middle.text)
             {
-                blanks.push(middle.start..middle.end);
+                blanks.push(MacroBlank { range: middle.start..middle.end, in_head: hides_head });
             }
         }
         recent.push(word);
@@ -949,6 +1009,12 @@ fn text_of(rope: &Rope, range: Range<usize>) -> String {
     rope.slice(range).to_string()
 }
 
+fn starts_with_word(rope: &Rope, node: Node<'_>, word: &str) -> bool {
+    let start = node.start_byte();
+    let end = start.saturating_add(word.len());
+    end <= node.end_byte() && end <= rope.len() && text_of(rope, start..end) == word
+}
+
 fn node_text(rope: &Rope, node: Node<'_>) -> String {
     text_of(rope, node.byte_range())
 }
@@ -1029,7 +1095,7 @@ fn classify_script(decl: Node<'_>, rope: &Rope) -> Kind {
             Some("class" | "class_expression") => Kind::Class,
             _ => {
                 let is_const = decl.parent().is_some_and(|parent| {
-                    parent.kind() == "lexical_declaration" && node_text(rope, parent).trim_start().starts_with("const")
+                    parent.kind() == "lexical_declaration" && starts_with_word(rope, parent, "const")
                 });
                 if is_const { Kind::Constant } else { Kind::Variable }
             }
@@ -1110,9 +1176,8 @@ fn heading_end(decl: Node<'_>) -> usize {
     cut.max(decl.start_byte())
 }
 
-/// The declaration's heading with whitespace made one, up to a limit, so that overloads differ.
+/// A fingerprint of the declaration's heading with whitespace made one, without its body or initializer.
 fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
-    const MOST: usize = 512;
     let start = decl.start_byte();
     let end = if decl.kind() == "variable_declarator" {
         decl.child_by_field_name("value")
@@ -1129,27 +1194,29 @@ fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
     if start >= end {
         return String::new();
     }
-    let raw = rope.slice(start..end).to_string();
-    let mut shown = String::new();
-    let mut count = 0usize;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut any = false;
     let mut had_space = false;
-    for letter in raw.chars() {
+    for letter in rope.slice(start..end).chars() {
         if letter.is_whitespace() {
-            had_space = true;
+            if any {
+                had_space = true;
+            }
             continue;
         }
-        if had_space && !shown.is_empty() {
-            shown.push(' ');
-            count += 1;
+        if had_space {
+            hash ^= u64::from(b' ');
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+            had_space = false;
         }
-        had_space = false;
-        shown.push(letter);
-        count += 1;
-        if count >= MOST {
-            break;
+        let mut bytes = [0u8; 4];
+        for byte in letter.encode_utf8(&mut bytes).as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
         }
+        any = true;
     }
-    shown
+    format!("{hash:016x}")
 }
 
 fn is_overload_signature(decl: Node<'_>) -> bool {
@@ -2097,7 +2164,7 @@ mod tests {
         let rope = Rope::from(text);
         let never = || false;
         let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &never };
-        macro_blanks(&rope, &limit).unwrap().into_iter().map(|range| rope.slice(range).to_string()).collect()
+        macro_blanks(&rope, &limit).unwrap().into_iter().map(|blank| rope.slice(blank.range).to_string()).collect()
     }
 
     fn kotlin_bindings_and_functions(bindings: usize, functions: usize) -> String {
@@ -2550,6 +2617,33 @@ mod tests {
 
         // Then
         assert_eq!(names(&before), ["A:Module", " run:Function", "B:Module", " run:Function"]);
+        assert!(!kept);
+    }
+
+    #[test]
+    fn given_cpp_valid_struct_variable_when_reading_then_no_phantom_struct_is_listed() {
+        // Given
+        let code = "struct ITEM {};\nstruct ITEM item;\n";
+
+        // When
+        let outline = outline_of("item.h", code);
+
+        // Then
+        assert!(!outline.has_errors);
+        assert!(!outline.symbols.iter().any(|symbol| symbol.name == "item"));
+    }
+
+    #[test]
+    fn given_a_method_with_a_long_parameter_list_when_the_last_parameter_changes_then_identity_is_not_kept() {
+        // Given
+        let parameters: Vec<String> = (0..80).map(|at| format!("int p{at}")).collect();
+        let before = format!("class A {{\n  void run({}, int last) {{}}\n}}\n", parameters.join(", "));
+        let after = format!("class A {{\n  void run({}, long last) {{}}\n}}\n", parameters.join(", "));
+
+        // When
+        let kept = keeps_identity(&outline_of("A.java", &before), &outline_of("A.java", &after), "run");
+
+        // Then
         assert!(!kept);
     }
 }

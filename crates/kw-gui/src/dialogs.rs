@@ -427,7 +427,7 @@ fn outline_choice(
     had_outline: bool,
 ) -> (Option<usize>, Option<Identity>) {
     if let Some(identity) = previous {
-        let Some(index) = outline.find(identity) else {
+        let Some(index) = outline.find_after_change(identity) else {
             return (None, None);
         };
         let Some(at) = found.iter().position(|&at| at == index) else {

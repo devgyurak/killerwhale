@@ -812,3 +812,30 @@ fn given_a_jump_waiting_for_a_reading_when_the_user_types_then_the_waiting_jump_
     // Then
     assert_eq!(cursor(&shop.desk, &view), (0, 2));
 }
+
+#[test]
+fn given_an_identical_declaration_inserted_when_the_outline_refreshes_then_the_choice_is_cleared() {
+    // Given
+    let before = "class A {\n  void run() {}\n}\n";
+    let after = "class A {\n  void run() {}\n  void run() {}\n}\n";
+    let mut shop = Shop::new(&[("src/A.java", before)]);
+    let view = shop.open("src/A.java", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.others_write("src/A.java", after);
+    wait_for(&mut shop.desk.cx, "the doubled outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline()
+                .is_some_and(|outline| outline.symbols.iter().filter(|symbol| symbol.name == "run").count() == 2)
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert!(is_asking(&shop.desk));
+    assert_eq!(cursor(&shop.desk, &view), (0, 0));
+}
