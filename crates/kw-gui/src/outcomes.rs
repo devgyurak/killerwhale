@@ -146,6 +146,11 @@ impl Outcomes {
         self.pulls.get(workspace)?.answer.as_ref()
     }
 
+    /// Why the last question about this worktree failed, without falling back to another one.
+    pub fn refused(&self, workspace: &WorkspaceId) -> Option<&str> {
+        self.pulls.get(workspace)?.refused.as_deref()
+    }
+
     /// Why nobody knows about pull requests.
     pub fn trouble(&self) -> Option<&str> {
         self.trouble.as_deref()

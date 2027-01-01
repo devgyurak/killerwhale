@@ -143,6 +143,16 @@ impl Going {
             self.is_over = false;
         }
     }
+
+    /// Adds entries that came after the snapshot, at the end.
+    pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
+        for entry in entries {
+            if !self.entries.contains(&entry) {
+                self.entries.push(entry);
+                self.done.push(false);
+            }
+        }
+    }
 }
 
 /// What the window keeps about a return, also while it is closed.
@@ -420,6 +430,14 @@ impl Attendance {
             _ => self.home.as_ref().is_none_or(|home| home.is_about(event)),
         };
         let is_new = |event: &Event| (self.is_unseen(event) && is_told(event)) || self.kept.contains(event);
+        let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
+        news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+        news
+    }
+
+    /// Everything unread now, also what came after the return.
+    pub fn unread(&self, events: &[Event]) -> Vec<Event> {
+        let is_new = |event: &Event| self.is_unseen(event) || self.kept.contains(event);
         let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
@@ -976,6 +994,20 @@ mod tests {
         // Then
         assert_eq!(told, Some(LookedAt::These(vec![old])));
         assert_eq!(user.news(&events), [newer]);
+    }
+
+    #[test]
+    fn given_going_when_new_entries_come_then_they_are_added_at_the_end_once() {
+        // Given
+        let entries: Vec<_> = (0..2).map(|at| entry("ws_1", &format!("ag_{at}"), 10)).collect();
+        let mut going = Going::new(entries.clone());
+        let extra = entry("ws_2", "ag_9", 20);
+
+        // When
+        going.extend([entries[0].clone(), extra.clone()]);
+
+        // Then
+        assert_eq!((going.len(), going.entries().last()), (3, Some(&extra)));
     }
 
     #[test]

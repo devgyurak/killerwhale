@@ -137,6 +137,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - GitHub is asked for one pull request at a time, about the selected worktree every minute, the others every two minutes or, when nothing is expected to change, every 15, and not at all while the window is in the background.
 - After a failure the pauses grow up to 15 minutes.
 - A worktree that git cannot read rests in the same way and does not keep the others from being read.
+- When a question about a pull request fails, the answer from before stays in the list, and the return still says that its state is not known until a later answer succeeds. <!-- sync: crates/kw-gui/src/outcomes.rs::refused -->
 - A question under way is waited for, whatever is selected meanwhile, so that none is asked twice.
 
 ### Groups
@@ -248,6 +249,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - Dialogs have the keyboard for themselves.
 - Shortcuts of the window do nothing meanwhile, and nothing that happens behind them takes the keyboard away.
 - An answer that arrives after its dialog was closed never touches the next one; a failure is then told above the terminals.
+- A finished agent's late answer does not open a tab or a dialog after the user has moved to another worktree, tab, or dialog, or marked all as seen. <!-- sync: crates/kw-gui/src/dialogs.rs::show -->
 - In those that can appear while the user types, Enter does nothing before they have chosen the button with Tab, which works half a second after the dialog has appeared.
 - Arrows choose nothing there, because programs in terminals use them. <!-- sync: crates/kw-gui/src/dialogs.rs::needs_choice -->
 

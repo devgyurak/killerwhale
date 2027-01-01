@@ -52,7 +52,7 @@ You have to agree to a check for each project, because it runs the code of the r
 
 ## When you're back
 
-- **See it at once.** When you come back, a card over the terminal says how long you were gone and what happened. Typing moves it to a line above the terminals, and "Later" leaves "To look at: N" at the top of the sidebar, or on its button while the sidebar is hidden.
+- **See it at once.** When you come back, a card over the terminal says how long you were gone and what happened. Typing for ten seconds after the return moves it to a line above the terminals (the first key never folds it), and "Later" leaves "To look at: N" at the top of the sidebar, or on its button while the sidebar is hidden.
 - **Go through it one by one.** "Go through them", or <kbd>⌘ ⌥ N</kbd> / <kbd>Ctrl Alt N</kbd>, opens one entry after the other, also two in the same worktree. A line shows "2 of 5 · The check has failed · fix-login" with Next and List; nothing advances by itself. At the end it says everything was looked at and offers the order of merges when there is some.
 - **See what to do.** The list has three groups: needs an answer, needs a look, and done. Each entry names its task and has a button that says what it does: answer, show the output, show the merge order, or review the changes. A finished agent goes to its changes, or to its terminal when there are none.
 - **See who needs you.** Orange at an agent means that it waits for you. An agent you start yourself in one of its terminals is found, too, however deep in a monorepo, and shown under the right worktree.

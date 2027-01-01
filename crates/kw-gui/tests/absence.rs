@@ -1252,7 +1252,7 @@ fn given_finished_walk_when_new_news_arrives_then_it_is_not_said_to_be_all_looke
     // When
     let mut updated = value;
     let events = updated["news"]["events"].as_array_mut().unwrap();
-    events.push(event("ws_4", json!("check"), json!("check_failed"), 1));
+    events.push(event_at("ws_4", json!("check"), json!("check_failed"), now() + 1_000));
     desk.learns(updated);
     let after = words(&desk);
     next(&mut desk);
@@ -1336,4 +1336,31 @@ fn given_put_off_unknown_pull_when_typing_in_its_worktree_then_the_count_stays()
     // Then
     assert_eq!(unlooked(&desk), Some(1));
     assert_eq!(listed(&desk).len(), 1);
+}
+
+fn digest_fails(request: &Request) -> Option<Result<Reply, Failure>> {
+    matches!(request, Request::Look { look: Look::Digest, workspace } if workspace.as_str() == "ws_4")
+        .then_some(Err(Failure::new(FailureKind::Unavailable, "git did not answer")))
+}
+
+#[test]
+fn given_finished_agent_when_the_digest_fails_then_the_entry_stays_unopened() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_2"));
+    let mut desk = desk_with(ui, value, digest_fails);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
 }

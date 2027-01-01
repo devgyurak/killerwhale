@@ -91,8 +91,8 @@ pub struct Store {
     pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
     pub(crate) attendance: Attendance,
-    /// Counts the selections, so that an answer for an older one can be ignored.
-    pub(crate) selection_turn: u64,
+    /// Counts selections, layouts, and other views, so that an answer for an older one can be ignored.
+    pub(crate) view_turn: u64,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
@@ -243,7 +243,7 @@ impl Store {
             closed: ClosedTabs::default(),
             told: Told::default(),
             attendance: Attendance::default(),
-            selection_turn: 0,
+            view_turn: 0,
             put_off: None,
             version_check: None,
             version_asking: false,
@@ -450,9 +450,16 @@ impl Store {
     }
 
     pub fn select(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
-        self.selection_turn = self.selection_turn.wrapping_add(1);
+        self.view_turn = self.view_turn.wrapping_add(1);
         self.ui.selected = Some(workspace.clone());
         self.open_news(workspace, cx);
+        self.save(cx);
+    }
+
+    /// Selects a worktree without marking all of its news as looked at.
+    pub(crate) fn select_quiet(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        self.view_turn = self.view_turn.wrapping_add(1);
+        self.ui.selected = Some(workspace.clone());
         self.save(cx);
     }
 
@@ -463,6 +470,7 @@ impl Store {
 
     pub fn change_layout(&mut self, change: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         let Some(workspace) = self.ui.selected.clone() else { return };
+        self.view_turn = self.view_turn.wrapping_add(1);
         change(self.ui.layouts.entry(workspace).or_default());
         self.save(cx);
     }
