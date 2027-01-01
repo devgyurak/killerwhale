@@ -90,9 +90,12 @@ class ListingsTest(unittest.TestCase):
     def files(self, folder: Path) -> list[str]:
         return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
 
-    def zap(self, home: str, trash: str) -> None:
+    def zap(self, home: str, trash: str, stat: str | None = None) -> None:
         cask = (self.out / "Casks/seiren.rb").read_text()
         script = textwrap.dedent(cask.split("<<~SH],\n")[1].split("    SH\n")[0]).replace("/usr/bin/trash", trash)
+        # Linux has another one.
+        stat = stat or ("/usr/bin/stat -f" if sys.platform == "darwin" else "stat -c")
+        script = script.replace("/usr/bin/stat -f", stat)
         environment = {**os.environ, "HOME": str(self.folder / home)}
         subprocess.run(["/bin/sh", "-c", script], env=environment, check=trash == "rm -r")
 
@@ -117,26 +120,38 @@ class ListingsTest(unittest.TestCase):
     def test_given_the_old_name_when_removing_everything_then_a_link_of_that_name_is_not_followed(self) -> None:
         # Given
         self.make("homebrew")
-        linked, still, spelled = (self.folder / name for name in ("linked", "still", "Spelled"))
-        for folder in (linked / ".seiren", linked / "other", still / ".killerwhale", spelled / ".killerwhale"):
+        # The shell leaves out a line end when it compares names.
+        targets = (".seiren", "other", ".killerwhale\n", ".killerwhale ")
+        homes = [self.folder / f"linked-{number}" for number in range(len(targets))]
+        linked = [home / target for home, target in zip(homes, targets, strict=True)]
+        real = self.folder / "real/.killerwhale"
+        for folder in (*linked, real):
             (folder / "worktrees").mkdir(parents=True)
             (folder / "worktrees/work").write_text("")
             (folder / "state.db").write_text("")
-        (linked / ".killerwhale").symlink_to(".seiren")
+        for home, target in zip(homes, targets, strict=True):
+            (home / ".killerwhale").symlink_to(target)
 
         # When
-        self.zap("linked", "rm -r")
-        (linked / ".killerwhale").unlink()
-        (linked / ".killerwhale").symlink_to("other")
-        self.zap("linked", "rm -r")
-        self.zap("still", "rm -r")
-        self.zap("Spelled", "rm -r")
+        for home in (*homes, real.parent):
+            self.zap(home.name, "rm -r")
 
         # Then
-        self.assertEqual(self.files(linked / ".seiren"), ["state.db", "worktrees/work"])
-        self.assertEqual(self.files(linked / "other"), ["state.db", "worktrees/work"])
-        self.assertEqual(self.files(still / ".killerwhale"), ["worktrees/work"])
-        self.assertEqual(self.files(spelled / ".killerwhale"), ["worktrees/work"])
+        self.assertEqual([self.files(folder) for folder in linked], [["state.db", "worktrees/work"]] * len(targets))
+        self.assertEqual(self.files(real), ["worktrees/work"])
+
+    def test_given_disk_that_tells_nothing_when_removing_everything_then_the_old_folder_stays(self) -> None:
+        # Given
+        self.make("homebrew")
+        folder = self.folder / "home/.killerwhale"
+        folder.mkdir(parents=True)
+        (folder / "state.db").write_text("")
+
+        # When
+        self.zap("home", "rm -r", stat="false")
+
+        # Then
+        self.assertEqual(self.files(folder), ["state.db"])
 
     def test_given_file_that_cannot_be_removed_when_removing_everything_then_the_folder_is_still_known_as_ours(self) -> None:
         # Given

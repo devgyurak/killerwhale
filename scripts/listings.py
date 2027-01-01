@@ -100,17 +100,17 @@ DATA = (
     "worktrees-to-follow",
 )
 # Another program may have a folder with the new name, which kw_ipc::DataFolder finds out by the same marks. The old name is
-# a link to it after the move, and otherwise still in use: a daemon has run ever since, or the disk cannot do it. Where a
-# name leads is asked after going there, so nobody can change it in between. /bin/pwd asks the system, and not the shell.
+# a link to it after the move, and otherwise still in use: a daemon has run ever since, or the disk cannot do it. A link
+# is an entry of its own on the disk, so it is never the folder that we are in. Asked after going there, nobody can change
+# that in between.
 SCRIPT = f"""\
 empty() {{
   for name in {" ".join((*DATA, *MARKS))}; do
     [ ! -e "$name" ] || /usr/bin/trash "$name" || exit 1
   done
 }}
-small() {{ tr A-Z a-z; }}
-home=$(cd "$HOME" && /bin/pwd -P | small)
-cd "$HOME/.killerwhale" 2>/dev/null && [ "$(/bin/pwd -P | small)" = "$home/.killerwhale" ] && empty
+entry() {{ /usr/bin/stat -f %d:%i "$1"; }}
+cd "$HOME/.killerwhale" 2>/dev/null && here=$(entry .) && [ "$here" = "$(entry "$HOME/.killerwhale")" ] && empty
 cd "$HOME/.seiren" 2>/dev/null || exit 0
 for mark in {" ".join(MARKS)}; do
   [ -f "$mark" ] && [ ! -L "$mark" ] && echo killerwhale | cmp -s - "$mark" || continue
