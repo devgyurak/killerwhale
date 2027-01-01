@@ -333,6 +333,9 @@ impl Notes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.draft_held {
+            return false;
+        }
         if shift && self.draft.as_ref().is_some_and(|draft| draft.lines.path == path) {
             if let Some(draft) = self.draft.as_mut() {
                 draft.available = available.clone();
@@ -406,6 +409,9 @@ impl Notes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.draft_held {
+            return;
+        }
         // What is in the field was not cancelled.
         self.keep_draft(cx);
         if self.hovered.take().is_some() {
@@ -562,7 +568,7 @@ impl Notes {
     }
 
     fn send_current(&mut self, agent: AgentId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.as_ref().is_none_or(|draft| draft.text(cx).trim().is_empty()) {
+        if self.draft_held || self.draft.as_ref().is_none_or(|draft| draft.text(cx).trim().is_empty()) {
             return;
         }
         let Some(id) = self.commit_draft(window, cx) else { return };
@@ -1006,7 +1012,7 @@ impl Notes {
                 .map(|reason| div().text_size(theme::SMALL).text_color(palette.dim).child(reason));
             let chooser = (draft.choosing_agent && targets.len() > 1 && !draft.confirm).then(|| {
                 let rows = targets.iter().map(|target| {
-                    let enabled = target.reason.is_none();
+                    let enabled = !self.draft_held && target.reason.is_none();
                     let selected = draft.button == Some(DraftButton::Agent(target.id.clone()));
                     let label = match &target.reason {
                         Some(reason) => format!("{} \u{2014} {reason}", target.name),

@@ -14,7 +14,7 @@ use rstest::rstest;
 
 use kw_app::api::{Caller, NewAgent, NewSession, Request, StreamEvent};
 use kw_core::agent::AgentKind;
-use kw_core::id::{SessionId, WorkspaceId};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated, write_program};
@@ -891,6 +891,90 @@ fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_termi
     let sessions = state["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
     assert!(sessions[0]["state"].to_string().contains("running"), "{sessions:?}");
+}
+
+#[test]
+fn given_agent_moved_to_an_unlisted_worktree_when_sending_a_review_then_daemon_refuses_without_a_worktree_or_another_one()
+ {
+    // Given
+    let world = World::new();
+    let script = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-climb","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell SessionStart
+echo ready
+while read -r line; do
+    case "$line" in
+        *nested*) cd "$HOME/app/nested";;
+        *away*) cd "$HOME/away";;
+    esac
+    echo "heard $line"
+done
+"#;
+    world.tool("claude", script);
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("away")).unwrap();
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_shown(&terminal, "ready");
+    let listed: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let agent = find(&listed, |agent| agent["session"] == terminal.as_str());
+    let (id, workspace) =
+        (AgentId::new(agent["id"].as_str().unwrap()), WorkspaceId::new(agent["workspace"].as_str().unwrap()));
+    let nested = world.path("app/nested");
+    world.git("app", &["worktree", "add", "-q", "-b", "nested", nested.to_str().unwrap()]);
+    world.kw("", &["terminal", "send", &terminal, "nested", "--enter"]);
+    world.until_shown(&terminal, "heard nested");
+
+    // When
+    let mut client = world.client();
+    let before = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-one".into(),
+            unsure: false,
+            workspace: Some(workspace.clone()),
+        })
+        .unwrap_err()
+        .to_string();
+    client.request(&Request::FindAgents).unwrap();
+    let after = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-two".into(),
+            unsure: false,
+            workspace: Some(workspace),
+        })
+        .unwrap_err()
+        .to_string();
+    let missing = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-three".into(),
+            unsure: false,
+            workspace: None,
+        })
+        .unwrap_err()
+        .to_string();
+    let old = client
+        .request(&Request::PromptAgent { agent: id, text: "secret-four".into(), unsure: false, is_review: true })
+        .unwrap_err()
+        .to_string();
+    world.kw("", &["terminal", "send", &terminal, "away", "--enter"]);
+    world.until_shown(&terminal, "heard away");
+    let cli = world.refusal("", &["agent", "send", "claude", "secret-five", "--review"]);
+
+    // Then
+    assert!(before.contains("worktree"), "{before}");
+    assert!(after.contains("worktree"), "{after}");
+    assert!(missing.contains("needs its worktree"), "{missing}");
+    assert!(old.contains("needs its worktree"), "{old}");
+    assert!(cli.contains("worktree"), "{cli}");
+    let screen = world.kw("", &["terminal", "read", &terminal]);
+    assert!(!screen.contains("secret-one"), "{screen}");
+    assert!(!screen.contains("secret-two"), "{screen}");
+    assert!(!screen.contains("secret-three"), "{screen}");
+    assert!(!screen.contains("secret-four"), "{screen}");
+    assert!(!screen.contains("secret-five"), "{screen}");
 }
 
 #[test]

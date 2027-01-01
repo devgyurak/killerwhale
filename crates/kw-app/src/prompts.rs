@@ -123,10 +123,13 @@ fn ready(
     if !agent.is_alive() {
         return Err(conflict("has ended"));
     }
-    if let Some(place) = place
-        && agents.live_workspace(&agent, place.owner).as_ref() != Some(place.workspace)
-    {
-        return Err(conflict("belongs to another worktree now, or where it works cannot be told"));
+    if let Some(place) = place {
+        let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet"))?;
+        match (place.owner)(&cwd) {
+            Some(workspace) if workspace == *place.workspace => {}
+            Some(_) => return Err(conflict("belongs to another worktree now")),
+            None => return Err(conflict("belongs to no verifiable worktree now")),
+        }
     }
     let session = agent.session.clone().ok_or_else(|| conflict("runs in another terminal application"))?;
     match agent.status.activity {

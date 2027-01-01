@@ -158,6 +158,8 @@ pub struct Review {
     capped_generation: u64,
     /// An exact-entry lookup is on its way.
     capped_in_flight: bool,
+    /// A poll asked again while a lookup was already on its way.
+    capped_again: bool,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -367,6 +369,7 @@ impl Review {
             capped_pending: HashSet::new(),
             capped_generation: 0,
             capped_in_flight: false,
+            capped_again: false,
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -480,6 +483,7 @@ impl Review {
     fn reset_capped(&mut self) {
         self.capped_generation = self.capped_generation.wrapping_add(1);
         self.capped_in_flight = false;
+        self.capped_again = false;
         self.capped_checked.clear();
         self.capped_newer.clear();
         self.capped_pending.clear();
@@ -872,11 +876,16 @@ impl Review {
                 || !self.capped_newer.is_empty()
                 || !self.capped_pending.is_empty()
                 || self.capped_in_flight
+                || self.capped_again
             {
                 self.reset_capped();
                 self.reconcile_draft(cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.capped_in_flight {
+            self.capped_again = true;
             return;
         }
         let mut changed = false;
@@ -902,6 +911,10 @@ impl Review {
                     return;
                 }
                 review.capped_in_flight = false;
+                if std::mem::take(&mut review.capped_again) {
+                    review.verify_capped_staged(cx);
+                    return;
+                }
                 let Ok(Ok(Reply::WorkingTree(tree))) = reply else {
                     // The rows stay pending and unchecked; only an already open note stays alive, and the next poll retries.
                     cx.notify();

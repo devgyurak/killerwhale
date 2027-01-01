@@ -2557,11 +2557,10 @@ impl Agents {
         }
     }
 
-    /// The workspace the agent's process is in now, resolved from its live folder. None when the process or its folder
-    /// cannot be read, or when the folder belongs to no workspace.
-    pub fn live_workspace(&self, agent: &Agent, owner: &dyn Fn(&Path) -> Option<WorkspaceId>) -> Option<WorkspaceId> {
+    /// Current folder of the agent's live process, or None when its process or folder cannot be read.
+    pub fn live_cwd(&self, agent: &Agent) -> Option<PathBuf> {
+        let processes = self.ports.processes.as_ref();
         let pid = {
-            let processes = self.ports.processes.as_ref();
             let table = self.table();
             let known = table.records.get(&agent.id)?;
             if !known.is_alive() {
@@ -2580,8 +2579,7 @@ impl Agents {
                 None => root,
             }
         };
-        let dir = self.ports.processes.cwd(pid)?;
-        owner(&dir)
+        processes.cwd(pid)
     }
 
     /// Is this agent in front in a terminal whose foreground group is `front`? Not when it was suspended or has started

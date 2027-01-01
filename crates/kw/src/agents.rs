@@ -314,7 +314,10 @@ impl App {
                     return Err("nothing to send: the text is empty".into());
                 }
                 let request = if review {
-                    Request::ReviewAgent { agent: agent.id.clone(), text, unsure, workspace: None }
+                    let Some(workspace) = agent.workspace.clone() else {
+                        return Err("the agent is in no worktree, so no review note can be sent".into());
+                    };
+                    Request::ReviewAgent { agent: agent.id.clone(), text, unsure, workspace: Some(workspace) }
                 } else {
                     Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: false }
                 };

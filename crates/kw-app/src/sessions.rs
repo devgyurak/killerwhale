@@ -611,7 +611,9 @@ impl Sessions {
         let is_answer = match only_if.as_ref() {
             Some(guard) => {
                 let now_front = terminal.foreground();
-                if !guard_allows(&self.agents, &guard.target, now_front) || !(guard.allows)(live, &draft) {
+                if !guard_allows(&self.agents, &guard.target, now_front, guard.verified_cwd)
+                    || !(guard.allows)(live, &draft)
+                {
                     return Ok(false);
                 }
                 false
@@ -656,13 +658,14 @@ impl Sessions {
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         target: &Target<'_>,
+        verified_cwd: Option<&Path>,
         typed: u64,
         bytes: &[u8],
     ) -> Result<bool, TerminalError> {
         let interrupt = self.agents.id_at(id, terminal.foreground());
         let mut table = self.table();
         let now_front = terminal.foreground();
-        let bound = guard_allows(&self.agents, target, now_front);
+        let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
@@ -1110,11 +1113,13 @@ pub struct Target<'a> {
 
 struct KeyCheck<'a> {
     target: Target<'a>,
+    verified_cwd: Option<&'a Path>,
     allows: LineCheck<'a>,
 }
 
-/// Checks the bound agent under the sessions lock, right before the write or Enter.
-fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>) -> bool {
+/// Checks the bound agent under the sessions lock, right before the write or Enter. The worktree ownership was resolved
+/// outside the lock; here only the same live folder and process may still be there.
+fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>, verified_cwd: Option<&Path>) -> bool {
     if now_front != Some(target.front) {
         return false;
     }
@@ -1128,9 +1133,10 @@ fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>) ->
     if !agents.is_in_front(&agent, now_front) {
         return false;
     }
-    match target.worktree {
-        Some(worktree) => agents.live_workspace(&agent, worktree.owner).as_ref() == Some(worktree.workspace),
-        None => true,
+    match (target.worktree, verified_cwd, agents.live_cwd(&agent)) {
+        (Some(_), Some(verified), Some(now)) => verified == now,
+        (Some(_), _, _) => false,
+        (None, _, _) => true,
     }
 }
 
@@ -1147,10 +1153,22 @@ impl TerminalInput {
         self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
     }
 
+    /// Resolves the live folder against the target's worktree outside the sessions lock.
+    fn verified_cwd(&self, target: &Target<'_>) -> Option<Option<PathBuf>> {
+        let Some(worktree) = target.worktree else { return Some(None) };
+        let agent = self.sessions.agents().get(target.agent).ok()?;
+        let cwd = self.sessions.agents().live_cwd(&agent)?;
+        let owner = (worktree.owner)(&cwd)?;
+        (owner == *worktree.workspace).then_some(Some(cwd))
+    }
+
     /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
     /// is still empty, and nobody typed since `typed`.
     pub fn paste_untouched(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
-        self.sessions.paste_untouched(&self.id, &self.terminal, target, typed, bytes).map_err(terminal_failure)
+        let Some(verified) = self.verified_cwd(target) else { return Ok(false) };
+        self.sessions
+            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes)
+            .map_err(terminal_failure)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -1198,8 +1216,9 @@ impl TerminalInput {
         count: u64,
         line: impl Fn(&Draft) -> bool,
     ) -> Result<bool, TerminalError> {
+        let Some(verified) = self.verified_cwd(target) else { return Ok(false) };
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        let guard = KeyCheck { target: *target, allows: &is_untouched };
+        let guard = KeyCheck { target: *target, verified_cwd: verified.as_deref(), allows: &is_untouched };
         self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(guard))
     }
 

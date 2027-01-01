@@ -695,7 +695,7 @@ fn given_process_whose_folder_cannot_be_verified_when_sending_a_review_note_then
         .unwrap_err();
 
     // Then
-    assert!(refused.contains("another worktree"), "{refused}");
+    assert!(refused.contains("cannot tell where it works"), "{refused}");
     assert_eq!(s.typed(), "");
 }
 
@@ -733,5 +733,23 @@ fn given_agent_that_may_be_asking_before_paste_when_pasting_a_review_note_then_n
 
     // Then
     assert!(!pasted);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_in_folder_with_similar_name_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "/w/app-old");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("no verifiable worktree"), "{refused}");
     assert_eq!(s.typed(), "");
 }
