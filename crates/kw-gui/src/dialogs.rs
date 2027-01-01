@@ -836,12 +836,19 @@ impl Shell {
             let had_choices = !dialog.found.is_empty();
             let previous_was_unique = previous.is_none() || dialog.choice_unique;
             dialog.status = status;
-            if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
+            if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable | OutlineStatus::Unsupported)
+                && dialog.outline.is_some()
+            {
                 dialog.outline = None;
                 dialog.found.clear();
                 dialog.at = None;
                 dialog.snapshot_generation = 0;
                 dialog.snapshot_version = 0;
+                if status == OutlineStatus::Unsupported {
+                    dialog.choice = None;
+                    dialog.choice_unique = false;
+                    dialog.lost_choice = true;
+                }
                 changed = true;
             }
             if let Some((generation, version, outline)) = snapshot

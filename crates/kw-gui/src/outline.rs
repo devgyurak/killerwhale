@@ -107,8 +107,8 @@ const GO: &str = r#"
 (function_declaration name: (identifier) @name) @decl
 (method_declaration name: (field_identifier) @name) @decl
 (type_spec name: (type_identifier) @name) @decl
-(const_spec name: (identifier) @name) @decl
-(var_spec name: (identifier) @name) @decl
+(const_spec (identifier) @name) @decl
+(var_spec (identifier) @name) @decl
 (type_spec type: (struct_type (field_declaration_list (field_declaration name: (field_identifier) @field) @decl)))
 (method_elem name: (field_identifier) @name) @decl
 "#;
@@ -185,6 +185,7 @@ const CPP: &str = r#"
 (type_definition declarator: (array_declarator declarator: (type_identifier) @name)) @decl
 (alias_declaration name: (type_identifier) @name) @decl
 (namespace_definition name: (namespace_identifier) @name) @decl
+(namespace_definition name: (nested_namespace_specifier) @name) @decl
 (preproc_def name: (identifier) @name) @decl
 (preproc_function_def name: (identifier) @name) @decl
 (field_declaration declarator: (field_identifier) @field) @decl
@@ -1290,7 +1291,9 @@ fn collect(
             if decl.kind() == "variable_declarator" && !include_js_variable(decl) {
                 continue;
             }
-            if decl.kind() == "function_signature" && is_overload_signature(decl, root, rope) {
+            if matches!(decl.kind(), "function_signature" | "method_signature")
+                && is_overload_signature(decl, root, rope)
+            {
                 continue;
             }
             if decl.kind() == "function_expression" && ancestor(decl, &["ERROR"]).is_none() {
@@ -1465,7 +1468,7 @@ fn record_found(
             let scope = (kind, name.clone(), path);
             let signature = match retained.needed.get_mut(&scope) {
                 Some(signatures) if !signatures.is_empty() => {
-                    let signature = signature_of(language, rope, decl, limit)?;
+                    let signature = signature_of(language, rope, decl, node, limit)?;
                     signatures.remove(&signature).then_some(signature)
                 }
                 _ => None,
@@ -1478,7 +1481,7 @@ fn record_found(
         return Ok(());
     }
     let path = path_of(active);
-    let signature = signature_of(language, rope, decl, limit)?;
+    let signature = signature_of(language, rope, decl, node, limit)?;
     let position = rope.offset_to_position(node.start_byte());
     let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
     if is_field {
@@ -1709,7 +1712,13 @@ fn first_field_declarator<'tree>(holder: Node<'tree>, limit: &Limit<'_>) -> Resu
     Ok(None)
 }
 
-fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'_>) -> Result<String, Stuck> {
+fn signature_of(
+    language: Language,
+    rope: &Rope,
+    decl: Node<'_>,
+    node: Node<'_>,
+    limit: &Limit<'_>,
+) -> Result<String, Stuck> {
     let field_holder = match (language, decl.kind()) {
         (Language::Java, "variable_declarator") => ancestor(decl, &["field_declaration", "constant_declaration"]),
         (Language::CSharp, "variable_declarator") => ancestor(decl, &["field_declaration", "event_field_declaration"]),
@@ -1720,6 +1729,36 @@ fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'
     if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
         let holder = owner(language, decl);
         segments.push((holder, holder.start_byte()..decl.end_byte().min(rope.len())));
+    } else if language == Language::Cpp && matches!(decl.kind(), "declaration" | "field_declaration") {
+        if let Some(template) = ancestor(decl, &["template_declaration"])
+            && template.start_byte() < decl.start_byte()
+        {
+            segments.push((template, template.start_byte()..decl.start_byte()));
+        }
+        let mut declarators = Vec::new();
+        {
+            let mut cursor = decl.walk();
+            declarators.extend(decl.children_by_field_name("declarator", &mut cursor));
+        }
+        if let Some(first) = declarators.first() {
+            if decl.start_byte() < first.start_byte() {
+                segments.push((decl, decl.start_byte()..first.start_byte()));
+            }
+            let current = declarators
+                .iter()
+                .copied()
+                .find(|child| child.start_byte() <= node.start_byte() && node.end_byte() <= child.end_byte())
+                .unwrap_or(*first);
+            let end = heading_end(current).min(rope.len());
+            if current.start_byte() < end {
+                segments.push((current, current.start_byte()..end));
+            }
+        } else {
+            let end = heading_end(decl).min(rope.len());
+            if decl.start_byte() < end {
+                segments.push((decl, decl.start_byte()..end));
+            }
+        }
     } else if let Some(holder) = field_holder {
         let prefix_end = first_field_declarator(holder, limit)?.map_or(holder.start_byte(), |first| first.start_byte());
         if holder.start_byte() < prefix_end {
@@ -1730,6 +1769,12 @@ fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'
             segments.push((decl, decl.start_byte()..end));
         }
     } else {
+        if language == Language::Cpp
+            && let Some(template) = ancestor(decl, &["template_declaration"])
+            && template.start_byte() < decl.start_byte()
+        {
+            segments.push((template, template.start_byte()..decl.start_byte()));
+        }
         let end = if decl.kind() == "variable_declarator" {
             decl.child_by_field_name("value")
                 .filter(|value| {
@@ -1863,15 +1908,36 @@ impl Signer {
 }
 
 fn is_overload_signature(decl: Node<'_>, root: Node<'_>, rope: &Rope) -> bool {
-    if decl.kind() != "function_signature" || ancestor(decl, &["ambient_declaration"]).is_some() {
+    if !matches!(decl.kind(), "function_signature" | "method_signature") {
         return false;
     }
     let Some(name) = decl.child_by_field_name("name").map(|node| text_of(rope, node.byte_range())) else {
         return false;
     };
-    let mut stack = vec![root];
+    let scope = {
+        let mut here = decl.parent();
+        let mut found = root;
+        while let Some(parent) = here {
+            if matches!(
+                parent.kind(),
+                "class_body"
+                    | "interface_body"
+                    | "statement_block"
+                    | "internal_module"
+                    | "module"
+                    | "ambient_declaration"
+            ) {
+                found = parent;
+                break;
+            }
+            here = parent.parent();
+        }
+        found
+    };
+    let implementation = if decl.kind() == "function_signature" { "function_declaration" } else { "method_definition" };
+    let mut stack = vec![scope];
     while let Some(node) = stack.pop() {
-        if matches!(node.kind(), "function_declaration" | "function_expression" | "generator_function_declaration")
+        if node.kind() == implementation
             && node.child_by_field_name("name").is_some_and(|other| text_of(rope, other.byte_range()) == name)
         {
             return true;
@@ -4141,5 +4207,80 @@ mod tests {
                 " 0:Method",
             ]
         );
+    }
+
+    #[test]
+    fn given_cpp_variable_initializer_when_it_changes_then_identity_stays() {
+        // Given
+        let before = outline_of("vars.hpp", "int retries = 3;\nint a{1};\n");
+        let after = outline_of("vars.hpp", "int retries = 4;\nint a{2};\n");
+        let wanted: Vec<_> = ["retries", "a"]
+            .iter()
+            .map(|name| {
+                let at = before.symbols.iter().position(|symbol| symbol.name == *name).unwrap();
+                before.identity(at).unwrap()
+            })
+            .collect();
+
+        // When
+        let found: Vec<_> = wanted.iter().map(|identity| after.find_after_change(identity)).collect();
+
+        // Then
+        assert_eq!(found, [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn given_cpp_class_template_parameters_when_they_change_then_identity_is_not_kept() {
+        // Given
+        let before = outline_of("tpl.hpp", "template<typename T> class Box {};\n");
+        let at = before.symbols.iter().position(|symbol| symbol.name == "Box").unwrap();
+        let wanted = before.identity(at).unwrap();
+        let after = outline_of("tpl.hpp", "template<typename T, int N> class Box {};\n");
+
+        // When
+        let found = after.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn given_typescript_overloads_when_reading_then_only_implementations_in_the_same_scope_are_listed() {
+        // Given
+        let class_code = "class A { run(x: string): void; run(x: number): void; run(x: any) {} }\n";
+        let namespace_code =
+            "namespace A { export function run(x: string): void; }\nnamespace B { export function run(x: any) {} }\n";
+
+        // When
+        let class_outline = outline_of("overloads.ts", class_code);
+        let namespace_outline = outline_of("overloads.ts", namespace_code);
+
+        // Then
+        assert_eq!(names(&class_outline), ["A:Class", " run:Method"]);
+        assert_eq!(names(&namespace_outline), ["A:Module", " run:Function", "B:Module", " run:Function"]);
+    }
+
+    #[test]
+    fn given_cpp_nested_namespace_when_reading_then_its_contents_are_nested_under_the_full_name() {
+        // Given
+        let code = "namespace A::B { class X {}; }\n";
+
+        // When
+        let outline = outline_of("nested.hpp", code);
+
+        // Then
+        assert_eq!(names(&outline), ["A::B:Module", " X:Class"]);
+    }
+
+    #[test]
+    fn given_go_multiple_const_and_var_names_when_reading_then_each_name_is_listed() {
+        // Given
+        let code = "package p\nconst A, B = 1, 2\nvar alpha, beta int\n";
+
+        // When
+        let outline = outline_of("names.go", code);
+
+        // Then
+        assert_eq!(names(&outline), ["A:Constant", "B:Constant", "alpha:Variable", "beta:Variable"]);
     }
 }
