@@ -212,6 +212,9 @@ pub struct Reminder {
     #[serde(default)]
     pub told_unknown: Vec<WorkspaceId>,
     pub going: Option<Going>,
+    /// Entries already left behind as over, so they do not come back after a restart.
+    #[serde(default)]
+    pub over: Vec<Event>,
 }
 
 /// The user at their window.
@@ -283,7 +286,7 @@ impl Attendance {
             }
         }
         self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
-        self.reminder = Reminder { stage: Stage::Card, told, told_unknown, going: None };
+        self.reminder = Reminder { stage: Stage::Card, told, told_unknown, going: None, over: previous.over };
         true
     }
 
@@ -329,6 +332,12 @@ impl Attendance {
 
     /// Takes over what the window had kept when it was closed, and whether it still applies.
     pub fn restore(&mut self, saved: Reminder, events: &[Event], now: Millis) {
+        for event in &saved.over {
+            if !Self::has_same(&self.known, event) {
+                self.known.push(event.clone());
+            }
+        }
+        self.reminder.over = saved.over.clone();
         let fresh = self.news(events);
         match saved.stage {
             Stage::PutOff => {
@@ -347,6 +356,7 @@ impl Attendance {
                     told: saved.told,
                     told_unknown: saved.told_unknown,
                     going: saved.going,
+                    over: saved.over,
                 };
                 // As after "Later": GitHub asks again in its usual rests, not as after a return.
                 self.home = None;
@@ -609,8 +619,9 @@ impl Attendance {
     /// The user does not want to look at any of what they are told. They do not know of anything else yet.
     pub fn see_all(&mut self, events: &[Event]) -> Option<LookedAt> {
         let all = if self.reminder.going.is_some() { self.unread(events) } else { self.news(events) };
+        let over = std::mem::take(&mut self.reminder.over);
         self.home = None;
-        self.reminder = Reminder::default();
+        self.reminder = Reminder { over, ..Reminder::default() };
         self.know(all)
     }
 
@@ -627,6 +638,12 @@ impl Attendance {
         self.reminder.told.retain(|own| !Self::is_same(own, event));
         if !self.known.iter().any(|own| Self::is_same(own, event)) {
             self.known.push(event.clone());
+        }
+        if !Self::has_same(&self.reminder.over, event) {
+            if self.reminder.over.len() >= 1000 {
+                self.reminder.over.remove(0);
+            }
+            self.reminder.over.push(event.clone());
         }
     }
 
@@ -688,13 +705,14 @@ impl Attendance {
             }
         }
         told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+        let over = std::mem::take(&mut self.reminder.over);
         if told.is_empty() && unknown.is_empty() {
             self.home = None;
-            self.reminder = Reminder::default();
+            self.reminder = Reminder { over, ..Reminder::default() };
             return;
         }
         self.home = None;
-        self.reminder = Reminder { stage: Stage::PutOff, told, told_unknown: unknown, going: None };
+        self.reminder = Reminder { stage: Stage::PutOff, told, told_unknown: unknown, going: None, over };
     }
 
     /// Which pull requests were told as not known yet and are still put off.
@@ -736,7 +754,7 @@ impl Attendance {
     pub fn doubt(&mut self) {
         self.seen.clear();
         self.seen_events.clear();
-        self.known.clear();
+        self.known.clone_from(&self.reminder.over);
     }
 
     /// Those about which GitHub has not told anything since the user is back.
@@ -1474,6 +1492,7 @@ mod tests {
             told: vec![old.clone()],
             told_unknown: vec![WorkspaceId::new("ws_2")],
             going: None,
+            over: Vec::new(),
         };
         let mut opened = Attendance::default();
 
@@ -1537,6 +1556,7 @@ mod tests {
             told: vec![old.clone()],
             told_unknown: vec![WorkspaceId::new("ws_2")],
             going: None,
+            over: Vec::new(),
         };
         let mut opened = Attendance::default();
 
@@ -1736,6 +1756,7 @@ mod tests {
             told: vec![carried],
             told_unknown: Vec::new(),
             going: Some(Going::new(vec![Entry::Event(other)])),
+            over: Vec::new(),
         };
         let mut opened = Attendance::default();
 
@@ -1878,5 +1899,29 @@ mod tests {
 
         // Then
         assert_eq!((unread, opened.stage()), (Vec::new(), Stage::Idle));
+    }
+    #[test]
+    fn given_over_entry_when_the_window_or_daemon_restarts_then_it_stays_handled() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut user = back();
+        user.note_over(&event);
+
+        // When
+        let saved = user.reminder().clone();
+        let mut reopened = Attendance::default();
+        reopened.note(Sign::Front, 0);
+        reopened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        reopened.restore(saved, std::slice::from_ref(&event), 31 * MINUTE);
+        let after_open = reopened.unread(std::slice::from_ref(&event));
+        user.doubt();
+        let after_doubt = user.unread(std::slice::from_ref(&event));
+        reopened.put_off(std::slice::from_ref(&event), &[]);
+
+        // Then
+        assert_eq!(
+            (after_open, after_doubt, reopened.unread(std::slice::from_ref(&event))),
+            (Vec::new(), Vec::new(), Vec::new())
+        );
     }
 }

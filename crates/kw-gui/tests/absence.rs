@@ -756,19 +756,26 @@ fn given_split_terminals_when_the_card_comes_then_neither_changes_its_size() {
 #[test]
 fn given_open_dialog_when_the_card_comes_then_the_dialog_stays_and_escape_closes_it() {
     // Given
-    let mut desk = desk(left(42), eventful());
+    let mut desk = desk(selected("ws_2"), eventful());
     front(&mut desk);
-    let before = words(&desk);
     desk.does(ShowSettings);
     desk.is_asked();
+    note(&mut desk, Sign::Input, 0);
+    note(&mut desk, Sign::Locked, 1);
 
     // When
+    note(&mut desk, Sign::Unlocked, 2);
+    let card = words(&desk);
+    let stays = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
     desk.press("escape", "escape");
     desk.settle();
 
     // Then
+    assert!(stays);
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(card.is_some());
     assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
-    assert_eq!((words(&desk), stage(&desk)), (before, Stage::Card));
+    assert_eq!(words(&desk), card);
 }
 
 #[test]
@@ -2124,7 +2131,8 @@ fn given_saved_put_off_with_new_news_when_the_app_starts_without_front_then_the_
     let old: kw_core::absence::Event =
         serde_json::from_value(event("ws_2", json!("check"), json!("check_failed"), 15)).unwrap();
     let mut ui = left(42);
-    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![old], told_unknown: Vec::new(), going: None };
+    ui.reminder =
+        Reminder { stage: Stage::PutOff, told: vec![old], told_unknown: Vec::new(), going: None, over: Vec::new() };
     let mut value = busy();
     value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
 
@@ -2154,7 +2162,8 @@ fn given_saved_card_with_carried_entries_when_the_app_restarts_then_they_stay_in
     let old: kw_core::absence::Event =
         serde_json::from_value(event("ws_2", json!("check"), json!("check_failed"), 15)).unwrap();
     let mut ui = left(42);
-    ui.reminder = Reminder { stage: Stage::Card, told: vec![old], told_unknown: Vec::new(), going: None };
+    ui.reminder =
+        Reminder { stage: Stage::Card, told: vec![old], told_unknown: Vec::new(), going: None, over: Vec::new() };
 
     // When
     let mut desk = desk(ui, busy());
@@ -2619,8 +2628,13 @@ fn given_saved_completion_from_removed_worktree_when_terminal_remains_then_it_op
 fn given_saved_unknown_pull_when_new_news_comes_then_later_keeps_the_unknown() {
     // Given
     let mut ui = left(42);
-    ui.reminder =
-        Reminder { stage: Stage::PutOff, told: Vec::new(), told_unknown: vec![WorkspaceId::new("ws_3")], going: None };
+    ui.reminder = Reminder {
+        stage: Stage::PutOff,
+        told: Vec::new(),
+        told_unknown: vec![WorkspaceId::new("ws_3")],
+        going: None,
+        over: Vec::new(),
+    };
     let mut value = busy();
     value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
     let mut desk = desk(ui, value);

@@ -1223,7 +1223,15 @@ impl Shell {
     }
 
     fn can_merge(&self, cx: &App) -> bool {
-        self.store.read(cx).state.workspaces.iter().any(|workspace| !workspace.is_main && workspace.present)
+        let store = self.store.read(cx);
+        let outcomes = self.outcomes.read(cx);
+        let Some(selected) = store.selected() else { return false };
+        store.state.workspaces.iter().any(|workspace| {
+            workspace.project == selected.project
+                && !workspace.is_main
+                && workspace.present
+                && outcomes.digest(&workspace.id).and_then(|digest| digest.review_scope()).is_some()
+        })
     }
 
     /// The card over the upper right of the terminal. It is no dialog: no keyboard, no dim ground, no change of layout.
