@@ -384,6 +384,11 @@ impl FileView {
         self.outline.language
     }
 
+    fn forget_outline(&mut self) {
+        let generation = self.outline.generation.wrapping_add(1);
+        self.outline = OutlineState { generation, status: OutlineStatus::Unavailable, ..OutlineState::default() };
+    }
+
     fn start_outline(&mut self, text: Rope, cx: &mut Context<Self>) {
         let generation = self.outline.generation.wrapping_add(1);
         let pending = self.outline.pending.take();
@@ -414,6 +419,8 @@ impl FileView {
 
     fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some((_, text)) = event.edits().last() else { return };
+        // The user has begun writing somewhere else; a jump that waited for this text is no longer wanted.
+        self.outline.pending = None;
         let Some(reader) = &self.outline.reader else { return };
         let edits: Vec<Edit> = event.edits().iter().map(|(edit, _)| Edit::from_input(edit)).collect();
         self.outline.version = self.outline.version.saturating_add(1);
@@ -674,6 +681,7 @@ impl FileView {
             FileState::Failed(why) => {
                 if !matches!(self.shown, Shown::Text(_)) {
                     self.shown = Shown::Remark(t!("The file could not be read: {why}", why = why).into());
+                    self.forget_outline();
                     cx.notify();
                 }
                 return;
@@ -682,7 +690,10 @@ impl FileView {
         self.is_gone = matches!(found, OnDisk::Missing);
         let is_dirty = self.is_dirty();
         match (&mut self.shown, found) {
-            (Shown::Text(_), OnDisk::Unreadable(why)) if !is_dirty => self.shown = Shown::Remark(why.into()),
+            (Shown::Text(_), OnDisk::Unreadable(why)) if !is_dirty => {
+                self.shown = Shown::Remark(why.into());
+                self.forget_outline();
+            }
             (Shown::Text(open), found) => {
                 let rope = open.editor.read(cx).text().clone();
                 let next = open.buffer.hear(found, |text| is_text(&rope, text));
@@ -692,8 +703,14 @@ impl FileView {
                 let text = document.text.clone();
                 self.open(Buffer::new(*document), text, window, cx);
             }
-            (_, OnDisk::Unreadable(why)) => self.shown = Shown::Remark(why.into()),
-            (_, OnDisk::Missing) => self.shown = Shown::Remark(t!("This file is not there any more").into()),
+            (_, OnDisk::Unreadable(why)) => {
+                self.shown = Shown::Remark(why.into());
+                self.forget_outline();
+            }
+            (_, OnDisk::Missing) => {
+                self.shown = Shown::Remark(t!("This file is not there any more").into());
+                self.forget_outline();
+            }
         }
         if !matches!(self.news(), Some(News::Changed(_))) {
             self.compared = None;

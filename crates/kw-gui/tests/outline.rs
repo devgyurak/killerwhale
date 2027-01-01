@@ -29,29 +29,34 @@ struct Shop {
     desk: Desk,
     disk: Disk,
     lossy: Arc<AtomicBool>,
+    binary: Arc<AtomicBool>,
 }
 
 fn number(text: &str) -> u64 {
     text.bytes().fold(7, |sum: u64, byte| sum.wrapping_mul(31).wrapping_add(u64::from(byte)))
 }
 
-fn state_of(disk: &Disk, seen: &Seen, is_lossy: bool) -> FileState {
+fn state_of(disk: &Disk, seen: &Seen, is_lossy: bool, is_binary: bool) -> FileState {
     let disk = disk.lock().unwrap();
     let Some(text) = disk.get(&seen.path) else { return FileState::Missing };
     let mark = number(text);
     if seen.mark == Some(mark) {
         return FileState::Same;
     }
+    if is_binary {
+        return FileState::Binary { mark };
+    }
     let document = Document { text: text.clone(), form: Form::default(), stamp: mark, is_lossy };
     FileState::Text { mark, document: Box::new(document) }
 }
 
-fn answer(disk: &Disk, lossy: &AtomicBool, ask: &FileAsk) -> Option<FileAnswer> {
+fn answer(disk: &Disk, lossy: &AtomicBool, binary: &AtomicBool, ask: &FileAsk) -> Option<FileAnswer> {
     let is_lossy = lossy.load(Ordering::Relaxed);
+    let is_binary = binary.load(Ordering::Relaxed);
     match ask {
         FileAsk::Look { files, .. } => Some(FileAnswer::Look {
             folders: Vec::new(),
-            files: files.iter().map(|seen| state_of(disk, seen, is_lossy)).collect(),
+            files: files.iter().map(|seen| state_of(disk, seen, is_lossy, is_binary)).collect(),
         }),
         FileAsk::Save { path, text, .. } => {
             disk.lock().unwrap().insert(path.clone(), text.clone());
@@ -83,9 +88,13 @@ impl Shop {
         let own = disk.clone();
         let lossy = Arc::new(AtomicBool::new(is_lossy));
         let own_lossy = lossy.clone();
+        let binary = Arc::new(AtomicBool::new(false));
+        let own_binary = binary.clone();
         let ui = Ui { side: None, ..selected("ws_2") };
         let answer = move |request: &Request| match request {
-            Request::Files { ask, .. } => answer(&own, &own_lossy, ask).map(|answer| Ok(Reply::Files(answer))),
+            Request::Files { ask, .. } => {
+                answer(&own, &own_lossy, &own_binary, ask).map(|answer| Ok(Reply::Files(answer)))
+            }
             _ => None,
         };
         let mut desk = match size {
@@ -93,7 +102,7 @@ impl Shop {
             None => desk_with(ui, quiet_state(), answer),
         };
         desk.opened("se_1");
-        Self { desk, disk, lossy }
+        Self { desk, disk, lossy, binary }
     }
 
     fn open(&mut self, path: &str, goal: Option<Goal>) -> Entity<FileView> {
@@ -686,4 +695,120 @@ fn given_a_large_file_being_read_after_an_edit_when_the_old_outline_is_stale_the
     // Then
     assert!(right > left + 20, "crumb before {left}..{right}");
     assert_eq!((new_left, new_right), (0, 0));
+}
+
+#[test]
+fn given_a_selected_overload_when_the_outline_refreshes_then_the_same_declaration_stays_chosen() {
+    // Given
+    let before = "class A {\n  void run(int x) {}\n  void run(String s) {}\n}\n";
+    let after = "// note\nclass A {\n  void run(int x) {}\n  void run(String s) {}\n}\n";
+    let mut shop = Shop::new(&[("src/A.java", before)]);
+    let view = shop.open("src/A.java", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.desk.press("down", "down");
+    shop.others_write("src/A.java", after);
+    wait_for(&mut shop.desk.cx, "the moved outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().and_then(|outline| outline.symbols.first()).is_some_and(|symbol| symbol.line == 2)
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert_eq!(cursor(&shop.desk, &view), (3, 7));
+}
+
+#[test]
+fn given_a_chosen_declaration_that_vanished_on_refresh_when_enter_is_pressed_then_a_new_choice_is_needed() {
+    // Given
+    let before = "class A {\n  void run(int x) {}\n  void run(String s) {}\n}\n";
+    let after = "class A {\n  void run(int x) {}\n}\n";
+    let mut shop = Shop::new(&[("src/A.java", before)]);
+    let view = shop.open("src/A.java", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.desk.press("down", "down");
+    shop.others_write("src/A.java", after);
+    wait_for(&mut shop.desk.cx, "the shorter outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline()
+                .is_some_and(|outline| outline.symbols.iter().filter(|symbol| symbol.name == "run").count() == 1)
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.press("enter", "enter");
+    let still_asking = is_asking(&shop.desk);
+    let unmoved = cursor(&shop.desk, &view);
+    shop.desk.press("down", "down");
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert_eq!((still_asking, unmoved), (true, (0, 0)));
+    assert_eq!((is_asking(&shop.desk), cursor(&shop.desk, &view)), (false, (1, 7)));
+}
+
+#[test]
+fn given_an_open_outline_when_the_file_becomes_binary_then_the_old_declarations_cannot_be_chosen() {
+    // Given
+    let mut shop = Shop::new(&[("src/lib.rs", "fn old() {}\n")]);
+    let view = shop.open("src/lib.rs", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.binary.store(true, Ordering::Relaxed);
+    shop.others_write("src/lib.rs", "\u{0}");
+    wait_for(&mut shop.desk.cx, "the unreadable file", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline_status() == OutlineStatus::Unavailable && view.outline_snapshot().is_none()
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.write("old");
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert!(is_asking(&shop.desk));
+    assert!(view.read_with(&shop.desk.cx, |view, _| view.editor().is_none()));
+}
+
+#[test]
+fn given_a_jump_waiting_for_a_reading_when_the_user_types_then_the_waiting_jump_is_dropped() {
+    // Given
+    let code = large_rust_file(40_000);
+    let mut shop = Shop::new(&[("src/large.rs", &code)]);
+    let view = shop.open("src/large.rs", Some(Goal { line: 1, part: Some((0, 0)) }));
+    shop.wait_ready(&view);
+    let wanted = view.read_with(&shop.desk.cx, |view, _| {
+        let outline = view.outline().unwrap();
+        let at = outline.symbols.iter().position(|symbol| symbol.name == "filler5").unwrap();
+        outline.identity(at).unwrap()
+    });
+    shop.desk.write(" ");
+    let target = view.clone();
+    let window = shop.desk.window.into();
+    shop.desk
+        .cx
+        .update_window(window, move |_, window, cx| {
+            target.update(cx, |view, cx| view.go_to_outline_identity(wanted, window, cx));
+        })
+        .unwrap();
+
+    // When
+    shop.desk.write("z");
+    wait_for(&mut shop.desk.cx, "the new outline", |cx| {
+        view.read_with(cx, |view, _| view.outline_status() == OutlineStatus::Ready)
+    });
+    shop.desk.settle();
+
+    // Then
+    assert_eq!(cursor(&shop.desk, &view), (0, 2));
 }

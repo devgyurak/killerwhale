@@ -37,14 +37,14 @@ impl Language {
             "cs" => Self::CSharp,
             "ts" | "mts" | "cts" => Self::TypeScript,
             "tsx" => Self::Tsx,
-            "py" | "pyi" => Self::Python,
-            // Headers of C are read as C++, as the class diagram reads them.
-            "h" | "hh" | "hpp" | "hxx" | "h++" | "cpp" | "cc" | "cxx" | "c++" | "ipp" | "inl" => Self::Cpp,
+            "py" | "pyi" | "pyw" => Self::Python,
+            // C and the headers of C are read as C++, as the class diagram reads them.
+            "c" | "h" | "hh" | "hpp" | "hxx" | "h++" | "cpp" | "cc" | "cxx" | "c++" | "ipp" | "inl" => Self::Cpp,
             "rs" => Self::Rust,
             "go" => Self::Go,
             "swift" => Self::Swift,
-            "php" => Self::Php,
-            "rb" => Self::Ruby,
+            "php" | "phtml" => Self::Php,
+            "rb" | "rake" | "gemspec" => Self::Ruby,
             _ => return None,
         })
     }
@@ -109,6 +109,8 @@ pub struct Identity {
     pub signature: String,
     /// The declarations around it, from the outermost to its parent.
     pub path: Vec<(Kind, String)>,
+    /// The byte where its name begins, to tell identical declarations on one line apart.
+    pub at: usize,
     /// Where it was, to choose between several with the same path and signature.
     pub line: u32,
 }
@@ -156,6 +158,7 @@ impl Outline {
             kind: symbol.kind,
             signature: symbol.signature.clone(),
             path: self.path_of(index),
+            at: symbol.at,
             line: symbol.line,
         })
     }
@@ -164,13 +167,20 @@ impl Outline {
     /// still look alike, the nearest line is taken; an equal choice is not a match.
     pub fn find(&self, wanted: &Identity) -> Option<usize> {
         let mut matches = Vec::new();
+        let mut exact = None;
         for (at, symbol) in self.symbols.iter().enumerate() {
             if symbol.kind != wanted.kind || symbol.name != wanted.name || symbol.signature != wanted.signature {
                 continue;
             }
             if self.path_of(at) == wanted.path {
+                if symbol.at == wanted.at && exact.is_none() {
+                    exact = Some(at);
+                }
                 matches.push(at);
             }
+        }
+        if let Some(at) = exact {
+            return Some(at);
         }
         let mut best: Option<(u32, usize)> = None;
         let mut is_tied = false;
@@ -342,6 +352,11 @@ mod tests {
     #[case::header("include/order.h", Some(Language::Cpp))]
     #[case::script_js("web/app.jsx", Some(Language::JavaScript))]
     #[case::swift("ios/Order.swift", Some(Language::Swift))]
+    #[case::python_window("tools/launcher.pyw", Some(Language::Python))]
+    #[case::ruby_tasks("tasks.rake", Some(Language::Ruby))]
+    #[case::ruby_gemspec("gem.gemspec", Some(Language::Ruby))]
+    #[case::php_template("view.phtml", Some(Language::Php))]
+    #[case::c_source("src/order.c", Some(Language::Cpp))]
     #[case::markdown("README.md", None)]
     #[case::minified("dist/app.min.js", None)]
     fn given_path_when_reading_language_then_supported_ones_are_found(
@@ -492,7 +507,7 @@ mod tests {
         };
         let wanted = before.identity(1).unwrap();
         let after = Outline {
-            symbols: vec![leaf("run", Kind::Method, 9, 20, 30, None), leaf("run", Kind::Method, 19, 40, 50, None)],
+            symbols: vec![leaf("run", Kind::Method, 9, 0, 10, None), leaf("run", Kind::Method, 19, 10, 20, None)],
             ..Outline::default()
         };
 
@@ -504,12 +519,30 @@ mod tests {
     }
 
     #[test]
+    fn given_two_identical_declarations_on_one_line_when_finding_by_identity_then_each_name_byte_selects_its_own() {
+        // Given
+        let outline = Outline {
+            symbols: vec![leaf("run", Kind::Function, 1, 0, 18, None), leaf("run", Kind::Function, 1, 19, 40, None)],
+            ..Outline::default()
+        };
+        let first = outline.identity(0).unwrap();
+        let second = outline.identity(1).unwrap();
+
+        // When
+        let found_first = outline.find(&first);
+        let found_second = outline.find(&second);
+
+        // Then
+        assert_eq!((found_first, found_second), (Some(0), Some(1)));
+    }
+
+    #[test]
     fn given_two_equally_near_same_signature_declarations_when_finding_by_identity_then_no_choice_is_made() {
         // Given
         let before = Outline { symbols: vec![leaf("run", Kind::Method, 10, 0, 10, None)], ..Outline::default() };
         let wanted = before.identity(0).unwrap();
         let after = Outline {
-            symbols: vec![leaf("run", Kind::Method, 8, 0, 10, None), leaf("run", Kind::Method, 12, 20, 30, None)],
+            symbols: vec![leaf("run", Kind::Method, 8, 5, 10, None), leaf("run", Kind::Method, 12, 20, 30, None)],
             ..Outline::default()
         };
 

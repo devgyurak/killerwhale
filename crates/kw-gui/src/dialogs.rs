@@ -194,7 +194,7 @@ pub(crate) struct OutlineDialog {
     snapshot_version: u64,
     status: OutlineStatus,
     found: Vec<usize>,
-    at: usize,
+    at: Option<usize>,
     scroll: UniformListScrollHandle,
     _watch: Subscription,
 }
@@ -770,6 +770,7 @@ impl Shell {
             None => (0, 0, None),
         };
         let found = outline.as_ref().map(|outline| outline.search("")).unwrap_or_default();
+        let at = (!found.is_empty()).then_some(0);
         let watch = cx.observe(&view, |shell, view, cx| {
             let (path, workspace, status, snapshot) = {
                 let view = view.read(cx);
@@ -779,12 +780,17 @@ impl Shell {
             if dialog.path != path || dialog.workspace != workspace {
                 return;
             }
+            let previous = match (&dialog.outline, dialog.at) {
+                (Some(outline), Some(at)) => dialog.found.get(at).and_then(|&index| outline.identity(index)),
+                _ => None,
+            };
+            let had_outline = dialog.outline.is_some();
             let mut changed = dialog.status != status;
             dialog.status = status;
             if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
                 dialog.outline = None;
                 dialog.found.clear();
-                dialog.at = 0;
+                dialog.at = None;
                 dialog.snapshot_generation = 0;
                 dialog.snapshot_version = 0;
                 changed = true;
@@ -799,8 +805,16 @@ impl Shell {
                 dialog.outline = Some(outline);
                 let query = dialog.query.input.read(cx).value();
                 dialog.found = dialog.outline.as_ref().map(|outline| outline.search(&query)).unwrap_or_default();
-                dialog.at = 0;
-                dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                dialog.at = match previous {
+                    Some(identity) => dialog
+                        .outline
+                        .as_ref()
+                        .and_then(|outline| outline.find(&identity))
+                        .and_then(|index| dialog.found.iter().position(|&at| at == index)),
+                    None if !had_outline => (!dialog.found.is_empty()).then_some(0),
+                    None => None,
+                };
+                dialog.scroll.scroll_to_item(dialog.at.unwrap_or(0), ScrollStrategy::Top);
                 changed = true;
             }
             if changed {
@@ -817,7 +831,7 @@ impl Shell {
                 snapshot_version,
                 status,
                 found: found.clone(),
-                at: 0,
+                at,
                 scroll: UniformListScrollHandle::new(),
                 _watch: watch,
             })),
@@ -831,7 +845,7 @@ impl Shell {
         let Some(Modal::Outline(dialog)) = &mut self.modal else { return };
         let query = dialog.query.input.read(cx).value();
         dialog.found = dialog.outline.as_ref().map(|outline| outline.search(&query)).unwrap_or_default();
-        dialog.at = 0;
+        dialog.at = (!dialog.found.is_empty()).then_some(0);
         dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -876,7 +890,7 @@ impl Shell {
         outline: &Outline,
         found: &[usize],
         at: usize,
-        chosen: usize,
+        chosen: Option<usize>,
         has_query: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -903,7 +917,7 @@ impl Shell {
             .pr(dp(14.0))
             .rounded(theme::ROUND)
             .cursor_pointer()
-            .when(at == chosen, |row| row.bg(palette.selected))
+            .when(chosen == Some(at), |row| row.bg(palette.selected))
             .hover(|row| row.bg(palette.hover))
             .child(
                 div()
@@ -925,7 +939,7 @@ impl Shell {
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
                 if let Some(Modal::Outline(dialog)) = &mut shell.modal {
-                    dialog.at = at;
+                    dialog.at = Some(at);
                 }
                 shell.accept(window, cx);
             }));
@@ -1064,7 +1078,8 @@ impl Shell {
             }
             Some(Modal::Outline(dialog)) => {
                 let Some(outline) = dialog.outline.clone() else { return };
-                let Some(&index) = dialog.found.get(dialog.at) else { return };
+                let Some(at) = dialog.at else { return };
+                let Some(&index) = dialog.found.get(at) else { return };
                 let Some(identity) = outline.identity(index) else { return };
                 let (workspace, path) = (dialog.workspace.clone(), dialog.path.clone());
                 self.modal = None;
@@ -1308,6 +1323,23 @@ impl Shell {
             self.step_news(step, cx);
             return true;
         }
+        if let Some(Modal::Outline(dialog)) = &mut self.modal {
+            let count = dialog.found.len();
+            if count > 0 {
+                let next = match dialog.at {
+                    Some(at) => {
+                        at.saturating_add_signed(if step < 0 { step.saturating_add_unsigned(count) } else { step })
+                            % count
+                    }
+                    None if step < 0 => count - 1,
+                    None => 0,
+                };
+                dialog.at = Some(next);
+                dialog.scroll.scroll_to_item(next, ScrollStrategy::Center);
+            }
+            cx.notify();
+            return true;
+        }
         let hooks = self.count_hooks();
         let (at, count) = match &mut self.modal {
             Some(Modal::Hooks { chosen }) => {
@@ -1317,7 +1349,6 @@ impl Shell {
             }
             Some(Modal::Palette { at, found, .. }) => (at, found.len()),
             Some(Modal::Files { at, found, .. }) => (at, found.len()),
-            Some(Modal::Outline(dialog)) => (&mut dialog.at, dialog.found.len()),
             Some(Modal::Agent { chosen, kinds, .. }) => (chosen, kinds.len()),
             _ => return false,
         };
@@ -1326,9 +1357,6 @@ impl Shell {
         }
         if let Some(Modal::Palette { at, scroll, .. }) = &self.modal {
             scroll.scroll_to_item(*at);
-        }
-        if let Some(Modal::Outline(dialog)) = &self.modal {
-            dialog.scroll.scroll_to_item(dialog.at, ScrollStrategy::Center);
         }
         cx.notify();
         true

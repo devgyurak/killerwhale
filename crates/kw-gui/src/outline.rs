@@ -208,8 +208,8 @@ const KOTLIN: &str = r#"
 (companion_object (type_identifier) @name) @decl
 (function_declaration (simple_identifier) @name) @decl
 (property_declaration (variable_declaration (simple_identifier) @field)) @decl
-(class_parameter [(binding_pattern_kind) (modifiers)] (simple_identifier) @field) @decl
 (class_parameter (binding_pattern_kind) (simple_identifier) @field) @decl
+(class_parameter (modifiers) (binding_pattern_kind) (simple_identifier) @field) @decl
 (enum_entry (simple_identifier) @field) @decl
 (type_alias (type_identifier) @name) @decl
 "#;
@@ -753,6 +753,11 @@ fn collect(
         {
             continue;
         }
+        let is_field = match (language, decl.kind()) {
+            (Language::Kotlin, "property_declaration") => kotlin_member_property(decl),
+            (Language::Swift, "property_declaration") => swift_member_property(decl),
+            _ => is_field,
+        };
         let range = node.byte_range();
         if !seen.insert((range.start, range.end)) {
             continue;
@@ -919,14 +924,20 @@ fn include_js_variable(decl: Node<'_>) -> bool {
                 .is_some_and(|parent| matches!(parent.kind(), "internal_module" | "module" | "ambient_declaration"))
 }
 
+fn kotlin_member_property(decl: Node<'_>) -> bool {
+    decl.parent().is_some_and(|parent| matches!(parent.kind(), "class_body" | "enum_class_body"))
+}
+
 fn kotlin_property(decl: Node<'_>) -> bool {
-    decl.parent().is_some_and(|parent| matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body"))
+    decl.parent().is_some_and(|parent| parent.kind() == "source_file") || kotlin_member_property(decl)
+}
+
+fn swift_member_property(decl: Node<'_>) -> bool {
+    decl.parent().is_some_and(|parent| matches!(parent.kind(), "class_body" | "enum_class_body" | "protocol_body"))
 }
 
 fn swift_property(decl: Node<'_>) -> bool {
-    decl.parent().is_some_and(|parent| {
-        matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body" | "protocol_body")
-    })
+    decl.parent().is_some_and(|parent| parent.kind() == "source_file") || swift_member_property(decl)
 }
 
 fn is_body_node(kind: &str) -> bool {
@@ -1078,7 +1089,8 @@ fn classify_rust(decl: Node<'_>) -> Kind {
         "type_item" => Kind::Type,
         "mod_item" => Kind::Module,
         "impl_item" => Kind::Module,
-        "const_item" | "static_item" | "macro_definition" => Kind::Constant,
+        "const_item" | "static_item" => Kind::Constant,
+        "macro_definition" => Kind::Function,
         _ => Kind::Variable,
     }
 }
@@ -1133,7 +1145,8 @@ fn classify_cpp(decl: Node<'_>) -> Kind {
         "enum_specifier" => Kind::Enum,
         "namespace_definition" => Kind::Module,
         "type_definition" | "alias_declaration" => Kind::Type,
-        "preproc_def" | "preproc_function_def" => Kind::Constant,
+        "preproc_def" => Kind::Constant,
+        "preproc_function_def" => Kind::Function,
         _ => Kind::Variable,
     }
 }
@@ -1165,7 +1178,7 @@ fn classify_php(decl: Node<'_>) -> Kind {
     match decl.kind() {
         "class_declaration" => Kind::Class,
         "interface_declaration" => Kind::Interface,
-        "trait_declaration" => Kind::Module,
+        "trait_declaration" => Kind::Interface,
         "enum_declaration" => Kind::Enum,
         "function_definition" => Kind::Function,
         "method_declaration" => Kind::Method,
@@ -1216,8 +1229,10 @@ fn classify_kotlin(decl: Node<'_>, rope: &Rope) -> Kind {
             if ancestor(decl, &["class_body", "enum_class_body"]).is_some() {
                 Kind::Property
             } else {
-                let binding = decl.child_by_field_name("binding_pattern_kind");
-                let is_val = binding.map(|binding| node_text(rope, binding)).is_some_and(|text| text.trim() == "val");
+                let mut cursor = decl.walk();
+                let is_val = decl
+                    .children(&mut cursor)
+                    .any(|child| child.kind() == "binding_pattern_kind" && node_text(rope, child).trim() == "val");
                 if is_val { Kind::Constant } else { Kind::Variable }
             }
         }
@@ -1260,16 +1275,34 @@ fn classify_swift(decl: Node<'_>, rope: &Rope) -> Kind {
     }
 }
 
+fn under_declaration<'tree>(mut node: Node<'tree>, decl: Node<'tree>) -> Node<'tree> {
+    while let Some(parent) = node.parent() {
+        if parent.id() == decl.id() {
+            break;
+        }
+        node = parent;
+    }
+    node
+}
+
 fn span_of(language: Language, decl: Node<'_>, node: Node<'_>) -> Range<usize> {
     if language == Language::Cpp && decl.kind() == "field_declaration" {
         // Several declarators can share one field declaration; each has its own range in the breadcrumb.
-        let mut current = node;
-        while let Some(parent) = current.parent() {
-            if parent.id() == decl.id() {
-                return current.byte_range();
-            }
-            current = parent;
+        return under_declaration(node, decl).byte_range();
+    }
+    if language == Language::Cpp && decl.kind() == "function_declarator" {
+        let holder = owner(language, decl);
+        if matches!(holder.kind(), "function_definition" | "template_declaration") {
+            return holder.byte_range();
         }
+        return decl.byte_range();
+    }
+    if matches!(
+        (language, decl.kind()),
+        (Language::Go, "field_declaration" | "var_spec" | "const_spec")
+            | (Language::Swift, "enum_entry" | "property_declaration" | "protocol_property_declaration")
+    ) {
+        // A declaration can bind several names; each name has its own range in the breadcrumb.
         return node.byte_range();
     }
     owner(language, decl).byte_range()
@@ -1873,6 +1906,36 @@ mod tests {
         macro_blanks(&rope).into_iter().map(|range| rope.slice(range).to_string()).collect()
     }
 
+    fn kotlin_bindings_and_functions(bindings: usize, functions: usize) -> String {
+        let mut code = String::new();
+        for at in 0..bindings {
+            code.push_str(&format!("val v{at} = {at}\n"));
+        }
+        for at in 0..functions {
+            code.push_str(&format!("fun f{at}() {{}}\n"));
+        }
+        code
+    }
+
+    fn swift_bindings_and_functions(bindings: usize, functions: usize) -> String {
+        let mut code = String::new();
+        for at in 0..bindings {
+            code.push_str(&format!("let v{at} = {at}\n"));
+        }
+        for at in 0..functions {
+            code.push_str(&format!("func f{at}() {{}}\n"));
+        }
+        code
+    }
+
+    fn breadcrumb_names(outline: &Outline, offset: usize) -> Vec<String> {
+        outline
+            .breadcrumb(offset)
+            .into_iter()
+            .filter_map(|at| outline.symbols.get(at).map(|symbol| symbol.name.clone()))
+            .collect()
+    }
+
     #[test]
     fn given_kotlin_and_swift_locals_when_reading_then_members_stay_and_locals_fill_nothing() {
         // Given
@@ -2026,5 +2089,117 @@ mod tests {
         assert!(matches!(aborted, Err(Stuck::Cancelled)));
         assert_eq!(outline.symbols.first().map(|symbol| symbol.name.as_str()), Some("fresh"));
         assert!(!outline.symbols.iter().any(|symbol| symbol.name == "old"));
+    }
+
+    #[test]
+    fn given_kotlin_and_swift_top_level_bindings_when_reading_then_they_are_constants_and_variables() {
+        // Given
+        let kotlin = "val MAX = 10\nvar count = 0\nclass Box { val port = 80 }\n";
+        let swift = "let MAX = 10\nvar count = 0\nstruct Box { let port = 80 }\n";
+
+        // When
+        let kotlin_outline = outline_of("Config.kt", kotlin);
+        let swift_outline = outline_of("Config.swift", swift);
+
+        // Then
+        assert_eq!(names(&kotlin_outline), ["MAX:Constant", "count:Variable", "Box:Class", " port:Property"]);
+        assert_eq!(names(&swift_outline), ["MAX:Constant", "count:Variable", "Box:Struct", " port:Property"]);
+    }
+
+    #[test]
+    fn given_kotlin_constructor_parameters_without_val_or_var_when_reading_then_only_properties_are_listed() {
+        // Given
+        let code = "class Login(val name: String, @Inject tag: Int, private val count: Int, private other: Int)\n";
+
+        // When
+        let outline = outline_of("Login.kt", code);
+
+        // Then
+        assert_eq!(names(&outline), ["Login:Class", " name:Property", " count:Property"]);
+    }
+
+    #[test]
+    fn given_many_kotlin_and_swift_top_level_bindings_when_reading_then_they_use_the_primary_quota() {
+        // Given
+        let kotlin = kotlin_bindings_and_functions(501, 499);
+        let swift = swift_bindings_and_functions(501, 499);
+
+        // When
+        let kotlin_outline = outline_of("Many.kt", &kotlin);
+        let swift_outline = outline_of("Many.swift", &swift);
+
+        // Then
+        assert_eq!((kotlin_outline.symbols.len(), kotlin_outline.omitted), (500, 500));
+        assert_eq!((swift_outline.symbols.len(), swift_outline.omitted), (500, 500));
+        assert_eq!(
+            (
+                kotlin_outline.symbols.first().map(|symbol| symbol.name.as_str()),
+                kotlin_outline.symbols.last().map(|symbol| symbol.name.as_str()),
+            ),
+            (Some("v0"), Some("v499"))
+        );
+        assert_eq!(
+            (
+                swift_outline.symbols.first().map(|symbol| symbol.name.as_str()),
+                swift_outline.symbols.last().map(|symbol| symbol.name.as_str()),
+            ),
+            (Some("v0"), Some("v499"))
+        );
+        assert!(kotlin_outline.symbols.iter().all(|symbol| symbol.kind == Kind::Constant));
+        assert!(swift_outline.symbols.iter().all(|symbol| symbol.kind == Kind::Constant));
+    }
+
+    #[test]
+    fn given_sibling_names_in_one_declaration_when_looking_at_each_name_then_each_has_its_own_breadcrumb() {
+        // Given
+        let go = "package p\ntype S struct {\n  alpha, beta int\n}\nvar gamma, delta int\n";
+        let go_outline = outline_of("values.go", go);
+        let swift = "enum E {\n  case one, two\n}\nstruct S {\n  let first = 1, second = 2\n}\n";
+        let swift_outline = outline_of("values.swift", swift);
+        let cpp = "void foo(), bar();\n";
+        let cpp_outline = outline_of("values.cpp", cpp);
+
+        // When
+        let at = |code: &str, name: &str| code.find(name).unwrap();
+        let go_alpha = breadcrumb_names(&go_outline, at(go, "alpha"));
+        let go_beta = breadcrumb_names(&go_outline, at(go, "beta"));
+        let go_gamma = breadcrumb_names(&go_outline, at(go, "gamma"));
+        let go_delta = breadcrumb_names(&go_outline, at(go, "delta"));
+        let swift_one = breadcrumb_names(&swift_outline, at(swift, "one"));
+        let swift_two = breadcrumb_names(&swift_outline, at(swift, "two"));
+        let swift_first = breadcrumb_names(&swift_outline, at(swift, "first"));
+        let swift_second = breadcrumb_names(&swift_outline, at(swift, "second"));
+        let cpp_foo = breadcrumb_names(&cpp_outline, at(cpp, "foo"));
+        let cpp_bar = breadcrumb_names(&cpp_outline, at(cpp, "bar"));
+
+        // Then
+        assert_eq!(go_alpha, ["S", "alpha"]);
+        assert_eq!(go_beta, ["S", "beta"]);
+        assert_eq!(go_gamma, ["gamma"]);
+        assert_eq!(go_delta, ["delta"]);
+        assert_eq!(swift_one, ["E", "one"]);
+        assert_eq!(swift_two, ["E", "two"]);
+        assert_eq!(swift_first, ["S", "first"]);
+        assert_eq!(swift_second, ["S", "second"]);
+        assert_eq!(cpp_foo, ["foo"]);
+        assert_eq!(cpp_bar, ["bar"]);
+    }
+
+    #[test]
+    fn given_php_trait_rust_macro_and_cpp_function_macro_when_reading_then_their_kinds_match_their_roles() {
+        // Given
+        let php = "<?php\ntrait Share {}\n";
+        let rust = "macro_rules! example { () => {}; }\n";
+        let cpp = "#define MAX(a, b) ((a) > (b) ? (a) : (b))\n#define LIMIT 10\n";
+
+        // When
+        let php_outline = outline_of("Share.php", php);
+        let rust_outline = outline_of("lib.rs", rust);
+        let cpp_outline = outline_of("limits.hpp", cpp);
+
+        // Then
+        assert_eq!(names(&php_outline), ["Share:Interface"]);
+        assert_eq!(names(&rust_outline), ["example:Function"]);
+        assert_eq!(names(&cpp_outline), ["MAX:Function", "LIMIT:Constant"]);
     }
 }

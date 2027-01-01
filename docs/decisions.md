@@ -110,7 +110,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Outline code and list | Nested data, search, and cursor lookup are pure in `kw-core::outline`; reading is in `kw-gui::outline` and the window state in `editor.rs`. It opens as the same search dialog as "Open file…" and there is no side panel for it |
 | What the outline lists | Types, functions, methods, fields, and top-level variables and constants, without local variables (including function-valued local bindings), up to 500 declarations. Fields fill the room left after other declarations first, and the number left out is shown |
 | Reading an outline | In the background from the guarded grammars the colors use, so no grammar is linked twice. A newer edit cancels the reading and resets its parser, incremental edits revisit the tree, and after five seconds the window says it stopped. A fixed name row above the text uses no orange and keeps the text still |
-| Finding a declaration again | By kind, surrounding names, signature, and nearest line; a tie or a changed signature says it is gone instead of jumping elsewhere. An open list follows a reloaded file by its generation |
+| Finding a declaration again | By its exact name byte while unchanged, or by kind, surrounding names, signature, and nearest line; a tie or a changed signature says it is gone instead of jumping elsewhere. An open list keeps the chosen declaration across a refresh and follows a reloaded file by its generation |
 
 ## Window
 
