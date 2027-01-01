@@ -589,6 +589,10 @@ pub enum Request {
         kind: AgentKind,
         text: String,
     },
+    /// Takes back notes that wait for a new agent to report before they are typed.
+    CancelStartNotes {
+        session: SessionId,
+    },
     /// Types a prompt into the terminal of an agent and submits it.
     PromptAgent {
         agent: AgentId,
@@ -1045,6 +1049,10 @@ pub enum FailureKind {
     Unknown,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct Failure {
@@ -1055,6 +1063,12 @@ pub struct Failure {
     /// A terminal that started even though the request failed afterwards, such as notes that could not be delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Box<Session>>,
+    /// The daemon ended and forgot the terminal that the failed request had started.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal_ended: bool,
+    /// The user took the notes back before they were typed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancelled: bool,
     /// The refusal may clear up while an agent finishes starting.
     #[serde(skip)]
     pub retryable: bool,
@@ -1070,6 +1084,8 @@ impl Failure {
             message: message.into(),
             blockers: Vec::new(),
             session: None,
+            terminal_ended: false,
+            cancelled: false,
             retryable: false,
             waiting_for_activity: false,
         }
@@ -1077,6 +1093,16 @@ impl Failure {
 
     pub fn retryable(mut self) -> Self {
         self.retryable = true;
+        self
+    }
+
+    pub fn terminal_ended(mut self) -> Self {
+        self.terminal_ended = true;
+        self
+    }
+
+    pub fn cancelled(mut self) -> Self {
+        self.cancelled = true;
         self
     }
 

@@ -486,6 +486,7 @@ impl Shell {
             cx.on_release(|shell, cx| {
                 shell.keep_held_border(cx);
                 shell.store.update(cx, |store, cx| {
+                    store.cancel_all_start_deliveries();
                     store.watch(false, cx);
                     store.note(Sign::Closed, now(), cx);
                 });
@@ -498,6 +499,7 @@ impl Shell {
                     open.view.update(cx, FileView::keep_draft);
                 }
                 shell.store.update(cx, |store, cx| {
+                    store.cancel_all_start_deliveries();
                     store.note(Sign::Closed, now(), cx);
                     store.save_now();
                 });
@@ -1537,7 +1539,10 @@ impl Shell {
                     Ok(_) => {
                         let _ = store.update(cx, |store, cx| {
                             store.finish_notes(&fail_held, false, cx);
-                            cx.emit(Trouble(Failure::new(FailureKind::Invalid, "the daemon gave another answer")));
+                            cx.emit(Trouble(Failure::new(
+                                FailureKind::Invalid,
+                                t!("the daemon gave another answer").to_owned(),
+                            )));
                             if let Some(again) = again.take() {
                                 again(cx);
                             }
@@ -1556,8 +1561,12 @@ impl Shell {
                     }
                 };
                 let session_id = first.id.clone();
+                let delivery_workspace = first.workspace.clone();
                 let focus = shell.clone();
                 let _ = store.update(cx, |store, cx| {
+                    if let Some(workspace) = &delivery_workspace {
+                        store.track_start_delivery(workspace, session_id.clone());
+                    }
                     let shown = reveal_session(store, first, None, cx);
                     if shown {
                         cx.defer(move |cx| {
@@ -1572,13 +1581,32 @@ impl Shell {
                 let Ok(deliver) = deliver else { return };
                 match deliver.await {
                     Ok(_) => {
-                        let _ = store.update(cx, |store, cx| store.finish_notes(&done_held, true, cx));
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&done_held, true, cx);
+                            if let Some(workspace) = &delivery_workspace {
+                                store.untrack_start_delivery(workspace, &session_id);
+                            }
+                        });
                     }
-                    Err(mut failure) => {
-                        let kept_session = failure.session.take();
+                    Err(failure) => {
+                        let cancelled = failure.cancelled;
+                        let terminal_ended = failure.terminal_ended;
                         let _ = store.update(cx, |store, cx| {
                             store.finish_notes(&fail_held, false, cx);
-                            if kept_session.is_none() {
+                            if let Some(workspace) = &delivery_workspace {
+                                store.untrack_start_delivery(workspace, &session_id);
+                            }
+                            if cancelled {
+                                if let Some((kind, workspace, prompt)) = kept_prompt {
+                                    let _ = window.update(cx, |_, _, cx| {
+                                        let _ = shell.update(cx, |shell, _| {
+                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                        });
+                                    });
+                                }
+                                return;
+                            }
+                            if terminal_ended {
                                 store.change_layout(
                                     |layout| {
                                         if let Some(tab) = layout.find(&Content::Terminal(session_id.clone())) {
@@ -1590,16 +1618,16 @@ impl Shell {
                                 store.state.sessions.retain(|session| session.id != session_id);
                             }
                             cx.emit(Trouble(failure));
-                            if kept_session.is_some() {
-                                if let Some((kind, workspace, prompt)) = kept_prompt {
-                                    let _ = window.update(cx, |_, _, cx| {
-                                        let _ = shell.update(cx, |shell, _| {
-                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
-                                        });
-                                    });
+                            if terminal_ended {
+                                if let Some(again) = again.take() {
+                                    again(cx);
                                 }
-                            } else if let Some(again) = again.take() {
-                                again(cx);
+                            } else if let Some((kind, workspace, prompt)) = kept_prompt {
+                                let _ = window.update(cx, |_, _, cx| {
+                                    let _ = shell.update(cx, |shell, _| {
+                                        shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                    });
+                                });
                             }
                         });
                     }

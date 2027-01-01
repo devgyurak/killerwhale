@@ -4,13 +4,15 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use kw_app::api::{Caller, Failure, FailureKind, PROTOCOL, Reply, Request, StreamEvent};
 use kw_app::engine::Engine;
 use kw_app::ports::{Attachment, TerminalEvent, Watched};
 use kw_app::sessions::TerminalInput;
+use kw_core::agent::AgentKind;
+use kw_core::id::SessionId;
 
 use crate::endpoint::is_own;
 use crate::frame::{self, Kind};
@@ -39,6 +41,16 @@ pub fn serve(listener: &UnixListener, engine: &Arc<Engine>, version: &str, shutd
         let _ = std::thread::Builder::new()
             .name("client".into())
             .spawn(move || Connection::open(stream, &version).and_then(|c| c.run(&engine, shutdown.as_ref())));
+    }
+}
+
+/// Whether the other side of a connection has closed it, without taking any input that may be waiting.
+fn is_gone(stream: &UnixStream) -> bool {
+    let mut byte = [0u8; 1];
+    match rustix::net::recv(stream, &mut byte[..], rustix::net::RecvFlags::PEEK | rustix::net::RecvFlags::DONTWAIT) {
+        Ok((_, 0)) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(e, rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR),
     }
 }
 
@@ -102,6 +114,9 @@ impl Connection {
                     Err(failure) => self.reply(Err(failure))?,
                 },
                 Request::Subscribe => return self.stream_state(engine),
+                Request::DeliverStartNotes { session, kind, text } => {
+                    return self.deliver_start_notes(engine, session, kind, text);
+                }
                 Request::Shutdown { force } => {
                     if let Err(running) = engine.shut(force) {
                         let message = format!("{running} terminals are still running and would end");
@@ -119,6 +134,44 @@ impl Connection {
             }
         }
         Ok(())
+    }
+
+    /// Waits for the notes to be delivered, and takes them back when the client leaves first.
+    fn deliver_start_notes(
+        &mut self,
+        engine: &Arc<Engine>,
+        session: SessionId,
+        kind: AgentKind,
+        text: String,
+    ) -> io::Result<()> {
+        if is_gone(self.input.get_ref()) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let socket = self.input.get_ref().try_clone()?;
+        let worker = engine.clone();
+        let request_session = session.clone();
+        let (done, result) = mpsc::channel();
+        std::thread::Builder::new().name("start-notes".into()).spawn(move || {
+            let gone = || is_gone(&socket);
+            let reply = worker.start_notes_delivery(request_session, kind, text, &gone).map(|()| Reply::Done);
+            let _ = done.send(reply);
+        })?;
+        let mut cancelled = false;
+        loop {
+            match result.recv_timeout(Duration::from_millis(50)) {
+                Ok(_) if cancelled => return Err(io::ErrorKind::BrokenPipe.into()),
+                Ok(reply) => return self.reply(reply),
+                Err(RecvTimeoutError::Timeout) => {
+                    if !cancelled && is_gone(self.input.get_ref()) {
+                        cancelled = true;
+                        engine.cancel_start_delivery(&session);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("the notes delivery stopped"));
+                }
+            }
+        }
     }
 
     fn stream_state(mut self, engine: &Engine) -> io::Result<()> {

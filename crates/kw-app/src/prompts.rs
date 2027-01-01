@@ -99,6 +99,8 @@ fn target<'a>(id: &'a AgentId, front: u32, place: Option<Where>, manner: Manner)
 }
 
 const UNWANTED: &str = "it is not wanted any more";
+const TAKEN_BACK_TYPED: &str =
+    "the notes were taken back after some of their text reached the terminal; look at its terminal";
 
 struct Turn<'a> {
     prompts: &'a Prompts,
@@ -124,14 +126,6 @@ fn ready(
     if !agent.is_alive() {
         return Err(conflict("has ended"));
     }
-    if let Some(place) = place {
-        let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet").retryable())?;
-        match place.owner.owner(&cwd) {
-            Some(workspace) if workspace == place.workspace => {}
-            Some(_) => return Err(conflict("belongs to another worktree now")),
-            None => return Err(conflict("belongs to no verifiable worktree now").retryable()),
-        }
-    }
     let session = agent.session.clone().ok_or_else(|| conflict("runs in another terminal application"))?;
     match agent.status.activity {
         // Enter would answer the question, and may allow something nobody has read.
@@ -145,6 +139,14 @@ fn ready(
     }
     if sessions.input_unknown(&session) {
         return Err(conflict("has a partial paste on its input line; look at its terminal"));
+    }
+    if let Some(place) = place {
+        let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet").retryable())?;
+        match place.owner.owner(&cwd) {
+            Some(workspace) if workspace == place.workspace => {}
+            Some(_) => return Err(conflict("belongs to another worktree now")),
+            None => return Err(conflict("belongs to no verifiable worktree now").retryable()),
+        }
     }
     // What was looked at and what is typed into is the same run of the terminal, also if somebody restarts it now.
     let input = sessions.input(&session)?;
@@ -183,9 +185,12 @@ fn free(
 
 impl Prompts {
     /// One prompt at a time in each terminal.
-    fn turn(&self, session: &SessionId) -> Result<Turn<'_>, Failure> {
+    fn turn(&self, session: &SessionId, stop: &dyn Fn() -> bool) -> Result<Turn<'_>, Failure> {
         let until = Instant::now() + PATIENCE;
         while !self.busy.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone()) {
+            if stop() {
+                return Err(Failure::new(FailureKind::Conflict, UNWANTED));
+            }
             if Instant::now() >= until {
                 return Err(Failure::new(FailureKind::Conflict, "another prompt is still being typed there"));
             }
@@ -217,6 +222,20 @@ impl Prompts {
         self.send_while_where(sessions, id, text, manner, place, || Some(()))
     }
 
+    /// The same as `send_review`, stopping before any key when `stop` says so.
+    pub fn send_review_when(
+        &self,
+        sessions: &Arc<Sessions>,
+        id: &AgentId,
+        text: &str,
+        place: Option<Where>,
+        unsure: bool,
+        stop: impl Fn() -> bool,
+    ) -> Result<(), Unsent> {
+        let manner = if unsure { Manner::ReviewUnsure } else { Manner::Review };
+        self.send_while_where_when(sessions, id, text, manner, place, || Some(()), &stop)
+    }
+
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
     /// is held while the text is typed and while Enter is pressed, so that nobody can say no between a look and what
     /// follows; without a worktree check it is released once the paste is queued while its writer answers.
@@ -240,13 +259,38 @@ impl Prompts {
         place: Option<Where>,
         wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
+        self.send_while_where_when(sessions, id, text, manner, place, wanted, &|| false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "sessions, agent, text, manner, worktree place, permit, and cancellation check"
+    )]
+    fn send_while_where_when<W>(
+        &self,
+        sessions: &Arc<Sessions>,
+        id: &AgentId,
+        text: &str,
+        manner: Manner,
+        place: Option<Where>,
+        wanted: impl Fn() -> Option<W>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
-        let _turn =
-            self.turn(free(sessions, id, manner, place.clone()).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let taken_back = || Failure::new(FailureKind::Conflict, UNWANTED);
+        let _turn = self
+            .turn(free(sessions, id, manner, place.clone()).map_err(not_typed)?.1.session(), stop)
+            .map_err(not_typed)?;
+        if stop() {
+            return Err(not_typed(taken_back()));
+        }
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
-        let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
+        let Some(permit) = wanted() else { return Err(not_typed(taken_back())) };
+        if stop() {
+            return Err(not_typed(taken_back()));
+        }
         // After `wanted`, which can take long: the agent may ask something since.
         let (_, input, front) = free(sessions, id, manner, place.clone()).map_err(not_typed)?;
         if matches!(manner, Manner::Review | Manner::ReviewUnsure) && !input.bracketed_paste().map_err(not_typed)? {
@@ -257,6 +301,9 @@ impl Prompts {
                 )
                 .retryable(),
             ));
+        }
+        if stop() {
+            return Err(not_typed(taken_back()));
         }
         let untouched = input.typing_count() + 1;
         let mut permit = Some(permit);
@@ -303,6 +350,9 @@ impl Prompts {
         let has_news = |shown: u64| manner == Manner::Seen && input.output_count() != shown;
         let until = Instant::now() + PATIENCE;
         let agent = loop {
+            if stop() {
+                return Err(conflict(TAKEN_BACK_TYPED));
+            }
             let shown = input.output_count();
             let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
             let (agent, now, front) = ready(sessions, id, manner, place.clone()).map_err(typed)?;
@@ -313,6 +363,9 @@ impl Prompts {
             if manner == Manner::Working && (agent.status.activity != Activity::Working || agent.status.is_turn_over())
             {
                 return Err(conflict("the agent has finished meanwhile"));
+            }
+            if stop() {
+                return Err(conflict(TAKEN_BACK_TYPED));
             }
             let target = target(id, front, place.clone(), manner);
             match input.submit_untouched(&target, untouched, |line| !has_news(shown) && is_ours(line)) {
@@ -350,7 +403,7 @@ impl Prompts {
         let shown = Cell::new(0);
         let look = || {
             shown.set(input.output_count());
-            wanted()
+            if stop() { None } else { wanted() }
         };
         while let Some(permit) = is_silent().then(look).flatten()
             && is_silent()

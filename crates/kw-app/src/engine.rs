@@ -11,7 +11,7 @@ mod rewind;
 mod settings;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -209,6 +209,8 @@ pub struct Parts {
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
+    /// New-agent note deliveries that the user took back.
+    cancelled_starts: Mutex<HashSet<SessionId>>,
     view: Arc<RwLock<Arc<View>>>,
     sessions: Arc<Sessions>,
     prompts: Prompts,
@@ -261,7 +263,16 @@ impl From<WorkspaceError> for Failure {
         };
         let message = e.to_string();
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
-        Self { kind, message, blockers, session: None, retryable: false, waiting_for_activity: false }
+        Self {
+            kind,
+            message,
+            blockers,
+            session: None,
+            terminal_ended: false,
+            cancelled: false,
+            retryable: false,
+            waiting_for_activity: false,
+        }
     }
 }
 
@@ -314,6 +325,7 @@ impl Engine {
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
+            cancelled_starts: Mutex::default(),
             view: Arc::new(RwLock::new(Arc::new(stored))),
             sessions,
             prompts: Prompts::default(),
@@ -739,7 +751,7 @@ impl Engine {
         let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
         let session = self.prepare_agent(caller, new, id, notes)?;
         if let Some(text) = notes_text {
-            self.deliver_start_notes(&session, kind, &text)?;
+            self.deliver_start_notes(&session, kind, &text, &|| false)?;
         }
         Ok(session)
     }
@@ -809,15 +821,53 @@ impl Engine {
         self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
     }
 
-    /// Waits for the started agent's harness in its worktree and delivers the notes through the guarded review path.
-    fn deliver_start_notes(&self, session: &Session, kind: AgentKind, text: &str) -> Result<(), Failure> {
+    /// Takes back notes that have not been typed yet, and wakes a delivery waiting for its agent.
+    pub fn cancel_start_delivery(&self, session: &SessionId) {
+        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone());
+        self.changes.announce();
+    }
+
+    pub fn is_start_cancelled(&self, session: &SessionId) -> bool {
+        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).contains(session)
+    }
+
+    /// Delivers notes to a newly started agent, also stopping when `gone` says the requester has left.
+    pub fn start_notes_delivery(
+        &self,
+        session: SessionId,
+        kind: AgentKind,
+        text: String,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let result = match self.sessions.get(&session) {
+            Ok(found) => self.deliver_start_notes(&found, kind, &text, gone),
+            Err(failure) => Err(failure),
+        };
+        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).remove(&session);
+        result
+    }
+
+    /// Shows a new-agent note delivery waiting for its harness and delivers through the guarded review path.
+    fn deliver_start_notes(
+        &self,
+        session: &Session,
+        kind: AgentKind,
+        text: &str,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
         if text.trim().is_empty() {
             return Err(Failure::new(FailureKind::Invalid, "there are no notes to send"));
         }
         let with_session = |failure: Failure| Failure { session: Some(Box::new(session.clone())), ..failure };
         let expected = session.workspace.clone();
-        let until = Instant::now() + Duration::from_secs(10);
+        let mut until = Instant::now() + Duration::from_secs(10);
+        let mut waited_for_activity = false;
+        let cancelled = || self.is_start_cancelled(&session.id) || gone();
         loop {
+            if cancelled() {
+                return Err(with_session(Failure::new(FailureKind::Conflict, "the notes were taken back").cancelled()));
+            }
+            let version = self.changes.version();
             self.find_agents();
             let verified = self.sessions.agents().verified();
             let agents = self.sessions.agents().all();
@@ -828,7 +878,7 @@ impl Engine {
             };
             if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
                 if agent.workspace.is_none() && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(200));
+                    self.changes.wait(version, Duration::from_millis(200));
                     continue;
                 }
                 if agent.workspace != expected {
@@ -844,15 +894,29 @@ impl Engine {
                     )));
                 };
                 let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
-                match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
+                let stop = || cancelled();
+                match self.prompts.send_review_when(&self.sessions, &agent.id, text, Some(place), false, stop) {
                     Ok(()) => return Ok(()),
-                    Err(unsent)
-                        if !unsent.is_typed()
-                            && unsent.failure.retryable
-                            && (unsent.failure.waiting_for_activity || Instant::now() < until) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(100));
-                        continue;
+                    Err(unsent) if cancelled() && !unsent.is_typed() => {
+                        return Err(with_session(
+                            Failure::new(FailureKind::Conflict, "the notes were taken back").cancelled(),
+                        ));
+                    }
+                    Err(unsent) if !unsent.is_typed() && unsent.failure.retryable => {
+                        if unsent.failure.waiting_for_activity {
+                            waited_for_activity = true;
+                            self.changes.wait(version, Duration::from_secs(2));
+                            continue;
+                        }
+                        if waited_for_activity {
+                            waited_for_activity = false;
+                            until = Instant::now() + Duration::from_secs(10);
+                        }
+                        if Instant::now() < until {
+                            self.changes.wait(version, Duration::from_millis(100));
+                            continue;
+                        }
+                        return Err(with_session(unsent.into()));
                     }
                     Err(unsent) => return Err(with_session(unsent.into())),
                 }
@@ -882,7 +946,8 @@ impl Engine {
                         return Err(Failure::new(
                             FailureKind::Unavailable,
                             format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
-                        ));
+                        )
+                        .terminal_ended());
                     }
                     Err(_) => {
                         return Err(with_session(Failure::new(
@@ -896,7 +961,7 @@ impl Engine {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(200));
+            self.changes.wait(version, Duration::from_millis(200));
         }
     }
 
@@ -1508,8 +1573,11 @@ impl Engine {
             Request::StartAgentWithNotes(new) => Reply::Session(self.start_agent(caller, new, None, true)?),
             Request::StartAgentForNotes(new) => Reply::Session(self.prepare_agent(caller, new, None, true)?),
             Request::DeliverStartNotes { session, kind, text } => {
-                let found = self.sessions.get(&session)?;
-                self.deliver_start_notes(&found, kind, &text)?;
+                self.start_notes_delivery(session, kind, text, &|| false)?;
+                Reply::Done
+            }
+            Request::CancelStartNotes { session } => {
+                self.cancel_start_delivery(&session);
                 Reply::Done
             }
             Request::PromptAgent { agent, text, unsure, is_review } => {

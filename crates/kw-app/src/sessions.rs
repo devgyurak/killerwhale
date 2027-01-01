@@ -10,8 +10,8 @@ use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
-    Draft, GridSize, Session, SessionState, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours, is_shell,
-    program,
+    Draft, GridSize, Session, SessionState, clears_line, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours,
+    is_shell, program,
 };
 
 use crate::agents::{AgentPorts, Agents, Place, TitleTry};
@@ -632,7 +632,7 @@ impl Sessions {
         bytes: &[u8],
         only_if: Option<KeyCheck<'_>>,
     ) -> Result<bool, TerminalError> {
-        // Ownership is checked without the sessions lock; the guard below rechecks the process and folder under it.
+        // Ownership is checked without the sessions lock; the guard below rechecks ownership, process and folder under it.
         if let Some(guard) = only_if.as_ref() {
             match (&guard.target.worktree, guard.verified_cwd) {
                 (Some(worktree), Some(path)) => {
@@ -661,6 +661,11 @@ impl Sessions {
                 {
                     return Ok(false);
                 }
+                if let (Some(worktree), Some(path)) = (&guard.target.worktree, guard.verified_cwd)
+                    && !worktree.owner.still_owner(&worktree.workspace, path)
+                {
+                    return Ok(false);
+                }
                 false
             }
             // Another one can be in the background of the same terminal, and ask something there.
@@ -682,18 +687,13 @@ impl Sessions {
                 }
             }
         }
-        let clears_line =
-            only_if.is_none() && (is_ctrl_c(bytes) || bytes.iter().any(|byte| matches!(byte, b'\r' | 0x15)));
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
-        if only_if.is_none() && is_ctrl_c(bytes) {
-            draft.forget_text();
-        }
         if was_empty && is_answer {
             draft.forget_text();
         }
-        let is_cleared = clears_line && draft.is_empty();
+        let is_cleared = only_if.is_none() && (clears_line(bytes) || (!was_empty && draft.is_empty()));
         if is_cleared {
             live.unknown = false;
         }

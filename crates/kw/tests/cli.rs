@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, NewAgent, NewSession, Request, StreamEvent};
+use kw_app::api::{Caller, NewAgent, NewSession, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
@@ -1063,6 +1063,140 @@ fn given_agent_in_a_linked_worktree_subfolder_when_sending_review_then_it_is_typ
 
     // Then
     world.until_shown(&terminal, "linked note");
+}
+
+#[test]
+fn given_split_start_requests_when_agent_reports_late_then_notes_arrive_after_report() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-split","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
+sleep 0.4
+tell SessionStart
+while read -r line; do echo "heard $line"; done
+"#,
+    );
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let delivered = world.client().request(&Request::DeliverStartNotes {
+        session: session.id.clone(),
+        kind: AgentKind::Claude,
+        text: "fix it".into(),
+    });
+
+    // Then
+    delivered.unwrap();
+}
+
+#[test]
+fn given_split_start_requests_when_notes_are_taken_back_before_report_then_delivery_stops() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        r#"#!/bin/sh
+printf '\033[?2004h'
+while read -r line; do :; done
+"#,
+    );
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let id = session.id.clone();
+    let mut waiting = world.client();
+    let delivering = std::thread::spawn(move || {
+        waiting.request(&Request::DeliverStartNotes { session: id, kind: AgentKind::Claude, text: "fix it".into() })
+    });
+
+    // When
+    world.client().request(&Request::CancelStartNotes { session: session.id.clone() }).unwrap();
+    let refused = delivering.join().unwrap().unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("taken back"), "{refused}");
+}
+
+#[test]
+fn given_delivery_client_gone_before_agent_reports_when_notes_wait_then_they_are_taken_back_and_can_send_later() {
+    // Given
+    let world = World::new();
+    let sentinel = world.path("report");
+    let script = format!(
+        r#"#!/bin/sh
+tell() {{ printf '{{"hook_event_name":"%s","session_id":"talk-gone","prompt":"p"}}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }}
+printf '\033[?2004h'
+echo started
+while [ ! -f "{}" ]; do sleep 0.05; done
+tell SessionStart
+echo checked
+while read -r line; do echo "heard $line"; done
+"#,
+        sentinel.display()
+    );
+    world.tool("claude", &script);
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let request =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+    world.until_shown(session.id.as_str(), "started");
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    receive(&mut socket);
+    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, serde_json::to_string(&request).unwrap().as_bytes());
+
+    // When
+    drop(socket);
+    std::fs::write(&sentinel, b"report").unwrap();
+    world.until_shown(session.id.as_str(), "checked");
+    let before = world.kw("", &["terminal", "read", session.id.as_str()]);
+    world.client().request(&request).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
+    let after = world.kw("", &["terminal", "read", session.id.as_str()]);
+
+    // Then
+    assert!(!before.contains("fix it"), "{before}");
+    assert!(after.contains("heard") && after.contains("fix it"), "{after}");
+    assert_eq!(after.matches("heard").count(), 1, "{after}");
 }
 
 #[test]

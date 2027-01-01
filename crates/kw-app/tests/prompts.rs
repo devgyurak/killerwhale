@@ -905,7 +905,10 @@ fn given_partial_paste_when_sending_review_note_then_it_says_text_may_have_arriv
 #[case::kitty(b"\x1b[99;5u")]
 #[case::kitty_plain(b"\x1b[99;5:1u")]
 #[case::enter(b"\r")]
+#[case::kitty_enter(b"\x1b[13u")]
 #[case::ctrl_u(b"\x15")]
+#[case::kitty_ctrl_u(b"\x1b[117;5u")]
+#[case::kitty_ctrl_u_plain(b"\x1b[117;5:1u")]
 fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent(#[case] interrupt: &[u8]) {
     // Given
     let s = setup("claude", Some("SessionStart"));

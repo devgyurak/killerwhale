@@ -202,6 +202,26 @@ pub fn is_ctrl_c(typed: &[u8]) -> bool {
     matches!(typed, b"\x03" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
 }
 
+/// A kitty keyboard protocol key with its code point and modifier bits.
+fn kitty_key(typed: &[u8]) -> Option<(u32, u32)> {
+    let body = typed.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
+    let body = std::str::from_utf8(body).ok()?;
+    let mut parts = body.split(';');
+    let code = parts.next()?.split(':').next()?.parse().ok()?;
+    let modifier = match parts.next() {
+        Some(part) => part.split(':').next()?.parse().ok()?,
+        None => 1,
+    };
+    Some((code, modifier))
+}
+
+/// A key that clears the input line: Enter, Ctrl-U or Ctrl-C, also in the kitty keyboard encoding.
+pub fn clears_line(typed: &[u8]) -> bool {
+    matches!(typed, b"\r" | b"\x03" | b"\x15")
+        || is_ctrl_c(typed)
+        || matches!(kitty_key(typed), Some((13, 1) | (117, 5)))
+}
+
 /// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
 /// program. None when the rest of it has not arrived.
 fn sequence(typed: &[u8]) -> Option<usize> {
@@ -314,6 +334,7 @@ impl Draft {
                         Some(b"\x1b[201~") => self.pasting = false,
                         // Alt and Backspace.
                         Some(b"\x1b\x7f") => self.erase_word(),
+                        key if key.is_some_and(clears_line) => self.forget_text(),
                         key => match key.and_then(goes_back) {
                             Some(true) => self.back = self.back.saturating_add(1),
                             Some(false) => self.back = self.back.saturating_sub(1),

@@ -107,6 +107,8 @@ pub struct Store {
     note_revisions: HashMap<NoteId, u64>,
     /// Notes on their way to an agent, with the version that left, so no other view sends them again.
     sending_notes: HashMap<WorkspaceId, Vec<(NoteId, u64)>>,
+    /// New agents still receiving their launch notes, by workspace.
+    start_deliveries: HashMap<WorkspaceId, SessionId>,
     /// Why the last note could not be sent, and what was typed without being submitted.
     note_errors: HashMap<WorkspaceId, String>,
     /// Review drafts held for staged-row or body verification, by workspace and review token.
@@ -280,6 +282,7 @@ impl Store {
             next_note_id: 1,
             note_revisions: HashMap::new(),
             sending_notes: HashMap::new(),
+            start_deliveries: HashMap::new(),
             note_errors: HashMap::new(),
             held_reviews: HashMap::new(),
             settings: Settings::default(),
@@ -673,6 +676,39 @@ impl Store {
             self.note_ids.insert(workspace.clone(), kept_ids);
         }
         self.save(cx);
+    }
+
+    /// Remembers the terminal receiving the notes of a new agent.
+    pub fn track_start_delivery(&mut self, workspace: &WorkspaceId, session: SessionId) {
+        self.start_deliveries.insert(workspace.clone(), session);
+    }
+
+    pub fn untrack_start_delivery(&mut self, workspace: &WorkspaceId, session: &SessionId) {
+        if self.start_deliveries.get(workspace) == Some(session) {
+            self.start_deliveries.remove(workspace);
+        }
+    }
+
+    pub fn is_start_delivery(&self, workspace: &WorkspaceId) -> bool {
+        self.start_deliveries.contains_key(workspace)
+    }
+
+    /// Takes back the notes a new agent has not received yet.
+    pub fn cancel_start_delivery(&mut self, workspace: &WorkspaceId) {
+        let Some(session) = self.start_deliveries.get(workspace).cloned() else { return };
+        let backend = self.backend.clone();
+        std::thread::spawn(move || {
+            let _ = backend.request(Request::CancelStartNotes { session });
+        });
+    }
+
+    /// Cancels all waiting launch deliveries before the window ends, synchronously so they do not outlive it.
+    pub fn cancel_all_start_deliveries(&mut self) {
+        let backend = self.backend.clone();
+        for session in self.start_deliveries.values() {
+            let _ = backend.request(Request::CancelStartNotes { session: session.clone() });
+        }
+        self.start_deliveries.clear();
     }
 
     pub fn is_note_sending(&self, workspace: &WorkspaceId, id: NoteId) -> bool {

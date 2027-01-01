@@ -997,6 +997,7 @@ impl Notes {
             let note = &self.known[at];
             let id = self.known_ids[at];
             let is_sending = self.store.read(cx).is_note_sending(&self.workspace, id);
+            let can_cancel = is_sending && self.store.read(cx).is_start_delivery(&self.workspace);
             let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
             let edit_lines = Lines { path: note.path.clone(), from: note.first, to: note.last };
             let edit_note = note.clone();
@@ -1006,20 +1007,24 @@ impl Notes {
             });
             let foot = div().flex().items_center().gap(dp(6.0)).text_size(theme::SMALL).text_color(palette.faint);
             let state = if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state };
-            let foot = foot.child(div().flex_1().min_w_0().truncate().child(state)).when(
-                !is_sending && !actions_locked,
-                |foot| {
-                    foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit)).child(
-                        Self::text_button(format!("note-remove-{at}"), t!("Remove"), palette).on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.store.update(cx, |store, cx| {
-                                    store.remove_note(&view.workspace, id, cx);
-                                });
-                            },
-                        )),
-                    )
-                },
-            );
+            let foot =
+                foot.child(div().flex_1().min_w_0().truncate().child(state))
+                    .when(can_cancel, |foot| {
+                        foot.child(
+                            Self::text_button(format!("note-cancel-{at}"), t!("Cancel"), palette)
+                                .on_click(cx.listener(|view, _, _, cx| view.cancel_start_delivery(cx))),
+                        )
+                    })
+                    .when(!is_sending && !actions_locked, |foot| {
+                        foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit))
+                            .child(Self::text_button(format!("note-remove-{at}"), t!("Remove"), palette).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.store.update(cx, |store, cx| {
+                                        store.remove_note(&view.workspace, id, cx);
+                                    });
+                                }),
+                            ))
+                    });
             let hovered = self.hovered.as_ref().is_some_and(|(own, ..)| *own == id);
             let (hover_path, hover_first, hover_last) = (note.path.clone(), note.first, note.last);
             let card = div()
@@ -1273,6 +1278,14 @@ impl Notes {
             store.send_notes(&workspace, &ids, agent, cx);
         });
         cx.notify();
+    }
+
+    fn cancel_start_delivery(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        self.store.update(cx, |store, cx| {
+            store.cancel_start_delivery(&workspace);
+            cx.notify();
+        });
     }
 
     /// All notes and what can be done with them. None when there are none.

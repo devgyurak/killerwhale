@@ -1638,6 +1638,86 @@ fn given_started_agent_when_notes_are_not_delivered_yet_then_its_terminal_is_alr
     assert!(notes(&desk).is_empty());
 }
 
+fn cut_off_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "the request was cut off")))
+        }
+        _ => None,
+    }
+}
+
+fn cancelled_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => {
+            Some(Err(Failure { cancelled: true, ..Failure::new(FailureKind::Conflict, "the notes were taken back") }))
+        }
+        _ => None,
+    }
+}
+
+fn after_start_desk(
+    answers: impl Fn(&Request, &Session) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> Desk {
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    let mut desk = changed_with(selected("ws_2"), several(), versions, Arc::new(move |request| answers(request, &new)));
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Once");
+    collect(&mut desk);
+    desk.settle();
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
+    desk.asked("the installed agents", |request| {
+        matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+    });
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.asked("the launch", starts_agent);
+    desk.settle();
+    desk
+}
+
+#[test]
+fn given_notes_delivery_cut_off_without_terminal_ending_when_it_fails_then_the_terminal_tab_stays_and_notes_stay() {
+    // Given
+    let desk = after_start_desk(cut_off_after_start_answers);
+
+    // When
+    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
+    let asking = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    let launches = desk.daemon.count(starts_agent);
+
+    // Then
+    assert!(tabs.iter().any(|tab| tab == "se_9"), "{tabs:?}");
+    assert_eq!(notes(&desk), [note(3, 3, "Once")]);
+    assert!(!asking);
+    assert_eq!(launches, 1);
+}
+
+#[test]
+fn given_notes_taken_back_when_delivery_answers_then_the_tab_stays_and_notes_are_unsent() {
+    // Given
+    let desk = after_start_desk(cancelled_after_start_answers);
+
+    // When
+    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
+    let workspace = WorkspaceId::new("ws_2");
+    let sending = desk.store.read_with(&desk.cx, |store, _| store.any_note_sending(&workspace));
+
+    // Then
+    assert!(tabs.iter().any(|tab| tab == "se_9"), "{tabs:?}");
+    assert_eq!(notes(&desk), [note(3, 3, "Once")]);
+    assert!(!sending);
+}
+
 #[test]
 fn given_agent_found_only_in_the_worktrees_start_folder_when_starting_from_a_note_then_it_is_offered() {
     // Given
