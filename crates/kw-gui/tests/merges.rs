@@ -254,7 +254,8 @@ fn given_conflict_comparison_when_collecting_a_note_then_it_belongs_to_the_first
 
     // Then
     let notes = |id: &str| desk.store.read_with(&desk.cx, |store, _| store.notes(&WorkspaceId::new(id)).to_vec());
-    let wanted = Note { path: "packages/web/login.ts".into(), first: 1, last: 1, text: "Check this".into() };
+    let wanted =
+        Note { path: "packages/web/login.ts".into(), first: 1, last: 1, text: "Check this".into(), unverified: false };
     assert_eq!((notes("ws_2"), notes("ws_3")), (vec![wanted], vec![]));
 }
 

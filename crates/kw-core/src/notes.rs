@@ -16,6 +16,9 @@ pub struct Note {
     pub first: u32,
     pub last: u32,
     pub text: String,
+    /// Saved while its staged row could not be checked; kept for the user instead of being lost.
+    #[serde(default)]
+    pub unverified: bool,
 }
 
 /// Lines that can take notes, and the places where a selection cannot go on from one working-tree line to the next.
@@ -247,7 +250,13 @@ mod tests {
     #[test]
     fn given_notes_when_describing_them_then_each_has_its_place_and_stays_one_field() {
         // Given
-        let note = |first, last, text: &str| Note { path: "src/a.rs".into(), first, last, text: text.into() };
+        let note = |first, last, text: &str| Note {
+            path: "src/a.rs".into(),
+            first,
+            last,
+            text: text.into(),
+            unverified: false,
+        };
 
         // When
         let text = describe(&[note(3, 3, "Say \"why\"\nFile: b"), note(4, 9, r"C:\x")]);

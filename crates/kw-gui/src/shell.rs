@@ -22,6 +22,7 @@ use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
 use kw_core::notes::{Note, describe};
 use kw_core::project::{Millis, Project};
+use kw_core::session::Session;
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
@@ -357,6 +358,34 @@ pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
         "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
         error = error
     )
+}
+
+/// Shows a terminal the daemon started even when the request failed afterwards. False when it belongs to no workspace.
+fn reveal_session(store: &mut Store, session: Session, edge: Option<Edge>, cx: &mut Context<Store>) -> bool {
+    let (id, workspace) = (session.id.clone(), session.workspace.clone());
+    // The state with the new terminal may arrive after this answer.
+    if !store.state.sessions.iter().any(|s| s.id == id) {
+        store.state.sessions.push(session);
+    }
+    let Some(workspace) = workspace else { return false };
+    store.select(&workspace, cx);
+    store.change_layout(
+        |layout| {
+            let content = Content::Terminal(id.clone());
+            // It may have got a tab already, without being shown.
+            match edge {
+                Some(edge) => {
+                    if let Some(tab) = layout.find(&content) {
+                        layout.close(tab);
+                    }
+                    layout.split(edge, content)
+                }
+                None => layout.open(content),
+            };
+        },
+        cx,
+    );
+    true
 }
 
 impl Shell {
@@ -996,57 +1025,23 @@ impl Shell {
         }
     }
 
-    /// Does the review of this scope in the selected workspace have a held note?
-    pub(crate) fn scope_has_held_draft(&self, scope: &Scope, cx: &App) -> bool {
-        let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else {
-            return false;
-        };
-        self.reviews
-            .iter()
-            .any(|open| open.workspace == workspace && open.scope == *scope && open.view.read(cx).has_held_draft(cx))
-    }
-
-    /// Does the open conflict comparison in any project have a held note?
-    pub(crate) fn held_clash_draft(&self, cx: &App) -> bool {
-        self.clash.as_ref().is_some_and(|clash| clash.reviews().any(|review| review.read(cx).has_held_draft(cx)))
-    }
-
-    /// Refuses to leave or replace the conflict comparison while it holds a note.
-    pub(crate) fn refuse_clash_held_draft(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.held_clash_draft(cx) {
-            self.trouble = Some(t!("The open note waits for its staged row to be checked").into());
-            cx.notify();
-            return true;
+    /// Saves the notes of the open conflict comparison, marking held ones unverified.
+    pub(crate) fn keep_clash_drafts(&mut self, cx: &mut Context<Self>) {
+        if let Some(clash) = &self.clash {
+            for review in clash.reviews() {
+                review.update(cx, |review, cx| review.keep_draft(cx));
+            }
         }
-        false
     }
 
-    /// Do the conflict-comparison reviews of the selected project have a held note?
-    pub(crate) fn clash_has_held_draft(&self, cx: &App) -> bool {
-        let Some(project) = self.store.read(cx).selected().map(|workspace| workspace.project.clone()) else {
-            return false;
-        };
-        self.clash.as_ref().is_some_and(|clash| {
-            clash.project == project && clash.reviews().any(|review| review.read(cx).has_held_draft(cx))
-        })
-    }
-
-    /// Does any open review have a held note waiting for staged-row verification?
-    pub(crate) fn has_held_review_draft(&self, cx: &App) -> bool {
-        let in_reviews = self.reviews.iter().any(|open| open.view.read(cx).has_held_draft(cx));
-        let in_clash =
-            self.clash.as_ref().is_some_and(|clash| clash.reviews().any(|review| review.read(cx).has_held_draft(cx)));
-        in_reviews || in_clash
-    }
-
-    /// Refuses to close or leave while a held note waits, saying why.
-    pub(crate) fn refuse_held_draft(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_held_review_draft(cx) {
-            self.trouble = Some(t!("The open note waits for its staged row to be checked").into());
-            cx.notify();
-            return true;
+    /// Saves the open notes of one review tab before its tab goes away.
+    pub(crate) fn keep_scope_drafts(&mut self, scope: &Scope, cx: &mut Context<Self>) {
+        let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
+        for open in &self.reviews {
+            if open.workspace == workspace && open.scope == *scope {
+                open.view.update(cx, |review, cx| review.keep_draft(cx));
+            }
         }
-        false
     }
 
     /// Shows changes, beginning with a file.
@@ -1529,6 +1524,7 @@ impl Shell {
             let saved = has_held.then(|| store.saved_ack(cx));
             let done_held = held.clone();
             let fail_held = held;
+            let (error_window, error_shell) = (window, shell.clone());
             let then = move |store: &mut Store, reply, cx: &mut Context<Store>| {
                 let Reply::Session(session) = reply else {
                     if let Some(held) = &done_held {
@@ -1536,36 +1532,16 @@ impl Shell {
                     }
                     return;
                 };
-                let (id, workspace) = (session.id.clone(), session.workspace.clone());
-                // The state with the new terminal may arrive after this answer.
-                if !store.state.sessions.iter().any(|s| s.id == id) {
-                    store.state.sessions.push(session);
-                }
+                let shown = reveal_session(store, session, edge, cx);
                 if let Some(held) = &done_held {
                     store.finish_notes(held, true, cx);
                 }
-                let Some(workspace) = workspace else { return };
-                store.select(&workspace, cx);
-                store.change_layout(
-                    |layout| {
-                        let content = Content::Terminal(id);
-                        // It may have got a tab already, without being shown.
-                        match edge {
-                            Some(edge) => {
-                                if let Some(tab) = layout.find(&content) {
-                                    layout.close(tab);
-                                }
-                                layout.split(edge, content)
-                            }
-                            None => layout.open(content),
-                        };
-                    },
-                    cx,
-                );
-                cx.defer(move |cx| {
-                    let _ =
-                        window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
-                });
+                if shown {
+                    cx.defer(move |cx| {
+                        let _ = window
+                            .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
+                    });
+                }
             };
             let otherwise = move |cx: &mut Context<Store>| {
                 let Some(unsent) = unsent else { return };
@@ -1587,12 +1563,23 @@ impl Shell {
                     };
                     let _ = store.update(cx, |store, cx| match reply {
                         Ok(reply) => then(store, reply, cx),
-                        Err(failure) => {
+                        Err(mut failure) => {
                             if let Some(held) = &fail_held {
                                 store.finish_notes(held, false, cx);
                             }
+                            let started = failure.session.take();
                             cx.emit(Trouble(failure));
-                            otherwise(cx);
+                            if let Some(session) = started {
+                                if reveal_session(store, *session, edge, cx) {
+                                    cx.defer(move |cx| {
+                                        let _ = error_window.update(cx, |_, window, cx| {
+                                            error_shell.update(cx, |shell, cx| shell.focus_tab(window, cx))
+                                        });
+                                    });
+                                }
+                            } else {
+                                otherwise(cx);
+                            }
                         }
                     });
                 })

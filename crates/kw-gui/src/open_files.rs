@@ -384,9 +384,6 @@ impl Shell {
     }
 
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.refuse_held_draft(cx) {
-            return false;
-        }
         if household::stays(cx) {
             self.keep_review_drafts(cx);
             self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
@@ -398,9 +395,6 @@ impl Shell {
     /// May the application end? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
     /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.refuse_held_draft(cx) {
-            return false;
-        }
         self.keep_review_drafts(cx);
         if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
             return true;

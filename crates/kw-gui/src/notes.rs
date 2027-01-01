@@ -490,11 +490,14 @@ impl Notes {
         cx.notify();
     }
 
-    /// Makes a note of what is in the field, if there is something.
+    /// Makes a note of what is in the field, if there is something. A held note is saved marked unverified so leaving
+    /// never drops its text.
     pub fn keep_draft(&mut self, cx: &mut App) {
-        if self.draft_held {
-            return;
-        }
+        self.save_draft(self.draft_held, cx);
+        self.draft_held = false;
+    }
+
+    fn save_draft(&mut self, unverified: bool, cx: &mut App) {
         let Some(draft) = self.draft.take() else { return };
         let text = draft.text(cx).trim().to_owned();
         if text.is_empty() {
@@ -507,7 +510,7 @@ impl Notes {
         let (first, last) = draft.lines.ordered();
         let replaces = draft.replaces.clone();
         let start_revision = draft.start_revision;
-        let note = Note { path: draft.lines.path, first, last, text };
+        let note = Note { path: draft.lines.path, first, last, text, unverified };
         let workspace = self.workspace.clone();
         let store = self.store.clone();
         store.update(cx, |store, cx| {
@@ -534,7 +537,7 @@ impl Notes {
         let replaces = draft.replaces.clone();
         let dirty = draft.is_dirty(cx);
         let start_revision = draft.start_revision;
-        let note = Note { path: draft.lines.path, first, last, text };
+        let note = Note { path: draft.lines.path, first, last, text, unverified: false };
         let workspace = self.workspace.clone();
         let mut id = None;
         self.store.update(cx, |store, cx| {
@@ -838,7 +841,8 @@ impl Notes {
             return;
         }
         if new.is_empty() {
-            self.keep_draft(cx);
+            self.draft_held = false;
+            self.save_draft(false, cx);
             cx.emit(NotesSignal::Resized);
             cx.emit(NotesSignal::Refocus);
             cx.notify();
@@ -986,6 +990,7 @@ impl Notes {
                 view.write(edit_lines.clone(), Some((id, edit_note.clone())), (*edit_available).clone(), window, cx);
             });
             let foot = div().flex().items_center().gap(dp(6.0)).text_size(theme::SMALL).text_color(palette.faint);
+            let state = if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state };
             let foot = foot.child(div().flex_1().min_w_0().truncate().child(state)).when(!is_sending, |foot| {
                 foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit)).child(
                     Self::text_button(format!("note-remove-{at}"), t!("Remove"), palette).on_click(cx.listener(

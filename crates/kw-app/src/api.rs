@@ -1044,10 +1044,13 @@ pub struct Failure {
     pub message: String,
     #[serde(default)]
     pub blockers: Vec<Blocker>,
+    /// A terminal that started even though the request failed afterwards, such as notes that could not be delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Box<Session>>,
 }
 
 impl Failure {
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), blockers: Vec::new() }
+        Self { kind, message: message.into(), blockers: Vec::new(), session: None }
     }
 }

@@ -108,6 +108,7 @@ pub struct FakeProcesses(
     Mutex<HashMap<u32, TerminalUse>>,
     Mutex<HashSet<u32>>,
     Mutex<VecDeque<Hook>>,
+    Mutex<HashSet<u32>>,
 );
 
 impl FakeProcesses {
@@ -155,6 +156,11 @@ impl FakeProcesses {
 
     pub fn without_terminal(&self, pid: u32) {
         self.change(pid, |made| made.process.interactive = false);
+    }
+
+    /// The system does not tell when this program started, as for another user's process.
+    pub fn hide_started(&self, pid: u32) {
+        self.6.lock().unwrap().insert(pid);
     }
 
     /// The program that started it has ended.
@@ -223,6 +229,9 @@ impl Processes for FakeProcesses {
     }
 
     fn started(&self, pid: u32) -> Option<u64> {
+        if self.6.lock().unwrap().contains(&pid) {
+            return None;
+        }
         self.find(pid, |made| made.started)
     }
 

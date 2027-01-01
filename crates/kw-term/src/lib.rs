@@ -367,6 +367,39 @@ fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, u
     }
 }
 
+const PASTE_OPEN: &[u8] = b"\x1b[200~";
+const PASTE_CLOSE: &[u8] = b"\x1b[201~";
+
+/// Bytes that still close a bracketed paste interrupted after `rest` remained unwritten. None when the opener never
+/// reached the program or the bytes are not a bracketed paste.
+fn paste_close_after(bytes: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
+    let written = bytes.len().checked_sub(rest.len())?;
+    if rest.is_empty() || !bytes.starts_with(PASTE_OPEN) || !bytes.ends_with(PASTE_CLOSE) {
+        return None;
+    }
+    if written < PASTE_OPEN.len() {
+        return None;
+    }
+    if rest.len() < PASTE_CLOSE.len() { Some(rest.to_vec()) } else { Some(PASTE_CLOSE.to_vec()) }
+}
+
+/// Writes recovery bytes before any later input, waiting while the program does not read. False when the terminal ended.
+fn write_recovery(shared: &Shared, woken: &UnixStream, mut rest: &[u8]) -> bool {
+    while !rest.is_empty() {
+        match rustix::io::write(&shared.master, rest) {
+            Ok(size) => rest = &rest[size..],
+            Err(rustix::io::Errno::AGAIN) => {
+                if !wait_ready(shared, woken, PollFlags::OUT) {
+                    return false;
+                }
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// None when the queued write may proceed. A cancelled or expired write stops before the next bytes: timeout before
 /// any byte is `InputFull`, after some bytes it is `Partial`.
 fn stopped_timed_out(
@@ -453,8 +486,15 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
                 }
             }
         }
+        let mut fatal = stops_writer(&outcome);
+        if matches!(outcome, Ok(Delivered::Partial))
+            && let Some(close) = paste_close_after(&queued.bytes, rest)
+            && !write_recovery(shared, woken, &close)
+        {
+            outcome = Err(TerminalError::Ended);
+            fatal = true;
+        }
         shared.input.pending.fetch_sub(total, Ordering::AcqRel);
-        let fatal = stops_writer(&outcome);
         if let Some(reply) = queued.reply {
             reply.set(outcome);
             if fatal {
@@ -1005,6 +1045,32 @@ mod tests {
         // Then
         end(shared, &mut child);
         assert_eq!(has_output, reading);
+    }
+
+    #[test]
+    fn given_bracketed_paste_when_part_written_then_only_the_missing_closing_bytes_are_returned() {
+        // Given
+        let bytes = b"\x1b[200~note\x1b[201~";
+        let after_open = &bytes[6..];
+        let inside_text = &bytes[10..];
+        let partial_close = &bytes[bytes.len() - 3..];
+        let plain = b"note";
+
+        // When
+        let opener_only = paste_close_after(bytes, after_open);
+        let inside = paste_close_after(bytes, inside_text);
+        let inside_close = paste_close_after(bytes, partial_close);
+        let before_open = paste_close_after(bytes, &bytes[3..]);
+        let not_paste = paste_close_after(plain, b"te");
+        let complete = paste_close_after(bytes, b"");
+
+        // Then
+        assert_eq!(opener_only.as_deref(), Some(b"\x1b[201~".as_slice()));
+        assert_eq!(inside.as_deref(), Some(b"\x1b[201~".as_slice()));
+        assert_eq!(inside_close.as_deref(), Some(b"01~".as_slice()));
+        assert_eq!(before_open, None);
+        assert_eq!(not_paste, None);
+        assert_eq!(complete, None);
     }
 
     struct Allowed(bool);

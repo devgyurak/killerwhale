@@ -488,7 +488,7 @@ fn notes(desk: &Desk) -> Vec<Note> {
 }
 
 fn note(first: u32, last: u32, text: &str) -> Note {
-    Note { path: PATH.into(), first, last, text: text.into() }
+    Note { path: PATH.into(), first, last, text: text.into(), unverified: false }
 }
 
 /// Where a line of the new version stands inside its number.
@@ -1480,6 +1480,55 @@ fn start_folder_answers(request: &Request, asked: &WorkspaceId, new: &Session) -
     }
 }
 
+fn failed_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgentWithNotes(_) => Some(Err(Failure {
+            session: Some(Box::new(new.clone())),
+            ..Failure::new(FailureKind::Conflict, "the notes were kept")
+        })),
+        _ => None,
+    }
+}
+
+#[test]
+fn given_notes_started_but_not_delivered_when_the_agent_is_running_then_its_terminal_is_shown_and_notes_stay() {
+    // Given
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    let mut desk = changed_with(
+        selected("ws_2"),
+        several(),
+        versions,
+        Arc::new(move |request| failed_after_start_answers(request, &new)),
+    );
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Once");
+    collect(&mut desk);
+    desk.settle();
+
+    // When
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
+    desk.asked("the installed agents", |request| {
+        matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+    });
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.asked("the launch", starts_agent);
+    desk.settle();
+
+    // Then
+    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
+    assert!(tabs.iter().any(|tab| tab == "se_9"), "{tabs:?}");
+    assert_eq!(notes(&desk), [note(3, 3, "Once")]);
+    let asking = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    assert!(!asking);
+    let launches = desk.daemon.count(starts_agent);
+    assert_eq!(launches, 1);
+}
+
 #[test]
 fn given_agent_found_only_in_the_worktrees_start_folder_when_starting_from_a_note_then_it_is_offered() {
     // Given
@@ -1701,7 +1750,7 @@ fn given_another_worktree_selected_when_starting_an_agent_from_a_workspace_notes
     wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
     desk.settle();
     let other = note(3, 3, "For the selected one");
-    let wanted = Note { path: "docs/login.md".into(), first: 1, last: 1, text: "For three".into() };
+    let wanted = Note { path: "docs/login.md".into(), first: 1, last: 1, text: "For three".into(), unverified: false };
     let selected_ws = WorkspaceId::new("ws_2");
     desk.store.update(&mut desk.cx, |store, cx| {
         store.add_note(&selected_ws, other, cx);
@@ -1825,7 +1874,7 @@ fn given_removed_row_between_new_lines_when_dragging_across_it_then_the_choice_s
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: GAP.into(), first: 10, last: 10, text: "Stops".into() }]);
+    assert_eq!(notes(&desk), [Note { path: GAP.into(), first: 10, last: 10, text: "Stops".into(), unverified: false }]);
 }
 
 #[test]
@@ -1863,7 +1912,7 @@ fn given_open_note_when_the_file_gets_lines_above_then_the_note_follows_its_line
     desk.settle();
 
     // Then
-    let wanted = Note { path: REMAP.into(), first: 7, last: 7, text: "Moved".into() };
+    let wanted = Note { path: REMAP.into(), first: 7, last: 7, text: "Moved".into(), unverified: false };
     assert_eq!(notes(&desk), [wanted]);
 }
 
@@ -1951,7 +2000,10 @@ fn given_open_note_when_refresh_adds_a_deleted_row_before_the_next_line_then_key
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: GAP_REFRESH.into(), first: 5, last: 5, text: "Stays".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: GAP_REFRESH.into(), first: 5, last: 5, text: "Stays".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -1974,7 +2026,10 @@ fn given_open_note_on_untracked_file_when_the_file_leaves_the_list_then_the_text
 
     // Then
     assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
-    assert_eq!(notes(&desk), [Note { path: "docs/login.md".into(), first: 1, last: 1, text: "Gone file".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: "docs/login.md".into(), first: 1, last: 1, text: "Gone file".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -2005,7 +2060,10 @@ fn given_open_note_when_refresh_empties_the_file_then_it_is_kept_as_a_note() {
 
     // Then
     assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
-    assert_eq!(notes(&desk), [Note { path: EMPTYING.into(), first: 2, last: 2, text: "Kept".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: EMPTYING.into(), first: 2, last: 2, text: "Kept".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -2125,7 +2183,10 @@ fn given_capped_list_when_only_staged_entry_exists_then_staged_line_takes_a_note
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -2151,7 +2212,10 @@ fn given_capped_exact_lookup_failed_when_polling_again_then_the_staged_row_takes
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -2275,7 +2339,10 @@ fn given_collapsed_removed_lines_between_new_lines_when_dragging_across_them_the
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: COLLAPSE.into(), first: 5, last: 5, text: "Stops".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: COLLAPSE.into(), first: 5, last: 5, text: "Stops".into(), unverified: false }]
+    );
 }
 
 #[test]
@@ -2308,8 +2375,8 @@ fn given_open_note_on_verified_staged_row_when_a_new_tree_arrives_then_it_stays_
 }
 
 #[test]
-fn given_failed_recheck_with_open_note_on_staged_row_when_polled_then_it_stays_open_but_cannot_be_collected_or_replaced()
- {
+fn given_failed_recheck_with_open_note_on_staged_row_when_closed_then_it_stays_open_until_closing_keeps_it_unverified()
+{
     // Given
     let fail = Arc::new(AtomicBool::new(false));
     let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), fail.clone());
@@ -2332,15 +2399,14 @@ fn given_failed_recheck_with_open_note_on_staged_row_when_polled_then_it_stays_o
     desk.press("enter", "enter");
     click_at(&mut desk, two, false);
     desk.settle();
-    view.update(&mut desk.cx, |review, cx| review.keep_draft(cx));
+    let still_held = view.read_with(&desk.cx, |review, cx| (review.note_draft_text(cx), review.has_held_draft(cx)));
     desk.press("cmd-w", "ctrl-shift-w");
     desk.settle();
 
     // Then
-    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some("Keep".to_owned()));
-    assert!(view.read_with(&desk.cx, |review, cx| review.has_held_draft(cx)));
-    assert!(desk.tabs().iter().any(|tab| tab == "review"));
-    assert!(notes(&desk).is_empty());
+    assert_eq!(still_held, (Some("Keep".to_owned()), true));
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Keep".into(), unverified: true }]);
+    assert!(!desk.tabs().iter().any(|tab| tab == "review"));
 }
 
 #[test]
@@ -2376,5 +2442,8 @@ fn given_draft_on_staged_row_when_an_unstaged_edit_appears_above_then_the_draft_
     desk.settle();
 
     // Then
-    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into() }]);
+    assert_eq!(
+        notes(&desk),
+        [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into(), unverified: false }]
+    );
 }

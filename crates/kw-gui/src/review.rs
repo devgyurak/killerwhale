@@ -164,6 +164,8 @@ pub struct Review {
     draft_base: Option<(PathBuf, Text)>,
     /// Identifies this review when counting held drafts per workspace in the store.
     hold_token: u64,
+    /// Releases the workspace hold if the review goes away.
+    _released: Subscription,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -376,6 +378,10 @@ impl Review {
             capped_in_flight: false,
             draft_base: None,
             hold_token: NEXT_HOLD_TOKEN.fetch_add(1, Ordering::Relaxed),
+            _released: cx.on_release(|review, cx| {
+                let (store, workspace, token) = (review.store.clone(), review.workspace.clone(), review.hold_token);
+                store.update(cx, |store, _| store.hold_review(&workspace, token, false));
+            }),
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -1609,6 +1615,7 @@ impl Review {
     /// The window is about to close.
     pub fn keep_draft(&mut self, cx: &mut Context<Self>) {
         self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
+        self.sync_held_draft(cx);
     }
 
     /// Does an open note with text wait for its staged row to be verified again?

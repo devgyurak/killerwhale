@@ -283,7 +283,7 @@ fn notes(desk: &Desk) -> Vec<Note> {
 }
 
 fn note(first: u32, last: u32, text: &str) -> Note {
-    Note { path: "crates/web/src/login.rs".into(), first, last, text: text.into() }
+    Note { path: "crates/web/src/login.rs".into(), first, last, text: text.into(), unverified: false }
 }
 
 /// Moves the mouse from one place to another with its button down.

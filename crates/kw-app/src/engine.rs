@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord, LaunchOptions};
+use kw_core::agent::{Agent, AgentHooks, AgentKind, HookState, HookWord, LaunchOptions};
 use kw_core::archive::Archive;
 use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Turns;
@@ -105,6 +105,12 @@ fn cached_owner_in(view: &View, files: &dyn Files, dir: &Path) -> Option<Workspa
     let real = files.canonicalize_lossy(dir).ok()?;
     let owner = owner_in(&view.workspaces, files, &real)?;
     verified_owner(Some(&owner), files)
+}
+
+/// A fresh agent can report that it is not asking only when its hooks or injected reporting extension can tell.
+/// OpenCode does not report from its home screen before a conversation exists.
+fn reports_idle_at_start(kind: AgentKind, reporting: bool, hooked: bool) -> bool {
+    kind != AgentKind::Opencode && (reporting || hooked)
 }
 
 impl WorkspaceOracle for LiveOwner {
@@ -255,7 +261,7 @@ impl From<WorkspaceError> for Failure {
         };
         let message = e.to_string();
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
-        Self { kind, message, blockers }
+        Self { kind, message, blockers, session: None }
     }
 }
 
@@ -752,6 +758,24 @@ impl Engine {
                     format!("{} is not installed, or cannot be found in the shell", kind.label()),
                 ));
             }
+            let reporting = !self.programs.reporting(kind).is_empty();
+            let hooked = self
+                .programs
+                .hooks()
+                .iter()
+                .any(|hooks| hooks.kind == kind && matches!(hooks.state, Ok(HookState::Installed)));
+            if !reports_idle_at_start(kind, reporting, hooked) {
+                let message = if kind == AgentKind::Opencode {
+                    format!("{} cannot tell when it is ready for notes, so start it without notes", kind.label())
+                } else {
+                    format!(
+                        "{} needs killerwhale hooks to be told when it is ready for notes; add hooks or start it \
+                         without notes",
+                        kind.label()
+                    )
+                };
+                return Err(Failure::new(FailureKind::Unavailable, message));
+            }
         }
         let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
         let options = LaunchOptions {
@@ -767,6 +791,7 @@ impl Engine {
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
         let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
+        let with_session = |failure: Failure| Failure { session: Some(Box::new(session.clone())), ..failure };
         if notes {
             let expected = session.workspace.clone();
             let until = Instant::now() + Duration::from_secs(10);
@@ -785,17 +810,17 @@ impl Engine {
                         continue;
                     }
                     if agent.workspace != expected {
-                        return Err(Failure::new(
+                        return Err(with_session(Failure::new(
                             FailureKind::Conflict,
                             format!("{} started in another worktree, so the notes were kept", kind.label()),
-                        ));
+                        )));
                     }
                     let Some(text) = notes_text.as_deref() else { return Ok(session) };
                     let Some(workspace) = expected.as_ref() else {
-                        return Err(Failure::new(
+                        return Err(with_session(Failure::new(
                             FailureKind::Conflict,
                             format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
-                        ));
+                        )));
                     };
                     let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
                     match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
@@ -812,14 +837,14 @@ impl Engine {
                             std::thread::sleep(Duration::from_millis(100));
                             continue;
                         }
-                        Err(unsent) => return Err(unsent.into()),
+                        Err(unsent) => return Err(with_session(unsent.into())),
                     }
                 }
                 if agents.iter().any(in_session) {
-                    return Err(Failure::new(
+                    return Err(with_session(Failure::new(
                         FailureKind::Conflict,
                         format!("{} started as another agent, so the notes were kept", kind.label()),
-                    ));
+                    )));
                 }
                 let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
                 if !running {
@@ -831,13 +856,13 @@ impl Engine {
                 }
                 if Instant::now() >= until {
                     if !verified {
-                        return Err(Failure::new(
+                        return Err(with_session(Failure::new(
                             FailureKind::Unavailable,
                             format!(
                                 "could not verify whether {} started; the notes and terminal were kept",
                                 kind.label()
                             ),
-                        ));
+                        )));
                     }
                     match self.sessions.close_terminal_untouched(&session.id) {
                         Ok(()) => {
@@ -847,14 +872,14 @@ impl Engine {
                             ));
                         }
                         Err(_) => {
-                            return Err(Failure::new(
+                            return Err(with_session(Failure::new(
                                 FailureKind::Unavailable,
                                 format!(
                                     "{} did not appear in its terminal and the terminal was used; the notes and \
                                      terminal were kept",
                                     kind.label()
                                 ),
-                            ));
+                            )));
                         }
                     }
                 }
@@ -1895,5 +1920,24 @@ mod tests {
         assert!(outer_elsewhere);
         assert!(!outer_nested);
         assert!(inner_nested);
+    }
+
+    #[test]
+    fn given_harness_kinds_when_checking_idle_reporting_then_injected_or_installed_hooks_are_needed() {
+        // Given
+        let cases = [
+            (AgentKind::Claude, true, false),
+            (AgentKind::Claude, false, true),
+            (AgentKind::Grok, false, false),
+            (AgentKind::Grok, false, true),
+            (AgentKind::Opencode, true, true),
+        ];
+
+        // When
+        let allowed: Vec<bool> =
+            cases.iter().map(|(kind, reporting, hooked)| reports_idle_at_start(*kind, *reporting, *hooked)).collect();
+
+        // Then
+        assert_eq!(allowed, [true, true, false, true, false]);
     }
 }

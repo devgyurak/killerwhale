@@ -4,10 +4,13 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use kw_app::ports::{Attachment, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals};
+use kw_app::ports::{
+    Attachment, Delivered, Delivery, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+};
 use kw_core::agent::{Need, Signal};
 use kw_core::session::GridSize;
 use kw_term::PtyTerminals;
@@ -159,6 +162,45 @@ fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_
     // Then
     assert!(matches!(refused, Some(TerminalError::InputFull)));
     assert!(terminal.text().unwrap().contains("ready"));
+}
+
+struct Once(AtomicBool);
+
+impl Delivery for Once {
+    fn allowed(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn given_guard_that_refuses_after_first_chunk_when_writing_bracketed_paste_then_program_gets_closed_prefix() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("got");
+    let script =
+        format!("stty raw -echo; echo ready; sleep 0.3; dd bs=1 of={} 2>/dev/null", quoted(out.to_str().unwrap()));
+    let (terminal, _notices) = start(&script);
+    shows(&*terminal, "ready");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x1b[200~");
+    bytes.extend(std::iter::repeat_n(b'x', 200_000));
+    bytes.extend_from_slice(b"\x1b[201~");
+    let delivery: Arc<dyn Delivery> = Arc::new(Once(AtomicBool::new(false)));
+
+    // When
+    let receipt = terminal.write_guarded(&bytes, delivery).unwrap();
+    let outcome = receipt.wait(Duration::from_secs(10)).unwrap().unwrap();
+    eventually("the closing marker reaches the program", || {
+        std::fs::read(&out).is_ok_and(|got| got.ends_with(b"\x1b[201~"))
+    });
+    let got = std::fs::read(&out).unwrap();
+
+    // Then
+    assert_eq!(outcome, Delivered::Partial);
+    assert!(got.starts_with(b"\x1b[200~"));
+    assert!(got.ends_with(b"\x1b[201~"));
+    assert!(got.len() < bytes.len());
+    assert!(bytes.starts_with(&got[..got.len() - 6]));
 }
 
 #[test]

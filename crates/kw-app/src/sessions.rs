@@ -801,7 +801,7 @@ impl Sessions {
         needs_paste: bool,
     ) -> Option<Arc<dyn Delivery>> {
         let agent = self.agents.get(target.agent).ok()?;
-        let harness = self.agents.live_process(&agent)?;
+        let harness = if target.worktree.is_some() { Some(self.agents.live_process(&agent)?) } else { None };
         Some(Arc::new(BoundDelivery {
             sessions: self.clone(),
             terminal,
@@ -1323,8 +1323,8 @@ struct BoundDelivery {
     terminal: Arc<dyn Terminal>,
     agent: AgentId,
     front: u32,
-    /// The harness process and start time the write belongs to.
-    harness: (u32, Option<u64>),
+    /// The harness process and start time the write belongs to; None for a prompt that does not need a verified harness.
+    harness: Option<(u32, Option<u64>)>,
     /// No check, or the worktree rule with the verified folder path (None when it could not be verified).
     worktree: Option<(WorktreeCheck, Option<PathBuf>)>,
     checks_asking: bool,
@@ -1344,7 +1344,7 @@ impl Delivery for BoundDelivery {
         if self.needs_paste && !self.terminal.bracketed_paste().unwrap_or(false) {
             return false;
         }
-        if agents.live_process(&agent) != Some(self.harness) {
+        if self.harness.is_some_and(|harness| agents.live_process(&agent) != Some(harness)) {
             return false;
         }
         if self.terminal.foreground() != Some(self.front) || !agents.is_in_front(&agent, Some(self.front)) {

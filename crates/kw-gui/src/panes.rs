@@ -733,24 +733,30 @@ impl Shell {
             let content = store.layout().and_then(|l| l.tabs().find(|t| t.id == tab)).map(|tab| tab.content.clone());
             (content, store.ui.selected.clone())
         };
-        let refuses_held = match &content {
-            Some(Content::Review(scope)) => self.scope_has_held_draft(scope, cx),
-            Some(Content::Merges) => self.clash_has_held_draft(cx),
-            _ => false,
-        };
-        let session = match content {
-            Some(Content::Terminal(session)) => session,
-            Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
-            Some(Content::Agents | Content::Merges | Content::Overlay | Content::Review(_)) => {
-                if refuses_held && self.refuse_held_draft(cx) {
-                    return;
-                }
-                let Some(workspace) = selected else { return };
-                self.end_page(&workspace, tab, cx);
-                self.focus_tab(window, cx);
-                return;
+        let session = match &content {
+            Some(Content::Review(scope)) => {
+                self.keep_scope_drafts(scope, cx);
+                None
             }
+            Some(Content::Merges) => {
+                self.keep_clash_drafts(cx);
+                None
+            }
+            Some(Content::Terminal(session)) => Some(session.clone()),
+            Some(Content::File(file)) => return self.close_file(tab, file.clone(), window, cx),
+            Some(Content::Agents | Content::Overlay) => None,
             None => return,
+        };
+        if let Some(content) = content
+            && !matches!(content, Content::Terminal(_) | Content::File(_))
+        {
+            let Some(workspace) = selected else { return };
+            self.end_page(&workspace, tab, cx);
+            self.focus_tab(window, cx);
+            return;
+        }
+        let Some(session) = session else {
+            return;
         };
         self.close_session(session, window, cx);
     }

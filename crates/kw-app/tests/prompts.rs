@@ -592,6 +592,19 @@ fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_t
 }
 
 #[test]
+fn given_agent_without_readable_start_time_when_prompting_then_the_prompt_is_typed_and_submitted() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.hide_started(AGENT);
+
+    // When
+    let sent = s.send(false);
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
 fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_then_it_is_typed() {
     // Given
     let s = setup("claude", Some("SessionStart"));

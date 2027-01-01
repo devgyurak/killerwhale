@@ -943,7 +943,7 @@ fn given_deleted_folders_when_text_or_notes_of_the_user_are_left_then_their_work
     let draft =
         Draft { path: FileName("a.md".into()), text: "mine".to_owned(), form: kw_core::text::Form::default(), over: 0 };
     let files = FilesUi { drafts: vec![draft], ..FilesUi::default() };
-    let note = Note { path: "a.md".into(), first: 1, last: 1, text: "why?".to_owned() };
+    let note = Note { path: "a.md".into(), first: 1, last: 1, text: "why?".to_owned(), unverified: false };
     let ui = Ui {
         files: [(WorkspaceId::new("ws_2"), files)].into(),
         notes: [(WorkspaceId::new("ws_3"), vec![note])].into(),
