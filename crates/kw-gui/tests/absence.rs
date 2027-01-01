@@ -15,7 +15,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::layout::Content;
 use kw_core::project::Millis;
 use kw_core::pull_request::PullAnswer;
-use kw_core::source_control::Digest;
+use kw_core::source_control::{Digest, Scope};
 use kw_core::ui::Ui;
 use kw_gui::shell::{NextNews, ShowNews, ShowSettings, SplitRight, ToggleSidebar};
 use kw_gui::store::{Store, now};
@@ -950,11 +950,46 @@ fn has_review(desk: &Desk) -> bool {
     })
 }
 
+fn shown(desk: &Desk) -> Option<Content> {
+    desk.store.read_with(&desk.cx, |store, _| {
+        store.layout().and_then(|layout| layout.current().map(|tab| tab.content.clone()))
+    })
+}
+
+fn shows_terminal(store: &Store, name: &str) -> bool {
+    match store.layout().and_then(|layout| layout.current()) {
+        Some(tab) => match &tab.content {
+            Content::Terminal(session) => session.as_str() == name,
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+fn refuses_digests(request: &Request) -> Option<Result<Reply, Failure>> {
+    matches!(request, Request::Look { look: Look::Digest, .. })
+        .then_some(Err(Failure::new(FailureKind::Unavailable, "no git here")))
+}
+
+fn answers_any_digest(digest: Digest) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| match request {
+        Request::Look { look: Look::Digest, .. } => Some(Ok(Reply::Digest(digest.clone()))),
+        _ => None,
+    }
+}
+
+fn is_digest_for(request: &Request, workspace: &str) -> bool {
+    matches!(request, Request::Look { look: Look::Digest, workspace: own } if own.as_str() == workspace)
+}
+
 #[test]
 fn given_finished_agent_with_changes_when_opened_then_its_changes_are_reviewed() {
     // Given
     let mut value = busy();
-    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    value["news"] = json!({"events": [
+        event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10),
+        event("ws_4", json!({"agent": "ag_9"}), json!({"done": "codex"}), 15),
+    ]});
     let digest = Digest { uncommitted: 2, ..Digest::default() };
     let mut desk = desk_with(left(42), value, answers_digest(digest));
     front(&mut desk);
@@ -969,7 +1004,10 @@ fn given_finished_agent_with_changes_when_opened_then_its_changes_are_reviewed()
 
     // Then
     assert!(has_review(&desk));
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
     assert_eq!(desk.selected(), "ws_4");
+    let listed = listed(&desk);
+    assert!(listed.iter().any(|(what, where_)| what == "Codex is done" && where_ == "notes / main"), "{listed:?}");
 }
 
 #[test]
@@ -982,13 +1020,13 @@ fn given_finished_agent_without_changes_when_opened_then_its_terminal_is_shown()
 
     // When
     next(&mut desk);
-    wait_for(&mut desk.cx, "the terminal", |cx| {
-        desk.store.read_with(cx, |store, _| store.layout().is_some_and(|layout| layout.current().is_some()))
-    });
+    wait_for(&mut desk.cx, "the terminal", |cx| desk.store.read_with(cx, |store, _| shows_terminal(store, "se_4")));
 
     // Then
     assert!(!has_review(&desk));
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))));
     assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
 }
 
 fn card_region(picture: &image::RgbaImage) -> image::RgbaImage {
@@ -1363,4 +1401,211 @@ fn given_finished_agent_when_the_digest_fails_then_the_entry_stays_unopened() {
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
     assert_eq!(desk.selected(), "ws_2");
     assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_finished_agent_in_a_folder_project_when_opened_then_its_terminal_is_shown_without_git() {
+    // Given
+    let mut value = busy();
+    value["projects"][1]["kind"] = json!("folder");
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk_with(left(42), value, refuses_digests);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the terminal", |cx| desk.store.read_with(cx, |store, _| shows_terminal(store, "se_4")));
+
+    // Then
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))));
+    assert!(!has_review(&desk));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_finished_agent_when_the_screen_locks_before_git_answers_then_the_review_is_not_opened() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_2"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value, held_digest(gate, digest));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    drop(release);
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.pass(100);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_finished_agent_whose_worktree_changes_when_git_answers_then_the_old_worktree_stays() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_1"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value.clone(), held_digest(gate, digest));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When
+    value["agents"][2]["workspace"] = json!("ws_1");
+    desk.learns(value);
+    drop(release);
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.pass(100);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_finished_agent_whose_agent_moved_worktree_when_opened_then_its_current_worktree_is_reviewed() {
+    // Given
+    let mut value = busy();
+    value["agents"][2]["workspace"] = json!("ws_2");
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk_with(left(42), value, answers_any_digest(Digest { uncommitted: 1, ..Digest::default() }));
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+    assert!(desk.daemon.asked(|request| is_digest_for(request, "ws_2")));
+    assert!(!desk.daemon.asked(|request| is_digest_for(request, "ws_4")));
+}
+
+#[test]
+fn given_dirty_worktree_after_the_return_during_a_walk_when_input_comes_then_the_result_stays_until_next() {
+    // Given
+    let at = now();
+    let mut value = busy();
+    let first = event_at("ws_2", json!("check"), json!("check_failed"), at - MINUTE);
+    value["news"] = json!({"events": [first.clone()]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+
+    // When
+    value["news"] = json!({"events": [first, event_at("ws_2", json!("check"), json!("check_failed"), at + 30_000)]});
+    desk.learns(value);
+    let before = words(&desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.note_with(Sign::Input, now() + 120_000, false, cx));
+    desk.settle();
+    let after = words(&desk);
+
+    // Then
+    assert_eq!(before.as_deref(), Some("2 of 2 · The check has failed · fix-login"));
+    assert_eq!(after.as_deref(), Some("2 of 2 · The check has failed · fix-login"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert!(desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
+}
+
+#[test]
+fn given_walk_in_progress_when_news_after_the_return_arrives_then_the_list_shows_it() {
+    // Given
+    let mut value = eventful();
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    let events = value["news"]["events"].as_array_mut().unwrap();
+    events.push(event_at("ws_4", json!("check"), json!("check_failed"), now() + 1_000));
+    desk.learns(value);
+
+    // When
+    next(&mut desk);
+    let line = words(&desk);
+    desk.does(ShowNews);
+    let listed = listed(&desk);
+
+    // Then
+    assert_eq!(line.as_deref(), Some("2 of 4 · The check has failed · fix-login"));
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert!(
+        listed.iter().any(|(what, where_)| what == "The check has failed" && where_ == "notes / main"),
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn given_news_put_off_when_locking_and_unlocking_then_a_new_card_comes() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, Store::put_off_news);
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::PutOff);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(words(&desk).is_some());
+    assert_eq!(unlooked(&desk), None);
+}
+
+#[test]
+fn given_news_put_off_when_the_user_is_idle_for_ten_minutes_then_a_new_card_comes() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, Store::put_off_news);
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::PutOff);
+
+    // When
+    note(&mut desk, Sign::Input, 11);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(words(&desk).is_some());
+}
+
+#[test]
+fn given_walk_in_progress_when_locking_and_unlocking_then_a_new_card_comes() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(stage(&desk), Stage::Line);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    let line = words(&desk).unwrap_or_default();
+    assert!(!line.contains(" of "), "{line}");
 }

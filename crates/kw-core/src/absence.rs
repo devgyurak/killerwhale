@@ -63,6 +63,11 @@ impl Presence {
         self.is_locked || self.has_left || self.last_input.is_some_and(|last| now.saturating_sub(last) >= AWAY)
     }
 
+    /// The window is open now and has already accounted for the time it was closed.
+    pub(crate) fn arrived(&mut self, now: Millis) {
+        (self.last_input, self.has_left) = (Some(now), false);
+    }
+
     /// Since when the user was away, when this is how they come back.
     pub fn note(&mut self, sign: Sign, now: Millis) -> Option<Millis> {
         match sign {

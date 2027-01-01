@@ -176,7 +176,7 @@ impl Digest {
             .distance
             .as_ref()
             .is_some_and(|distance| distance.ahead > 0 || distance.lines.added > 0 || distance.lines.removed > 0);
-        (has_commits || self.ahead > 0).then_some(Scope::Since(None))
+        has_commits.then_some(Scope::Since(None))
     }
 }
 
@@ -701,10 +701,12 @@ mod tests {
         let branch = Digest { distance: Some(distance), ..Digest::default() };
         let none = Digest::default();
 
+        let ahead_without_base = Digest { ahead: 2, ..Digest::default() };
+
         // When / Then
         assert_eq!(
-            (uncommitted.review_scope(), branch.review_scope(), none.review_scope()),
-            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None)
+            (uncommitted.review_scope(), branch.review_scope(), none.review_scope(), ahead_without_base.review_scope()),
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None)
         );
     }
 }

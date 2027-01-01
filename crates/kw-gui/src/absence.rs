@@ -16,7 +16,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::layout::Content;
 use kw_core::path::one_line;
-use kw_core::project::Millis;
+use kw_core::project::{Millis, ProjectKind};
 use kw_core::source_control::Scope;
 
 use crate::dialogs::Modal;
@@ -203,9 +203,17 @@ impl Store {
     pub fn note_with(&mut self, sign: Sign, now: Millis, is_typing: bool, cx: &mut Context<Self>) {
         // Before the last look is there, nobody knows when the user was here the last time.
         let before = self.attendance.reminder().clone();
+        let saved_closed = (sign == Sign::Closed).then_some(before).filter(|reminder| {
+            reminder.stage == Stage::PutOff || reminder.stage == Stage::Line && reminder.going.is_some()
+        });
         let returned = self.attendance.note(sign, now);
-        if returned && (before.stage == Stage::PutOff || before.stage == Stage::Line && before.going.is_some()) {
-            self.attendance.restore(before, &self.state.news.events, now);
+        if sign == Sign::Closed {
+            self.closed_reminder = saved_closed;
+        } else if returned && let Some(reminder) = self.closed_reminder.take() {
+            self.attendance.restore(reminder, &self.state.news.events, now);
+        }
+        if matches!(sign, Sign::Back | Sign::Closed | Sign::Locked) {
+            self.view_turn = self.view_turn.wrapping_add(1);
         }
         let folded = sign == Sign::Input && is_typing && self.attendance.touch(now);
         if returned || folded {
@@ -218,6 +226,7 @@ impl Store {
             return;
         }
         if sign == Sign::Input
+            && self.attendance.going().is_none()
             && let Some(selected) = self.ui.selected.clone()
             && let Some(seen) = self.attendance.look(&selected, &self.state.news.events, now)
         {
@@ -327,7 +336,8 @@ impl Shell {
         }
     }
 
-    fn news_rows(&self, cx: &App) -> Vec<Row> {
+    /// What the state and the daemon still hold as unread, without entries only the walk snapshot remembers.
+    fn rows_now(&self, cx: &App) -> Vec<Row> {
         let store = self.store.read(cx);
         let outcomes = self.outcomes.read(cx);
         let stage = store.attendance.stage();
@@ -341,18 +351,28 @@ impl Shell {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
             if stage == Stage::PutOff { is_there } else { is_there && outcomes.trouble_with(id).is_some() }
         });
-        let mut rows: Vec<_> =
-            store.unseen_news().into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
-        // The groups of the list, in their order.
+        let events = if store.attendance.going().is_some() {
+            store.attendance.unread(&store.state.news.events)
+        } else {
+            store.unseen_news()
+        };
+        let mut rows: Vec<_> = events.into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
         rows.sort_by_key(NewsGroup::of_row);
         rows
     }
 
-    /// Everything unread now, also what came after the return, for a walk that is under way.
-    fn going_rows(&self, cx: &App) -> Vec<Row> {
+    fn news_rows(&self, cx: &App) -> Vec<Row> {
+        let mut rows = self.rows_now(cx);
         let store = self.store.read(cx);
-        let mut rows: Vec<_> = store.attendance.unread(&store.state.news.events).into_iter().map(Row::Event).collect();
-        rows.extend(self.news_rows(cx).into_iter().filter(|row| matches!(row, Row::Unknown(_))));
+        if let Some(going) = store.attendance.going() {
+            for entry in going.left() {
+                let row = Row::from_entry(entry);
+                if !rows.iter().any(|own| own.id() == row.id()) {
+                    rows.push(row);
+                }
+            }
+        }
+        // The groups of the list, in their order.
         rows.sort_by_key(NewsGroup::of_row);
         rows
     }
@@ -360,7 +380,7 @@ impl Shell {
     fn extended_going(&self, going: &Going, cx: &App) -> Going {
         let mut shown = going.clone();
         let extra =
-            self.going_rows(cx).into_iter().map(|row| row.entry()).filter(|entry| !going.entries().contains(entry));
+            self.news_rows(cx).into_iter().map(|row| row.entry()).filter(|entry| !going.entries().contains(entry));
         shown.extend(extra);
         shown
     }
@@ -568,7 +588,7 @@ impl Shell {
         }
         let Some(mut going) = self.store.read(cx).attendance.going().cloned() else { return };
         let extra: Vec<_> = self
-            .going_rows(cx)
+            .rows_now(cx)
             .into_iter()
             .map(|row| row.entry())
             .filter(|entry| !going.entries().contains(entry))
@@ -585,7 +605,7 @@ impl Shell {
         if going.is_finished() {
             return;
         }
-        let rows = self.going_rows(cx);
+        let rows = self.rows_now(cx);
         if going.is_over() {
             self.store.update(cx, |store, cx| {
                 if let Some(going) = store.attendance.going_mut() {
@@ -680,7 +700,16 @@ impl Shell {
             }
             store.save(cx);
         });
-        self.visit_row(&row, window, cx);
+        let opened = self.visit_row(&row, window, cx);
+        if opened && is_finish {
+            self.store.update(cx, |store, cx| {
+                if let Some(going) = store.attendance.going_mut() {
+                    going.went_to(&entry);
+                }
+                store.save(cx);
+            });
+            cx.notify();
+        }
     }
 
     /// Opens one entry. Returns whether it opened now, or false when git still has to be asked.
@@ -691,10 +720,7 @@ impl Shell {
                 self.go_to_review(row, scope, window, cx);
                 true
             }
-            NewsAction::Finish => {
-                self.finish_agent(row, window, cx);
-                false
-            }
+            NewsAction::Finish => self.finish_agent(row, window, cx),
             NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => {
                 self.go_to_news(row, window, cx);
                 true
@@ -782,13 +808,39 @@ impl Shell {
         true
     }
 
-    fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        let Row::Event(event) = row else { return };
-        let Subject::Agent(id) = &event.subject else { return };
-        let (workspace, id, event) = (event.workspace.clone(), id.clone(), event.clone());
+    fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Row::Event(event) = row else { return false };
+        let Subject::Agent(id) = &event.subject else { return false };
+        let (workspace, is_folder) = {
+            let state = &self.store.read(cx).state;
+            let Some(agent) = state.agents.iter().find(|agent| agent.id == *id) else { return false };
+            let workspace = agent.workspace.clone().unwrap_or_else(|| event.workspace.clone());
+            let is_folder = state
+                .workspaces
+                .iter()
+                .find(|own| own.id == workspace)
+                .and_then(|own| state.projects.iter().find(|project| project.id == own.project))
+                .is_some_and(|project| project.kind == ProjectKind::Folder);
+            (workspace, is_folder)
+        };
+        let id = id.clone();
+        let event = event.clone();
         let entry = row.entry();
         let token = self.news_travel;
         let view = self.store.read(cx).view_turn;
+        if is_folder {
+            let opened = self.open_after_agent(&workspace, &id, &event, None, window, cx);
+            if opened {
+                self.store.update(cx, |store, cx| {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.went_to(&entry);
+                    }
+                    store.save(cx);
+                });
+                cx.notify();
+            }
+            return opened;
+        }
         let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
@@ -799,7 +851,18 @@ impl Shell {
             };
             // The user may have gone elsewhere while git was asked, and the window may be gone.
             let _ = shell.update_in(cx, |shell, window, cx| {
-                if shell.news_travel != token || shell.modal.is_some() || shell.store.read(cx).view_turn != view {
+                if shell.news_travel != token
+                    || shell.modal.is_some()
+                    || shell.store.read(cx).view_turn != view
+                    || !shell.store.read(cx).attendance.is_there(now())
+                {
+                    return;
+                }
+                let still_there =
+                    shell.store.read(cx).state.agents.iter().find(|agent| agent.id == id).is_some_and(|agent| {
+                        agent.workspace.clone().unwrap_or_else(|| event.workspace.clone()) == workspace
+                    });
+                if !still_there {
                     return;
                 }
                 let Some(scope) = (match answer {
@@ -825,6 +888,7 @@ impl Shell {
             });
         })
         .detach();
+        false
     }
 
     fn go_to_news(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {

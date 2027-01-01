@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
-use kw_core::attendance::Attendance;
+use kw_core::attendance::{Attendance, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
@@ -93,6 +93,8 @@ pub struct Store {
     pub(crate) attendance: Attendance,
     /// Counts selections, layouts, and other views, so that an answer for an older one can be ignored.
     pub(crate) view_turn: u64,
+    /// The reminder of a window that closed while the application stayed in the menu bar.
+    pub(crate) closed_reminder: Option<Reminder>,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
@@ -244,6 +246,7 @@ impl Store {
             told: Told::default(),
             attendance: Attendance::default(),
             view_turn: 0,
+            closed_reminder: None,
             put_off: None,
             version_check: None,
             version_asking: false,

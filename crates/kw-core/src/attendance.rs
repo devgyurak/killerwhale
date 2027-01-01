@@ -144,6 +144,15 @@ impl Going {
         }
     }
 
+    /// Entries that were not opened or left behind yet.
+    pub fn left(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !self.done.get(*at).copied().unwrap_or(false))
+            .map(|(_, entry)| entry)
+    }
+
     /// Adds entries that came after the snapshot, at the end.
     pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
@@ -227,7 +236,7 @@ impl Attendance {
     }
 
     /// Takes over what the window had kept when it was closed, and whether it still applies.
-    pub fn restore(&mut self, saved: Reminder, events: &[Event], _now: Millis) {
+    pub fn restore(&mut self, saved: Reminder, events: &[Event], now: Millis) {
         let fresh = self.news(events);
         match saved.stage {
             Stage::PutOff => {
@@ -243,19 +252,24 @@ impl Attendance {
                 };
                 // As after "Later": GitHub asks again in its usual rests, not as after a return.
                 self.home = None;
+                self.presence.arrived(now);
             }
             Stage::Line => {
-                let Some(going) = saved.going else { return };
+                let Some(mut going) = saved.going else { return };
+                if going.is_empty() {
+                    return;
+                }
                 let in_snapshot = |event: &Event| {
                     going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own == event))
                 };
-                if going.is_empty() || fresh.iter().any(|event| !in_snapshot(event)) {
-                    return;
-                }
+                let extra: Vec<_> =
+                    fresh.iter().filter(|event| !in_snapshot(event)).cloned().map(Entry::Event).collect();
+                going.extend(extra);
                 self.reminder.stage = Stage::Line;
                 self.reminder.going = Some(going);
                 self.reminder.told = Vec::new();
                 self.reminder.told_unknown = Vec::new();
+                self.presence.arrived(now);
             }
             Stage::Idle | Stage::Card => {}
         }
@@ -354,9 +368,15 @@ impl Attendance {
         self.know(events.iter().filter(is_it).cloned().collect())
     }
 
-    /// The user has opened one exact entry. A newer event of the same subject stays unseen.
+    /// The user has opened one exact entry. A newer event of the same subject stays unseen, and the event counts even
+    /// when the same completion moved to another worktree with its agent.
     pub fn look_at_event(&mut self, event: &Event, events: &[Event]) -> Option<LookedAt> {
-        let is_it = |own: &&Event| *own == event && (self.is_unseen(own) || self.kept.contains(own));
+        let is_it = |own: &&Event| {
+            own.subject == event.subject
+                && own.what == event.what
+                && own.at == event.at
+                && (self.is_unseen(own) || self.kept.contains(own))
+        };
         self.know(events.iter().filter(is_it).cloned().collect())
     }
 
@@ -947,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn given_saved_walk_when_news_comes_while_the_window_is_closed_then_the_new_return_is_a_card() {
+    fn given_saved_walk_when_news_comes_while_the_window_is_closed_then_it_is_added_to_the_walk() {
         // Given
         let events = [check("ws_1", 10), check("ws_2", 12)];
         let mut user = back();
@@ -962,7 +982,31 @@ mod tests {
         opened.restore(saved, &events, 31 * MINUTE);
 
         // Then
-        assert_eq!(opened.stage(), Stage::Card);
+        assert_eq!((opened.stage(), opened.going().map(|going| going.len())), (Stage::Line, Some(2)));
+    }
+
+    #[test]
+    fn given_saved_walk_with_an_unvisited_entry_when_other_news_comes_then_the_progress_and_entry_stay() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_1", 12), check("ws_2", 14)];
+        let mut user = back();
+        let entries = events.iter().take(2).cloned().map(Entry::Event).collect();
+        user.begin_going(entries);
+        user.going_mut().unwrap().advance();
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        let going = opened.going().unwrap();
+        assert_eq!(
+            (opened.stage(), going.len(), going.position(), going.left().collect::<Vec<_>>()),
+            (Stage::Line, 3, Some(2), vec![&Entry::Event(events[1].clone()), &Entry::Event(events[2].clone())])
+        );
     }
 
     #[test]
@@ -1008,6 +1052,20 @@ mod tests {
 
         // Then
         assert_eq!((going.len(), going.entries().last()), (3, Some(&extra)));
+    }
+
+    #[test]
+    fn given_event_moved_to_another_worktree_when_looking_at_the_old_one_then_it_is_known() {
+        // Given
+        let mut user = back();
+        let old = event("ws_1", Subject::Check, What::CheckFailed, 10);
+        let moved = event("ws_2", Subject::Check, What::CheckFailed, 10);
+
+        // When
+        let told = user.look_at_event(&old, std::slice::from_ref(&moved));
+
+        // Then
+        assert_eq!(told, Some(LookedAt::These(vec![moved])));
     }
 
     #[test]

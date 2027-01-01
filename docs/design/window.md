@@ -137,7 +137,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - GitHub is asked for one pull request at a time, about the selected worktree every minute, the others every two minutes or, when nothing is expected to change, every 15, and not at all while the window is in the background.
 - After a failure the pauses grow up to 15 minutes.
 - A worktree that git cannot read rests in the same way and does not keep the others from being read.
-- When a question about a pull request fails, the answer from before stays in the list, and the return still says that its state is not known until a later answer succeeds. <!-- sync: crates/kw-gui/src/outcomes.rs::refused -->
+- When a question about a pull request fails, the answer from before stays in the list, and the reason is told with it. <!-- sync: crates/kw-gui/src/outcomes.rs::trouble_with -->
 - A question under way is waited for, whatever is selected meanwhile, so that none is asked twice.
 
 ### Groups
