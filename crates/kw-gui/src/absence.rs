@@ -386,7 +386,7 @@ impl Shell {
         let store = self.store.read(cx);
         if let Some(going) = store.attendance.going() {
             for entry in going.left() {
-                let row = Row::from_entry(entry);
+                let row = Row::from_entry(&self.live_entry(entry, cx));
                 let is_there = store.state.workspaces.iter().any(|own| own.id == *row.workspace());
                 if is_there && !rows.iter().any(|own| own.entry().same(&row.entry())) {
                     rows.push(row);
@@ -419,12 +419,26 @@ impl Shell {
         Some((text, events.first().map_or(NodeState::Unknown, |event| state_of(event.what.group()))))
     }
 
-    /// A saved step, rewritten to the live row of the same result so its current worktree is shown.
+    /// A saved step, rewritten to the live result, or to the agent's current worktree when the daemon dropped it,
+    /// so its current worktree is shown and opened.
+    fn live_entry(&self, entry: &Entry, cx: &App) -> Entry {
+        let Entry::Event(event) = entry else { return entry.clone() };
+        let state = &self.store.read(cx).state;
+        if let Some(live) = state.news.events.iter().find(|live| live.same_result(event)) {
+            return Entry::Event(live.clone());
+        }
+        if let Subject::Agent(id) = &event.subject
+            && let Some(workspace) =
+                state.agents.iter().find(|agent| agent.id == *id).and_then(|agent| agent.workspace.clone())
+            && workspace != event.workspace
+        {
+            return Entry::Event(Event { workspace, ..event.clone() });
+        }
+        entry.clone()
+    }
+
     fn resolved_entry(&self, entry: &Entry, cx: &App) -> Entry {
-        self.news_rows(cx)
-            .into_iter()
-            .find(|row| row.entry().same(entry))
-            .map_or_else(|| entry.clone(), |row| row.entry())
+        self.live_entry(entry, cx)
     }
 
     fn entry_words(&self, entry: &Entry, cx: &App) -> (NodeState, String, bool) {
@@ -648,6 +662,7 @@ impl Shell {
             return;
         }
         let Some(stored) = going.current().cloned() else { return };
+        let stored = self.live_entry(&stored, cx);
         let current = rows.iter().find(|row| row.entry().same(&stored)).cloned();
         let entry = current.as_ref().map_or_else(|| stored.clone(), Row::entry);
         if !self.entry_live(&entry, cx) {
@@ -681,6 +696,8 @@ impl Shell {
     /// in the daemon's list, a check from a put-off snapshot must still match the current evidence, and an unknown pull
     /// request can be opened whenever its worktree is still there.
     fn entry_live(&self, entry: &Entry, cx: &App) -> bool {
+        let resolved = self.live_entry(entry, cx);
+        let entry = &resolved;
         let store = self.store.read(cx);
         if let Entry::Event(event) = entry {
             if let Subject::Agent(id) = &event.subject {
