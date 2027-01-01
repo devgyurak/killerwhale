@@ -5,6 +5,7 @@
 mod support;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use kw_core::source_control::{Area, ChangedFile, Content, LineCount, Versions, W
 use kw_core::ui::{Side, Ui};
 use kw_gui::review::Review;
 use kw_gui::shell::{ReviewChanges, StartWithNotes};
+use kw_gui::store::Connection;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::desk::{Desk, busy, desk_with, selected, session};
@@ -187,6 +189,50 @@ fn starting_answers(request: &Request, new: &Session) -> Option<Result<Reply, Fa
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
         Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
         other => standard_answers(other),
+    }
+}
+
+fn asked_versions_of(request: &Request, path: &str) -> bool {
+    matches!(request, Request::Look { look: Look::Versions { path: own, .. }, .. } if own == Path::new(path))
+}
+
+fn extend_down(desk: &mut Desk, times: usize) {
+    for _ in 0..times {
+        desk.press("shift-down", "shift-down");
+    }
+}
+
+fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
+    matches!(request, Request::StartAgent(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
+}
+
+const GAP: &str = "docs/gap.md";
+
+fn gap_versions(path: &Path) -> Versions {
+    if path == Path::new(GAP) {
+        let before: String = (1..=12).map(|line| format!("line {line}\n")).collect();
+        let after: String = (1..=10).chain(12..=12).map(|line| format!("line {line}\n")).collect();
+        Versions { before: Content::Text(before), after: Content::Text(after) }
+    } else {
+        versions(path)
+    }
+}
+
+const REMAP: &str = "docs/remap.txt";
+
+fn remap_versions_fn(shifted: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + Send + Sync + 'static {
+    move |path: &Path| {
+        if path == Path::new(REMAP) {
+            let before = "old\n".to_owned();
+            let after = if shifted.load(Ordering::SeqCst) {
+                "new one\nnew two\none\ntwo\nthree\nfour\nfive\n".to_owned()
+            } else {
+                "one\ntwo\nthree\nfour\nfive\n".to_owned()
+            };
+            Versions { before: Content::Text(before), after: Content::Text(after) }
+        } else {
+            versions(path)
+        }
     }
 }
 
@@ -1193,7 +1239,7 @@ fn given_note_when_starting_a_new_agent_then_the_note_is_held_by_its_identity() 
     desk.settle();
 
     // When
-    desk.does(StartWithNotes);
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
@@ -1247,7 +1293,7 @@ fn given_note_on_its_way_when_starting_another_agent_then_the_note_is_not_told_t
     let sent =
         desk.store.update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], AgentId::new("ag_1"), cx));
     desk.asked("the first prompt", |request| matches!(request, Request::PromptAgent { .. }));
-    desk.does(StartWithNotes);
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
@@ -1381,14 +1427,255 @@ fn given_open_field_with_a_target_when_empty_then_send_is_not_offered() {
     review(&mut desk);
     open_note(&mut desk);
 
-    // When
+    // When: Collect is off while empty and Send too, so the third Tab is back on Cancel.
+    desk.press("tab", "tab");
     desk.press("tab", "tab");
     desk.press("tab", "tab");
     desk.press("enter", "enter");
 
     // Then
     let view = shown(&mut desk);
-    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).as_deref(), Some(""));
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), None);
     assert!(notes(&desk).is_empty());
     assert!(prompts(&desk).is_empty());
+}
+
+#[test]
+fn given_another_worktree_selected_when_starting_an_agent_from_a_workspace_notes_then_it_starts_there() {
+    // Given
+    let workspace = WorkspaceId::new("ws_3");
+    let mut value = busy();
+    let mut second = value["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    value["agents"].as_array_mut().unwrap().push(second);
+    let new: Session = serde_json::from_value(session("se_9", "ws_3", "/code/shop-fix-login", "claude")).unwrap();
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, value, move |request| {
+        starting_answers(request, &new)
+    });
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    desk.settle();
+    let other = note(3, 3, "For the selected one");
+    let wanted = Note { path: "docs/login.md".into(), first: 1, last: 1, text: "For three".into() };
+    let selected_ws = WorkspaceId::new("ws_2");
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.add_note(&selected_ws, other, cx);
+        store.add_note(&workspace, wanted.clone(), cx);
+    });
+
+    // When
+    desk.does(StartWithNotes(workspace.clone()));
+    desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.asked("the agent start", |request| matches!(request, Request::StartAgent(_)));
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let prompt = text_of(&wanted);
+    assert!(requests.iter().any(|request| starts_in_workspace_with(request, &workspace, &prompt)));
+    assert_eq!(notes(&desk), [note(3, 3, "For the selected one")]);
+}
+
+#[test]
+fn given_note_opened_for_editing_when_another_view_saves_then_closing_unchanged_keeps_the_saved_edit() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Old");
+    collect(&mut desk);
+    desk.settle();
+    let line = place_when_ready(&mut desk, PATH, 3);
+    click_at(&mut desk, (line.0 + 475.0, line.1 + 50.0), false);
+    let workspace = WorkspaceId::new("ws_2");
+    let id = desk.store.read_with(&desk.cx, |store, _| store.note_ids(&workspace)[0]);
+    let revision = desk.store.read_with(&desk.cx, |store, _| store.note_revision(&workspace, id).unwrap());
+    let replaced = desk
+        .store
+        .update(&mut desk.cx, |store, cx| store.replace_note(&workspace, id, revision, note(3, 3, "Other"), cx));
+
+    // When
+    desk.press("cmd-w", "ctrl-shift-w");
+    desk.settle();
+
+    // Then
+    assert!(replaced);
+    assert_eq!(notes(&desk), [note(3, 3, "Other")]);
+    assert!(prompts(&desk).is_empty());
+}
+
+#[test]
+fn given_note_changed_for_editing_when_another_view_saved_meanwhile_then_both_edits_stay() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Old");
+    collect(&mut desk);
+    desk.settle();
+    let line = place_when_ready(&mut desk, PATH, 3);
+    click_at(&mut desk, (line.0 + 475.0, line.1 + 50.0), false);
+    desk.write(" edited");
+    let workspace = WorkspaceId::new("ws_2");
+    let id = desk.store.read_with(&desk.cx, |store, _| store.note_ids(&workspace)[0]);
+    let revision = desk.store.read_with(&desk.cx, |store, _| store.note_revision(&workspace, id).unwrap());
+    let replaced = desk
+        .store
+        .update(&mut desk.cx, |store, cx| store.replace_note(&workspace, id, revision, note(3, 3, "Other"), cx));
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert!(replaced);
+    assert_eq!(notes(&desk), [note(3, 3, "Other"), note(3, 3, "Old edited")]);
+}
+
+#[test]
+fn given_note_not_saved_when_connection_is_lost_then_it_is_not_sent_and_stays() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Keep");
+    collect(&mut desk);
+    let workspace = WorkspaceId::new("ws_2");
+    let id = desk.store.read_with(&desk.cx, |store, _| store.note_ids(&workspace)[0]);
+    desk.store.update(&mut desk.cx, |store, _| store.connection = Connection::Lost("it is gone".into()));
+
+    // When
+    let sent =
+        desk.store.update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], AgentId::new("ag_1"), cx));
+    wait_for(&mut desk.cx, "the unsent note", |cx| {
+        desk.store
+            .read_with(cx, |store, _| !store.any_note_sending(&workspace) && store.note_error(&workspace).is_some())
+    });
+    let said = desk.store.read_with(&desk.cx, |store, _| store.note_error(&workspace).map(str::to_owned));
+
+    // Then
+    assert!(sent);
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(notes(&desk), [note(3, 3, "Keep")]);
+    assert_eq!(said.as_deref(), Some("the request was cut off"));
+}
+
+#[test]
+fn given_removed_row_between_new_lines_when_dragging_across_it_then_the_choice_stops_before_it() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(GAP, Area::Changes, ChangeKind::Modified, 0, 1)],
+        gap_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let (ten, eleven) = (place_when_ready(&mut desk, GAP, 10), place_when_ready(&mut desk, GAP, 11));
+
+    // When
+    drag_through(&mut desk, ten, &[eleven]);
+    desk.write("Stops");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: GAP.into(), first: 10, last: 10, text: "Stops".into() }]);
+}
+
+#[test]
+fn given_open_note_when_the_file_gets_lines_above_then_the_note_follows_its_line() {
+    // Given
+    let moved = Arc::new(AtomicBool::new(false));
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(REMAP, Area::Changes, ChangeKind::Modified, 5, 1)],
+        remap_versions_fn(moved.clone()),
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let five = place_when_ready(&mut desk, REMAP, 5);
+    click_at(&mut desk, five, false);
+    desk.write("Moved");
+    let view = shown(&mut desk);
+    let before = desk.daemon.count(|request| asked_versions_of(request, REMAP));
+    let moved_for_load = moved.clone();
+    moved_for_load.store(true, Ordering::SeqCst);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| {
+        review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+    });
+    shot(&mut desk.cx, desk.window.into(), "note-remap");
+    let daemon = desk.daemon.clone();
+    let checking = view.clone();
+    wait_for(&mut desk.cx, "the moved file", |cx| {
+        let loads = daemon.count(|request| asked_versions_of(request, REMAP));
+        loads > before && !checking.read_with(cx, |review, _| review.is_loading())
+    });
+    desk.settle();
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    let wanted = Note { path: REMAP.into(), first: 7, last: 7, text: "Moved".into() };
+    assert_eq!(notes(&desk), [wanted]);
+}
+
+#[test]
+fn given_changed_lines_when_extending_with_shift_down_then_the_end_and_card_stay_visible() {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(BIG, Area::Changes, ChangeKind::Modified, 120, 1)],
+        big_versions,
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let five = place_when_ready(&mut desk, BIG, 5);
+    click_at(&mut desk, five, false);
+
+    // When
+    extend_down(&mut desk, 30);
+    shot(&mut desk.cx, desk.window.into(), "note-extended");
+    let view = shown(&mut desk);
+
+    // Then
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_end_visible(cx)));
+}
+
+#[test]
+fn given_agent_chooser_open_when_the_chosen_agent_leaves_then_enter_sends_to_the_remaining_one() {
+    // Given
+    let mut value = busy();
+    let mut second = value["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    value["agents"].as_array_mut().unwrap().push(second);
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Choose");
+    desk.press("enter", "enter");
+
+    // When
+    let mut left = busy();
+    let mut second = left["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    left["agents"] = json!([second]);
+    desk.learns(left);
+    desk.press("enter", "enter");
+    desk.asked("the prompt", |request| matches!(request, Request::PromptAgent { .. }));
+
+    // Then
+    assert_eq!(prompts(&desk), [("ag_4".to_owned(), text_of(&note(3, 3, "Choose")))]);
 }

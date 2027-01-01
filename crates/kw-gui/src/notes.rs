@@ -1,7 +1,7 @@
 //! Remarks about changed lines: chosen like on GitHub, written in a framed card, listed above the changes, and sent to
 //! an agent.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,8 +16,9 @@ use gpui::{
 use gpui_base::actions::{SelectDown, SelectUp};
 use gpui_component::input::{Enter, Escape, IndentInline, InputEvent, OutdentInline, Textarea, TextareaState};
 use kw_core::agent::{Activity, may_be_asking};
+use kw_core::diff::Text;
 use kw_core::id::{AgentId, WorkspaceId};
-use kw_core::notes::{Note, clamp_focus_line, describe, order_lines, step_line};
+use kw_core::notes::{Commentable, Note, clamp_focus_line, describe, order_lines, remap_lines, step_line};
 
 use crate::assets::arrow;
 use crate::shell::StartWithNotes;
@@ -94,13 +95,15 @@ enum DraftButton {
 
 struct Draft {
     lines: Lines,
-    available: BTreeSet<u32>,
+    available: Commentable,
     /// The note that is rewritten, and its id.
     replaces: Option<(NoteId, Note)>,
     input: Entity<TextareaState>,
     initial: String,
     /// The user has to say it twice.
     confirm: bool,
+    /// The version of the note being edited when the field opened.
+    start_revision: Option<u64>,
     /// Which action the keyboard is on.
     button: Option<DraftButton>,
     /// With several agents, which one is being chosen.
@@ -135,7 +138,7 @@ pub struct Notes {
     /// Lines the mouse is dragged over.
     picking: Option<Lines>,
     /// Which lines can take notes in the file being dragged over.
-    picking_available: BTreeSet<u32>,
+    picking_available: Commentable,
     /// The field was extended by Shift and takes the keyboard back when the button goes up.
     refocus: bool,
     draft: Option<Draft>,
@@ -200,7 +203,7 @@ impl Notes {
             workspace,
             home,
             picking: None,
-            picking_available: BTreeSet::new(),
+            picking_available: Commentable::default(),
             refocus: false,
             draft: None,
             known,
@@ -234,7 +237,8 @@ impl Notes {
                 self.shelf_choosing = false;
             }
         }
-        if changed {
+        let pruned = self.prune_choice(cx);
+        if changed || pruned {
             cx.emit(NotesSignal::Resized);
         }
         cx.notify();
@@ -299,7 +303,7 @@ impl Notes {
         path: &Path,
         line: u32,
         shift: bool,
-        available: &BTreeSet<u32>,
+        available: &Commentable,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -325,7 +329,7 @@ impl Notes {
     }
 
     /// The mouse is over this line with its button down.
-    pub fn extend(&mut self, path: &Path, line: u32, available: &BTreeSet<u32>, cx: &mut Context<Self>) {
+    pub fn extend(&mut self, path: &Path, line: u32, available: &Commentable, cx: &mut Context<Self>) {
         if let Some(lines) = self.picking.as_mut().filter(|lines| lines.path == path) {
             let focus = clamp_focus_line(lines.from, line, available);
             if lines.to != focus {
@@ -360,7 +364,7 @@ impl Notes {
         &mut self,
         path: &Path,
         line: u32,
-        available: BTreeSet<u32>,
+        available: Commentable,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -371,7 +375,7 @@ impl Notes {
         &mut self,
         lines: Lines,
         replaces: Option<(NoteId, Note)>,
-        available: BTreeSet<u32>,
+        available: Commentable,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -383,6 +387,8 @@ impl Notes {
         let initial = replaces.as_ref().map(|(_, note)| note.text.clone()).unwrap_or_default();
         let text = initial.clone();
         let editing = replaces.is_some();
+        let start_revision =
+            replaces.as_ref().and_then(|(id, _)| self.store.read(cx).note_revision(&self.workspace, *id));
         let input = cx.new(|cx| {
             let input = TextareaState::new(window, cx).auto_grow(2, 12);
             input.default_value(text).hinted(later!("What should change here?"), window, cx)
@@ -410,6 +416,7 @@ impl Notes {
             replaces,
             input,
             initial,
+            start_revision,
             confirm: false,
             button: None,
             choosing_agent: false,
@@ -426,18 +433,24 @@ impl Notes {
         if text.is_empty() {
             return;
         }
+        // An editor that was not changed does not write over what another view has saved since.
+        if draft.replaces.is_some() && !draft.is_dirty(cx) {
+            return;
+        }
         let (first, last) = draft.lines.ordered();
+        let replaces = draft.replaces.clone();
+        let start_revision = draft.start_revision;
         let note = Note { path: draft.lines.path, first, last, text };
         let workspace = self.workspace.clone();
         let store = self.store.clone();
         store.update(cx, |store, cx| {
-            if let Some((id, _)) = &draft.replaces {
-                if !store.update_note(&workspace, *id, note.clone(), cx) {
-                    store.add_note(&workspace, note, cx);
-                }
-            } else {
-                store.add_note(&workspace, note, cx);
+            if let Some((id, _)) = &replaces
+                && let Some(expected) = start_revision
+                && store.replace_note(&workspace, *id, expected, note.clone(), cx)
+            {
+                return;
             }
+            store.add_note(&workspace, note, cx);
         });
     }
 
@@ -450,16 +463,18 @@ impl Notes {
             return None;
         }
         let (first, last) = draft.lines.ordered();
+        let replaces = draft.replaces.clone();
+        let dirty = draft.is_dirty(cx);
+        let start_revision = draft.start_revision;
         let note = Note { path: draft.lines.path, first, last, text };
         let workspace = self.workspace.clone();
         let mut id = None;
         self.store.update(cx, |store, cx| {
-            if let Some((own, _)) = &draft.replaces {
-                if store.update_note(&workspace, *own, note.clone(), cx) {
-                    id = Some(*own);
-                } else {
-                    id = Some(store.add_note(&workspace, note, cx));
-                }
+            if let Some((own, _)) = &replaces {
+                let saved = !dirty
+                    || start_revision
+                        .is_some_and(|expected| store.replace_note(&workspace, *own, expected, note.clone(), cx));
+                id = Some(if saved { *own } else { store.add_note(&workspace, note, cx) });
             } else {
                 id = Some(store.add_note(&workspace, note, cx));
             }
@@ -529,7 +544,7 @@ impl Notes {
         if self.draft.is_some() {
             let _ = self.commit_draft(window, cx);
         }
-        window.dispatch_action(Box::new(StartWithNotes), cx);
+        window.dispatch_action(Box::new(StartWithNotes(self.workspace.clone())), cx);
     }
 
     fn button_enabled(&self, button: &DraftButton, cx: &App) -> bool {
@@ -541,6 +556,36 @@ impl Notes {
             DraftButton::KeepWriting | DraftButton::Discard | DraftButton::Back => true,
             DraftButton::Agent(id) => self.targets(cx).iter().any(|target| target.id == *id && target.reason.is_none()),
         }
+    }
+
+    /// Drops a chosen action that the agents or the text have taken away since.
+    fn prune_choice(&mut self, cx: &App) -> bool {
+        let targets = self.targets(cx);
+        let Some(draft) = self.draft.as_mut() else { return false };
+        let before = (draft.choosing_agent, draft.button.clone());
+        if draft.choosing_agent && (targets.len() <= 1 || targets.iter().all(|target| target.reason.is_some())) {
+            draft.choosing_agent = false;
+            draft.button = None;
+        } else if draft.choosing_agent
+            && let Some(DraftButton::Agent(id)) = draft.button.clone()
+            && !targets.iter().any(|target| target.id == id && target.reason.is_none())
+        {
+            draft.button = None;
+        }
+        if let Some(button) = draft.button.clone() {
+            let enabled = match &button {
+                DraftButton::Agent(id) => {
+                    targets.len() > 1 && targets.iter().any(|target| target.id == *id && target.reason.is_none())
+                }
+                DraftButton::Send => !draft.text(cx).trim().is_empty() && Self::send_reason(&targets).is_none(),
+                DraftButton::Collect => !draft.text(cx).trim().is_empty(),
+                _ => true,
+            };
+            if !enabled {
+                draft.button = None;
+            }
+        }
+        (draft.choosing_agent, draft.button.clone()) != before
     }
 
     fn buttons(&self, cx: &App) -> Vec<DraftButton> {
@@ -571,6 +616,9 @@ impl Notes {
     }
 
     fn cycle_button(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.prune_choice(cx) {
+            cx.emit(NotesSignal::Resized);
+        }
         let mut list: Vec<Option<DraftButton>> = vec![None];
         list.extend(self.buttons(cx).into_iter().filter(|button| self.button_enabled(button, cx)).map(Some));
         let Some(draft) = self.draft.as_mut() else { return };
@@ -624,6 +672,10 @@ impl Notes {
     }
 
     fn primary_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pruned = self.prune_choice(cx);
+        if pruned {
+            cx.emit(NotesSignal::Resized);
+        }
         let Some(draft) = self.draft.as_ref() else { return };
         if let Some(button) = draft.button.clone() {
             self.activate_button(button, window, cx);
@@ -678,6 +730,33 @@ impl Notes {
         }
         cx.stop_propagation();
         self.primary_action(window, cx);
+    }
+
+    /// Where the open note ends, while there is one.
+    pub fn draft_end(&self) -> Option<(PathBuf, u32)> {
+        let draft = self.draft.as_ref()?;
+        Some((draft.lines.path.clone(), *draft.lines.range().end()))
+    }
+
+    /// Moves an open note through a refreshed file, as Orca remaps a draft. When no line is left, the text becomes a note.
+    pub fn remap_draft(&mut self, path: &Path, old: &Text, new: &Text, cx: &mut Context<Self>) {
+        let matches = self.draft.as_ref().is_some_and(|draft| draft.lines.path == path);
+        if !matches {
+            return;
+        }
+        if new.is_empty() {
+            self.keep_draft(cx);
+            return;
+        }
+        let Some(draft) = self.draft.as_mut() else { return };
+        let (from, to) = remap_lines(draft.lines.from, draft.lines.to, old, new);
+        if (from, to) != (draft.lines.from, draft.lines.to) {
+            draft.lines.from = from;
+            draft.lines.to = to;
+            draft.button = None;
+            cx.emit(NotesSignal::Resized);
+            cx.notify();
+        }
     }
 
     /// Is something said about this line, or about to be?
@@ -766,7 +845,7 @@ impl Notes {
         path: &Path,
         line: u32,
         window: &Window,
-        available: Rc<BTreeSet<u32>>,
+        available: Rc<Commentable>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let palette = Palette::get(cx);

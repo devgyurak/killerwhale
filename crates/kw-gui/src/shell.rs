@@ -84,7 +84,6 @@ actions!(
         RemoveProject,
         NewTerminal,
         StartAgent,
-        StartWithNotes,
         CloseTab,
         ReopenTab,
         SplitRight,
@@ -154,6 +153,10 @@ actions!(
         Quit,
     ]
 );
+
+#[derive(Debug, Clone, PartialEq, Eq, Action)]
+#[action(namespace = killerwhale, no_json)]
+pub struct StartWithNotes(pub WorkspaceId);
 
 #[derive(Debug, Clone, PartialEq, Eq, Action)]
 #[action(namespace = killerwhale, no_json)]
@@ -461,9 +464,7 @@ impl Shell {
             Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
                 shell.keep_held_border(cx);
-                for open in &shell.reviews {
-                    open.view.update(cx, Review::keep_draft);
-                }
+                shell.keep_review_drafts(cx);
                 for open in &shell.files_open {
                     open.view.update(cx, FileView::keep_draft);
                 }
@@ -1939,10 +1940,10 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &StartAgent, window, cx| {
                 shell.ask_agent(Vec::new(), window, cx)
             }))
-            .on_action(Self::unless_asked(cx, |shell, _: &StartWithNotes, window, cx| {
-                let store = shell.store.read(cx);
-                let notes = store.selected().map(|workspace| store.unsent_note_ids(&workspace.id)).unwrap_or_default();
-                shell.ask_agent(notes, window, cx);
+            .on_action(Self::unless_asked(cx, |shell, action: &StartWithNotes, window, cx| {
+                let workspace = action.0.clone();
+                let notes = shell.store.read(cx).unsent_note_ids(&workspace);
+                shell.ask_agent_in(workspace, notes, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &CloseTab, window, cx| {
                 let current = shell.store.read(cx).layout().and_then(|l| l.current()).map(|tab| tab.id);

@@ -20,6 +20,7 @@ use kw_app::api::{Failure, Look, Reply, Request};
 use kw_core::diff::{Pair, Row, Whitespace};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
+use kw_core::notes::Commentable;
 use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree, short_ref};
 use kw_core::ui::ReviewStyle;
 
@@ -146,7 +147,7 @@ pub struct Review {
     drag: Option<Drag>,
     drag_serial: u64,
     /// Lines that can take notes, by file, while the sheet stays as it is.
-    commentable: HashMap<PathBuf, Rc<BTreeSet<u32>>>,
+    commentable: HashMap<PathBuf, Rc<Commentable>>,
     /// The line under the mouse, whose number shows the button for a new note.
     hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
@@ -315,6 +316,7 @@ impl Review {
         let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
             NotesSignal::Resized => {
                 review.list.remeasure();
+                review.reveal_draft(cx);
                 cx.notify();
             }
             NotesSignal::Go(path, line) => review.show_line(path, line.saturating_sub(1), false, cx),
@@ -1575,11 +1577,11 @@ impl Review {
     }
 
     /// Lines that can take notes in one file, while the sheet stays as it is.
-    fn commentable_lines(&mut self, path: &Path) -> Rc<BTreeSet<u32>> {
+    fn commentable_lines(&mut self, path: &Path) -> Rc<Commentable> {
         if let Some(found) = self.commentable.get(path) {
             return found.clone();
         }
-        let mut lines = BTreeSet::new();
+        let mut lines = Commentable::default();
         let sections = self.sheet.sections().len();
         for section in 0..sections {
             if !self.takes_notes(section) || self.sheet.sections()[section].is_folded {
@@ -1588,11 +1590,26 @@ impl Review {
             if self.sheet.sections()[section].file.path != path {
                 continue;
             }
+            let mut previous: Option<u32> = None;
+            let mut removed = false;
             for at in self.sheet.items(section) {
-                if let Some(Item::Line(_, line)) = self.sheet.item(at)
-                    && let Some(after) = line.after()
+                let Some(Item::Line(_, line)) = self.sheet.item(at) else { continue };
+                if let Some(after) = line.after() {
+                    let number = after + 1;
+                    let replacement = matches!(line, Line::Inline(Row::Added(_)));
+                    if let Some(prev) = previous
+                        && number == prev.saturating_add(1)
+                        && removed
+                        && !replacement
+                    {
+                        lines.stop_after(prev);
+                    }
+                    lines.insert(number);
+                    previous = Some(number);
+                    removed = false;
+                } else if matches!(line, Line::Inline(Row::Removed(_)) | Line::Sides(Pair::Changed { after: None, .. }))
                 {
-                    lines.insert(after + 1);
+                    removed = true;
                 }
             }
         }
@@ -1801,6 +1818,32 @@ impl Review {
         self.list.remeasure();
     }
 
+    /// The row below which a note about this line is drawn.
+    fn note_item(&self, path: &Path, line: u32) -> Option<usize> {
+        let section = (0..self.sheet.sections().len())
+            .find(|section| self.takes_notes(*section) && self.sheet.sections()[*section].file.path == path)?;
+        let key = (self.sheet.sections()[section].file.area, path.to_path_buf());
+        self.sheet.at_line(&key, line, false)
+    }
+
+    /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
+    fn reveal_draft(&mut self, cx: &App) {
+        let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
+        if let Some(at) = self.note_item(&path, line) {
+            self.list.scroll_to_reveal_item(at);
+        }
+    }
+
+    /// Whether the open note's row and card fit in the list, for tests.
+    pub fn note_end_visible(&self, cx: &App) -> bool {
+        let Some((path, line)) = self.notes.read(cx).draft_end() else { return false };
+        let Some(at) = self.note_item(&path, line) else { return false };
+        let viewport = self.list.viewport_bounds();
+        self.list.bounds_for_item(at).is_some_and(|bounds| {
+            bounds.top() >= viewport.top() - px(1.0) && bounds.bottom() <= viewport.bottom() + px(1.0)
+        })
+    }
+
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         self.commentable.clear();
         let (before, now) = change(&mut self.sheet);
@@ -1845,7 +1888,22 @@ impl Review {
             let _ = review.update(cx, |review, cx| {
                 review.loading.remove(&key);
                 if let Some(section) = review.sheet.find(&key) {
+                    let old_after = review
+                        .takes_notes(section)
+                        .then(|| match &review.sheet.sections()[section].load {
+                            Load::Ready(body) => Some(body.after.clone()),
+                            _ => None,
+                        })
+                        .flatten();
+                    let new_after = match &loaded {
+                        Load::Ready(body) => Some(body.after.clone()),
+                        _ => None,
+                    };
                     review.splice(|sheet| sheet.change(section, |section| section.load = loaded));
+                    if let (Some(old), Some(new)) = (old_after, new_after) {
+                        let path = key.1.clone();
+                        review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, cx));
+                    }
                     review.show_wanted();
                 }
                 cx.notify();

@@ -371,8 +371,21 @@ impl Shell {
     }
 
     /// May only the window go? The application that stays has what was typed, and gives it to the next window.
+    /// Makes notes of what is open in ordinary reviews and both sides of a conflict comparison.
+    pub(crate) fn keep_review_drafts(&mut self, cx: &mut Context<Self>) {
+        for open in &self.reviews {
+            open.view.update(cx, |review, cx| review.keep_draft(cx));
+        }
+        if let Some(clash) = &self.clash {
+            for review in clash.reviews() {
+                review.update(cx, |review, cx| review.keep_draft(cx));
+            }
+        }
+    }
+
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if household::stays(cx) {
+            self.keep_review_drafts(cx);
             self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
             return true;
         }
@@ -382,6 +395,7 @@ impl Shell {
     /// May the application end? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
     /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.keep_review_drafts(cx);
         if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
             return true;
         }

@@ -112,6 +112,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Notes with several agents | Send asks which agent each time and does not remember the last one. A remembered agent could be the wrong one to edit files on the next note |
 | Choosing several lines with the keyboard | After the note shortcut, Shift+Up and Shift+Down extend the range while the field is empty. The field has no text selection to conflict with then, and the shortcut starts at the line the user stepped to |
 | Enter while editing a collected note | Saves instead of sending. A collected note might be sent by accident while it is being polished |
+| An editor opened on a saved note | It remembers the version it began with. Closing it unchanged writes nothing, and a changed text whose note was saved meanwhile becomes a separate note, so no edit is lost |
+| An open note when its file changes | Its lines follow the one refresh between common first and last lines, as Orca remaps a draft; when no line is left its text becomes a note |
 
 ## Window
 

@@ -17,6 +17,7 @@ use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Content, Discard, LineCount, Versions, WorkingTree};
 use kw_core::ui::{Side, Ui};
 use kw_gui::shell::ReviewChanges;
+use kw_gui::store::Connection;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected, session};
 use support::{shot, wait_for};
@@ -387,6 +388,29 @@ fn given_note_that_is_being_written_when_the_application_quits_then_the_daemon_h
 
     // Then
     assert!(desk.daemon.asked(|request| stores(request, &note(1, 1, "Half a"))));
+}
+
+#[test]
+fn given_note_being_written_when_quitting_without_a_daemon_then_it_asks_and_keeps_the_note() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Half a");
+    desk.store.update(&mut desk.cx, |store, _| store.connection = Connection::Lost("gone".into()));
+
+    // When
+    let shell = desk.shell();
+    let asked = desk
+        .cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| (shell.may_leave(window, cx), shell.is_asking()))
+        })
+        .unwrap();
+
+    // Then
+    assert_eq!(asked, (false, true));
+    assert_eq!(notes(&desk), [note(1, 1, "Half a")]);
 }
 
 fn stores(request: &Request, note: &Note) -> bool {

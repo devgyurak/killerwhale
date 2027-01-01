@@ -479,6 +479,17 @@ impl Shell {
 
     pub(crate) fn ask_agent(&mut self, notes: Vec<NoteId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
+        self.ask_agent_in(workspace, notes, window, cx);
+    }
+
+    /// Starts an agent for a workspace that may not be the selected one.
+    pub(crate) fn ask_agent_in(
+        &mut self,
+        workspace: WorkspaceId,
+        notes: Vec<NoteId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let kept = self.kept.prompts.remove(&workspace);
         self.brief(workspace, kept, notes, window, cx);
     }

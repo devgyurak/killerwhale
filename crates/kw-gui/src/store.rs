@@ -588,8 +588,25 @@ impl Store {
         id
     }
 
-    /// Rewrites one note in its place.
-    pub fn update_note(&mut self, workspace: &WorkspaceId, id: NoteId, note: Note, cx: &mut Context<Self>) -> bool {
+    /// The version of one note, while it is still there.
+    pub fn note_revision(&self, workspace: &WorkspaceId, id: NoteId) -> Option<u64> {
+        let index = self.note_ids.get(workspace)?.iter().position(|own| *own == id)?;
+        self.ui.notes.get(workspace)?.get(index)?;
+        Some(self.note_revisions.get(&id).copied().unwrap_or(0))
+    }
+
+    /// Rewrites one note in its place, only while it is still the version the editor began with.
+    pub fn replace_note(
+        &mut self,
+        workspace: &WorkspaceId,
+        id: NoteId,
+        expected: u64,
+        note: Note,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.note_revisions.get(&id).copied() != Some(expected) {
+            return false;
+        }
         let Some(index) = self.note_ids.get(workspace).and_then(|ids| ids.iter().position(|own| *own == id)) else {
             return false;
         };
@@ -733,7 +750,10 @@ impl Store {
     /// Stores the look as it is now and lets the caller wait until the daemon has it.
     pub(crate) fn saved_ack(&mut self, cx: &App) -> Task<Result<(), Failure>> {
         let cut_off = t!("the request was cut off").to_owned();
-        if self.is_ready && self.connection == Connection::Live && !self.is_kept() {
+        if self.is_ready && !self.is_kept() {
+            if self.connection != Connection::Live {
+                return cx.background_spawn(async move { Err(Failure::new(FailureKind::Unavailable, cut_off)) });
+            }
             let done = self.send_ui();
             let wait = cut_off.clone();
             let outcome =
