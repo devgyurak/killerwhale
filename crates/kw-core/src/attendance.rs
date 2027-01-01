@@ -74,8 +74,11 @@ impl Entry {
 #[serde(default)]
 pub struct Going {
     entries: Vec<Entry>,
-    /// Which entries were opened, or left behind when they were already over.
+    /// Which entries were opened, or left behind when they were already over or skipped.
     done: Vec<bool>,
+    /// Entries left behind only for the current walk, such as after a failed question.
+    #[serde(default)]
+    skipped: Vec<bool>,
     /// The current entry was already over when it was opened.
     is_over: bool,
 }
@@ -83,7 +86,17 @@ pub struct Going {
 impl Going {
     pub fn new(entries: Vec<Entry>) -> Self {
         let done = vec![false; entries.len()];
-        Self { entries, done, is_over: false }
+        let skipped = vec![false; entries.len()];
+        Self { entries, done, skipped, is_over: false }
+    }
+
+    fn fit(&mut self) {
+        if self.done.len() < self.entries.len() {
+            self.done.resize(self.entries.len(), false);
+        }
+        if self.skipped.len() < self.entries.len() {
+            self.skipped.resize(self.entries.len(), false);
+        }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -140,20 +153,28 @@ impl Going {
         let Some(at) = self.entries.iter().position(|own| own.same(entry)) else {
             return false;
         };
-        if self.done.len() < self.entries.len() {
-            self.done.resize(self.entries.len(), false);
-        }
+        self.fit();
         self.done[at] = true;
+        self.skipped[at] = false;
         true
     }
 
     /// The current entry was opened, or one that was over is left behind.
     pub fn advance(&mut self) {
         if let Some(at) = self.outstanding() {
-            if self.done.len() < self.entries.len() {
-                self.done.resize(self.entries.len(), false);
-            }
+            self.fit();
             self.done[at] = true;
+            self.skipped[at] = false;
+        }
+        self.is_over = false;
+    }
+
+    /// Leaves the current entry behind for this walk without opening it or marking it over.
+    pub fn skip(&mut self) {
+        if let Some(at) = self.outstanding() {
+            self.fit();
+            self.done[at] = true;
+            self.skipped[at] = true;
         }
         self.is_over = false;
     }
@@ -161,11 +182,10 @@ impl Going {
     /// An entry was opened from somewhere else. It counts as opened; going on continues at the first outstanding one.
     pub fn went_to(&mut self, entry: &Entry) {
         if let Some(at) = self.entries.iter().position(|own| own.same(entry)) {
-            if self.done.len() < self.entries.len() {
-                self.done.resize(self.entries.len(), false);
-            }
+            self.fit();
             let was_current = self.outstanding() == Some(at);
             self.done[at] = true;
+            self.skipped[at] = false;
             if was_current {
                 self.is_over = false;
             }
@@ -190,12 +210,24 @@ impl Going {
             .map(|(_, entry)| entry)
     }
 
+    /// Entries that were opened or left behind as over, not merely skipped for this walk.
+    pub fn opened(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| {
+                self.done.get(*at).copied().unwrap_or(false) && !self.skipped.get(*at).copied().unwrap_or(false)
+            })
+            .map(|(_, entry)| entry)
+    }
+
     /// Adds entries that came after the snapshot, at the end.
     pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
             if !self.entries.iter().any(|own| own.same(&entry)) {
                 self.entries.push(entry);
                 self.done.push(false);
+                self.skipped.push(false);
             }
         }
     }
@@ -224,12 +256,15 @@ impl Going {
             };
             if let Some(at) = replacement {
                 self.entries[at] = entry;
+                self.fit();
+                self.skipped[at] = false;
                 if self.outstanding() == Some(at) {
                     self.is_over = false;
                 }
             } else {
                 self.entries.push(entry);
                 self.done.push(false);
+                self.skipped.push(false);
             }
             changed = true;
         }
@@ -447,7 +482,7 @@ impl Attendance {
                         self.presence.arrived(now);
                     }
                     let done: Vec<Event> = going
-                        .done()
+                        .opened()
                         .filter_map(|entry| match entry {
                             Entry::Event(event) => Some(
                                 events
@@ -487,7 +522,7 @@ impl Attendance {
                 going.extend(carried_unknown);
                 going.extend_late(extra);
                 let done: Vec<Event> = going
-                    .done()
+                    .opened()
                     .filter_map(|entry| match entry {
                         Entry::Event(event) => Some(
                             events
@@ -2292,5 +2327,22 @@ mod tests {
         let going = opened.going().unwrap();
         assert_eq!(going.entries(), [Entry::Event(newer.clone())]);
         assert_eq!(going.current(), Some(&Entry::Event(newer)));
+    }
+    #[test]
+    fn given_skipped_walk_step_when_saved_and_restored_then_it_is_still_unread() {
+        // Given
+        let old = check("ws_1", 10);
+        let mut going = Going::new(vec![Entry::Event(old.clone())]);
+        going.skip();
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+
+        // Then
+        assert_eq!(opened.news(std::slice::from_ref(&old)), [old]);
     }
 }

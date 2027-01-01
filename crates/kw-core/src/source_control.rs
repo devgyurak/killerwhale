@@ -177,9 +177,13 @@ pub struct Digest {
     pub conflicts: u32,
     /// None when there is nothing to compare with.
     pub distance: Option<Distance>,
-    /// Why a comparison is missing, when that is known.
-    #[serde(default)]
+    /// Why a comparison is missing, when that is known. Missing from an older daemon is unknown when there is no distance.
+    #[serde(default = "unreported_base")]
     pub base: BaseState,
+}
+
+fn unreported_base() -> BaseState {
+    BaseState::Unknown
 }
 
 impl Digest {
@@ -197,7 +201,7 @@ impl Digest {
 
     /// The commits cannot be counted because their base is missing or unrelated.
     pub fn has_unknown_base(&self) -> bool {
-        self.base == BaseState::Unknown
+        self.distance.is_none() && self.base == BaseState::Unknown
     }
 }
 
@@ -743,5 +747,24 @@ mod tests {
             ),
             (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None, true, true, false, false)
         );
+    }
+    #[test]
+    fn given_old_digest_without_base_when_deserialized_then_missing_distance_is_unknown() {
+        // Given
+        let old = r#"{
+            "branch": "topic", "upstream": null, "ahead": 0, "behind": 0, "operation": null,
+            "uncommitted": 0, "conflicts": 0, "distance": null
+        }"#;
+
+        // When
+        let digest: Digest = serde_json::from_str(old).unwrap();
+        let known: Digest = serde_json::from_value(serde_json::json!({
+            "branch": "topic", "upstream": null, "ahead": 0, "behind": 0, "operation": null,
+            "uncommitted": 0, "conflicts": 0, "distance": null, "base": "known"
+        }))
+        .unwrap();
+
+        // Then
+        assert_eq!((digest.has_unknown_base(), known.has_unknown_base()), (true, false));
     }
 }

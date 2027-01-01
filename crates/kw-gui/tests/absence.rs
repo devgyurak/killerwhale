@@ -3429,3 +3429,32 @@ fn given_over_permission_when_a_newer_permission_comes_then_next_opens_it_instea
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
     assert!(seen(&desk).iter().any(|one| one == "ws_3"), "{:?}", seen(&desk));
 }
+
+#[test]
+fn given_finished_agent_when_the_user_types_before_git_answers_then_the_late_answer_is_ignored() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_2"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value, held_digest(gate, digest));
+    desk.opened("se_1");
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When
+    desk.write("x");
+    drop(release);
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.pass(100);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
+}
