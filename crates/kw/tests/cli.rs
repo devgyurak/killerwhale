@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, NewSession, Request, StreamEvent};
+use kw_app::api::{Caller, NewAgent, NewSession, Request, StreamEvent};
+use kw_core::agent::AgentKind;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
@@ -811,6 +812,33 @@ fn given_suspended_agent_when_prompting_it_then_the_shell_in_front_does_not_get_
     // Then
     assert!(refused.contains("not in front"), "{refused}");
     assert!(!world.kw("", &["terminal", "read", &terminal]).contains("hacked"));
+}
+
+#[test]
+fn given_notes_for_agent_that_is_not_installed_when_starting_it_then_it_is_refused_and_no_terminal_starts() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::write(world.path(".profile"), "PATH=\"$HOME/none\"\n").unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+        notes: true,
+    };
+
+    // When
+    let refused = world.client().request(&Request::StartAgent(new)).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("not installed"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
 }
 
 #[test]

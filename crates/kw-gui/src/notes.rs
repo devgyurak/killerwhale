@@ -40,6 +40,8 @@ const SCROLL_LONGEST_FRAME_MS: f32 = 50.0;
 pub enum NotesSignal {
     /// The lines have other heights now.
     Resized,
+    /// The field closed without a window, so the review takes the keyboard again.
+    Refocus,
     /// Show this line of a file.
     Go(PathBuf, u32),
 }
@@ -238,7 +240,15 @@ impl Notes {
             }
         }
         let pruned = self.prune_choice(cx);
-        if changed || pruned {
+        let mut shelf_cleared = false;
+        if self.shelf_choosing {
+            let targets = self.targets(cx);
+            if targets.len() <= 1 || targets.iter().all(|target| target.reason.is_some()) {
+                self.shelf_choosing = false;
+                shelf_cleared = true;
+            }
+        }
+        if changed || pruned || shelf_cleared {
             cx.emit(NotesSignal::Resized);
         }
         cx.notify();
@@ -309,6 +319,7 @@ impl Notes {
     ) -> bool {
         if shift && self.draft.as_ref().is_some_and(|draft| draft.lines.path == path) {
             if let Some(draft) = self.draft.as_mut() {
+                draft.available = available.clone();
                 let focus = clamp_focus_line(draft.lines.from, line, available);
                 if draft.lines.to != focus {
                     draft.lines.to = focus;
@@ -746,6 +757,9 @@ impl Notes {
         }
         if new.is_empty() {
             self.keep_draft(cx);
+            cx.emit(NotesSignal::Resized);
+            cx.emit(NotesSignal::Refocus);
+            cx.notify();
             return;
         }
         let Some(draft) = self.draft.as_mut() else { return };
@@ -755,6 +769,21 @@ impl Notes {
             draft.lines.to = to;
             draft.button = None;
             cx.emit(NotesSignal::Resized);
+            cx.notify();
+        }
+    }
+
+    /// Whether the shelf is asking which agent gets the notes, for tests.
+    pub fn is_choosing_shelf(&self) -> bool {
+        self.shelf_choosing
+    }
+
+    /// Gives the open note the lines that can take one now, after a refresh, fold, or layout change.
+    pub fn set_draft_available(&mut self, available: Commentable, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft.as_mut()
+            && draft.available != available
+        {
+            draft.available = available;
             cx.notify();
         }
     }

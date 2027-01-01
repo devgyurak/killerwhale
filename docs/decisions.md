@@ -113,7 +113,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Choosing several lines with the keyboard | After the note shortcut, Shift+Up and Shift+Down extend the range while the field is empty. The field has no text selection to conflict with then, and the shortcut starts at the line the user stepped to |
 | Enter while editing a collected note | Saves instead of sending. A collected note might be sent by accident while it is being polished |
 | An editor opened on a saved note | It remembers the version it began with. Closing it unchanged writes nothing, and a changed text whose note was saved meanwhile becomes a separate note, so no edit is lost |
-| An open note when its file changes | Its lines follow the one refresh between common first and last lines, as Orca remaps a draft; when no line is left its text becomes a note |
+| An open note when its file changes | Its lines follow the one refresh between common first and last lines, as Orca remaps a draft; when no line is left, the file leaves the list, or its line is no longer shown, its text becomes a note |
+| A review note sent to an agent | Only when the agent is still in the note's worktree and its input line holds no text, so a note never joins a half-written prompt and a moved agent gets nothing |
+| Starting an unavailable agent | With notes, refused before a terminal starts when not installed, and after starting the daemon waits up to ten seconds for the agent before the terminal counts as started; if it does not appear the terminal ends and the notes stay |
 
 ## Window
 

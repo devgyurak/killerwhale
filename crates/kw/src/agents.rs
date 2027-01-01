@@ -285,7 +285,7 @@ impl App {
                 let (dir, workspace) = self.place(worktree, dir)?;
                 let prompt = piped(prompt)?;
                 let size = attach::window_size();
-                let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size };
+                let new = NewAgent { kind: kind.0, dir, workspace, prompt, model, resume, name, size, notes: false };
                 let session = self.start_agent(new)?;
                 self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;
@@ -313,7 +313,13 @@ impl App {
                 if text.trim().is_empty() {
                     return Err("nothing to send: the text is empty".into());
                 }
-                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: review })?;
+                self.ask(&Request::PromptAgent {
+                    agent: agent.id.clone(),
+                    text,
+                    unsure,
+                    is_review: review,
+                    workspace: None,
+                })?;
                 if wait {
                     return self.await_agent(Awaited::Agent(agent.id, Some(agent.status.since)), timeout);
                 }
@@ -337,7 +343,17 @@ impl App {
                 }
                 let resume = Some(agent.conversation.ok_or("it did not tell which conversation it had")?);
                 let (kind, dir, size) = (agent.kind, Some(agent.cwd), attach::window_size());
-                let new = NewAgent { kind, dir, workspace: None, prompt: None, model: None, resume, name: None, size };
+                let new = NewAgent {
+                    kind,
+                    dir,
+                    workspace: None,
+                    prompt: None,
+                    model: None,
+                    resume,
+                    name: None,
+                    size,
+                    notes: false,
+                };
                 let session = self.start_agent(new)?;
                 self.until_found(&session)?;
                 self.show(&session, || session_line(&session))?;

@@ -614,18 +614,49 @@ impl Engine {
         if let Some(left) = left {
             return Err(still_runs(left));
         }
+        let kind = new.kind;
+        if new.notes && !self.programs.installed().contains(&kind) {
+            return Err(Failure::new(
+                FailureKind::Unavailable,
+                format!("{} is not installed, or cannot be found in the shell", kind.label()),
+            ));
+        }
         let options = LaunchOptions {
             prompt: new.prompt,
             model: new.model,
             resume: new.resume,
-            extra: self.programs.reporting(new.kind),
+            extra: self.programs.reporting(kind),
         };
-        let command = new.kind.launch(&options);
-        let command = command
+        let command = kind
+            .launch(&options)
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
-        self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
+        let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
+        if new.notes {
+            // The notes were given as the launch prompt. They stay until the harness itself appears in the terminal.
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                self.find_agents();
+                let there =
+                    self.sessions.agents().all().into_iter().any(|agent| {
+                        agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at
+                    });
+                if there {
+                    break;
+                }
+                let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
+                if !running || Instant::now() >= until {
+                    let _ = self.sessions.close_terminal(&session.id, true);
+                    return Err(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} did not start in its terminal, so the notes were kept", kind.label()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        Ok(session)
     }
 
     fn check_task(&self, caller: &Caller, task: &TaskId) -> Result<(), Failure> {
@@ -728,6 +759,7 @@ impl Engine {
             resume: None,
             name: Some(self.teams.board().task(&self.teams.worker(id)?.task)?.title.clone()),
             size: None,
+            notes: false,
         };
         let opened = self.start_agent(caller, new, Some(session))?;
         let wanted = self.teams.change(|board, now| Ok(board.opened(id, opened.workspace, now.time)));
@@ -1233,10 +1265,12 @@ impl Engine {
                 Reply::Done
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
-            Request::PromptAgent { agent, text, unsure, is_review } => {
-                self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
+            Request::PromptAgent { agent, text, unsure, is_review, workspace } => {
                 if is_review {
+                    self.prompts.send_review(&self.sessions, &agent, &text, workspace.as_ref())?;
                     self.note_review(&agent);
+                } else {
+                    self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
                 }
                 Reply::Done
             }

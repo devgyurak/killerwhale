@@ -779,7 +779,13 @@ impl Store {
         }
         self.note_errors.remove(workspace);
         let notes: Vec<Note> = held.notes().cloned().collect();
-        let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false, is_review: true };
+        let request = Request::PromptAgent {
+            agent,
+            text: describe(&notes),
+            unsure: false,
+            is_review: true,
+            workspace: Some(workspace.clone()),
+        };
         let saved = self.saved_ack(cx);
         let backend = self.backend.clone();
         let cut_off = t!("the request was cut off").to_owned();

@@ -1419,6 +1419,7 @@ impl Shell {
             resume: None,
             name: None,
             size: None,
+            notes: !notes.is_empty(),
         })
     }
 

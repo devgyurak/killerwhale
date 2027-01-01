@@ -575,3 +575,55 @@ fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_t
     assert_eq!(sent, Ok(()));
     assert_eq!(s.typed(), format!("{TYPED}\r"));
 }
+
+#[test]
+fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_then_it_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace))
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_text_on_the_agents_line_when_sending_a_review_note_then_neither_text_is_touched() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let session = s.sessions.all()[0].id.clone();
+    s.sessions.input(&session).unwrap().write_whole(b"mine").unwrap();
+    let before = s.typed();
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace))
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("typing there"), "{refused}");
+    assert_eq!(s.typed(), before);
+}
+
+#[test]
+fn given_agent_moved_to_another_worktree_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let other = WorkspaceId::new("ws_other");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&other))
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}

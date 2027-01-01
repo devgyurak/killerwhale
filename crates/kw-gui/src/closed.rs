@@ -28,6 +28,7 @@ fn successors(workspace: &WorkspaceId, ended: Ended) -> VecDeque<Request> {
             resume: Some(conversation),
             name: name.clone(),
             size: None,
+            notes: false,
         })
     });
     let shell = |dir| {

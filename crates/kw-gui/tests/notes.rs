@@ -202,6 +202,50 @@ fn extend_down(desk: &mut Desk, times: usize) {
     }
 }
 
+fn wait_for_versions(desk: &mut Desk, checking: Entity<Review>, path: &'static str, before: usize) {
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the refreshed comparison", |cx| {
+        daemon.count(|request| asked_versions_of(request, path)) > before
+            && !checking.read_with(cx, |review, _| review.is_loading())
+    });
+}
+
+const GAP_REFRESH: &str = "docs/gap-refresh.txt";
+
+fn gap_refresh_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + Send + Sync + 'static {
+    move |path: &Path| {
+        if path == Path::new(GAP_REFRESH) {
+            let lines: Vec<String> = (1..=10).map(|line| format!("line {line}\n")).collect();
+            let after = lines.concat();
+            let before = if flag.load(Ordering::SeqCst) {
+                let mut before_lines = lines.clone();
+                before_lines.insert(5, "gone\n".to_owned());
+                before_lines.concat()
+            } else {
+                "old\n".to_owned()
+            };
+            Versions { before: Content::Text(before), after: Content::Text(after) }
+        } else {
+            versions(path)
+        }
+    }
+}
+
+const EMPTYING: &str = "docs/emptying.txt";
+
+fn emptying_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + Send + Sync + 'static {
+    move |path: &Path| {
+        if path == Path::new(EMPTYING) {
+            let initial = ("old\n".to_owned(), "one\ntwo\nthree\n".to_owned());
+            let emptied = ("old\ntwo\n".to_owned(), String::new());
+            let (before, after) = if flag.load(Ordering::SeqCst) { emptied } else { initial };
+            Versions { before: Content::Text(before), after: Content::Text(after) }
+        } else {
+            versions(path)
+        }
+    }
+}
+
 fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
     matches!(request, Request::StartAgent(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
 }
@@ -390,8 +434,9 @@ fn prompts(desk: &Desk) -> Vec<(String, String)> {
     requests
         .iter()
         .filter_map(|request| match request {
-            Request::PromptAgent { agent, text, unsure, is_review } => {
+            Request::PromptAgent { agent, text, unsure, is_review, workspace } => {
                 assert!(!unsure && *is_review);
+                assert_eq!(workspace.as_ref(), Some(&WorkspaceId::new("ws_2")));
                 Some((agent.to_string(), text.clone()))
             }
             _ => None,
@@ -1678,4 +1723,134 @@ fn given_agent_chooser_open_when_the_chosen_agent_leaves_then_enter_sends_to_the
 
     // Then
     assert_eq!(prompts(&desk), [("ag_4".to_owned(), text_of(&note(3, 3, "Choose")))]);
+}
+
+#[test]
+fn given_open_note_when_refresh_adds_a_deleted_row_before_the_next_line_then_keyboard_extension_stops() {
+    // Given
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(GAP_REFRESH, Area::Changes, ChangeKind::Modified, 10, 1)],
+        gap_refresh_versions_fn(flag.clone()),
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let five = place_when_ready(&mut desk, GAP_REFRESH, 5);
+    click_at(&mut desk, five, false);
+    let view = shown(&mut desk);
+    let before = desk.daemon.count(|request| asked_versions_of(request, GAP_REFRESH));
+    flag.store(true, Ordering::SeqCst);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| {
+        review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+    });
+    shot(&mut desk.cx, desk.window.into(), "note-gap-refresh");
+    wait_for_versions(&mut desk, view, GAP_REFRESH, before);
+    desk.cx.run_until_parked();
+    desk.write("Stays");
+    extend_down(&mut desk, 1);
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: GAP_REFRESH.into(), first: 5, last: 5, text: "Stays".into() }]);
+}
+
+#[test]
+fn given_open_note_on_untracked_file_when_the_file_leaves_the_list_then_the_text_is_kept_as_a_note() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    let line = place_when_ready(&mut desk, "docs/login.md", 1);
+    click_at(&mut desk, line, false);
+    desk.write("Gone file");
+    let view = shown(&mut desk);
+    let next = Arc::new(tree(vec![
+        file(PATH, Area::Changes, ChangeKind::Modified, 3, 3),
+        file("docs/logo.png", Area::Staged, ChangeKind::Added, 0, 0),
+    ]));
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&next, cx));
+    desk.cx.run_until_parked();
+
+    // Then
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert_eq!(notes(&desk), [Note { path: "docs/login.md".into(), first: 1, last: 1, text: "Gone file".into() }]);
+}
+
+#[test]
+fn given_open_note_when_refresh_empties_the_file_then_it_is_kept_as_a_note() {
+    // Given
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(EMPTYING, Area::Changes, ChangeKind::Modified, 0, 2)],
+        emptying_versions_fn(flag.clone()),
+        Arc::new(|_| None),
+    );
+    review(&mut desk);
+    let two = place_when_ready(&mut desk, EMPTYING, 2);
+    click_at(&mut desk, two, false);
+    desk.write("Kept");
+    let view = shown(&mut desk);
+    let before = desk.daemon.count(|request| asked_versions_of(request, EMPTYING));
+    flag.store(true, Ordering::SeqCst);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| {
+        review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+    });
+    shot(&mut desk.cx, desk.window.into(), "note-emptied");
+    wait_for_versions(&mut desk, view.clone(), EMPTYING, before);
+    desk.cx.run_until_parked();
+
+    // Then
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)).is_none());
+    assert_eq!(notes(&desk), [Note { path: EMPTYING.into(), first: 2, last: 2, text: "Kept".into() }]);
+}
+
+#[test]
+fn given_shelf_chooser_open_when_only_a_blocked_agent_remains_then_it_closes_for_good() {
+    // Given
+    let mut value = busy();
+    let mut second = value["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    value["agents"].as_array_mut().unwrap().push(second);
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Two");
+    collect(&mut desk);
+    desk.settle();
+    desk.click(MouseButton::Left, 380.0, 112.0);
+    let view = shown(&mut desk);
+    let opened = view.read_with(&desk.cx, |review, cx| review.shelf_chooser_open(cx));
+
+    // When
+    let mut blocked = busy();
+    blocked["agents"][0]["status"]["activity"] = json!({"needs_you": "permission"});
+    blocked["agents"][0]["status"]["source"] = json!("hook");
+    desk.learns(blocked);
+    desk.cx.run_until_parked();
+    let closed = !view.read_with(&desk.cx, |review, cx| review.shelf_chooser_open(cx));
+    let mut again = busy();
+    let mut second = again["agents"][0].clone();
+    second["id"] = json!("ag_4");
+    second["kind"] = json!("codex");
+    second["session"] = json!("se_2");
+    second["task"] = json!("Second task");
+    again["agents"].as_array_mut().unwrap().push(second);
+    desk.learns(again);
+    desk.cx.run_until_parked();
+
+    // Then
+    assert!(opened);
+    assert!(closed);
+    assert!(!view.read_with(&desk.cx, |review, cx| review.shelf_chooser_open(cx)));
 }

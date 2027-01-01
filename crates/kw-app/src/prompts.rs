@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kw_core::agent::{Activity, Agent, may_be_asking};
-use kw_core::id::{AgentId, SessionId};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::session::{Draft, paste, pasted};
 
 use crate::api::{Failure, FailureKind};
@@ -72,12 +72,14 @@ pub enum Manner {
     Seen,
     /// Only somebody who works and takes prompts for later meanwhile, and on whose input line nothing is written.
     Working,
+    /// A review note: like `Careful`, and on an input line where nothing is written.
+    Review,
 }
 
 impl Manner {
     /// Must the input line be empty? Nobody asked for the prompt, so it must not get into what the user writes.
     fn needs_free_line(self) -> bool {
-        matches!(self, Self::Resting | Self::Seen | Self::Working)
+        matches!(self, Self::Resting | Self::Seen | Self::Working | Self::Review)
     }
 }
 
@@ -95,12 +97,20 @@ impl Drop for Turn<'_> {
 }
 
 /// The agent and its terminal, if a prompt would reach it now.
-fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
+fn ready(
+    sessions: &Arc<Sessions>,
+    id: &AgentId,
+    manner: Manner,
+    workspace: Option<&WorkspaceId>,
+) -> Result<(Agent, TerminalInput), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
     let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
     if !agent.is_alive() {
         return Err(conflict("has ended"));
+    }
+    if workspace.is_some_and(|expected| agent.workspace.as_ref() != Some(expected)) {
+        return Err(conflict("belongs to another worktree now"));
     }
     let session = agent.session.clone().ok_or_else(|| conflict("runs in another terminal application"))?;
     match agent.status.activity {
@@ -120,15 +130,20 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agen
 }
 
 /// Same, before anything is typed.
-fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
-    let (agent, input) = ready(sessions, id, manner)?;
+fn free(
+    sessions: &Arc<Sessions>,
+    id: &AgentId,
+    manner: Manner,
+    workspace: Option<&WorkspaceId>,
+) -> Result<(Agent, TerminalInput), Failure> {
+    let (agent, input) = ready(sessions, id, manner, workspace)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting | Manner::Seen => !rests,
         Manner::Working => {
             agent.status.activity != Activity::Working || agent.status.is_turn_over() || !agent.kind.keeps_prompts()
         }
-        Manner::Careful | Manner::Unsure => false,
+        Manner::Careful | Manner::Unsure | Manner::Review => false,
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
         let state = if manner == Manner::Working { "does not work" } else { "is busy" };
@@ -152,12 +167,23 @@ impl Prompts {
 
     /// Would a prompt be typed now?
     pub fn check(&self, sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(), Failure> {
-        free(sessions, id, manner).map(drop)
+        free(sessions, id, manner, None).map(drop)
     }
 
     /// Types a prompt and submits it.
     pub fn send(&self, sessions: &Arc<Sessions>, id: &AgentId, text: &str, manner: Manner) -> Result<(), Unsent> {
         self.send_while(sessions, id, text, manner, || Some(()))
+    }
+
+    /// Types a review note only into an agent that is still in its worktree and on an empty input line.
+    pub fn send_review(
+        &self,
+        sessions: &Arc<Sessions>,
+        id: &AgentId,
+        text: &str,
+        workspace: Option<&WorkspaceId>,
+    ) -> Result<(), Unsent> {
+        self.send_while_where(sessions, id, text, Manner::Review, workspace, || Some(()))
     }
 
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
@@ -170,14 +196,27 @@ impl Prompts {
         manner: Manner,
         wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
+        self.send_while_where(sessions, id, text, manner, None, wanted)
+    }
+
+    fn send_while_where<W>(
+        &self,
+        sessions: &Arc<Sessions>,
+        id: &AgentId,
+        text: &str,
+        manner: Manner,
+        workspace: Option<&WorkspaceId>,
+        wanted: impl Fn() -> Option<W>,
+    ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
-        let _turn = self.turn(free(sessions, id, manner).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let _turn =
+            self.turn(free(sessions, id, manner, workspace).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
         let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
         // After `wanted`, which can take long: the agent may ask something since.
-        let (_, input) = free(sessions, id, manner).map_err(not_typed)?;
+        let (_, input) = free(sessions, id, manner, workspace).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
         input.write_whole(&bytes).map_err(not_typed)?;
@@ -195,7 +234,7 @@ impl Prompts {
         let agent = loop {
             let shown = input.output_count();
             let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
-            let (agent, now) = ready(sessions, id, manner).map_err(typed)?;
+            let (agent, now) = ready(sessions, id, manner, workspace).map_err(typed)?;
             if !now.is_same_run(&input) {
                 return Err(conflict("the terminal was restarted"));
             }
@@ -213,7 +252,7 @@ impl Prompts {
                 }
                 Ok(false) => {
                     // It may have begun to ask something just now.
-                    ready(sessions, id, manner).map_err(typed)?;
+                    ready(sessions, id, manner, workspace).map_err(typed)?;
                     return Err(conflict("somebody is typing there, too"));
                 }
                 // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
@@ -243,7 +282,7 @@ impl Prompts {
         };
         while let Some(permit) = is_silent().then(look).flatten()
             && is_silent()
-            && ready(sessions, id, manner).is_ok_and(|(_, now)| now.is_same_run(&input))
+            && ready(sessions, id, manner, workspace).is_ok_and(|(_, now)| now.is_same_run(&input))
         {
             match input.submit_untouched(id, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
                 Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),

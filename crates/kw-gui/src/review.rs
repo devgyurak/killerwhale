@@ -148,6 +148,8 @@ pub struct Review {
     drag_serial: u64,
     /// Lines that can take notes, by file, while the sheet stays as it is.
     commentable: HashMap<PathBuf, Rc<Commentable>>,
+    /// The focus goes back to the review after its note field closed without a window.
+    refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
     hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
@@ -319,6 +321,7 @@ impl Review {
                 review.reveal_draft(cx);
                 cx.notify();
             }
+            NotesSignal::Refocus => review.refocus_home = true,
             NotesSignal::Go(path, line) => review.show_line(path, line.saturating_sub(1), false, cx),
         });
         let notes_seen = cx.observe(&notes, |_, _, cx| cx.notify());
@@ -349,6 +352,7 @@ impl Review {
             drag: None,
             drag_serial: 0,
             commentable: HashMap::new(),
+            refocus_home: false,
             hover_line: None,
             is_listed: false,
             error: None,
@@ -801,6 +805,7 @@ impl Review {
                 self.resolve_change(path, line, is_gone, cx);
             }
         }
+        self.reconcile_draft(cx);
         cx.notify();
     }
 
@@ -1159,6 +1164,7 @@ impl Review {
             }
             None => self.goal = Some(file),
         }
+        self.reconcile_draft(cx);
         cx.notify();
     }
 
@@ -1834,6 +1840,24 @@ impl Review {
         }
     }
 
+    /// Keeps an open note hosted on its line, or saves its text as a note when its row or line is gone.
+    fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
+        let available = self.commentable_lines(&path);
+        if !available.contains(line) {
+            self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
+            self.list.remeasure();
+            self.refocus_home = true;
+            return;
+        }
+        self.notes.update(cx, |notes, cx| notes.set_draft_available((*available).clone(), cx));
+    }
+
+    /// Whether the shelf asks which agent gets the notes, for tests.
+    pub fn shelf_chooser_open(&self, cx: &App) -> bool {
+        self.notes.read(cx).is_choosing_shelf()
+    }
+
     /// Whether the open note's row and card fit in the list, for tests.
     pub fn note_end_visible(&self, cx: &App) -> bool {
         let Some((path, line)) = self.notes.read(cx).draft_end() else { return false };
@@ -1904,6 +1928,7 @@ impl Review {
                         let path = key.1.clone();
                         review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, cx));
                     }
+                    review.reconcile_draft(cx);
                     review.show_wanted();
                 }
                 cx.notify();
@@ -2029,6 +2054,7 @@ impl Review {
         if self.style != before {
             cx.emit(ReviewSignal::Styled(self.style));
         }
+        self.reconcile_draft(cx);
         cx.notify();
     }
 
@@ -2123,6 +2149,7 @@ impl Review {
             .cursor_pointer()
             .on_click(cx.listener(move |review, _, _, cx| {
                 review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
+                review.reconcile_draft(cx);
                 cx.notify();
             }))
             .child(arrow(!section.is_folded, dp(12.0), palette.dim))
@@ -2241,6 +2268,7 @@ impl Review {
                     .hover(|style| style.text_color(palette.text))
                     .on_click(cx.listener(move |review, _, _, cx| {
                         review.splice(|sheet| sheet.unfold(section, after));
+                        review.reconcile_draft(cx);
                         cx.notify();
                     }))
                     .child(text)
@@ -2394,6 +2422,7 @@ impl Review {
             .child(toggle("fold", if is_folded { t!("Unfold all") } else { t!("Fold all") }, false).on_click(
                 cx.listener(move |review, _, _, cx| {
                     review.keep_place(|sheet| sheet.fold_all(!is_folded));
+                    review.reconcile_draft(cx);
                     cx.notify();
                 }),
             ))
@@ -2420,6 +2449,9 @@ impl Review {
 
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus_home) {
+            window.focus(&self.focus, cx);
+        }
         let palette = Palette::get(cx);
         if self.is_dark != palette.is_dark {
             self.is_dark = palette.is_dark;

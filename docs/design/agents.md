@@ -99,6 +99,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 ## Starting
 
 - `kw agent start` runs the agent from the login shell, so it is found the way the user finds it, and leaves a shell behind when it ends.
+- An agent that is to carry notes is refused before a terminal starts when it is not installed or the login shell cannot find it now, and after it starts the daemon waits up to ten seconds for the agent to appear before it counts as started; if it does not appear, the terminal ends and the notes stay as notes.
 - The prompt is an argument and never part of a script.
 - The shell gets the command with `-lic`, so a startup file that replaces the shell (`exec tmux`) loses the agent.
 - `kw` waits up to 10 seconds for the agent and warns when none appears.
@@ -160,6 +161,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
+- A review note is typed only into an agent that is still in the worktree the note belongs to and on whose input line nothing is written, so it is never joined with somebody's unfinished prompt or sent after the agent moved elsewhere.
 - Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
 - Enter does not wait behind text that the terminal has not taken yet. What the system holds for the program, such as one short line, counts as taken, because nobody is told when that was read. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 

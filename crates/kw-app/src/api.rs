@@ -77,6 +77,9 @@ pub struct NewAgent {
     pub resume: Option<String>,
     pub name: Option<String>,
     pub size: Option<GridSize>,
+    /// The prompt carries notes from a review, which must stay if the agent cannot start.
+    #[serde(default)]
+    pub notes: bool,
 }
 
 /// What the user has agreed to lose.
@@ -589,6 +592,9 @@ pub enum Request {
         /// It has remarks of the user about what the agent has changed.
         #[serde(default)]
         is_review: bool,
+        /// The worktree a review note belongs to; the agent must still be there when the note is typed.
+        #[serde(default)]
+        workspace: Option<WorkspaceId>,
     },
     /// The user has looked at what the agent finished.
     SeeAgent {
