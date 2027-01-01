@@ -31,7 +31,7 @@ const EXACT: Millis = 60_000;
 const ON_CARD: usize = 3;
 
 /// A line of the list. The list changes by itself while the user reads it.
-type RowId = (WorkspaceId, Option<(Subject, What, Millis)>);
+type RowId = (Option<WorkspaceId>, Option<(Subject, What, Millis)>);
 
 /// For tests: groups with their title, and each entry with task, what happened, and button.
 pub type NewsGrouped = Vec<(String, Vec<(String, String, String)>)>;
@@ -52,8 +52,14 @@ enum Row {
 impl Row {
     fn id(&self) -> RowId {
         match self {
-            Self::Event(event) => (event.workspace.clone(), Some((event.subject.clone(), event.what, event.at))),
-            Self::Unknown(workspace) => (workspace.clone(), None),
+            Self::Event(event) => {
+                let workspace = match event.subject {
+                    Subject::Agent(_) | Subject::Decision(_) => None,
+                    _ => Some(event.workspace.clone()),
+                };
+                (workspace, Some((event.subject.clone(), event.what, event.at)))
+            }
+            Self::Unknown(workspace) => (Some(workspace.clone()), None),
         }
     }
 
@@ -381,7 +387,7 @@ impl Shell {
             for entry in going.left() {
                 let row = Row::from_entry(entry);
                 let is_there = store.state.workspaces.iter().any(|own| own.id == *row.workspace());
-                if is_there && !rows.iter().any(|own| own.id() == row.id()) {
+                if is_there && !rows.iter().any(|own| own.entry().same(&row.entry())) {
                     rows.push(row);
                 }
             }
@@ -393,8 +399,11 @@ impl Shell {
 
     fn extended_going(&self, going: &Going, cx: &App) -> Going {
         let mut shown = going.clone();
-        let extra =
-            self.news_rows(cx).into_iter().map(|row| row.entry()).filter(|entry| !going.entries().contains(entry));
+        let extra = self
+            .news_rows(cx)
+            .into_iter()
+            .map(|row| row.entry())
+            .filter(|entry| !going.entries().iter().any(|own| own.same(entry)));
         shown.extend(extra);
         shown
     }
@@ -603,7 +612,7 @@ impl Shell {
             .rows_now(cx)
             .into_iter()
             .map(|row| row.entry())
-            .filter(|entry| !going.entries().contains(entry))
+            .filter(|entry| !going.entries().iter().any(|own| own.same(entry)))
             .collect();
         if !extra.is_empty() {
             going.extend(extra.clone());
@@ -629,7 +638,7 @@ impl Shell {
             return;
         }
         let Some(entry) = going.current().cloned() else { return };
-        let current = rows.iter().find(|row| row.entry() == entry).cloned();
+        let current = rows.iter().find(|row| row.entry().same(&entry)).cloned();
         if !self.entry_live(&entry, cx) {
             self.store.update(cx, |store, cx| {
                 if let Some(going) = store.attendance.going_mut() {
@@ -674,11 +683,14 @@ impl Shell {
                     return false;
                 }
             }
-            if matches!(event.subject, Subject::Agent(_) | Subject::Check) && !store.state.news.events.contains(event) {
+            if matches!(event.subject, Subject::Check) {
+                return self.entry_is_live(entry, cx);
+            }
+            if matches!(event.subject, Subject::Agent(_)) && !store.state.news.events.contains(event) {
                 return self.entry_is_live(entry, cx);
             }
         }
-        self.rows_now(cx).iter().any(|row| row.entry() == *entry) || self.entry_is_live(entry, cx)
+        self.rows_now(cx).iter().any(|row| row.entry().same(entry)) || self.entry_is_live(entry, cx)
     }
 
     fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
@@ -843,15 +855,7 @@ impl Shell {
                     self.open_tab(Content::Terminal(session), window, cx);
                     true
                 }
-                None => match workspace.filter(|own| is_there(own, cx)) {
-                    Some(workspace) => {
-                        self.store.update(cx, |store, cx| store.select_quiet(workspace, cx));
-                        self.is_sidebar_over = false;
-                        self.focus_tab(window, cx);
-                        true
-                    }
-                    None => false,
-                },
+                None => false,
             },
         };
         if !opened {
@@ -864,6 +868,22 @@ impl Shell {
         }
         self.store.update(cx, |store, cx| store.look_at_event(event, cx));
         true
+    }
+
+    /// A finished agent without a destination is shown as over instead of being marked looked at.
+    fn mark_entry_over(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        let marked = self.store.update(cx, |store, cx| {
+            if let Entry::Event(event) = entry {
+                store.attendance.note_over(event);
+            }
+            let marked = store.attendance.going_mut().is_some_and(|going| going.mark_over_entry(entry));
+            store.save(cx);
+            marked
+        });
+        if !marked {
+            self.trouble = Some(t!("That entry is no longer there").into());
+        }
+        cx.notify();
     }
 
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -887,8 +907,20 @@ impl Shell {
         let view = self.store.read(cx).view_turn;
         let workspace = match workspace {
             Some(workspace) if !is_folder => workspace,
-            Some(workspace) => return self.open_after_agent(Some(&workspace), &id, &event, None, window, cx),
-            None => return self.open_after_agent(None, &id, &event, None, window, cx),
+            Some(workspace) => {
+                let opened = self.open_after_agent(Some(&workspace), &id, &event, None, window, cx);
+                if !opened {
+                    self.mark_entry_over(&entry, cx);
+                }
+                return opened;
+            }
+            None => {
+                let opened = self.open_after_agent(None, &id, &event, None, window, cx);
+                if !opened {
+                    self.mark_entry_over(&entry, cx);
+                }
+                return opened;
+            }
         };
         let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
         cx.spawn_in(window, async move |shell, cx| {
@@ -929,6 +961,7 @@ impl Shell {
                     return;
                 };
                 if !shell.open_after_agent(Some(&workspace), &id, &event, scope, window, cx) {
+                    shell.mark_entry_over(&entry, cx);
                     return;
                 }
                 shell.store.update(cx, |store, cx| {

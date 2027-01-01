@@ -207,6 +207,16 @@ pub struct Event {
 }
 
 impl Event {
+    /// Whether two events are the same result. Agent and decision results can move to another worktree; checks,
+    /// conflicts, and pull requests belong to theirs.
+    pub fn same_result(&self, other: &Self) -> bool {
+        let is_anywhere = matches!(self.subject, Subject::Agent(_) | Subject::Decision(_));
+        self.subject == other.subject
+            && self.what == other.what
+            && self.at == other.at
+            && (is_anywhere || self.workspace == other.workspace)
+    }
+
     /// One that is later than now is from before the clock was set back, and says nothing about what happens since then.
     fn counts_for(&self, other: &Self, now: Millis) -> bool {
         self.at <= now || other.at > now
