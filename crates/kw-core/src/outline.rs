@@ -27,9 +27,11 @@ impl Language {
     pub fn of(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
         let (_, extension) = name.rsplit_once('.')?;
-        Some(match extension {
+        let extension = extension.to_ascii_lowercase();
+        let lower_name = name.to_ascii_lowercase();
+        Some(match extension.as_str() {
             // Made from other files by a tool.
-            "js" if name.ends_with(".min.js") => return None,
+            "js" if lower_name.ends_with(".min.js") => return None,
             "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
             "java" => Self::Java,
             // Build scripts of Gradle declare nothing of the program.
@@ -357,6 +359,8 @@ mod tests {
     #[case::ruby_gemspec("gem.gemspec", Some(Language::Ruby))]
     #[case::php_template("view.phtml", Some(Language::Php))]
     #[case::c_source("src/order.c", Some(Language::Cpp))]
+    #[case::uppercase_rust("src/Main.RS", Some(Language::Rust))]
+    #[case::uppercase_minified("dist/App.MIN.JS", None)]
     #[case::markdown("README.md", None)]
     #[case::minified("dist/app.min.js", None)]
     fn given_path_when_reading_language_then_supported_ones_are_found(

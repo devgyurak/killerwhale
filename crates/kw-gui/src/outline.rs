@@ -98,8 +98,8 @@ const JS_PATTERNS: &str = r#"
 const PYTHON: &str = r#"
 (function_definition name: (identifier) @name) @decl
 (class_definition name: (identifier) @name) @decl
-(module (expression_statement (assignment left: (identifier) @name) @decl))
-(class_definition body: (block (expression_statement (assignment left: (identifier) @field) @decl)))
+(module (expression_statement (assignment) @py))
+(class_definition body: (block (expression_statement (assignment) @py_field)))
 "#;
 
 const GO: &str = r#"
@@ -424,7 +424,14 @@ impl Drop for OutlineReader {
         self.feed.wake.notify_all();
         drop(_state);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                // Waiting for a parse here would hold up the window; let a helper wait for it to stop.
+                let _ = std::thread::Builder::new().name("outline-end".to_owned()).spawn(move || {
+                    let _ = thread.join();
+                });
+            }
         }
     }
 }
@@ -575,7 +582,7 @@ fn parse_tree(
     limit: &Limit<'_>,
 ) -> Result<Tree, Stuck> {
     let tree = if language == Language::Cpp {
-        let blanks = macro_blanks(text);
+        let blanks = macro_blanks(text, limit)?;
         let mut read_input = |offset: usize, _: Point| -> Vec<u8> {
             let end = offset.saturating_add(64 * 1024).min(text.len());
             let mut bytes = Vec::new();
@@ -648,24 +655,29 @@ fn word_macro(word: &str) -> bool {
 }
 
 /// The byte ranges of C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
-fn macro_blanks(rope: &Rope) -> Vec<Range<usize>> {
+fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<Range<usize>>, Stuck> {
     struct Word {
         start: usize,
         end: usize,
         text: String,
         gap_before: bool,
+        in_directive: bool,
     }
     let mut blanks = Vec::new();
     let mut recent: Vec<Word> = Vec::with_capacity(2);
-    let mut current: Option<(usize, usize, String, bool)> = None;
+    let mut current: Option<(usize, usize, String, bool, bool)> = None;
     let mut gap_clean = true;
+    let mut line_started = false;
+    let mut in_directive = false;
+    let mut checked = 0usize;
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
     let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<Range<usize>>| {
         if let [before, middle] = recent.as_slice() {
             let in_head = matches!(before.text.as_str(), "class" | "struct" | "union");
             let is_marked = ["_EXPORT", "_API", "_DLL", "_PUBLIC"].iter().any(|end| middle.text.ends_with(end));
             let is_followed = word.text != "final";
-            if word.gap_before
+            if !middle.in_directive
+                && word.gap_before
                 && is_followed
                 && ((in_head && middle.gap_before) || is_marked)
                 && word_macro(&middle.text)
@@ -679,25 +691,53 @@ fn macro_blanks(rope: &Rope) -> Vec<Range<usize>> {
         }
     };
     for (at, letter) in rope.char_indices() {
+        if at >= checked {
+            if let Some(why) = limit.reason() {
+                return Err(why);
+            }
+            checked = at.saturating_add(4096);
+        }
         if is_word(letter) {
+            line_started = true;
             match &mut current {
-                Some((_, _, text, _)) => text.push(letter),
-                None => current = Some((at, at, letter.to_string(), gap_clean)),
+                Some((_, _, text, _, _)) => text.push(letter),
+                None => current = Some((at, at, letter.to_string(), gap_clean, in_directive)),
             }
         } else {
-            if let Some((start, _, text, gap_before)) = current.take() {
-                finish(Word { start, end: at, text, gap_before }, &mut recent, &mut blanks);
+            if let Some((start, _, text, gap_before, was_directive)) = current.take() {
+                finish(
+                    Word { start, end: at, text, gap_before, in_directive: was_directive },
+                    &mut recent,
+                    &mut blanks,
+                );
                 gap_clean = true;
             }
-            if letter != ' ' && letter != '\t' {
+            if letter == '\n' {
+                line_started = false;
+                in_directive = false;
                 gap_clean = false;
+            } else if letter != ' ' && letter != '\t' {
+                gap_clean = false;
+                if !line_started {
+                    line_started = true;
+                    if letter == '#' {
+                        in_directive = true;
+                    }
+                }
             }
         }
     }
-    if let Some((start, _, text, gap_before)) = current {
-        finish(Word { start, end: rope.len(), text, gap_before }, &mut recent, &mut blanks);
+    if let Some((start, _, text, gap_before, was_directive)) = current {
+        finish(
+            Word { start, end: rope.len(), text, gap_before, in_directive: was_directive },
+            &mut recent,
+            &mut blanks,
+        );
     }
-    blanks
+    if let Some(why) = limit.reason() {
+        return Err(why);
+    }
+    Ok(blanks)
 }
 
 fn collect(
@@ -720,13 +760,44 @@ fn collect(
     while let Some(matched) = matches.next() {
         let mut decl = None;
         let mut name_capture = None;
+        let mut python = None;
         for capture in matched.captures() {
             let name = names.get(capture.index as usize).copied().unwrap_or_default();
             match name {
                 "decl" => decl = Some(capture.node),
                 "name" | "field" => name_capture = Some((capture.node, name == "field")),
+                "py" => python = Some((capture.node, false)),
+                "py_field" => python = Some((capture.node, true)),
                 _ => {}
             }
+        }
+        if let Some((assignment, is_field)) = python {
+            let mut current = Some(assignment);
+            while let Some(decl) = current {
+                if let Some(why) = limit.reason() {
+                    return Err(why);
+                }
+                if let Some(left) = decl.child_by_field_name("left") {
+                    for target in python_targets(left) {
+                        let name = text_of(rope, target.byte_range());
+                        record_found(
+                            Language::Python,
+                            decl,
+                            target,
+                            name,
+                            is_field,
+                            rope,
+                            &mut seen,
+                            &mut found,
+                            &mut primary_count,
+                            &mut field_count,
+                            &mut omitted,
+                        );
+                    }
+                }
+                current = decl.child_by_field_name("right").filter(|right| right.kind() == "assignment");
+            }
+            continue;
         }
         let Some(decl) = decl else { continue };
         let Some((node, is_field)) = name_capture else { continue };
@@ -758,64 +829,117 @@ fn collect(
             (Language::Swift, "property_declaration") => swift_member_property(decl),
             _ => is_field,
         };
-        let range = node.byte_range();
-        if !seen.insert((range.start, range.end)) {
-            continue;
-        }
-        let full = if is_field { field_count >= core_outline::MOST } else { primary_count >= core_outline::MOST };
-        if full {
-            omitted += 1;
-            continue;
-        }
-        let mut name = text_of(rope, range);
-        if name.is_empty() {
-            continue;
-        }
-        if decl.kind() == "destructor_declaration" && !name.starts_with('~') {
-            name = format!("~{name}");
-        }
-        if decl.kind() == "impl_item" {
-            let mut shown = String::from("impl");
-            shown.push(' ');
-            shown.push_str(&name);
-            name = shown;
-        }
-        if language == Language::Swift
-            && decl.kind() == "class_declaration"
-            && field_text(rope, decl, "declaration_kind").as_deref() == Some("extension")
-        {
-            let mut shown = String::from("extension");
-            shown.push(' ');
-            shown.push_str(&name);
-            name = shown;
-        }
-        let (kind, is_field) = classify(language, decl, is_field, rope);
-        let span = span_of(language, decl, node);
-        let signature = signature_of(rope, decl);
-        let position = rope.offset_to_position(node.start_byte());
-        let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
-        if is_field {
-            field_count += 1;
-        } else {
-            primary_count += 1;
-        }
-        found.push(Found {
+        let name = text_of(rope, node.byte_range());
+        record_found(
+            language,
+            decl,
+            node,
             name,
-            signature,
-            kind,
-            line: position.line.saturating_add(1),
-            letter: position.character,
-            letters,
-            span,
-            at: node.start_byte(),
             is_field,
-        });
+            rope,
+            &mut seen,
+            &mut found,
+            &mut primary_count,
+            &mut field_count,
+            &mut omitted,
+        );
     }
     drop(matches);
     if let Some(why) = limit.reason() {
         return Err(why);
     }
     Ok((found, omitted))
+}
+
+fn python_targets(left: Node<'_>) -> Vec<Node<'_>> {
+    let mut targets = Vec::new();
+    let mut stack = vec![left];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "identifier" => targets.push(node),
+            "attribute" | "subscript" => {}
+            _ => {
+                let mut cursor = node.walk();
+                let mut children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+                children.reverse();
+                stack.extend(children);
+            }
+        }
+    }
+    targets
+}
+
+#[expect(clippy::too_many_arguments, reason = "the shared list state of one outline reading")]
+fn record_found(
+    language: Language,
+    decl: Node<'_>,
+    node: Node<'_>,
+    mut name: String,
+    is_field: bool,
+    rope: &Rope,
+    seen: &mut HashSet<(usize, usize)>,
+    found: &mut Vec<Found>,
+    primary_count: &mut usize,
+    field_count: &mut usize,
+    omitted: &mut usize,
+) {
+    let range = node.byte_range();
+    if !seen.insert((range.start, range.end)) {
+        return;
+    }
+    let full = if is_field { *field_count >= core_outline::MOST } else { *primary_count >= core_outline::MOST };
+    if full {
+        *omitted += 1;
+        return;
+    }
+    if name.is_empty() {
+        return;
+    }
+    if decl.kind() == "destructor_declaration" && !name.starts_with('~') {
+        name = format!("~{name}");
+    }
+    if decl.kind() == "impl_item" {
+        let mut shown = String::from("impl");
+        shown.push(' ');
+        if let Some(trait_node) = decl.child_by_field_name("trait") {
+            shown.push_str(&node_text(rope, trait_node));
+            shown.push(' ');
+            shown.push_str("for");
+            shown.push(' ');
+        }
+        shown.push_str(&name);
+        name = shown;
+    }
+    if language == Language::Swift
+        && decl.kind() == "class_declaration"
+        && field_text(rope, decl, "declaration_kind").as_deref() == Some("extension")
+    {
+        let mut shown = String::from("extension");
+        shown.push(' ');
+        shown.push_str(&name);
+        name = shown;
+    }
+    let (kind, is_field) = classify(language, decl, is_field, rope);
+    let span = span_of(language, decl, node);
+    let signature = signature_of(rope, decl);
+    let position = rope.offset_to_position(node.start_byte());
+    let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
+    if is_field {
+        *field_count += 1;
+    } else {
+        *primary_count += 1;
+    }
+    found.push(Found {
+        name,
+        signature,
+        kind,
+        line: position.line.saturating_add(1),
+        letter: position.character,
+        letters,
+        span,
+        at: node.start_byte(),
+        is_field,
+    });
 }
 
 fn text_of(rope: &Rope, range: Range<usize>) -> String {
@@ -959,22 +1083,30 @@ fn is_body_node(kind: &str) -> bool {
 
 /// Where the heading of a declaration ends, before its body.
 fn heading_end(decl: Node<'_>) -> usize {
+    let mut cut = decl.end_byte();
+    for field in ["body", "value", "right", "initializer"] {
+        if let Some(child) = decl.child_by_field_name(field)
+            && child.start_byte() > decl.start_byte()
+        {
+            cut = cut.min(child.start_byte());
+        }
+    }
     let mut cursor = decl.walk();
     let children: Vec<Node<'_>> = decl.children(&mut cursor).collect();
     for child in &children {
-        if is_body_node(child.kind()) {
-            return child.start_byte();
+        if is_body_node(child.kind()) || matches!(child.kind(), "=" | "=>" | "{") {
+            cut = cut.min(child.start_byte());
         }
     }
     for child in &children {
         let mut inner = child.walk();
         for grandchild in child.children(&mut inner) {
             if is_body_node(grandchild.kind()) {
-                return grandchild.start_byte();
+                cut = cut.min(grandchild.start_byte());
             }
         }
     }
-    decl.end_byte()
+    cut.max(decl.start_byte())
 }
 
 /// The declaration's heading with whitespace made one, up to a limit, so that overloads differ.
@@ -1286,6 +1418,17 @@ fn under_declaration<'tree>(mut node: Node<'tree>, decl: Node<'tree>) -> Node<'t
 }
 
 fn span_of(language: Language, decl: Node<'_>, node: Node<'_>) -> Range<usize> {
+    if language == Language::Python && decl.kind() == "assignment" {
+        return node.byte_range();
+    }
+    if matches!(language, Language::TypeScript | Language::Tsx | Language::JavaScript)
+        && decl.kind() == "variable_declarator"
+        && decl
+            .child_by_field_name("name")
+            .is_some_and(|name| matches!(name.kind(), "object_pattern" | "array_pattern"))
+    {
+        return node.byte_range();
+    }
     if language == Language::Cpp && decl.kind() == "field_declaration" {
         // Several declarators can share one field declaration; each has its own range in the breadcrumb.
         return under_declaration(node, decl).byte_range();
@@ -1903,7 +2046,9 @@ mod tests {
 
     fn cpp_blank_words(text: &str) -> Vec<String> {
         let rope = Rope::from(text);
-        macro_blanks(&rope).into_iter().map(|range| rope.slice(range).to_string()).collect()
+        let never = || false;
+        let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &never };
+        macro_blanks(&rope, &limit).unwrap().into_iter().map(|range| rope.slice(range).to_string()).collect()
     }
 
     fn kotlin_bindings_and_functions(bindings: usize, functions: usize) -> String {
@@ -1934,6 +2079,16 @@ mod tests {
             .into_iter()
             .filter_map(|at| outline.symbols.get(at).map(|symbol| symbol.name.clone()))
             .collect()
+    }
+
+    fn keeps_identity(before: &Outline, after: &Outline, name: &str) -> bool {
+        let Some(at) = before.symbols.iter().position(|symbol| symbol.name == name) else {
+            return false;
+        };
+        let Some(identity) = before.identity(at) else {
+            return false;
+        };
+        after.find(&identity).is_some()
     }
 
     #[test]
@@ -2201,5 +2356,118 @@ mod tests {
         assert_eq!(names(&php_outline), ["Share:Interface"]);
         assert_eq!(names(&rust_outline), ["example:Function"]);
         assert_eq!(names(&cpp_outline), ["MAX:Function", "LIMIT:Constant"]);
+    }
+
+    #[test]
+    fn given_same_method_in_different_rust_traits_when_finding_by_identity_then_the_trait_is_kept() {
+        // Given
+        let before = outline_of("lib.rs", "impl Alpha for T {\n    fn run() {}\n}\n");
+        let after = outline_of("lib.rs", "impl Bravo for T {\n    fn run() {}\n}\n");
+
+        // When / Then
+        assert_eq!(names(&before), ["impl Alpha for T:Module", " run:Method"]);
+        assert_eq!(names(&after), ["impl Bravo for T:Module", " run:Method"]);
+        assert!(!keeps_identity(&before, &after, "run"));
+    }
+
+    #[test]
+    fn given_preprocessor_macro_named_like_an_export_macro_when_reading_then_the_define_keeps_its_name() {
+        // Given
+        let code = "#define SHOP_API visibility\nclass Order {\n  SHOP_API void draw();\n};\n";
+
+        // When
+        let outline = outline_of("order.h", code);
+        let blanks = cpp_blank_words("#define SHOP_API visibility\n");
+
+        // Then
+        assert_eq!(names(&outline), ["SHOP_API:Constant", "Order:Class", " draw:Method"]);
+        assert_eq!(blanks, Vec::<String>::new());
+    }
+
+    #[test]
+    fn given_cancelled_read_when_scanning_cpp_macros_then_it_stops_as_cancelled() {
+        // Given
+        let rope = Rope::from(format!("#define X {}\n", "A ".repeat(100_000)));
+        let cancel = AtomicBool::new(true);
+        let limit =
+            Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &|| cancel.load(Ordering::Relaxed) };
+
+        // When
+        let result = macro_blanks(&rope, &limit);
+
+        // Then
+        assert!(matches!(result, Err(Stuck::Cancelled)));
+    }
+
+    #[test]
+    fn given_javascript_destructured_siblings_when_looking_at_each_name_then_each_has_its_own_breadcrumb() {
+        // Given
+        let code = "const { alpha, beta } = config;\nconst [gamma, delta] = items;\n";
+
+        // When
+        let outline = outline_of("app.js", code);
+        let at = |name: &str| code.find(name).unwrap();
+        let crumbs = [
+            breadcrumb_names(&outline, at("alpha")),
+            breadcrumb_names(&outline, at("beta")),
+            breadcrumb_names(&outline, at("gamma")),
+            breadcrumb_names(&outline, at("delta")),
+        ];
+
+        // Then
+        assert_eq!(names(&outline), ["alpha:Constant", "beta:Constant", "gamma:Constant", "delta:Constant"]);
+        assert_eq!(crumbs, [["alpha"], ["beta"], ["gamma"], ["delta"]]);
+    }
+
+    #[test]
+    fn given_python_tuple_and_chained_assignments_when_reading_then_all_targets_are_listed() {
+        // Given
+        let code = "a, b = pair\nc = d = 1\nclass Box:\n    left, right = pair\n    x = y = 2\n";
+
+        // When
+        let outline = outline_of("values.py", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            [
+                "a:Variable",
+                "b:Variable",
+                "c:Variable",
+                "d:Variable",
+                "Box:Class",
+                " left:Property",
+                " right:Property",
+                " x:Property",
+                " y:Property",
+            ]
+        );
+    }
+
+    #[test]
+    fn given_expression_bodies_and_initializers_when_only_their_values_change_then_identity_stays() {
+        // Given
+        let pairs = [
+            ("A.cs", "class A { int F() => 1; }\n", "class A { int F() => 2; }\n", "F"),
+            ("app.ts", "const runTask = () => doThing();\n", "const runTask = () => doOther();\n", "runTask"),
+            ("app.ts", "const MAX = 10;\n", "const MAX = 20;\n", "MAX"),
+            ("lib.rs", "const MAX: usize = 10;\n", "const MAX: usize = 20;\n", "MAX"),
+            ("lib.rs", "macro_rules! example { () => { 1 }; }\n", "macro_rules! example { () => { 2 }; }\n", "example"),
+            ("config.py", "MAX = 10\n", "MAX = 20\n", "MAX"),
+            ("limits.hpp", "#define MAX 10\n", "#define MAX 20\n", "MAX"),
+            ("Config.kt", "val MAX = 10\n", "val MAX = 20\n", "MAX"),
+            ("Config.swift", "let MAX = 10\n", "let MAX = 20\n", "MAX"),
+        ];
+
+        // When
+        let kept: Vec<bool> = pairs
+            .iter()
+            .map(|(path, before, after, name)| {
+                keeps_identity(&outline_of(path, before), &outline_of(path, after), name)
+            })
+            .collect();
+
+        // Then
+        assert_eq!(kept, [true, true, true, true, true, true, true, true, true]);
     }
 }
