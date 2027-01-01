@@ -15,7 +15,7 @@ use kw_core::id::WorkspaceId;
 use kw_core::layout::Content;
 use kw_core::project::Millis;
 use kw_core::pull_request::PullAnswer;
-use kw_core::source_control::{Digest, Scope};
+use kw_core::source_control::{BaseState, Digest, Scope};
 use kw_core::ui::Ui;
 use kw_gui::shell::{NextNews, ShowNews, ShowSettings, SplitRight, ToggleSidebar};
 use kw_gui::store::{Store, now};
@@ -3117,10 +3117,17 @@ fn given_reopened_put_off_when_its_worktree_is_opened_then_later_news_has_no_old
     assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
 }
 
-/// Git cannot count commits because the branch has a base it cannot compare with.
+/// Git cannot count commits because there is no base it can compare with.
 fn unknown_base_digest(request: &Request) -> Option<Result<Reply, Failure>> {
     matches!(request, Request::Look { look: Look::Digest, .. })
-        .then(|| Ok(Reply::Digest(Digest { branch: Some("main".into()), ..Digest::default() })))
+        .then(|| Ok(Reply::Digest(Digest { base: BaseState::Unknown, ..Digest::default() })))
+}
+
+/// A repository that has no commits yet.
+fn no_commits_digest(request: &Request) -> Option<Result<Reply, Failure>> {
+    matches!(request, Request::Look { look: Look::Digest, .. }).then(|| {
+        Ok(Reply::Digest(Digest { branch: Some("main".into()), base: BaseState::NoCommits, ..Digest::default() }))
+    })
 }
 
 #[test]
@@ -3295,4 +3302,96 @@ fn given_put_off_entry_removed_while_closed_when_window_returns_then_it_is_dropp
     value["news"] = json!({"events": [event("ws_1", json!("check"), json!("check_failed"), 1)]});
     desk.learns(value);
     assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / main".to_owned())]);
+}
+
+#[test]
+fn given_finished_agent_in_an_unborn_repository_when_opened_without_terminal_then_it_is_over() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    value["sessions"].as_array_mut().unwrap().retain(|session| session["id"] != json!("se_4"));
+    let mut desk = desk_with(left(42), value, no_commits_digest);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+
+    // Then
+    assert_eq!(desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned()), None);
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
+    assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_put_off_when_user_returns_from_another_app_after_ten_minutes_then_a_card_comes() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, Store::put_off_news);
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::PutOff);
+
+    // When
+    note(&mut desk, Sign::Back, 1);
+    note(&mut desk, Sign::Front, 12);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(words(&desk).is_some());
+    assert_eq!(unlooked(&desk), None);
+}
+
+#[test]
+fn given_walk_in_progress_when_user_returns_from_another_app_after_ten_minutes_then_a_card_comes() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(stage(&desk), Stage::Line);
+
+    // When
+    note(&mut desk, Sign::Back, 1);
+    note(&mut desk, Sign::Front, 12);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    let line = words(&desk).unwrap_or_default();
+    assert!(!line.contains(" of "), "{line}");
+}
+
+#[test]
+fn given_finished_walk_on_screen_when_the_agent_keeps_asking_then_typing_does_not_grow_the_walk() {
+    // Given
+    let first_at = now() - 20 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), first_at),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+
+    // When
+    let later_at = now() + 5_000;
+    value["news"] = json!({"events": [
+        event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), first_at),
+        event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), later_at),
+    ]});
+    desk.learns(value);
+    let before = words(&desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.note_with(Sign::Input, now() + 10_000, true, cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(before.as_deref(), Some("2 of 2 · Codex asks for permission · checkout"));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    desk.store.update(&mut desk.cx, Store::put_off_news);
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::Idle, None));
 }

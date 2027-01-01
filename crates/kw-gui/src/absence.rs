@@ -213,6 +213,7 @@ impl Store {
             reminder.stage == Stage::PutOff || reminder.stage == Stage::Line && reminder.going.is_some()
         });
         let was_front = self.attendance.is_front();
+        let preserve_background = self.awaiting_front && (sign == Sign::Front || sign == Sign::Input && !was_front);
         let returned = self.attendance.note(sign, now);
         let mut restored_closed = false;
         if sign == Sign::Closed {
@@ -224,15 +225,17 @@ impl Store {
                 self.save(cx);
             }
         }
-        let comes_from_background = sign == Sign::Front || sign == Sign::Input && !was_front;
         let keeps_saved = before.stage == Stage::PutOff || before.stage == Stage::Line && before.going.is_some();
-        if returned && comes_from_background && keeps_saved && !restored_closed {
-            // A window opened in the background keeps its put-off list or saved walk until the front sign, then shows a
-            // card only for put-off news that came meanwhile; without news it stays as it was.
+        if returned && preserve_background && keeps_saved && !restored_closed {
+            // A window opened in the background keeps its put-off list or saved walk until the first front sign, then
+            // shows a card only for put-off news that came meanwhile; without news it stays as it was.
             self.attendance.restore(before, &self.state.news.events, now);
             if self.settle_missing_put_off() {
                 self.save(cx);
             }
+        }
+        if sign == Sign::Front || (sign == Sign::Input && !was_front) {
+            self.awaiting_front = false;
         }
         if returned || matches!(sign, Sign::Back | Sign::Closed | Sign::Locked) {
             self.view_turn = self.view_turn.wrapping_add(1);
@@ -247,8 +250,10 @@ impl Store {
         if !self.is_ready() {
             return;
         }
+        let can_look = self.attendance.going().is_none()
+            || is_typing && self.attendance.going().is_some_and(|going| going.is_finished());
         if sign == Sign::Input
-            && self.attendance.going().is_none()
+            && can_look
             && let Some(selected) = self.ui.selected.clone()
             && let Some(seen) = self.attendance.look(&selected, &self.state.news.events, now)
         {

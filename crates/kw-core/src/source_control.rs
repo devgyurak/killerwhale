@@ -150,6 +150,19 @@ pub struct Distance {
     pub lines: LineCount,
 }
 
+/// What is known about the base that the worktree is compared with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseState {
+    /// A base was compared, or no failure was reported.
+    #[default]
+    Known,
+    /// The repository has no commits yet.
+    NoCommits,
+    /// There are commits, but no base could be resolved or compared.
+    Unknown,
+}
+
 /// What a worktree has come to, in a few numbers for a list of many.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Digest {
@@ -164,6 +177,9 @@ pub struct Digest {
     pub conflicts: u32,
     /// None when there is nothing to compare with.
     pub distance: Option<Distance>,
+    /// Why a comparison is missing, when that is known.
+    #[serde(default)]
+    pub base: BaseState,
 }
 
 impl Digest {
@@ -179,9 +195,9 @@ impl Digest {
         has_commits.then_some(Scope::Since(None))
     }
 
-    /// The branch has a base that is missing or unrelated, so its commits cannot be counted.
+    /// The commits cannot be counted because their base is missing or unrelated.
     pub fn has_unknown_base(&self) -> bool {
-        self.distance.is_none() && self.branch.is_some()
+        self.base == BaseState::Unknown
     }
 }
 
@@ -707,6 +723,9 @@ mod tests {
         let none = Digest::default();
 
         let ahead_without_base = Digest { branch: Some("topic".into()), ahead: 2, ..Digest::default() };
+        let unknown = Digest { base: BaseState::Unknown, branch: Some("topic".into()), ..Digest::default() };
+        let detached = Digest { base: BaseState::Unknown, ..Digest::default() };
+        let unborn = Digest { base: BaseState::NoCommits, branch: Some("topic".into()), ..Digest::default() };
         let operation = Digest { operation: Some(Operation::Merge), ..Digest::default() };
 
         // When / Then
@@ -717,10 +736,12 @@ mod tests {
                 none.review_scope(),
                 ahead_without_base.review_scope(),
                 operation.review_scope(),
-                ahead_without_base.has_unknown_base(),
+                unknown.has_unknown_base(),
+                detached.has_unknown_base(),
+                unborn.has_unknown_base(),
                 none.has_unknown_base(),
             ),
-            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None, true, false)
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None, true, true, false, false)
         );
     }
 }

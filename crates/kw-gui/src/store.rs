@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
+use kw_core::absence::Subject;
 use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
 use kw_core::attendance::{Attendance, Reminder};
 use kw_core::closed::ClosedTabs;
@@ -95,6 +96,8 @@ pub struct Store {
     pub(crate) view_turn: u64,
     /// The reminder of a window that closed while the application stayed in the menu bar.
     pub(crate) closed_reminder: Option<Reminder>,
+    /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
+    pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
@@ -247,6 +250,7 @@ impl Store {
             attendance: Attendance::default(),
             view_turn: 0,
             closed_reminder: None,
+            awaiting_front: false,
             put_off: None,
             version_check: None,
             version_asking: false,
@@ -293,12 +297,19 @@ impl Store {
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.remember_repo_roots(cx);
                 self.connection = Connection::Live;
+                let skip_on_screen = self.attendance.going().is_some_and(|going| going.is_finished());
+                let selected = self.ui.selected.clone();
                 let there: Vec<_> = self
                     .state
                     .news
                     .events
                     .iter()
                     .filter(|event| self.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
+                    .filter(|event| {
+                        !(skip_on_screen
+                            && selected.as_ref() == Some(&event.workspace)
+                            && matches!(event.subject, Subject::Agent(_) | Subject::Decision(_)))
+                    })
                     .cloned()
                     .collect();
                 if self.attendance.keep_walk(&there) {
@@ -416,6 +427,7 @@ impl Store {
                 if self.settle_missing_put_off() {
                     self.save(cx);
                 }
+                self.awaiting_front = !self.attendance.is_front();
                 cx.notify();
             }
             Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),

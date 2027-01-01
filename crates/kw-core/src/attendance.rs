@@ -199,6 +199,39 @@ impl Going {
             }
         }
     }
+
+    /// Adds late entries, replacing an unopened step for the same agent or decision with its newer event.
+    pub fn extend_late(&mut self, entries: impl IntoIterator<Item = Entry>) -> bool {
+        let mut changed = false;
+        for entry in entries {
+            if self.entries.iter().any(|own| own.same(&entry)) {
+                continue;
+            }
+            let replacement = match &entry {
+                Entry::Event(new) if matches!(new.subject, Subject::Agent(_) | Subject::Decision(_)) => {
+                    self.entries.iter().enumerate().find_map(|(at, own)| match own {
+                        Entry::Event(old)
+                            if old.subject == new.subject
+                                && new.at >= old.at
+                                && !self.done.get(at).copied().unwrap_or(false) =>
+                        {
+                            Some(at)
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(at) = replacement {
+                self.entries[at] = entry;
+            } else {
+                self.entries.push(entry);
+                self.done.push(false);
+            }
+            changed = true;
+        }
+        changed
+    }
 }
 
 /// What the window keeps about a return, also while it is closed.
@@ -820,9 +853,7 @@ impl Attendance {
         }
         let extra: Vec<Entry> = self.unread(events).into_iter().map(Entry::Event).collect();
         let Some(going) = &mut self.reminder.going else { return false };
-        let before = going.len();
-        going.extend(extra);
-        going.len() != before
+        going.extend_late(extra)
     }
 
     /// Adds an unknown pull request that the walk has just shown to its saved steps.
@@ -840,6 +871,9 @@ impl Attendance {
     pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) {
         if let Some(home) = &mut self.home {
             home.heard.entry(workspace.clone()).or_insert(now);
+        }
+        if let Some(going) = &mut self.reminder.going {
+            going.went_to(&Entry::Unknown(workspace.clone()));
         }
     }
 
@@ -2136,6 +2170,39 @@ mod tests {
 
         // Then
         assert_eq!(told, None);
+        assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
+    }
+    #[test]
+    fn given_walk_with_unopened_agent_question_when_newer_comes_then_step_is_replaced() {
+        // Given
+        let first = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let other = check("ws_2", 12);
+        let entry = |event: &Event| Entry::Event(event.clone());
+        let mut user = back();
+        user.begin_going(vec![entry(&first), entry(&other)]);
+
+        // When
+        let changed = user.keep_walk(std::slice::from_ref(&newer));
+
+        // Then
+        let going = user.going().unwrap();
+        assert!(changed);
+        assert_eq!(going.entries(), [entry(&newer), entry(&other)]);
+    }
+
+    #[test]
+    fn given_walk_with_unknown_pull_when_github_answers_then_step_is_done() {
+        // Given
+        let pull = WorkspaceId::new("ws_2");
+        let other = check("ws_3", 12);
+        let mut user = back();
+        user.begin_going(vec![Entry::Unknown(pull.clone()), Entry::Event(other.clone())]);
+
+        // When
+        user.hear(&pull, 31 * MINUTE);
+
+        // Then
         assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
     }
 }

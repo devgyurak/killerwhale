@@ -162,7 +162,11 @@ impl WorkingTrees {
             Look::Commit { id } => Reply::ChangeSet(Box::new(self.git.changes_in(worktree, &id)?)),
             Look::Log { most } => Reply::Log(self.git.log(worktree, most.min(MOST_COMMITS))?),
             Look::Digest => {
-                let base = base().and_then(|base| Ok(self.git.full_name(worktree, &base)?)).ok();
+                let base = match base() {
+                    Ok(base) => Some(self.git.full_name(worktree, &base)?),
+                    Err(failure) if failure.kind == FailureKind::Conflict => None,
+                    Err(failure) => return Err(failure),
+                };
                 Reply::Digest(self.git.digest(worktree, base.as_deref())?)
             }
             Look::Branches => Reply::Branches(self.git.branches(worktree)?),
