@@ -197,6 +197,8 @@ pub(crate) struct OutlineDialog {
     at: Option<usize>,
     /// The declaration last chosen, kept even while a temporary timeout has no outline to resolve it in.
     choice: Option<Identity>,
+    /// The chosen declaration was distinguishable in the outline it was chosen from.
+    choice_unique: bool,
     /// A chosen declaration was lost, so a later refresh waits for a new choice instead of choosing the first row.
     lost_choice: bool,
     scroll: UniformListScrollHandle,
@@ -209,6 +211,7 @@ impl OutlineDialog {
             .zip(self.outline.as_deref())
             .and_then(|(at, outline)| self.found.get(at).and_then(|&index| outline.identity(index)));
         self.at = at;
+        self.choice_unique = choice_is_unique(self.outline.as_deref(), choice.as_ref());
         self.choice = choice;
         self.lost_choice = false;
     }
@@ -425,6 +428,10 @@ fn outline_remark(
             _ => None,
         },
     }
+}
+
+fn choice_is_unique(outline: Option<&Outline>, choice: Option<&Identity>) -> bool {
+    choice.is_some_and(|identity| outline.is_some_and(|outline| outline.find_after_change(identity).is_some()))
 }
 
 fn outline_choice(
@@ -822,10 +829,7 @@ impl Shell {
             }
             let previous = dialog.choice.clone();
             let had_choices = !dialog.found.is_empty();
-            let previous_was_unique = match (&previous, dialog.outline.as_deref()) {
-                (Some(identity), Some(outline)) => outline.find_after_change(identity).is_some(),
-                _ => true,
-            };
+            let previous_was_unique = previous.is_none() || dialog.choice_unique;
             let mut changed = dialog.status != status;
             dialog.status = status;
             if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
@@ -859,6 +863,7 @@ impl Shell {
                     dialog.lost_choice = true;
                 }
                 dialog.at = at;
+                dialog.choice_unique = choice_is_unique(dialog.outline.as_deref(), choice.as_ref());
                 dialog.choice = choice;
                 dialog.scroll.scroll_to_item(dialog.at.unwrap_or(0), ScrollStrategy::Top);
                 changed = true;
@@ -878,6 +883,7 @@ impl Shell {
             found,
             at,
             choice: None,
+            choice_unique: false,
             lost_choice: false,
             scroll: UniformListScrollHandle::new(),
             _watch: watch,
@@ -2136,6 +2142,25 @@ mod tests {
             depth: 0,
             parent: None,
         }
+    }
+
+    #[test]
+    fn given_identical_declarations_when_checking_whether_a_choice_is_unique_then_only_a_single_match_counts() {
+        // Given
+        let outline =
+            Outline { symbols: vec![sample_symbol("run", 1, 0), sample_symbol("run", 2, 20)], ..Outline::default() };
+        let chosen = outline.identity(0).unwrap();
+        let unique = Outline { symbols: vec![sample_symbol("run", 1, 0)], ..Outline::default() };
+
+        // When
+        let duplicated = choice_is_unique(Some(&outline), Some(&chosen));
+        let single = choice_is_unique(Some(&unique), Some(&chosen));
+        let missing = choice_is_unique(None, Some(&chosen));
+
+        // Then
+        assert!(!duplicated);
+        assert!(single);
+        assert!(!missing);
     }
 
     #[test]

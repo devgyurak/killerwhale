@@ -3768,4 +3768,29 @@ mod tests {
         // Then
         assert!(matches!(result, Err(Stuck::Cancelled)));
     }
+
+    #[test]
+    fn given_typescript_ambient_declarations_when_reading_then_all_their_members_are_listed() {
+        // Given
+        let code = "declare const __DEV__: boolean;\ndeclare function pkgFn(): void;\ndeclare namespace NS {\n  function nsFn(): void;\n  const nsExp: number;\n}\ndeclare module \"pkg\" {\n  export function localFn(): void;\n  export interface Inner { value: number }\n}\n";
+
+        // When
+        let outline = outline_of("ambient.ts", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            [
+                "__DEV__:Constant",
+                "pkgFn:Function",
+                "NS:Module",
+                " nsFn:Function",
+                " nsExp:Constant",
+                "pkg:Module",
+                " localFn:Function",
+                " Inner:Interface",
+                "  value:Property",
+            ]
+        );
+    }
 }
