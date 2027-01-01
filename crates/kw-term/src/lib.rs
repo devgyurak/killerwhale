@@ -367,12 +367,11 @@ fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, u
     }
 }
 
-/// None when the queued write may proceed. Cancelled, expired, or no longer allowed writes stop before the next bytes:
-/// timeout before any byte is `InputFull`, after some bytes it is `Partial`, and a refused guard is `Rejected`.
-fn stopped_before_write(
+/// None when the queued write may proceed. A cancelled or expired write stops before the next bytes: timeout before
+/// any byte is `InputFull`, after some bytes it is `Partial`.
+fn stopped_timed_out(
     reply: Option<&Arc<Waiting>>,
     deadline: Option<Instant>,
-    delivery: Option<&Arc<dyn Delivery>>,
     now: Instant,
     total: usize,
     remaining: usize,
@@ -380,12 +379,23 @@ fn stopped_before_write(
     let cancelled = reply.is_some_and(|reply| reply.cancelled());
     let expired = deadline.is_some_and(|until| now >= until);
     if cancelled || expired {
-        return Some(if remaining == total { Err(TerminalError::InputFull) } else { Ok(Delivered::Partial) });
+        Some(if remaining == total { Err(TerminalError::InputFull) } else { Ok(Delivered::Partial) })
+    } else {
+        None
     }
+}
+
+/// None when the queued write may proceed. A refused guard before any byte is `Rejected`, after some `Partial`.
+fn stopped_refused(
+    delivery: Option<&Arc<dyn Delivery>>,
+    total: usize,
+    remaining: usize,
+) -> Option<Result<Delivered, TerminalError>> {
     if delivery.is_some_and(|delivery| !delivery.allowed()) {
-        return Some(Ok(if remaining == total { Delivered::Rejected } else { Delivered::Partial }));
+        Some(Ok(if remaining == total { Delivered::Rejected } else { Delivered::Partial }))
+    } else {
+        None
     }
-    None
 }
 
 /// Only an ended terminal stops the writer thread; a timed-out guarded write leaves it running for later input.
@@ -399,14 +409,19 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
         let mut rest = queued.bytes.as_slice();
         let mut outcome = Ok(Delivered::All);
         while !rest.is_empty() {
-            if let Some(stop) = stopped_before_write(
-                queued.reply.as_ref(),
-                queued.deadline,
-                queued.delivery.as_ref(),
-                Instant::now(),
-                total,
-                rest.len(),
-            ) {
+            let timed_out = |reply: Option<&Arc<Waiting>>, deadline: Option<Instant>, remaining: usize| {
+                stopped_timed_out(reply, deadline, Instant::now(), total, remaining)
+            };
+            if let Some(stop) = timed_out(queued.reply.as_ref(), queued.deadline, rest.len()) {
+                outcome = stop;
+                break;
+            }
+            if let Some(stop) = stopped_refused(queued.delivery.as_ref(), total, rest.len()) {
+                outcome = stop;
+                break;
+            }
+            // The guard check may have taken time; a caller that gave up meanwhile must not receive these bytes.
+            if let Some(stop) = timed_out(queued.reply.as_ref(), queued.deadline, rest.len()) {
                 outcome = stop;
                 break;
             }
@@ -1007,8 +1022,8 @@ mod tests {
         reply.cancel();
 
         // When
-        let stop = stopped_before_write(Some(&reply), None, None, Instant::now(), 6, 6);
-        let part = stopped_before_write(Some(&reply), None, None, Instant::now(), 6, 2);
+        let stop = stopped_timed_out(Some(&reply), None, Instant::now(), 6, 6);
+        let part = stopped_timed_out(Some(&reply), None, Instant::now(), 6, 2);
 
         // Then
         assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
@@ -1021,12 +1036,28 @@ mod tests {
         let now = Instant::now();
 
         // When
-        let stop = stopped_before_write(None, Some(now), None, now, 6, 6);
-        let part = stopped_before_write(None, Some(now), None, now, 6, 2);
+        let stop = stopped_timed_out(None, Some(now), now, 6, 6);
+        let part = stopped_timed_out(None, Some(now), now, 6, 2);
 
         // Then
         assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
         assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_guard_check_outlives_deadline_when_checked_again_then_no_byte_is_written() {
+        // Given
+        let allowed: Arc<dyn Delivery> = Arc::new(Allowed(true));
+        let (start, until) = (Instant::now(), Instant::now() + Duration::from_secs(5));
+
+        // When
+        let before =
+            stopped_timed_out(None, Some(until), start, 6, 6).or_else(|| stopped_refused(Some(&allowed), 6, 6));
+        let after = stopped_timed_out(None, Some(until), start + Duration::from_secs(6), 6, 6);
+
+        // Then
+        assert!(before.is_none());
+        assert!(matches!(after, Some(Err(TerminalError::InputFull))));
     }
 
     #[test]
@@ -1038,11 +1069,15 @@ mod tests {
         let until = now + Duration::from_secs(5);
 
         // When
-        let refused = stopped_before_write(None, Some(until), Some(&denied), now, 6, 6);
-        let part = stopped_before_write(None, Some(until), Some(&denied), now, 6, 2);
-        let go = stopped_before_write(None, Some(until), Some(&allowed), now, 6, 6);
+        let leftover = stopped_timed_out(None, Some(until), now, 6, 6).or_else(|| stopped_refused(Some(&denied), 6, 6));
+        let refused = stopped_refused(Some(&denied), 6, 6);
+        let part = stopped_refused(Some(&denied), 6, 2);
+        let go = stopped_timed_out(None, Some(until), now, 6, 6)
+            .or_else(|| stopped_refused(Some(&allowed), 6, 6))
+            .or_else(|| stopped_timed_out(None, Some(until), now, 6, 6));
 
         // Then
+        assert!(leftover.is_some());
         assert!(matches!(refused, Some(Ok(Delivered::Rejected))));
         assert!(matches!(part, Some(Ok(Delivered::Partial))));
         assert!(go.is_none());

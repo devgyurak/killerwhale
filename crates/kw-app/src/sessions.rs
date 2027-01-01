@@ -1248,6 +1248,10 @@ type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
 /// Resolves the workspace a live folder belongs to by git-aware ownership.
 pub trait WorkspaceOracle: Send + Sync {
     fn owner(&self, dir: &Path) -> Option<WorkspaceId>;
+    /// Cheap recheck against cached ownership and the folder's identity, without running git, for the terminal writer.
+    fn still_owner(&self, workspace: &WorkspaceId, dir: &Path) -> bool {
+        self.owner(dir).as_ref() == Some(workspace)
+    }
 }
 
 struct OwnerFn<F>(F);
@@ -1348,8 +1352,7 @@ impl Delivery for BoundDelivery {
         }
         match &self.worktree {
             Some((worktree, Some(path))) => {
-                agents.live_cwd(&agent).as_ref() == Some(path)
-                    && worktree.owner.owner(path).as_ref() == Some(&worktree.workspace)
+                agents.live_cwd(&agent).as_ref() == Some(path) && worktree.owner.still_owner(&worktree.workspace, path)
             }
             Some(_) => false,
             None => true,

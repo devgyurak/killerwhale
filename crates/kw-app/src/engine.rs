@@ -77,31 +77,53 @@ struct LiveOwner {
     files: Arc<dyn Files>,
 }
 
+/// Deepest workspace holding `real`, with present workspaces winning a tie.
+fn owner_in(workspaces: &[Workspace], files: &dyn Files, real: &CanonicalPath) -> Option<Workspace> {
+    let is_respelled = |workspace: &&Workspace| {
+        workspace.present
+            && !workspace.path.contains(real)
+            && workspace.path.may_have_contained(real, workspace.ignores_case)
+            && files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now.contains(real))
+    };
+    let found = workspaces.iter().filter(is_respelled).chain(project::owner(real, workspaces));
+    found.max_by_key(|workspace| (workspace.present, workspace.path.as_path().components().count())).cloned()
+}
+
+/// The workspace id when its folder is present and still has the recorded identity.
+fn verified_owner(workspace: Option<&Workspace>, files: &dyn Files) -> Option<WorkspaceId> {
+    let workspace = workspace?;
+    if !workspace.present {
+        return None;
+    }
+    let was = workspace.identity.as_deref()?;
+    let now = files.identity(workspace.path.as_path())?;
+    (now == was).then(|| workspace.id.clone())
+}
+
+/// Cheap ownership from the cached workspace list, with no git command, for the terminal writer.
+fn cached_owner_in(view: &View, files: &dyn Files, dir: &Path) -> Option<WorkspaceId> {
+    let real = files.canonicalize_lossy(dir).ok()?;
+    let owner = owner_in(&view.workspaces, files, &real)?;
+    verified_owner(Some(&owner), files)
+}
+
 impl WorkspaceOracle for LiveOwner {
     fn owner(&self, dir: &Path) -> Option<WorkspaceId> {
         let real = self.files.canonicalize_lossy(dir).ok()?;
         let view = self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let owner_in = |workspaces: &[Workspace]| -> Option<Workspace> {
-            let is_respelled = |workspace: &&Workspace| {
-                workspace.present
-                    && !workspace.path.contains(&real)
-                    && workspace.path.may_have_contained(&real, workspace.ignores_case)
-                    && self.files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now.contains(&real))
-            };
-            let found = workspaces.iter().filter(is_respelled).chain(project::owner(&real, workspaces));
-            found.max_by_key(|workspace| (workspace.present, workspace.path.as_path().components().count())).cloned()
-        };
-        let known = owner_in(&view.workspaces);
+        let known = owner_in(&view.workspaces, &*self.files, &real);
         let is_plain = |workspace: &Workspace| {
             view.projects.iter().any(|p| p.id == workspace.project && p.kind != ProjectKind::Git)
         };
         let place = match self.git.locate(&real) {
             Ok(place) => place,
-            Err(GitError::NotARepository(_)) => return known.filter(is_plain).map(|workspace| workspace.id),
+            Err(GitError::NotARepository(_)) => {
+                return verified_owner(known.as_ref().filter(|workspace| is_plain(workspace)), &*self.files);
+            }
             Err(_) => return None,
         };
         let Some(top) = place.toplevel.clone() else {
-            return known.filter(is_plain).map(|workspace| workspace.id);
+            return verified_owner(known.as_ref(), &*self.files);
         };
         let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
         let found_project = project_of(&*self.git, &*self.files, &view.projects, &place);
@@ -136,10 +158,13 @@ impl WorkspaceOracle for LiveOwner {
         if !stale.is_empty() || unlisted {
             return None;
         }
-        let workspace = owner_in(&view.workspaces)?;
-        let now = self.files.identity(workspace.path.as_path())?;
-        let was = workspace.identity.as_ref()?;
-        (&now == was).then_some(workspace.id)
+        let workspace = owner_in(&view.workspaces, &*self.files, &real)?;
+        verified_owner(Some(&workspace), &*self.files)
+    }
+
+    fn still_owner(&self, workspace: &WorkspaceId, dir: &Path) -> bool {
+        let view = self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
+        cached_owner_in(&view, &*self.files, dir).as_ref() == Some(workspace)
     }
 }
 
@@ -1657,5 +1682,218 @@ impl Engine {
                 ));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{GitError, HeldFolder, NewWorktree, RepoLocation, Retired, WorktreeInspection};
+    use kw_core::archive::Snapshot;
+    use kw_core::forge::Remote;
+    use kw_core::git::{ListedWorktree, Status};
+    use kw_core::removal::Known;
+
+    struct TestFiles(Arc<Mutex<HashMap<PathBuf, String>>>);
+
+    fn canonical(path: &Path) -> std::io::Result<CanonicalPath> {
+        CanonicalPath::new(path).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not canonical"))
+    }
+
+    impl Files for TestFiles {
+        fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+            canonical(path)
+        }
+        fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+            canonical(path)
+        }
+        fn ignores_case(&self, _: &Path) -> bool {
+            false
+        }
+        fn identity(&self, path: &Path) -> Option<String> {
+            self.0.lock().unwrap().get(path).cloned()
+        }
+        fn is_dir(&self, _: &Path) -> bool {
+            true
+        }
+        fn may_exist(&self, _: &Path) -> bool {
+            true
+        }
+        fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn hold(&self, path: &Path) -> std::io::Result<Box<dyn HeldFolder>> {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, path.display().to_string()))
+        }
+    }
+
+    struct TestGit;
+
+    impl Git for TestGit {
+        fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError> {
+            Err(GitError::NotARepository(dir.as_path().to_path_buf()))
+        }
+        fn worktrees(&self, _: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {
+            unreachable!()
+        }
+        fn stamp(&self, _: &CanonicalPath) -> Option<u64> {
+            unreachable!()
+        }
+        fn status(&self, _: &CanonicalPath) -> Result<Status, GitError> {
+            unreachable!()
+        }
+        fn default_base(&self, _: &CanonicalPath) -> Result<String, GitError> {
+            unreachable!()
+        }
+        fn remotes(&self, _: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
+            unreachable!()
+        }
+        fn branch_exists(&self, _: &CanonicalPath, _: &str) -> Result<bool, GitError> {
+            unreachable!()
+        }
+        fn add_worktree(&self, _: &NewWorktree<'_>) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn inspect(&self, _: &CanonicalPath) -> WorktreeInspection {
+            unreachable!()
+        }
+        fn snapshot(&self, _: &CanonicalPath, _: &str) -> Result<Snapshot, GitError> {
+            unreachable!()
+        }
+        fn remove_snapshotted(
+            &self,
+            _: &CanonicalPath,
+            _: &CanonicalPath,
+            _: &Snapshot,
+            _: bool,
+            _: &dyn Fn(&CanonicalPath) -> bool,
+        ) -> Result<Retired, GitError> {
+            unreachable!()
+        }
+        fn has_left_submodules(&self, _: &CanonicalPath, _: &CanonicalPath, _: bool) -> Known<bool> {
+            unreachable!()
+        }
+        fn remove(
+            &self,
+            _: &CanonicalPath,
+            _: &CanonicalPath,
+            _: bool,
+            _: &WorktreeInspection,
+            _: &dyn Fn(&CanonicalPath) -> bool,
+        ) -> Result<Retired, GitError> {
+            unreachable!()
+        }
+        fn restore(&self, _: &CanonicalPath, _: &Path, _: Option<&str>, _: &Snapshot) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn delete_ref(&self, _: &CanonicalPath, _: &str) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn discard_kept(&self, _: &CanonicalPath, _: &Snapshot) -> Result<(), GitError> {
+            unreachable!()
+        }
+    }
+
+    fn project(id: &str, kind: ProjectKind, root: &str) -> Project {
+        Project {
+            id: ProjectId::new(id),
+            name: id.to_owned(),
+            kind,
+            root: CanonicalPath::new(root).unwrap(),
+            start_dir: None,
+            base_ref: None,
+            branch_prefix: None,
+            group: None,
+            forge: None,
+            added_at: 0,
+        }
+    }
+
+    fn workspace(id: &str, project: &str, path: &str, identity: Option<&str>, present: bool) -> Workspace {
+        Workspace {
+            id: WorkspaceId::new(id),
+            project: ProjectId::new(project),
+            name: id.to_owned(),
+            path: CanonicalPath::new(path).unwrap(),
+            branch: None,
+            head: None,
+            is_main: true,
+            locked: false,
+            present,
+            ignores_case: false,
+            identity: identity.map(str::to_owned),
+            created_by_us: false,
+            base_ref: None,
+            port_base: None,
+            pinned: false,
+            note: String::new(),
+            created_at: 0,
+        }
+    }
+
+    fn owner_of(view: View, identities: &[(&str, &str)]) -> Arc<dyn WorkspaceOracle> {
+        let files: Arc<dyn Files> = Arc::new(TestFiles(Arc::new(Mutex::new(
+            identities.iter().map(|(path, id)| (PathBuf::from(path), (*id).to_owned())).collect(),
+        ))));
+        Arc::new(LiveOwner { view: Arc::new(RwLock::new(Arc::new(view))), git: Arc::new(TestGit), files })
+    }
+
+    fn plain_view(workspace: Workspace) -> View {
+        View {
+            projects: vec![project("plain", ProjectKind::Folder, "/w/notes")],
+            workspaces: vec![workspace],
+            ..View::default()
+        }
+    }
+
+    #[test]
+    fn given_plain_folder_workspace_when_asking_owner_then_present_and_current_identity_are_required() {
+        // Given
+        let present = plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true));
+        let gone_view = plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), false));
+
+        // When
+        let kept = owner_of(present, &[("/w/notes", "old")]).owner(Path::new("/w/notes/sub"));
+        let replaced =
+            owner_of(plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true)), &[("/w/notes", "new")])
+                .owner(Path::new("/w/notes/sub"));
+        let unknown = owner_of(plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true)), &[])
+            .owner(Path::new("/w/notes/sub"));
+        let gone = owner_of(gone_view, &[("/w/notes", "old")]).owner(Path::new("/w/notes/sub"));
+
+        // Then
+        assert_eq!(kept, Some(WorkspaceId::new("ws_notes")));
+        assert_eq!(replaced, None);
+        assert_eq!(unknown, None);
+        assert_eq!(gone, None);
+    }
+
+    #[test]
+    fn given_nested_registered_workspace_when_rechecking_cached_writer_owner_then_deeper_workspace_wins() {
+        // Given
+        let view = View {
+            projects: vec![
+                project("outer", ProjectKind::Folder, "/w/app"),
+                project("inner", ProjectKind::Folder, "/w/app/web"),
+            ],
+            workspaces: vec![
+                workspace("ws_outer", "outer", "/w/app", Some("outer_id"), true),
+                workspace("ws_inner", "inner", "/w/app/web", Some("inner_id"), true),
+            ],
+            ..View::default()
+        };
+        let oracle = owner_of(view, &[("/w/app", "outer_id"), ("/w/app/web", "inner_id")]);
+        let outer = WorkspaceId::new("ws_outer");
+        let inner = WorkspaceId::new("ws_inner");
+
+        // When
+        let outer_elsewhere = oracle.still_owner(&outer, Path::new("/w/app/src"));
+        let outer_nested = oracle.still_owner(&outer, Path::new("/w/app/web/src"));
+        let inner_nested = oracle.still_owner(&inner, Path::new("/w/app/web/src"));
+
+        // Then
+        assert!(outer_elsewhere);
+        assert!(!outer_nested);
+        assert!(inner_nested);
     }
 }
