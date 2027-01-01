@@ -235,6 +235,30 @@ impl Attendance {
         &self.reminder
     }
 
+    fn carry(&mut self, told: Vec<Event>, unknown: Vec<WorkspaceId>) {
+        for event in told {
+            if !self.known.contains(&event) && !self.reminder.told.contains(&event) {
+                self.reminder.told.push(event);
+            }
+        }
+        for workspace in unknown {
+            if !self.reminder.told_unknown.contains(&workspace) {
+                self.reminder.told_unknown.push(workspace);
+            }
+        }
+    }
+
+    /// Shows a card even when the window had not yet reported that it is in front.
+    fn ensure_card(&mut self, now: Millis) {
+        if self.home.is_none() {
+            let since = self.presence.last_input().unwrap_or(now).min(now);
+            self.home = Some(Homecoming { since, back: now, heard: BTreeMap::new() });
+        }
+        if self.reminder.stage == Stage::Idle {
+            self.reminder.stage = Stage::Card;
+        }
+    }
+
     /// Takes over what the window had kept when it was closed, and whether it still applies.
     pub fn restore(&mut self, saved: Reminder, events: &[Event], now: Millis) {
         let fresh = self.news(events);
@@ -242,16 +266,8 @@ impl Attendance {
             Stage::PutOff => {
                 let has_new = fresh.iter().any(|event| !saved.told.contains(event));
                 if has_new {
-                    for event in saved.told {
-                        if !self.known.contains(&event) && !self.reminder.told.contains(&event) {
-                            self.reminder.told.push(event);
-                        }
-                    }
-                    for workspace in saved.told_unknown {
-                        if !self.reminder.told_unknown.contains(&workspace) {
-                            self.reminder.told_unknown.push(workspace);
-                        }
-                    }
+                    self.carry(saved.told, saved.told_unknown);
+                    self.ensure_card(now);
                     self.presence.arrived(now);
                     return;
                 }
@@ -267,6 +283,14 @@ impl Attendance {
                 // As after "Later": GitHub asks again in its usual rests, not as after a return.
                 self.home = None;
                 self.presence.arrived(now);
+            }
+            Stage::Card => {
+                let carried = !saved.told.is_empty() || !saved.told_unknown.is_empty();
+                self.carry(saved.told, saved.told_unknown);
+                if carried {
+                    self.ensure_card(now);
+                    self.presence.arrived(now);
+                }
             }
             Stage::Line => {
                 let Some(mut going) = saved.going else { return };
@@ -285,7 +309,7 @@ impl Attendance {
                 self.reminder.told_unknown = Vec::new();
                 self.presence.arrived(now);
             }
-            Stage::Idle | Stage::Card => {}
+            Stage::Idle => {}
         }
     }
 

@@ -212,7 +212,7 @@ impl Store {
         } else if returned && let Some(reminder) = self.closed_reminder.take() {
             self.attendance.restore(reminder, &self.state.news.events, now);
         }
-        if matches!(sign, Sign::Back | Sign::Closed | Sign::Locked) {
+        if returned || matches!(sign, Sign::Back | Sign::Closed | Sign::Locked) {
             self.view_turn = self.view_turn.wrapping_add(1);
         }
         let folded = sign == Sign::Input && is_typing && self.attendance.touch(now);
@@ -499,9 +499,7 @@ impl Shell {
     }
 
     pub fn news_waits(&self, cx: &App) -> bool {
-        let store = self.store.read(cx);
-        let events = store.attendance.news(&store.state.news.events);
-        events.iter().any(|event| event.what.group() == Group::Waits)
+        self.news_rows(cx).iter().any(row_waits)
     }
 
     fn task_of(&self, row: &Row, cx: &App) -> String {

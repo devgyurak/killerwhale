@@ -2057,3 +2057,165 @@ fn given_saved_walk_with_a_failed_check_when_a_later_check_passed_then_the_list_
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
 }
+
+#[test]
+fn given_saved_put_off_with_new_news_when_the_app_starts_without_front_then_the_card_shows_both() {
+    // Given
+    let old: kw_core::absence::Event =
+        serde_json::from_value(event("ws_2", json!("check"), json!("check_failed"), 15)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![old], told_unknown: Vec::new(), going: None };
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+
+    // When
+    let mut desk = desk(ui, value);
+    desk.settle();
+
+    // Then
+    let rows = listed(&desk);
+    assert_eq!(stage(&desk), Stage::Card);
+    assert!(words(&desk).is_some());
+    assert_eq!(
+        rows,
+        [
+            ("The check has failed".to_owned(), "shop / fix-login".to_owned()),
+            ("Claude Code is done".to_owned(), "notes / main".to_owned()),
+        ]
+    );
+    front(&mut desk);
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk).len(), 2);
+}
+
+#[test]
+fn given_saved_card_with_carried_entries_when_the_app_restarts_then_they_stay_in_the_card() {
+    // Given
+    let old: kw_core::absence::Event =
+        serde_json::from_value(event("ws_2", json!("check"), json!("check_failed"), 15)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Card, told: vec![old], told_unknown: Vec::new(), going: None };
+
+    // When
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}
+
+#[test]
+fn given_finished_agent_when_the_user_is_idle_and_returns_before_git_answers_then_no_review_opens() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_1"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value, held_digest(gate, digest));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When
+    note(&mut desk, Sign::Input, 11);
+    drop(release);
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.pass(100);
+
+    // Then
+    assert_eq!((stage(&desk), desk.selected()), (Stage::Card, "ws_2".to_owned()));
+    assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_put_off_news_when_only_a_removed_worktree_waited_then_the_count_is_not_orange() {
+    // Given
+    let mut value = eventful();
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert!(waits(&desk));
+
+    // When
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_3"));
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk), waits(&desk)), (Stage::PutOff, Some(2), false));
+}
+
+#[test]
+fn given_card_when_clicking_later_then_the_sidebar_count_comes() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    assert_eq!(stage(&desk), Stage::Card);
+
+    // When
+    desk.click(MouseButton::Left, 994.0, 309.0);
+    desk.settle();
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk), words(&desk)), (Stage::PutOff, Some(5), None));
+}
+
+#[test]
+fn given_line_when_clicking_later_then_the_sidebar_count_comes() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.note(Sign::Input, now() + 10_000, cx));
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::Line);
+
+    // When
+    desk.click(MouseButton::Left, 1029.0, 46.0);
+    desk.settle();
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk), words(&desk)), (Stage::PutOff, Some(3), None));
+}
+
+#[test]
+fn given_going_line_when_clicking_its_buttons_then_list_and_next_act() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("2 of 5 · The check has failed · fix-login"));
+
+    // When
+    desk.click(MouseButton::Left, 1081.0, 46.0);
+    desk.settle();
+    let is_list = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    desk.press("escape", "escape");
+    desk.settle();
+    desk.click(MouseButton::Left, 1133.0, 46.0);
+    desk.settle();
+
+    // Then
+    assert!(is_list);
+    assert_eq!(words(&desk).as_deref(), Some("3 of 5 · New conflict with checkout · fix-login"));
+    assert_eq!(desk.selected(), "ws_2");
+}
+
+#[test]
+fn given_going_line_when_clicking_later_then_outstanding_entries_are_put_off() {
+    // Given
+    let mut desk = desk(left(42), five());
+    front(&mut desk);
+    next(&mut desk);
+
+    // When
+    desk.click(MouseButton::Left, 1029.0, 46.0);
+    desk.settle();
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(4)));
+}

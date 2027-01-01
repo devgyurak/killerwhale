@@ -22,7 +22,7 @@ In short:
 ## A client like any other
 
 - The window has no data of its own. One thread follows the state of the daemon and keeps only the newest one, each terminal has a reader and a writer, and every request has a thread, so the window never waits. <!-- sync: crates/kw-gui/src/link.rs::Backend --> It starts the daemon once.
-- What the last return told, the form in which it is shown, and how far going through it got are kept with the look of the window, so they survive closing and opening it. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
+- When a return was put off, or going through its entries had started, what it told, how far the walk got, and saved put-off entries from an earlier return are kept with the look of the window, so they survive closing and opening it. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
 - When the daemon is stopped later, the window says so, keeps what it knew, and starts it only when the user wants that.
 
 ## One window
