@@ -308,6 +308,9 @@ impl Store {
                 self.settle(view, cx);
                 crate::words::follow(self.settings.language, cx);
                 self.remember();
+                if self.is_ready && self.attendance.review_put_off(&self.state.news.events) {
+                    self.save(cx);
+                }
                 self.tell_news(cx);
                 if self.is_ready {
                     self.tell_late_news(cx);

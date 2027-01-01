@@ -358,8 +358,8 @@ impl Attendance {
                     going: saved.going,
                     over: saved.over,
                 };
-                // As after "Later": GitHub asks again in its usual rests, not as after a return.
-                self.home = None;
+                // A window opened again is a return: GitHub is asked with priority while the list stays put off.
+                self.ensure_home(now);
                 self.presence.arrived(now);
             }
             Stage::Card => {
@@ -498,6 +498,9 @@ impl Attendance {
 
     /// How long the user was away, as long as they want to be told.
     pub fn time_away(&self) -> Option<Millis> {
+        if self.reminder.stage == Stage::PutOff {
+            return None;
+        }
         self.home.as_ref().map(|home| home.back.saturating_sub(home.since))
     }
 
@@ -565,6 +568,16 @@ impl Attendance {
         self.seen_events.insert(workspace.clone(), events.to_vec());
         self.reminder.told.retain(|event| effective(event) != *workspace);
         self.reminder.told_unknown.retain(|id| id != workspace);
+        self.settle_put_off();
+    }
+
+    fn settle_put_off(&mut self) {
+        if self.reminder.stage == Stage::PutOff
+            && self.reminder.told.is_empty()
+            && self.reminder.told_unknown.is_empty()
+        {
+            self.reminder.stage = Stage::Idle;
+        }
     }
 
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
@@ -628,6 +641,7 @@ impl Attendance {
     fn know(&mut self, events: Vec<Event>) -> Option<LookedAt> {
         self.kept.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.reminder.told.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
+        self.settle_put_off();
         self.known.extend(events.iter().cloned());
         (!events.is_empty()).then_some(LookedAt::These(events))
     }
@@ -720,6 +734,25 @@ impl Attendance {
         &self.reminder.told_unknown
     }
 
+    /// Shows the card again when a put-off return is still there and new hinted news arrives, such as a pull request
+    /// answer from the absence when the window opens again.
+    pub fn review_put_off(&mut self, events: &[Event]) -> bool {
+        if self.reminder.stage != Stage::PutOff {
+            return false;
+        }
+        let Some(home) = &self.home else { return false };
+        let has_new = events.iter().any(|event| {
+            self.is_unseen(event)
+                && home.is_about(event)
+                && !Self::has_same(&self.reminder.told, event)
+                && !Self::has_same(&self.known, event)
+        });
+        if has_new {
+            self.reminder.stage = Stage::Card;
+        }
+        has_new
+    }
+
     /// Adds events that are shown in an active walk to its saved steps before the daemon can replace them.
     pub fn keep_walk(&mut self, events: &[Event]) -> bool {
         if self.reminder.going.is_none() {
@@ -780,7 +813,9 @@ impl Attendance {
             }
             resolved
         } else {
-            let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
+            let is_told = |event: &Event| {
+                self.reminder.stage == Stage::Idle || self.home.as_ref().is_none_or(|home| home.is_about(event))
+            };
             let mut live: Vec<Event> =
                 events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect();
             for event in &self.reminder.told {
@@ -1396,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn given_put_off_event_replaced_by_the_daemon_when_looking_at_the_old_one_then_it_stays_known() {
+    fn given_put_off_event_replaced_by_the_daemon_when_looking_at_the_old_one_then_the_new_one_is_seen() {
         // Given
         let old = check("ws_1", 10);
         let new = check("ws_2", 12);
@@ -1408,8 +1443,8 @@ mod tests {
 
         // Then
         assert_eq!(
-            (told, user.news(&[new]), user.put_off_unknown().len()),
-            (Some(LookedAt::These(vec![old])), Vec::new(), 0)
+            (told, user.news(std::slice::from_ref(&new)), user.put_off_unknown().len()),
+            (Some(LookedAt::These(vec![old])), vec![new], 0)
         );
     }
 
@@ -1923,5 +1958,53 @@ mod tests {
             (after_open, after_doubt, reopened.unread(std::slice::from_ref(&event))),
             (Vec::new(), Vec::new(), Vec::new())
         );
+    }
+    #[test]
+    fn given_put_off_reopened_when_a_pull_request_answer_brings_news_then_the_card_returns() {
+        // Given
+        let old = check("ws_1", 10);
+        let saved = Reminder { stage: Stage::PutOff, told: vec![old.clone()], ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+        let pull = event("ws_2", Subject::Pull(7), What::Pull(PullNews::Merged), 31);
+
+        // When
+        let reviewed = opened.review_put_off(std::slice::from_ref(&pull));
+
+        // Then
+        assert!(opened.unheard(&[WorkspaceId::new("ws_2")]).contains(&&WorkspaceId::new("ws_2")));
+        assert!(reviewed);
+        assert_eq!(opened.stage(), Stage::Card);
+    }
+
+    #[test]
+    fn given_reopened_put_off_when_every_entry_is_looked_at_then_later_news_is_seen() {
+        // Given
+        let old = check("ws_1", 10);
+        let saved = Reminder { stage: Stage::PutOff, told: vec![old.clone()], ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+        let after = check("ws_2", 40);
+
+        // When
+        opened.look_at_event(&old, std::slice::from_ref(&old));
+
+        // Then
+        assert_eq!((opened.stage(), opened.news(std::slice::from_ref(&after))), (Stage::Idle, vec![after]));
+    }
+
+    #[test]
+    fn given_put_off_with_every_entry_looked_at_when_new_news_comes_then_it_is_seen_again() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&event), &[]);
+        user.look_at_event(&event, std::slice::from_ref(&event));
+        let after = check("ws_2", 20);
+
+        // When / Then
+        assert_eq!((user.stage(), user.news(std::slice::from_ref(&after))), (Stage::Idle, vec![after]));
     }
 }

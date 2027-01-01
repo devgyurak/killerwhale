@@ -707,6 +707,7 @@
   "The changes could not be read: {why}": "The changes could not be read: {why}",
   "The check has failed": "The check has failed",
   "The check has passed": "The check has passed",
+  "The check is not finished yet": "The check is not finished yet",
   "The classes could not be read": "The classes could not be read",
   "The classes of {name} could not be read: {why}": "The classes of {name} could not be read: {why}",
   "The computer does not fall asleep while an agent works.": "The computer does not fall asleep while an agent works.",

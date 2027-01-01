@@ -655,6 +655,23 @@ impl Shell {
             });
         }
         let Some(mut going) = self.store.read(cx).attendance.going().cloned() else { return };
+        if let Some(current) = going.current().cloned() {
+            let current = self.live_entry(&current, cx);
+            let failed = self.news_failed.as_ref().map(|failed| self.live_entry(failed, cx));
+            if failed.is_some_and(|failed| failed.same(&current)) {
+                self.news_failed = None;
+                self.store.update(cx, |store, cx| {
+                    if let Entry::Event(event) = &current {
+                        store.attendance.note_over(event);
+                    }
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.advance();
+                    }
+                    store.save(cx);
+                });
+                going = self.store.read(cx).attendance.going().cloned().unwrap_or_default();
+            }
+        }
         let extra: Vec<_> = self
             .rows_now(cx)
             .into_iter()
@@ -731,11 +748,11 @@ impl Shell {
                     return false;
                 };
                 let has_terminal = self.has_terminal(id, cx);
-                let agent_there = agent
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|workspace| store.state.workspaces.iter().any(|own| own.id == *workspace));
-                let event_there = store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace);
+                let is_present = |workspace: &WorkspaceId| {
+                    store.state.workspaces.iter().any(|own| own.id == *workspace && own.present)
+                };
+                let agent_there = agent.workspace.as_ref().is_some_and(&is_present);
+                let event_there = is_present(&event.workspace);
                 if (agent.workspace.is_none() && !has_terminal) || (!event_there && !agent_there && !has_terminal) {
                     return false;
                 }
@@ -769,9 +786,6 @@ impl Shell {
                 Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
                 Subject::Check => {
                     let matches = |card: &kw_core::evidence::Card| {
-                        if card.stage.is_some() {
-                            return false;
-                        }
                         let Some(evidence) = &card.evidence else { return false };
                         let is_ending = match event.what {
                             What::CheckPassed => matches!(evidence.ending, Ending::Passed),
@@ -814,6 +828,15 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let Row::Event(event) = &row
+            && matches!(event.subject, Subject::Check)
+            && self.check_output_reused(&event.workspace, cx)
+        {
+            self.dismiss(window, cx);
+            self.trouble = Some(t!("The check is not finished yet").into());
+            cx.notify();
+            return;
+        }
         self.dismiss(window, cx);
         let entries: Vec<_> = rows.iter().map(Row::entry).collect();
         let is_finish = matches!(self.action_of(&row), NewsAction::Finish);
@@ -852,10 +875,7 @@ impl Shell {
                 true
             }
             NewsAction::Finish => self.finish_agent(row, window, cx),
-            NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => {
-                self.go_to_news(row, window, cx);
-                true
-            }
+            NewsAction::Answer | NewsAction::Output | NewsAction::MergeOrder => self.go_to_news(row, window, cx),
         }
     }
 
@@ -956,16 +976,21 @@ impl Shell {
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Row::Event(event) = row else { return false };
         let Subject::Agent(id) = &event.subject else { return false };
-        let (workspace, is_folder) = {
+        let (workspace, goes_to_terminal) = {
             let state = &self.store.read(cx).state;
             let agent = state.agents.iter().find(|agent| agent.id == *id);
             let workspace = agent.and_then(|agent| agent.workspace.clone());
+            let is_present = workspace
+                .as_ref()
+                .and_then(|workspace| state.workspaces.iter().find(|own| own.id == *workspace))
+                .is_some_and(|own| own.present);
             let is_folder = workspace
                 .as_ref()
                 .and_then(|workspace| state.workspaces.iter().find(|own| own.id == *workspace))
                 .and_then(|own| state.projects.iter().find(|project| project.id == own.project))
                 .is_some_and(|project| project.kind == ProjectKind::Folder);
-            (workspace, is_folder)
+            // A plain folder or a folder that is gone has no git answer to wait for; try its terminal instead.
+            (workspace, is_folder || !is_present)
         };
         let id = id.clone();
         let event = event.clone();
@@ -973,7 +998,7 @@ impl Shell {
         let token = self.news_travel;
         let view = self.store.read(cx).view_turn;
         let workspace = match workspace {
-            Some(workspace) if !is_folder => workspace,
+            Some(workspace) if !goes_to_terminal => workspace,
             Some(workspace) => {
                 let opened = self.open_after_agent(Some(&workspace), &id, &event, None, window, cx);
                 if !opened {
@@ -1020,6 +1045,7 @@ impl Shell {
                 let Some(scope) = (match answer {
                     Ok(scope) => Some(scope),
                     Err(why) => {
+                        shell.news_failed = Some(entry.clone());
                         shell.trouble = Some(why.into());
                         cx.notify();
                         None
@@ -1028,9 +1054,11 @@ impl Shell {
                     return;
                 };
                 if !shell.open_after_agent(Some(&workspace), &id, &event, scope, window, cx) {
+                    shell.news_failed = None;
                     shell.mark_entry_over(&entry, cx);
                     return;
                 }
+                shell.news_failed = None;
                 shell.store.update(cx, |store, cx| {
                     if let Some(going) = store.attendance.going_mut() {
                         going.went_to(&entry);
@@ -1044,16 +1072,23 @@ impl Shell {
         false
     }
 
-    fn go_to_news(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        let Row::Event(Event { workspace, subject, .. }) = row else {
+    fn go_to_news(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Row::Event(event) = row else {
             self.select_row_workspace(row, window, cx);
-            return;
+            return true;
         };
+        let (workspace, subject) = (&event.workspace, &event.subject);
         if let Subject::Agent(id) = subject
             && self.has_terminal(id, cx)
         {
             // It can be in another worktree than the one this is about, of which the user then sees nothing else.
-            return self.show_agent(id, window, cx);
+            self.show_agent(id, window, cx);
+            return true;
+        }
+        if matches!(subject, Subject::Check) && self.check_output_reused(workspace, cx) {
+            self.trouble = Some(t!("The check is not finished yet").into());
+            cx.notify();
+            return false;
         }
         self.select_row_workspace(row, window, cx);
         match subject {
@@ -1068,6 +1103,21 @@ impl Shell {
             }
             Subject::Pull(_) => {}
         }
+        true
+    }
+
+    /// Whether the terminal of a check has been restarted for a later run than the result that is about to open.
+    fn check_output_reused(&self, workspace: &WorkspaceId, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        let Some(card) = store.state.checks.iter().find(|card| card.workspace == *workspace) else {
+            return false;
+        };
+        let Some(evidence) = &card.evidence else { return false };
+        let Some(result_session) = &evidence.session else { return false };
+        let Some(open) = store.state.sessions.iter().find(|session| session.id == *result_session) else {
+            return false;
+        };
+        open.started_at > evidence.began.saturating_add(evidence.took)
     }
 
     pub(crate) fn show_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {

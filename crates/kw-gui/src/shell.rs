@@ -15,6 +15,7 @@ use gpui::{
 use kw_app::api::{NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
+use kw_core::attendance::Entry;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
@@ -342,6 +343,8 @@ pub struct Shell {
     pub(crate) discarding: Option<ArchiveId>,
     /// Counts how far the user moved through the return, so that late answers for an older step are ignored.
     pub(crate) news_travel: u64,
+    /// The finished-agent entry whose git question failed, so the next step leaves it behind.
+    pub(crate) news_failed: Option<Entry>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -558,6 +561,7 @@ impl Shell {
             brought_back: HashSet::new(),
             discarding: None,
             news_travel: 0,
+            news_failed: None,
             _subscriptions: subscriptions,
         }
     }
