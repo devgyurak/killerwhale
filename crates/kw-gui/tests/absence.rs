@@ -3458,3 +3458,74 @@ fn given_finished_agent_when_the_user_types_before_git_answers_then_the_late_ans
     assert!(!has_review(&desk));
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
 }
+
+#[test]
+fn given_failed_walk_step_left_behind_when_window_reopens_then_it_is_still_told() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let saved: Arc<Mutex<Option<Ui>>> = Arc::new(Mutex::new(None));
+    let mut first = desk_with(left(42), value.clone(), saver_with(saved.clone(), digest_fails));
+    front(&mut first);
+    next(&mut first);
+    let daemon = first.daemon.clone();
+    wait_for(&mut first.cx, "the failed digest", |_| daemon.asked(is_digest_of_ws4));
+    first.pass(100);
+    next(&mut first);
+    assert_eq!(words(&first).as_deref(), Some("You have looked at everything"));
+    first.pass(600);
+    wait_for(&mut first.cx, "the saved walk", |_| {
+        saved.lock().unwrap().as_ref().is_some_and(|ui| ui.reminder.going.as_ref().is_some_and(Going::is_finished))
+    });
+    let ui = saved.lock().unwrap().clone().unwrap();
+
+    // When
+    note(&mut first, Sign::Closed, 1);
+    note(&mut first, Sign::Front, 2);
+    let mut reopened = desk(ui, value);
+    reopened.settle();
+    front(&mut reopened);
+
+    // Then
+    let still_told =
+        |desk: &Desk| listed(desk).iter().any(|(what, place)| what == "Claude Code is done" && place == "notes / main");
+    assert_eq!(stage(&first), Stage::Card);
+    assert!(still_told(&first), "{:?}", listed(&first));
+    assert_eq!(stage(&reopened), Stage::Card);
+    assert!(still_told(&reopened), "{:?}", listed(&reopened));
+}
+
+#[test]
+fn given_refused_check_walk_step_left_behind_when_window_reopens_then_it_is_still_told() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let mut value = busy();
+    let mut session = value["sessions"][0].clone();
+    session["id"] = json!("se_5");
+    session["workspace"] = json!("ws_2");
+    value["sessions"].as_array_mut().unwrap().push(session);
+    value["news"] = json!({"events": [event_at("ws_2", json!("check"), json!("check_failed"), failed_at)]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": "checking",
+        "evidence": {
+            "workspace": "ws_2", "session": "se_5", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · The check has failed · fix-login"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+
+    // When
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Front, 2);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}

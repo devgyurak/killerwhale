@@ -249,7 +249,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - Dialogs have the keyboard for themselves.
 - Shortcuts of the window do nothing meanwhile, and nothing that happens behind them takes the keyboard away.
 - An answer that arrives after its dialog was closed never touches the next one; a failure is then told above the terminals.
-- A finished agent's late answer does not open a tab or a dialog after the user has moved to another worktree, tab, or dialog, or marked all as seen. Daemon-driven changes to terminals in the current workspace do not count as moving on. <!-- sync: crates/kw-gui/src/dialogs.rs::show -->
+- A finished agent's late answer does not open a tab or a dialog after the user has moved to another worktree, tab, or dialog, marked all as seen, or typed a key since asking. Daemon-driven changes to terminals in the current workspace do not count as moving on. <!-- sync: crates/kw-gui/src/dialogs.rs::show -->
 - In those that can appear while the user types, Enter does nothing before they have chosen the button with Tab, which works half a second after the dialog has appeared.
 - Arrows choose nothing there, because programs in terminals use them. <!-- sync: crates/kw-gui/src/dialogs.rs::needs_choice -->
 

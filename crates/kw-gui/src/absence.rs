@@ -689,7 +689,7 @@ impl Shell {
                 self.news_failed = None;
                 self.store.update(cx, |store, cx| {
                     if let Some(going) = store.attendance.going_mut() {
-                        going.advance();
+                        going.skip();
                     }
                     store.save(cx);
                 });
