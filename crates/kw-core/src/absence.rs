@@ -54,6 +54,11 @@ impl Presence {
         self.last_input
     }
 
+    /// Whether the window is in front.
+    pub fn is_front(&self) -> bool {
+        self.is_front
+    }
+
     /// Would what happens now be seen?
     pub fn is_there(&self, now: Millis) -> bool {
         self.is_front && !self.is_gone(now)

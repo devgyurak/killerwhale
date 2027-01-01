@@ -178,6 +178,11 @@ impl Digest {
             .is_some_and(|distance| distance.ahead > 0 || distance.lines.added > 0 || distance.lines.removed > 0);
         has_commits.then_some(Scope::Since(None))
     }
+
+    /// The branch has a base that is missing or unrelated, so its commits cannot be counted.
+    pub fn has_unknown_base(&self) -> bool {
+        self.distance.is_none() && self.branch.is_some()
+    }
 }
 
 /// A branch to start from.
@@ -701,7 +706,7 @@ mod tests {
         let branch = Digest { distance: Some(distance), ..Digest::default() };
         let none = Digest::default();
 
-        let ahead_without_base = Digest { ahead: 2, ..Digest::default() };
+        let ahead_without_base = Digest { branch: Some("topic".into()), ahead: 2, ..Digest::default() };
         let operation = Digest { operation: Some(Operation::Merge), ..Digest::default() };
 
         // When / Then
@@ -712,8 +717,10 @@ mod tests {
                 none.review_scope(),
                 ahead_without_base.review_scope(),
                 operation.review_scope(),
+                ahead_without_base.has_unknown_base(),
+                none.has_unknown_base(),
             ),
-            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None)
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None, true, false)
         );
     }
 }

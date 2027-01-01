@@ -60,7 +60,7 @@ git takes a staged file for a solved one, so staging refuses files with conflict
 ## In a few numbers
 
 A digest has what the list of worktrees shows: lines since the branch left its base, committed or not, commits ahead of and behind the upstream, files that are not committed, and conflicts. <!-- sync: crates/kw-core/src/source_control.rs::Digest -->
-Which view of a change comes first is decided from it: uncommitted changes, else the branch when its comparison with a base has commits, else nothing to review; commits ahead of the upstream alone do not give a comparison base, and an operation in progress without changes opens no review. <!-- sync: crates/kw-core/src/source_control.rs::review_scope -->
+Which view of a change comes first is decided from it: uncommitted changes, else the branch when its comparison with a base has commits, else nothing to review; commits ahead of the upstream alone do not give a comparison base, and an operation in progress without changes opens no review. A branch whose base is missing or unrelated has an unknown base, which is told apart from having no commits. <!-- sync: crates/kw-core/src/source_control.rs::review_scope --> <!-- sync: crates/kw-core/src/source_control.rs::Digest::has_unknown_base -->
 
 ## Pull requests
 

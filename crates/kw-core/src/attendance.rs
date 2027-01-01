@@ -249,6 +249,10 @@ impl Attendance {
         self.presence.is_there(now)
     }
 
+    pub fn is_front(&self) -> bool {
+        self.presence.is_front()
+    }
+
     /// Says whether the user comes back with that.
     pub fn note(&mut self, sign: Sign, now: Millis) -> bool {
         let since = self.presence.note(sign, now);
@@ -339,13 +343,16 @@ impl Attendance {
         }
         self.reminder.over = saved.over.clone();
         let fresh = self.news(events);
+        let is_front = self.presence.is_front();
         match saved.stage {
             Stage::PutOff => {
                 let has_new = fresh.iter().any(|event| !saved.told.iter().any(|own| Self::is_same(own, event)));
                 if has_new {
                     self.carry(saved.told, saved.told_unknown);
                     self.ensure_card(now);
-                    self.presence.arrived(now);
+                    if is_front {
+                        self.presence.arrived(now);
+                    }
                     return;
                 }
                 if saved.told.is_empty() && saved.told_unknown.is_empty() {
@@ -360,14 +367,18 @@ impl Attendance {
                 };
                 // A window opened again is a return: GitHub is asked with priority while the list stays put off.
                 self.ensure_home(now);
-                self.presence.arrived(now);
+                if is_front {
+                    self.presence.arrived(now);
+                }
             }
             Stage::Card => {
                 let carried = !saved.told.is_empty() || !saved.told_unknown.is_empty();
                 self.carry(saved.told, saved.told_unknown);
                 if carried {
                     self.ensure_card(now);
-                    self.presence.arrived(now);
+                    if is_front {
+                        self.presence.arrived(now);
+                    }
                 }
             }
             Stage::Line => {
@@ -376,7 +387,9 @@ impl Attendance {
                     self.carry(saved.told, saved.told_unknown);
                     if carried {
                         self.ensure_card(now);
-                        self.presence.arrived(now);
+                        if is_front {
+                            self.presence.arrived(now);
+                        }
                     }
                     return;
                 };
@@ -385,7 +398,9 @@ impl Attendance {
                     self.carry(saved.told, saved.told_unknown);
                     if carried {
                         self.ensure_card(now);
-                        self.presence.arrived(now);
+                        if is_front {
+                            self.presence.arrived(now);
+                        }
                     }
                     return;
                 }
@@ -441,7 +456,9 @@ impl Attendance {
                 self.reminder.told = Vec::new();
                 self.reminder.told_unknown = Vec::new();
                 self.ensure_home(now);
-                self.presence.arrived(now);
+                if is_front {
+                    self.presence.arrived(now);
+                }
             }
             Stage::Idle => {}
         }
@@ -602,6 +619,24 @@ impl Attendance {
 
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
     pub fn look_at(&mut self, subject: &Subject, events: &[Event]) -> Option<LookedAt> {
+        let steps: Vec<Entry> = self
+            .reminder
+            .going
+            .as_ref()
+            .map(|going| {
+                going
+                    .entries()
+                    .iter()
+                    .filter(|entry| matches!(entry, Entry::Event(event) if event.subject == *subject))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(going) = &mut self.reminder.going {
+            for step in steps {
+                going.went_to(&step);
+            }
+        }
         let is_it =
             |event: &&Event| event.subject == *subject && (self.is_unseen(event) || Self::has_same(&self.kept, event));
         self.know(events.iter().filter(is_it).cloned().collect())
@@ -2064,6 +2099,43 @@ mod tests {
 
         // Then
         assert_eq!(told, Some(LookedAt::These(vec![asked])));
+        assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
+    }
+    #[test]
+    fn given_saved_put_off_restored_without_front_when_front_comes_then_new_news_is_a_card() {
+        // Given
+        let old = check("ws_1", 10);
+        let saved = Reminder { stage: Stage::PutOff, told: vec![old.clone()], ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+        let later = check("ws_2", 35);
+
+        // When
+        let returned = opened.note(Sign::Front, 40 * MINUTE);
+
+        // Then
+        let news = opened.news(&[old.clone(), later.clone()]);
+        assert_eq!((returned, opened.stage(), opened.time_away()), (true, Stage::Card, Some(10 * MINUTE)));
+        assert!(news.contains(&old) && news.contains(&later), "{news:?}");
+    }
+
+    #[test]
+    fn given_walk_with_agent_question_when_its_worktree_is_opened_before_going_to_agent_then_step_is_done() {
+        // Given
+        let asked = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Codex), 10);
+        let other = check("ws_2", 12);
+        let events = [asked.clone(), other.clone()];
+        let entries = events.iter().cloned().map(Entry::Event).collect();
+        let mut user = back();
+        user.begin_going(entries);
+
+        // When
+        user.open(&WorkspaceId::new("ws_1"), &events, 31 * MINUTE);
+        let told = user.look_at(&Subject::Agent(AgentId::new("ag_1")), &events);
+
+        // Then
+        assert_eq!(told, None);
         assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
     }
 }

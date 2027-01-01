@@ -332,11 +332,9 @@ impl Store {
         cx.notify();
     }
 
-    /// Drops put-off entries whose worktree the daemon no longer lists.
-    fn settle_missing_put_off(&mut self) -> bool {
-        let workspaces: Vec<_> = self.state.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
-        let agents: BTreeMap<_, _> = self
-            .state
+    /// Where each agent is now: its worktree, or the worktree of its registered terminal.
+    pub(crate) fn agent_workspaces(&self) -> BTreeMap<AgentId, WorkspaceId> {
+        self.state
             .agents
             .iter()
             .filter_map(|agent| {
@@ -349,7 +347,13 @@ impl Store {
                 });
                 workspace.map(|workspace| (agent.id.clone(), workspace))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Drops put-off entries whose worktree the daemon no longer lists.
+    pub(crate) fn settle_missing_put_off(&mut self) -> bool {
+        let workspaces: Vec<_> = self.state.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+        let agents = self.agent_workspaces();
         self.attendance.forget_missing_workspaces(&self.state.news.events, &agents, &workspaces)
     }
 

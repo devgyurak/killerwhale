@@ -209,14 +209,30 @@ impl Store {
     pub fn note_with(&mut self, sign: Sign, now: Millis, is_typing: bool, cx: &mut Context<Self>) {
         // Before the last look is there, nobody knows when the user was here the last time.
         let before = self.attendance.reminder().clone();
-        let saved_closed = (sign == Sign::Closed).then_some(before).filter(|reminder| {
+        let saved_closed = (sign == Sign::Closed).then(|| before.clone()).filter(|reminder| {
             reminder.stage == Stage::PutOff || reminder.stage == Stage::Line && reminder.going.is_some()
         });
+        let was_front = self.attendance.is_front();
         let returned = self.attendance.note(sign, now);
+        let mut restored_closed = false;
         if sign == Sign::Closed {
             self.closed_reminder = saved_closed;
         } else if returned && let Some(reminder) = self.closed_reminder.take() {
             self.attendance.restore(reminder, &self.state.news.events, now);
+            restored_closed = true;
+            if self.settle_missing_put_off() {
+                self.save(cx);
+            }
+        }
+        let comes_from_background = sign == Sign::Front || sign == Sign::Input && !was_front;
+        let keeps_saved = before.stage == Stage::PutOff || before.stage == Stage::Line && before.going.is_some();
+        if returned && comes_from_background && keeps_saved && !restored_closed {
+            // A window opened in the background keeps its put-off list or saved walk until the front sign, then shows a
+            // card only for put-off news that came meanwhile; without news it stays as it was.
+            self.attendance.restore(before, &self.state.news.events, now);
+            if self.settle_missing_put_off() {
+                self.save(cx);
+            }
         }
         if returned || matches!(sign, Sign::Back | Sign::Closed | Sign::Locked) {
             self.view_turn = self.view_turn.wrapping_add(1);
@@ -249,12 +265,7 @@ impl Store {
     /// The user has opened a worktree. What happens there later is told again.
     pub(crate) fn open_news(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let now = now();
-        let agents: std::collections::BTreeMap<_, _> = self
-            .state
-            .agents
-            .iter()
-            .filter_map(|agent| agent.workspace.clone().map(|workspace| (agent.id.clone(), workspace)))
-            .collect();
+        let agents = self.agent_workspaces();
         self.attendance.open_with(workspace, &self.state.news.events, &agents, now);
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
         self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
@@ -374,6 +385,9 @@ impl Shell {
                 is_there && (outcomes.trouble_with(id).is_some() || waiting)
             }
         });
+        let done: Vec<Entry> =
+            store.attendance.going().map(|going| going.done().cloned().collect()).unwrap_or_default();
+        let is_done = |entry: &Entry| done.iter().any(|own| own.same(entry));
         let mut events: Vec<Event> = Vec::new();
         let raw: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)
@@ -382,7 +396,8 @@ impl Shell {
         };
         for event in raw {
             let Entry::Event(event) = self.live_entry(&Entry::Event(event), cx) else { continue };
-            if !events.iter().any(|own| own.same_result(&event)) {
+            let entry = Entry::Event(event.clone());
+            if !is_done(&entry) && !events.iter().any(|own| own.same_result(&event)) {
                 events.push(event);
             }
         }
@@ -390,6 +405,7 @@ impl Shell {
             .into_iter()
             .filter(|event| store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
             .collect();
+        let unknown = unknown.filter(|id| !is_done(&Entry::Unknown(id.clone())));
         let mut rows: Vec<_> = events.into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
         rows.sort_by_key(NewsGroup::of_row);
         rows
@@ -664,9 +680,6 @@ impl Shell {
             if failed.is_some_and(|failed| failed.same(&current)) {
                 self.news_failed = None;
                 self.store.update(cx, |store, cx| {
-                    if let Entry::Event(event) = &current {
-                        store.attendance.note_over(event);
-                    }
                     if let Some(going) = store.attendance.going_mut() {
                         going.advance();
                     }
@@ -1028,7 +1041,11 @@ impl Shell {
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
             let answer = match reply {
-                Ok(Reply::Digest(digest)) => Ok(digest.review_scope()),
+                Ok(Reply::Digest(digest)) => {
+                    let scope = digest.review_scope();
+                    let unknown_base = scope.is_none() && digest.has_unknown_base();
+                    Ok((scope, unknown_base))
+                }
                 Err(failure) => Err(failure.message),
                 Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
             };
@@ -1052,8 +1069,8 @@ impl Shell {
                 if !still_there {
                     return;
                 }
-                let Some(scope) = (match answer {
-                    Ok(scope) => Some(scope),
+                let Some((scope, unknown_base)) = (match answer {
+                    Ok(outcome) => Some(outcome),
                     Err(why) => {
                         shell.news_failed = Some(entry.clone());
                         shell.trouble = Some(why.into());
@@ -1063,9 +1080,17 @@ impl Shell {
                 }) else {
                     return;
                 };
+                if unknown_base {
+                    shell.trouble = Some(t!("Its branch has no base to compare its commits with").into());
+                    cx.notify();
+                }
                 if !shell.open_after_agent(Some(&workspace), &id, &event, scope, window, cx) {
-                    shell.news_failed = None;
-                    shell.mark_entry_over(&entry, cx);
+                    if unknown_base {
+                        shell.news_failed = Some(entry.clone());
+                    } else {
+                        shell.news_failed = None;
+                        shell.mark_entry_over(&entry, cx);
+                    }
                     return;
                 }
                 shell.news_failed = None;
@@ -1075,7 +1100,9 @@ impl Shell {
                     }
                     store.save(cx);
                 });
-                cx.notify();
+                if unknown_base {
+                    cx.notify();
+                }
             });
         })
         .detach();
