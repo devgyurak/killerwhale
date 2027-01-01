@@ -2512,3 +2512,37 @@ fn given_put_off_moved_completion_when_old_worktree_is_removed_then_it_stays_in_
     assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
     assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "shop / fix-login".to_owned())]);
 }
+
+#[test]
+fn given_walk_from_removed_worktree_when_destination_was_opened_before_move_then_review_opens() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old: kw_core::absence::Event =
+        serde_json::from_value(event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(old)])), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    let mut desk = desk_with(ui, value.clone(), answers_any_digest(Digest { uncommitted: 1, ..Digest::default() }));
+    front(&mut desk);
+    desk.settle();
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+
+    // When
+    value["agents"][2]["workspace"] = json!("ws_2");
+    value["news"] = json!({"events": [event_at("ws_2", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    desk.learns(value);
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+}
