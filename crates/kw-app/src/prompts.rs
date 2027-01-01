@@ -217,7 +217,8 @@ impl Prompts {
     }
 
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
-    /// is held while the text is typed and while Enter is pressed, so that nobody can say no between a look and what follows.
+    /// is held while the text is typed and while Enter is pressed, so that nobody can say no between a look and what
+    /// follows; without a worktree check it is released once the paste is queued while its writer answers.
     pub fn send_while<W>(
         &self,
         sessions: &Arc<Sessions>,

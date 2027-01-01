@@ -882,8 +882,11 @@ fn given_partial_paste_when_sending_review_note_then_it_says_text_may_have_arriv
     assert_eq!(s.typed(), before);
 }
 
-#[test]
-fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent() {
+#[rstest]
+#[case::raw(b"\x03")]
+#[case::kitty(b"\x1b[99;5u")]
+#[case::kitty_plain(b"\x1b[99;5:1u")]
+fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent(#[case] interrupt: &[u8]) {
     // Given
     let s = setup("claude", Some("SessionStart"));
     s.terminals.defer_guarded.store(true, Ordering::SeqCst);
@@ -899,7 +902,7 @@ fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent
     let input = s.sessions.input(&session).unwrap();
 
     // When
-    input.write_whole(b"\x03").unwrap();
+    input.write_whole(interrupt).unwrap();
     s.terminals.defer_guarded.store(false, Ordering::SeqCst);
     let sent = Prompts::default()
         .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
@@ -907,8 +910,39 @@ fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent
 
     // Then
     assert!(!s.sessions.input_unknown(&session));
+    assert!(!s.sessions.has_draft(&session));
     assert_eq!(sent, Ok(()));
-    assert_eq!(s.typed(), format!("\x1b[2\x03{TYPED}\r"));
+    let expected = format!("\x1b[2{}{TYPED}\r", String::from_utf8_lossy(interrupt));
+    assert_eq!(s.typed(), expected);
+}
+
+#[test]
+fn given_ctrl_c_during_review_paste_when_it_ends_partial_then_the_line_is_not_unknown() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"\x03").unwrap();
+    held.settle_partly(6);
+    let _ = sending.join().unwrap();
+    s.terminals.defer_guarded.store(false, Ordering::SeqCst);
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(!s.sessions.input_unknown(&session));
+    assert!(!s.sessions.has_draft(&session));
+    assert_eq!(sent, Ok(()));
 }
 
 #[test]

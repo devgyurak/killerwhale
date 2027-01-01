@@ -2444,6 +2444,60 @@ fn given_failed_recheck_with_open_note_on_staged_row_when_closed_then_it_stays_o
 }
 
 #[test]
+fn given_failed_recheck_with_held_note_when_its_row_disappears_then_the_note_is_kept_unverified() {
+    // Given
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), fail.clone());
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+    desk.write("Keep");
+    let view = shown(&mut desk);
+    fail.store(true, Ordering::SeqCst);
+    let before = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }));
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    wait_for(&mut desk.cx, "the failed recheck", |_| {
+        desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })) > before
+    });
+    desk.settle();
+    let newer = Arc::new(WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: Vec::new(),
+        left_out: 5,
+        ..WorkingTree::default()
+    });
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&newer, cx));
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Keep".into(), unverified: true }]);
+}
+
+#[test]
+fn given_empty_note_field_on_staged_row_when_rechecked_then_it_stays_shown() {
+    // Given
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+    let view = shown(&mut desk);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    let shown_while_pending = view.read_with(&desk.cx, |review, cx| review.note_field_shown(Path::new(CAPPED), 1, cx));
+    desk.settle();
+
+    // Then
+    assert!(shown_while_pending);
+    assert!(view.read_with(&desk.cx, |review, cx| review.note_field_shown(Path::new(CAPPED), 1, cx)));
+}
+
+#[test]
 fn given_draft_on_staged_row_when_an_unstaged_edit_appears_above_then_the_draft_follows_its_line() {
     // Given
     let changed = Arc::new(AtomicBool::new(false));

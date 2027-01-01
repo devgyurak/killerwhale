@@ -2567,9 +2567,9 @@ impl Agents {
                 return None;
             }
             let root = known.pid?;
-            (root, known.pid_since, table.itself.get(&root).copied())
+            (root, known.pid_since?, table.itself.get(&root).copied())
         };
-        if root_since.is_some_and(|since| processes.started(root) != Some(since)) {
+        if processes.started(root) != Some(root_since) {
             return None;
         }
         match body {
@@ -2578,7 +2578,7 @@ impl Agents {
                     return None;
                 }
                 let started = processes.started(body.pid)?;
-                if body.started.is_some_and(|since| since != started) {
+                if body.started != Some(started) {
                     return None;
                 }
                 Some((body.pid, Some(started)))

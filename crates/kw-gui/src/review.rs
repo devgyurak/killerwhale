@@ -156,12 +156,16 @@ pub struct Review {
     capped_newer: HashSet<PathBuf>,
     /// Staged paths whose exact entry is being looked up again; new notes wait, an open note stays until the answer.
     capped_pending: HashSet<PathBuf>,
+    /// Staged paths whose last verified answer had no newer unstaged entry, kept for showing their notes during a recheck.
+    capped_shown: HashSet<PathBuf>,
     /// Generation of the newest exact-entry lookup; replies from older rounds are ignored.
     capped_generation: u64,
     /// An exact-entry lookup is on its way.
     capped_in_flight: bool,
     /// The loaded working-tree text the open draft's lines belong to, kept across section changes for remapping.
     draft_base: Option<(PathBuf, Text)>,
+    /// The open note waits on a staged row whose last check was not clean, so saving it marks it unverified.
+    hold_unverified: bool,
     /// Identifies this review when counting held drafts per workspace in the store.
     hold_token: u64,
     /// Releases the workspace hold if the review goes away.
@@ -374,9 +378,11 @@ impl Review {
             capped_checked: HashSet::new(),
             capped_newer: HashSet::new(),
             capped_pending: HashSet::new(),
+            capped_shown: HashSet::new(),
             capped_generation: 0,
             capped_in_flight: false,
             draft_base: None,
+            hold_unverified: false,
             hold_token: NEXT_HOLD_TOKEN.fetch_add(1, Ordering::Relaxed),
             _released: cx.on_release(|review, cx| {
                 let (store, workspace, token) = (review.store.clone(), review.workspace.clone(), review.hold_token);
@@ -886,6 +892,7 @@ impl Review {
     fn verify_capped_staged(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self.capped_staged_only_paths().into_iter().collect();
         if paths.is_empty() {
+            self.capped_shown.clear();
             if !self.capped_checked.is_empty()
                 || !self.capped_newer.is_empty()
                 || !self.capped_pending.is_empty()
@@ -897,6 +904,7 @@ impl Review {
             }
             return;
         }
+        self.capped_shown.retain(|path| paths.contains(path));
         if self.capped_in_flight {
             return;
         }
@@ -934,9 +942,11 @@ impl Review {
                     review.capped_pending.remove(&path);
                     review.capped_checked.insert(path.clone());
                     if newer.contains(&path) {
-                        review.capped_newer.insert(path);
+                        review.capped_newer.insert(path.clone());
+                        review.capped_shown.remove(&path);
                     } else {
                         review.capped_newer.remove(&path);
+                        review.capped_shown.insert(path);
                     }
                 }
                 review.commentable.clear();
@@ -2007,7 +2017,7 @@ impl Review {
 
     /// The row below which a note about this line is drawn, also for a held draft on a pending staged row.
     fn note_item(&self, path: &Path, line: u32, cx: &App) -> Option<usize> {
-        let held = self.notes.read(cx).has_held_draft_at(path, line, cx);
+        let held = self.notes.read(cx).has_held_draft_at(path, line);
         let section = (0..self.sheet.sections().len()).find(|section| {
             (self.takes_notes(*section) || held) && self.sheet.sections()[*section].file.path == path
         })?;
@@ -2078,10 +2088,12 @@ impl Review {
     fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
         let Some((path, first, last)) = self.notes.read(cx).draft_span() else {
             self.draft_base = None;
+            self.hold_unverified = false;
             return;
         };
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
         if pending {
+            self.hold_unverified = true;
             self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
             self.sync_held_draft(cx);
             return;
@@ -2092,16 +2104,20 @@ impl Review {
             self.sync_held_draft(cx);
             return;
         }
-        self.notes.update(cx, |notes, cx| notes.hold_draft(false, cx));
-        self.sync_held_draft(cx);
         let available = self.commentable_lines(&path);
         if !available.contains_range(first, last) {
+            let unverified = self.hold_unverified;
             self.draft_base = None;
-            self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
+            self.notes.update(cx, |notes, cx| notes.keep_draft_as(unverified, cx));
+            self.hold_unverified = false;
+            self.sync_held_draft(cx);
             self.list.remeasure();
             self.refocus_home = true;
             return;
         }
+        self.hold_unverified = false;
+        self.notes.update(cx, |notes, cx| notes.hold_draft(false, cx));
+        self.sync_held_draft(cx);
         self.notes.update(cx, |notes, cx| notes.set_draft_available((*available).clone(), cx));
         self.capture_draft_base(&path);
     }
@@ -2109,6 +2125,20 @@ impl Review {
     /// Whether the shelf asks which agent gets the notes, for tests.
     pub fn shelf_chooser_open(&self, cx: &App) -> bool {
         self.notes.read(cx).is_choosing_shelf()
+    }
+
+    /// Whether a note field or notes of this row are shown, also while its staged row is checked again, for tests.
+    pub fn note_field_shown(&self, path: &Path, line: u32, cx: &App) -> bool {
+        (0..self.sheet.sections().len()).any(|section| {
+            let own = &self.sheet.sections()[section];
+            if own.file.path != path {
+                return false;
+            }
+            let takes = self.takes_notes(section);
+            let held = self.notes.read(cx).has_held_draft_at(path, line);
+            let known = own.file.area == Area::Staged && self.capped_shown.contains(path);
+            (takes || held || known) && self.notes.read(cx).has_below(path, line)
+        })
     }
 
     /// Whether the open note's row and card fit in the list, for tests.
@@ -2183,9 +2213,12 @@ impl Review {
                     if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
                         && takes
                     {
-                        let unverified = review.capped_pending.contains(&path);
+                        let unverified = review.hold_unverified;
                         review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, unverified, cx));
                         review.draft_base = Some((path.clone(), new));
+                        if review.notes.read(cx).draft_span().is_none() {
+                            review.hold_unverified = false;
+                        }
                     }
                     review.reconcile_draft(cx);
                     review.show_wanted();
@@ -2375,16 +2408,19 @@ impl Review {
                 let Some(after) = line.after() else { return row };
                 let path = self.sheet.sections()[section].file.path.clone();
                 let takes = self.takes_notes(section);
-                let held_here = self.notes.read(cx).has_held_draft_at(&path, after + 1, cx);
-                if !takes && !held_here {
+                let held_here = self.notes.read(cx).has_held_draft_at(&path, after + 1);
+                let known =
+                    self.sheet.sections()[section].file.area == Area::Staged && self.capped_shown.contains(&path);
+                if !takes && !held_here && !known {
                     return row;
                 }
                 if !self.notes.read(cx).has_below(&path, after + 1) {
                     return row;
                 }
                 let available = self.commentable_lines(&path);
-                let below =
-                    self.notes.update(cx, |notes, cx| notes.below(&path, after + 1, window, available, !takes, cx));
+                let below = self
+                    .notes
+                    .update(cx, |notes, cx| notes.below(&path, after + 1, window, available, !takes && !known, cx));
                 if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }

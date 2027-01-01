@@ -328,10 +328,15 @@ impl Notes {
         self.draft_held && self.draft.as_ref().is_some_and(|draft| !draft.text(cx).trim().is_empty())
     }
 
-    /// Is the held note hosted below this path and line?
-    pub fn has_held_draft_at(&self, path: &Path, line: u32, cx: &App) -> bool {
-        self.has_held_draft(cx)
+    /// Is an open held field hosted below this path and line? Its text may still be empty.
+    pub fn has_held_draft_at(&self, path: &Path, line: u32) -> bool {
+        self.draft_held
             && self.draft.as_ref().is_some_and(|draft| draft.lines.path == path && *draft.lines.range().end() == line)
+    }
+
+    /// Is any draft open and held while its staged row is looked up? Its text may still be empty.
+    pub fn is_holding_draft(&self) -> bool {
+        self.draft_held && self.draft.is_some()
     }
 
     /// Starts a selection or extends the open field with Shift.
@@ -493,7 +498,12 @@ impl Notes {
     /// Makes a note of what is in the field, if there is something. A held note is saved marked unverified so leaving
     /// never drops its text.
     pub fn keep_draft(&mut self, cx: &mut App) {
-        self.save_draft(self.draft_held, cx);
+        self.keep_draft_as(self.draft_held, cx);
+    }
+
+    /// Keeps the field as a note with the given checked state, also when it was held.
+    pub fn keep_draft_as(&mut self, unverified: bool, cx: &mut App) {
+        self.save_draft(unverified, cx);
         self.draft_held = false;
     }
 

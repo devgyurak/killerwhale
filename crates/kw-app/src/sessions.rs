@@ -49,6 +49,8 @@ struct Live {
     paste_before: Draft,
     /// What the user typed while the reserved paste was in flight, to roll back a rejected paste.
     typed_during: Vec<u8>,
+    /// Ctrl-C arrived while the reserved paste was in flight, so a partial result leaves the line cleared.
+    paste_cancelled: bool,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
     /// Somebody has ended it before the daemon did.
@@ -404,6 +406,7 @@ impl Sessions {
                             unknown: false,
                             paste_before: Draft::default(),
                             typed_during: Vec::new(),
+                            paste_cancelled: false,
                             folder,
                             is_stopped: false,
                         },
@@ -671,10 +674,14 @@ impl Sessions {
         }
         if only_if.is_none() && live.pasting {
             live.typed_during.extend_from_slice(bytes);
+            live.paste_cancelled |= is_ctrl_c(bytes);
         }
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
+        if only_if.is_none() && is_ctrl_c(bytes) {
+            draft.forget_text();
+        }
         if was_empty && is_answer {
             draft.forget_text();
         }
@@ -744,6 +751,7 @@ impl Sessions {
             live.pasting = true;
             live.paste_before = draft.clone();
             live.typed_during.clear();
+            live.paste_cancelled = false;
             let mut reserved = draft;
             reserved.type_in(bytes);
             if reserved == Draft::default() {
@@ -765,12 +773,14 @@ impl Sessions {
         live.pasting = false;
         let rejected = matches!(outcome, Some(Ok(Delivered::Rejected)) | Some(Err(TerminalError::InputFull)));
         if matches!(outcome, None | Some(Ok(Delivered::Partial))) {
-            live.unknown = true;
+            live.unknown = !live.paste_cancelled;
+            live.paste_cancelled = false;
             live.paste_before = Draft::default();
             live.typed_during.clear();
             return Ok(Paste::Partial);
         }
         if rejected {
+            live.paste_cancelled = false;
             let mut back = std::mem::take(&mut live.paste_before);
             let during = std::mem::take(&mut live.typed_during);
             back.type_in(&during);
@@ -782,11 +792,13 @@ impl Sessions {
             return Ok(Paste::Rejected);
         }
         if let Some(Err(e)) = outcome {
+            live.paste_cancelled = false;
             live.paste_before = Draft::default();
             live.typed_during.clear();
             return Err(e);
         }
         live.typed += 1;
+        live.paste_cancelled = false;
         live.paste_before = Draft::default();
         live.typed_during.clear();
         drop(table);
@@ -889,21 +901,37 @@ impl Sessions {
     /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup. The input
     /// guard is held through the final check and termination so typing started meanwhile is not cut off.
     pub fn close_terminal_untouched(&self, id: &SessionId) -> Result<(), Failure> {
-        let terminal = {
+        let (terminal, typed) = {
             let table = self.table();
             let Some(live) = table.live.get(id) else {
                 drop(table);
                 return self.close_terminal(id, false);
             };
             let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
-            let terminal = live.terminal.clone();
-            if typed || !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+            (live.terminal.clone(), typed)
+        };
+        let is_untouched = |table: &Table, terminal: &Arc<dyn Terminal>| {
+            let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                return false;
+            };
+            live.typed == 0
+                && !live.pasting
+                && !live.unknown
+                && !table.drafts.get(id).is_some_and(|draft| !draft.is_empty())
+        };
+        let Some(leader) = terminal.leader() else {
+            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+        };
+        if typed || !self.is_idle(leader) {
+            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+        }
+        {
+            let table = self.table();
+            if !is_untouched(&table, &terminal) {
                 return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
             }
             terminal.terminate();
-            terminal
-        };
-        let _ = terminal;
+        }
         self.await_end(id);
         self.forget(id)
     }
