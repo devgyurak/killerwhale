@@ -169,9 +169,12 @@ const CPP: &str = r#"
 (declaration declarator: (attributed_declarator (identifier) @name)) @decl
 (declaration declarator: (init_declarator declarator: (structured_binding_declarator (identifier) @name))) @decl
 (declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name)))) @decl
+(declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (array_declarator declarator: (identifier) @name))))) @decl
 (declaration declarator: (init_declarator declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name))))) @decl
 (type_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (type_identifier) @name)))) @decl
+(type_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (array_declarator declarator: (type_identifier) @name))))) @decl
 (type_definition declarator: (function_declarator declarator: (type_identifier) @name)) @decl
+(declaration declarator: (qualified_identifier scope: (namespace_identifier) name: (pointer_type_declarator declarator: (type_identifier) @name))) @decl
 (operator_cast) @decl
 (function_declarator declarator: (operator_name) @name) @decl
 (function_declarator declarator: (qualified_identifier name: (operator_name) @name)) @decl
@@ -190,6 +193,8 @@ const CPP: &str = r#"
 (field_declaration declarator: (pointer_declarator declarator: (array_declarator declarator: (field_identifier) @field))) @decl
 (field_declaration declarator: (array_declarator declarator: (array_declarator declarator: (field_identifier) @field))) @decl
 (field_declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (field_identifier) @field)))) @decl
+(field_declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (array_declarator declarator: (field_identifier) @field))))) @decl
+(field_declaration (ERROR) (bitfield_clause (pointer_expression argument: (subscript_expression argument: (identifier) @field)))) @decl
 "#;
 
 const CSHARP: &str = r#"
@@ -898,6 +903,11 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
     let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<MacroBlank>| -> Result<(), Stuck> {
         if let [before, middle] = recent.as_slice() {
+            let before_keyword =
+                matches!(middle.text.as_str(), "class" | "struct" | "union" | "enum" | "namespace" | "template");
+            if before_keyword && word_macro(&before.text) && !before.in_directive && middle.gap_before {
+                blanks.push(MacroBlank { range: before.start..before.end, in_head: false, enum_head: false });
+            }
             let in_head = matches!(before.text.as_str(), "class" | "struct" | "union" | "enum") && middle.gap_before;
             let definition_like = matches!(next_significant(rope, word.end, limit)?, Some('{' | ':'));
             let head_name = if before.text == "enum" {
@@ -1265,6 +1275,14 @@ fn collect(
             continue;
         }
         if language == Language::Cpp
+            && decl.kind() == "field_declaration"
+            && node.kind() == "field_identifier"
+            && decl.has_error()
+            && text_of(rope, node.end_byte()..node.end_byte().saturating_add(2).min(rope.len())) == "::"
+        {
+            continue;
+        }
+        if language == Language::Cpp
             && decl.kind() == "declaration"
             && ancestor(decl, &["function_definition", "compound_statement", "lambda_expression"]).is_some()
         {
@@ -1620,10 +1638,18 @@ fn heading_end(decl: Node<'_>) -> usize {
 /// A fingerprint of the declaration's heading with whitespace between tokens made one, without its body or
 /// initializer. Whitespace inside string, character, and other literal tokens stays part of the fingerprint.
 fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'_>) -> Result<String, Stuck> {
+    let field_holder = match (language, decl.kind()) {
+        (Language::Java, "variable_declarator") => ancestor(decl, &["field_declaration", "constant_declaration"]),
+        (Language::CSharp, "variable_declarator") => ancestor(decl, &["field_declaration", "event_field_declaration"]),
+        (Language::Php, "property_element") => ancestor(decl, &["property_declaration"]),
+        _ => None,
+    };
     let (root, start, end) =
         if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
             let holder = owner(language, decl);
             (holder, holder.start_byte(), decl.end_byte().min(rope.len()))
+        } else if let Some(holder) = field_holder {
+            (holder, holder.start_byte(), heading_end(decl).min(rope.len()))
         } else if decl.kind() == "variable_declarator" {
             let end = decl
                 .child_by_field_name("value")
@@ -3792,5 +3818,70 @@ mod tests {
                 "  value:Property",
             ]
         );
+    }
+
+    #[test]
+    fn given_cpp_macro_before_type_head_at_start_when_reading_then_the_type_is_read() {
+        // Given
+        let cases = [
+            "MY_EXPORT struct Foo { int x; };\n",
+            "// license\nMY_EXPORT class Foo { void f(); };\n",
+            "MY_API enum class Color { Red };\n",
+            "MY_API namespace N { int x; }\n",
+            "MY_API template<class T> T value();\n",
+        ];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|code| outline_of("start.hpp", code)).collect();
+
+        // Then
+        assert!(outlines[0].symbols.iter().any(|symbol| symbol.name == "Foo"));
+        assert!(outlines[1].symbols.iter().any(|symbol| symbol.name == "Foo"));
+        assert!(outlines[2].symbols.iter().any(|symbol| symbol.name == "Color"));
+        assert!(outlines[3].symbols.iter().any(|symbol| symbol.name == "N"));
+        assert!(outlines[4].symbols.iter().any(|symbol| symbol.name == "value"), "{:?}", names(&outlines[4]));
+    }
+
+    #[test]
+    fn given_field_or_property_type_when_it_changes_then_identity_is_not_kept() {
+        // Given
+        let cases = [
+            ("Field.java", "class A { int count = 0; }\n", "class A { long count = 0; }\n", "count"),
+            ("Field.cs", "class A { int count = 0; }\n", "class A { long count = 0; }\n", "count"),
+            (
+                "field.php",
+                "<?php class A { public int $count = 0; }\n",
+                "<?php class A { public string $count = 0; }\n",
+                "$count",
+            ),
+        ];
+
+        // When
+        let kept: Vec<_> = cases
+            .iter()
+            .map(|(path, before, after, name)| {
+                let old = outline_of(path, before);
+                let at = old.symbols.iter().position(|symbol| symbol.name == *name);
+                let wanted = at.and_then(|at| old.identity(at));
+                let new = outline_of(path, after);
+                wanted.and_then(|identity| new.find_after_change(&identity))
+            })
+            .collect();
+
+        // Then
+        assert_eq!(kept, [None, None, None]);
+    }
+
+    #[test]
+    fn given_cpp_function_pointer_and_member_pointer_arrays_when_reading_then_they_are_listed() {
+        // Given
+        let code =
+            "int (*fps[2])(int);\ntypedef int (*FnArray[2])(int);\nint A::*ptr;\nclass A { int A::*ptrs[2]; };\n";
+
+        // When
+        let outline = outline_of("arrays.hpp", code);
+
+        // Then
+        assert_eq!(names(&outline), ["fps:Variable", "FnArray:Type", "ptr:Variable", "A:Class", " ptrs:Property"]);
     }
 }
