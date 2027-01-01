@@ -1174,3 +1174,52 @@ fn given_unstable_program_report_when_the_after_group_is_the_agents_then_it_rece
     let after = s.sessions.agents().get(&agent.id).unwrap();
     assert_eq!(after.status.activity, Activity::NeedsYou(Need::Permission));
 }
+
+fn agent_in_front(s: &Setup) -> (kw_core::id::SessionId, kw_core::agent::Agent) {
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_app"))));
+    let agent = s.sessions.agents().all().remove(0);
+    (session.id, agent)
+}
+
+#[test]
+fn given_foreground_changed_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup();
+    let (session, agent) = agent_in_front(&s);
+    let input = s.sessions.input(&session).unwrap();
+    let front = input.foreground().unwrap();
+    let typed = input.typing_count();
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+
+    // When
+    let pasted = input.paste_untouched(&agent.id, front, typed, b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
+    assert!(s.terminals.typed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn given_foreground_changed_before_submit_when_submitting_a_review_note_then_no_enter_is_pressed() {
+    // Given
+    let s = setup();
+    let (session, agent) = agent_in_front(&s);
+    let input = s.sessions.input(&session).unwrap();
+    let front = input.foreground().unwrap();
+    let untouched = input.typing_count() + 1;
+    assert!(input.paste_untouched(&agent.id, front, untouched - 1, b"review").unwrap());
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    let before = s.terminals.typed.lock().unwrap().clone();
+
+    // When
+    let submitted =
+        input.submit_untouched(&agent.id, front, untouched, |line| line.len() == Some(b"review".len())).unwrap();
+
+    // Then
+    assert!(!submitted);
+    assert_eq!(*s.terminals.typed.lock().unwrap(), before);
+}

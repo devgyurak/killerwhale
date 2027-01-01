@@ -114,8 +114,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Enter while editing a collected note | Saves instead of sending. A collected note might be sent by accident while it is being polished |
 | An editor opened on a saved note | It remembers the version it began with. Closing it unchanged writes nothing, and a changed text whose note was saved meanwhile becomes a separate note, so no edit is lost |
 | An open note when its file changes | Its lines follow the one refresh between common first and last lines, as Orca remaps a draft; when no line is left, the file leaves the list, or its line is no longer shown, its text becomes a note |
-| A review note sent to an agent | Only when the agent is still in the note's worktree and its input line holds no text, so a note never joins a half-written prompt and a moved agent gets nothing |
-| Starting an unavailable agent | With notes, refused before a terminal starts when not installed; after starting, the daemon waits up to ten seconds for a live harness of the requested kind in the expected worktree. Another worktree, another agent, or an unverifiable process look keeps the notes and the terminal; only a verified absence ends the terminal and keeps the notes |
+| A review note sent to an agent | Only when the agent's live folder still resolves to the note's worktree, it is the foreground process at paste and Enter, and its input line holds no text, so a note never joins a half-written prompt and a moved agent or another foreground process gets nothing |
+| Starting an unavailable agent | With notes, refused before a terminal starts when not installed in the launch folder, and launched without the notes as an argument. After up to ten seconds a live harness of the requested kind in the expected worktree gets the notes through the guarded review path. Another worktree, another agent, a may-be-asking agent, or an unverifiable process look keeps the notes and the terminal; only a verified absence ends an idle terminal and keeps the notes, while a busy terminal stays |
 
 ## Window
 

@@ -129,11 +129,15 @@ fn saves_note(request: &Request, text: &str) -> bool {
 }
 
 fn launches_note(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn starts_agent(request: &Request) -> bool {
-    matches!(request, Request::StartAgent(_) | Request::StartAgentWithNotes(_))
+    matches!(request, Request::StartAgentWithNotes(_))
+}
+
+fn starts_agent_without_notes(request: &Request) -> bool {
+    matches!(request, Request::StartAgent(_))
 }
 
 fn sends_note(request: &Request) -> bool {
@@ -263,6 +267,41 @@ fn capped_staged(hidden: bool) -> Desk {
     desk
 }
 
+fn capped_staged_with(hidden: Arc<AtomicBool>, fail_once: Arc<AtomicBool>) -> Desk {
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 1, 0);
+    let listed = WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged.clone()],
+        left_out: 5,
+        ..WorkingTree::default()
+    };
+    let exact_staged = staged.clone();
+    let mut desk =
+        desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy(), move |request| match request {
+            Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(listed.clone())))),
+            Request::Look { look: Look::Versions { path, .. }, .. } => {
+                Some(Ok(Reply::Versions(Box::new(capped_versions(path)))))
+            }
+            Request::Look { look: Look::ChangesAtMany { .. }, .. } => {
+                if fail_once.swap(false, Ordering::SeqCst) {
+                    return Some(Err(Failure::new(FailureKind::Unavailable, "the exact entries are not there")));
+                }
+                let mut files = vec![exact_staged.clone()];
+                if hidden.load(Ordering::SeqCst) {
+                    files.push(file(CAPPED, Area::Changes, ChangeKind::Modified, 1, 0));
+                }
+                Some(Ok(Reply::WorkingTree(Box::new(WorkingTree { files, ..WorkingTree::default() }))))
+            }
+            _ => None,
+        });
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    desk.settle();
+    desk
+}
+
 fn place_staged_when_ready(desk: &mut Desk, path: &str, line: u32) -> (f32, f32) {
     let view = shown(desk);
     let mut found = None;
@@ -279,6 +318,19 @@ fn wait_for_exact_entries(desk: &mut Desk) {
     });
     desk.settle();
     desk.cx.run_until_parked();
+}
+
+const COLLAPSE: &str = "docs/collapse.txt";
+
+fn collapse_versions(path: &Path) -> Versions {
+    if path == Path::new(COLLAPSE) {
+        Versions {
+            before: Content::Text("a\nb\nc\nd\nfive old\nsix old\nseven\neight\n".to_owned()),
+            after: Content::Text("a\nb\nc\nd\nfive new\nseven\neight\n".to_owned()),
+        }
+    } else {
+        versions(path)
+    }
 }
 
 const GAP_REFRESH: &str = "docs/gap-refresh.txt";
@@ -318,7 +370,7 @@ fn emptying_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + S
 }
 
 fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
-    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
+    matches!(request, Request::StartAgentWithNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
 }
 
 const GAP: &str = "docs/gap.md";
@@ -1410,7 +1462,7 @@ fn given_note_on_its_way_when_starting_another_agent_then_the_note_is_not_told_t
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
-    desk.asked("the launch", starts_agent);
+    desk.asked("the launch", starts_agent_without_notes);
     let launched = {
         let requests = desk.daemon.requests.lock().unwrap();
         first_launch_prompt(&requests)
@@ -1998,4 +2050,154 @@ fn given_capped_list_when_only_staged_entry_exists_then_staged_line_takes_a_note
 
     // Then
     assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into() }]);
+}
+
+#[test]
+fn given_capped_exact_lookup_failed_when_polling_again_then_the_staged_row_takes_a_note() {
+    // Given
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    let view = shown(&mut desk);
+
+    // When
+    let before = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }));
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    wait_for(&mut desk.cx, "the retried exact lookup", |_| {
+        desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })) > before
+    });
+    desk.settle();
+    desk.cx.run_until_parked();
+    click_at(&mut desk, one, false);
+    desk.write("Staged note");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into() }]);
+}
+
+#[test]
+fn given_capped_hidden_entry_when_poll_finds_it_then_the_staged_line_takes_no_note() {
+    // Given
+    let hidden = Arc::new(AtomicBool::new(false));
+    let mut desk = capped_staged_with(hidden.clone(), Arc::new(AtomicBool::new(false)));
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+    assert_eq!(shown(&mut desk).read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), Some(String::new()));
+    desk.press("escape", "escape");
+    let view = shown(&mut desk);
+
+    // When
+    hidden.store(true, Ordering::SeqCst);
+    let before = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }));
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    wait_for(&mut desk.cx, "the revalidated exact lookup", |_| {
+        desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })) > before
+    });
+    desk.settle();
+    desk.cx.run_until_parked();
+    click_at(&mut desk, one, false);
+
+    // Then
+    assert_eq!(shown(&mut desk).read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), None);
+}
+
+#[allow(clippy::type_complexity, reason = "test answers for two exact-lookup replies")]
+fn superseded_exact_answers(
+    listed: WorkingTree,
+    staged: ChangedFile,
+    waiting: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    first: Arc<AtomicBool>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(listed.clone())))),
+        Request::Look { look: Look::Versions { path, .. }, .. } => {
+            Some(Ok(Reply::Versions(Box::new(capped_versions(path)))))
+        }
+        Request::Look { look: Look::ChangesAtMany { .. }, .. } => {
+            if first.swap(false, Ordering::SeqCst) {
+                waiting.lock().unwrap().recv().unwrap();
+                let files = vec![staged.clone()];
+                Some(Ok(Reply::WorkingTree(Box::new(WorkingTree { files, ..WorkingTree::default() }))))
+            } else {
+                let files = vec![staged.clone(), file(CAPPED, Area::Changes, ChangeKind::Modified, 1, 0)];
+                Some(Ok(Reply::WorkingTree(Box::new(WorkingTree { files, ..WorkingTree::default() }))))
+            }
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn given_a_superseded_clean_exact_lookup_when_it_answers_late_then_it_does_not_allow_a_note() {
+    // Given
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 1, 0);
+    let listed = WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged.clone()],
+        left_out: 5,
+        ..WorkingTree::default()
+    };
+    let (gate, waiting) = std::sync::mpsc::channel();
+    let waiting = Arc::new(Mutex::new(waiting));
+    let first = Arc::new(AtomicBool::new(true));
+    let answer = superseded_exact_answers(listed.clone(), staged, waiting, first);
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy(), answer);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    review(&mut desk);
+    let view = shown(&mut desk);
+    desk.asked("the first exact lookup", |request| {
+        matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })
+    });
+    let newer = Arc::new(listed);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&newer, cx));
+    desk.asked("the second exact lookup", |request| {
+        matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })
+    });
+    // Let the second reply settle before the superseded first one arrives.
+    desk.settle();
+    gate.send(()).unwrap();
+    desk.settle();
+    desk.cx.run_until_parked();
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+
+    // Then
+    assert_eq!(view.read_with(&desk.cx, |review, cx| review.note_draft_text(cx)), None);
+}
+
+#[rstest]
+#[case::one_column(false)]
+#[case::side_by_side(true)]
+fn given_collapsed_removed_lines_between_new_lines_when_dragging_across_them_then_the_range_stops_the_same(
+    #[case] is_split: bool,
+) {
+    // Given
+    let mut desk = changed_with(
+        selected("ws_2"),
+        vec![file(COLLAPSE, Area::Changes, ChangeKind::Modified, 1, 1)],
+        collapse_versions,
+        Arc::new(|_| None),
+    );
+    apply_shape(&mut desk, is_split, false);
+    review(&mut desk);
+    let (five, six) = (place_when_ready(&mut desk, COLLAPSE, 5), place_when_ready(&mut desk, COLLAPSE, 6));
+
+    // When
+    drag_through(&mut desk, five, &[six]);
+    desk.write("Stops");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: COLLAPSE.into(), first: 5, last: 5, text: "Stops".into() }]);
 }

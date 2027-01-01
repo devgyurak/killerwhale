@@ -99,7 +99,7 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 ## Starting
 
 - `kw agent start` runs the agent from the login shell, so it is found the way the user finds it, and leaves a shell behind when it ends.
-- An agent that is to carry notes is refused before a terminal starts when it is not installed or the login shell cannot find it now. After it starts, the daemon waits up to ten seconds for a live instance of the requested harness in the expected worktree before it counts as started. A harness in another worktree, another agent in its place, or a look that cannot be verified keeps both the notes and the terminal; only a verified absence ends the terminal, keeping the notes.
+- An agent that is to carry notes is refused before a terminal starts when it is not installed or the login shell cannot find it in the folder it would start in. It starts without the notes as its launch argument. After it starts, the daemon waits up to ten seconds for a live instance of the requested harness in the expected worktree and then sends the notes through the guarded review-note path. A harness in another worktree, another agent in its place, an agent that may be asking something, or a look that cannot be verified keeps both the notes and the terminal; only a verified absence ends an idle terminal, keeping the notes, while a terminal with live work stays.
 - The prompt is an argument and never part of a script.
 - The shell gets the command with `-lic`, so a startup file that replaces the shell (`exec tmux`) loses the agent.
 - `kw` waits up to 10 seconds for the agent and warns when none appears.
@@ -161,8 +161,8 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
-- A review note is typed only into an agent that is still in the worktree the note belongs to and on whose input line nothing is written, so it is never joined with somebody's unfinished prompt or sent after the agent moved elsewhere. The input line is checked and the paste written under the same lock, and `--unsure` still allows an agent whose question cannot be ruled out while keeping the empty line and worktree checks.
-- Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
+- A review note is typed only into an agent whose live folder still resolves to the worktree the note belongs to and on whose input line nothing is written, so it is never joined with somebody's unfinished prompt or sent after the agent moved elsewhere. The live folder, the agent's foreground process group, and the empty line are checked under the same lock that writes the paste and, before Enter, again; `--unsure` still allows an agent whose question cannot be ruled out while keeping the empty line, live worktree, and foreground checks.
+- Both are checked again between the paste and Enter, and both go to the same run of the terminal and the same foreground process: when it was restarted or another process came in front in between, Enter is not pressed and the later keys are not typed.
 - Enter does not wait behind text that the terminal has not taken yet. What the system holds for the program, such as one short line, counts as taken, because nobody is told when that was read. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 
 ### Agents that may be asking something

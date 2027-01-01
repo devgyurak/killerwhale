@@ -866,6 +866,87 @@ fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal
 }
 
 #[test]
+fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_terminal_and_notes_are_kept() {
+    // Given
+    let world = World::new();
+    world.tool("claude", "#!/bin/sh\nexec sleep 600\n");
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("not idle") && refused.contains("terminal were kept"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let sessions = state["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0]["state"].to_string().contains("running"), "{sessions:?}");
+}
+
+#[test]
+fn given_notes_for_agent_that_is_only_found_in_the_start_folder_when_starting_it_then_they_arrive_after_verification() {
+    // Given
+    let world = World::new();
+    world.kw("app/packages/web", &["project", "add"]);
+    let only = world.path("only-here");
+    std::fs::create_dir_all(&only).unwrap();
+    let script = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-notes","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '%s' "$*" > "$HOME/args"
+tell SessionStart
+echo "agent in $(pwd)"
+while read -r line; do
+    tell UserPromptSubmit
+    echo "working on the note"
+    tell Stop
+done
+"#;
+    support::write_program(&only.join("claude"), script);
+    std::fs::write(world.path(".profile"), "case \"$PWD\" in */packages/web) PATH=\"$HOME/only-here:$PATH\";; esac\n")
+        .unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app/packages/web")),
+        workspace: None,
+        prompt: Some(
+            r#"File: docs/notes.md
+Line: 3
+User comment: "fix it""#
+                .into(),
+        ),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let reply = world.client().request(&Request::StartAgentWithNotes(new)).unwrap();
+    let kw_app::api::Reply::Session(session) = reply else { panic!("unexpected answer: {reply:?}") };
+
+    // Then
+    world.until_shown(session.id.as_str(), "working on the note");
+    let args = std::fs::read_to_string(world.path("args")).unwrap();
+    assert!(!args.contains("fix it"), "{args}");
+    let screen = world.kw("", &["terminal", "read", session.id.as_str()]);
+    assert!(
+        screen.contains("agent in") && screen.contains(world.path("app/packages/web").to_str().unwrap()),
+        "{screen}"
+    );
+    assert!(screen.contains("User comment") || screen.contains("fix it"), "{screen}");
+}
+
+#[test]
 fn given_startup_file_that_replaces_the_shell_when_starting_an_agent_then_the_user_is_warned() {
     // Given
     let world = World::with_agent();

@@ -85,9 +85,14 @@ impl LoginShell {
 
     /// Runs a script without a terminal. `script` is for POSIX shells, `fish` for fish.
     pub(crate) fn script(&self, script: &str, fish: &str, arguments: &[&str]) -> Command {
+        self.script_in(&self.home, script, fish, arguments)
+    }
+
+    /// The same, starting in `dir`.
+    pub(crate) fn script_in(&self, dir: &Path, script: &str, fish: &str, arguments: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         command.env_clear().envs(inherited(std::env::vars_os(), is_basic));
-        command.env("HOME", &self.home).current_dir(&self.home);
+        command.env("HOME", &self.home).current_dir(dir);
         if self.name() == "fish" {
             command.args(["-lic", fish]).args(arguments);
         } else {

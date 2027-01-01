@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +12,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::ports::TerminalNotice;
-use kw_app::prompts::{Manner, Prompts};
+use kw_app::prompts::{Manner, Prompts, Where};
 use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
 use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
@@ -31,6 +32,20 @@ struct Setup {
     processes: Arc<FakeProcesses>,
     clock: Arc<SetClock>,
     agent: AgentId,
+}
+
+fn app_owner(dir: &Path) -> Option<WorkspaceId> {
+    if dir.starts_with("/w/app") {
+        Some(WorkspaceId::new("ws_app"))
+    } else if dir.starts_with("/w/other") {
+        Some(WorkspaceId::new("ws_other"))
+    } else {
+        None
+    }
+}
+
+fn in_worktree<'a>(workspace: &'a WorkspaceId, owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>) -> Option<Where<'a>> {
+    Some(Where { workspace, owner })
 }
 
 fn report(sessions: &Sessions, event: &str) {
@@ -584,7 +599,7 @@ fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_the
 
     // When
     let sent = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
         .map_err(|e| Failure::from(e).message);
 
     // Then
@@ -602,7 +617,7 @@ fn given_text_on_the_agents_line_when_sending_a_review_note_then_neither_text_is
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -619,7 +634,7 @@ fn given_agent_moved_to_another_worktree_when_sending_a_review_note_then_nothing
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&other), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&other, &app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -636,14 +651,50 @@ fn given_unknown_agent_when_sending_an_unsure_review_note_then_it_is_typed_on_an
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
     let sent = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), true)
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), true)
         .map_err(|e| Failure::from(e).message);
 
     // Then
     assert!(refused.contains("has not told what it is doing"), "{refused}");
     assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_process_in_another_folder_than_the_recorded_worktree_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "/w/other/packages");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_whose_folder_cannot_be_verified_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, &app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
 }

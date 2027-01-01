@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,13 @@ impl Manner {
     }
 }
 
+/// The worktree a review note belongs to, and how the current folder of a live process is resolved to its owner.
+#[derive(Clone, Copy)]
+pub struct Where<'a> {
+    pub workspace: &'a WorkspaceId,
+    pub owner: &'a dyn Fn(&Path) -> Option<WorkspaceId>,
+}
+
 const UNWANTED: &str = "it is not wanted any more";
 
 struct Turn<'a> {
@@ -103,16 +111,18 @@ fn ready(
     sessions: &Arc<Sessions>,
     id: &AgentId,
     manner: Manner,
-    workspace: Option<&WorkspaceId>,
-) -> Result<(Agent, TerminalInput), Failure> {
+    place: Option<Where<'_>>,
+) -> Result<(Agent, TerminalInput, u32), Failure> {
     let agents = sessions.agents();
     let agent = agents.get(id)?;
     let conflict = |message: &str| Failure::new(FailureKind::Conflict, format!("agent {id} {message}"));
     if !agent.is_alive() {
         return Err(conflict("has ended"));
     }
-    if workspace.is_some_and(|expected| agent.workspace.as_ref() != Some(expected)) {
-        return Err(conflict("belongs to another worktree now"));
+    if let Some(place) = place
+        && agents.live_workspace(&agent, place.owner).as_ref() != Some(place.workspace)
+    {
+        return Err(conflict("belongs to another worktree now, or where it works cannot be told"));
     }
     let session = agent.session.clone().ok_or_else(|| conflict("runs in another terminal application"))?;
     match agent.status.activity {
@@ -125,10 +135,12 @@ fn ready(
     }
     // What was looked at and what is typed into is the same run of the terminal, also if somebody restarts it now.
     let input = sessions.input(&session)?;
-    if !agents.is_in_front(&agent, input.foreground()) {
+    let front = input.foreground();
+    if !agents.is_in_front(&agent, front) {
         return Err(conflict("is not in front in its terminal; it may be suspended"));
     }
-    Ok((agent, input))
+    let front = front.ok_or_else(|| conflict("is not in front in its terminal; it may be suspended"))?;
+    Ok((agent, input, front))
 }
 
 /// Same, before anything is typed.
@@ -136,9 +148,9 @@ fn free(
     sessions: &Arc<Sessions>,
     id: &AgentId,
     manner: Manner,
-    workspace: Option<&WorkspaceId>,
-) -> Result<(Agent, TerminalInput), Failure> {
-    let (agent, input) = ready(sessions, id, manner, workspace)?;
+    place: Option<Where<'_>>,
+) -> Result<(Agent, TerminalInput, u32), Failure> {
+    let (agent, input, front) = ready(sessions, id, manner, place)?;
     let rests = matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting | Manner::Seen => !rests,
@@ -151,7 +163,7 @@ fn free(
         let state = if manner == Manner::Working { "does not work" } else { "is busy" };
         return Err(Failure::new(FailureKind::Conflict, format!("agent {id} {state}, or somebody is typing there")));
     }
-    Ok((agent, input))
+    Ok((agent, input, front))
 }
 
 impl Prompts {
@@ -177,17 +189,17 @@ impl Prompts {
         self.send_while(sessions, id, text, manner, || Some(()))
     }
 
-    /// Types a review note only into an agent that is still in its worktree and on an empty input line.
+    /// Types a review note only into an agent whose live folder is still in its worktree and on an empty input line.
     pub fn send_review(
         &self,
         sessions: &Arc<Sessions>,
         id: &AgentId,
         text: &str,
-        workspace: Option<&WorkspaceId>,
+        place: Option<Where<'_>>,
         unsure: bool,
     ) -> Result<(), Unsent> {
         let manner = if unsure { Manner::ReviewUnsure } else { Manner::Review };
-        self.send_while_where(sessions, id, text, manner, workspace, || Some(()))
+        self.send_while_where(sessions, id, text, manner, place, || Some(()))
     }
 
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
@@ -209,22 +221,21 @@ impl Prompts {
         id: &AgentId,
         text: &str,
         manner: Manner,
-        workspace: Option<&WorkspaceId>,
+        place: Option<Where<'_>>,
         wanted: impl Fn() -> Option<W>,
     ) -> Result<(), Unsent> {
         let not_typed = |failure| Unsent { failure, text: Text::NotTyped };
-        let _turn =
-            self.turn(free(sessions, id, manner, workspace).map_err(not_typed)?.1.session()).map_err(not_typed)?;
+        let _turn = self.turn(free(sessions, id, manner, place).map_err(not_typed)?.1.session()).map_err(not_typed)?;
         let bytes = paste(text);
         let mut own = Draft::default();
         own.type_in(&bytes);
         let Some(permit) = wanted() else { return Err(not_typed(Failure::new(FailureKind::Conflict, UNWANTED))) };
         // After `wanted`, which can take long: the agent may ask something since.
-        let (_, input) = free(sessions, id, manner, workspace).map_err(not_typed)?;
+        let (_, input, front) = free(sessions, id, manner, place).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
         if manner.needs_free_line() {
-            let pasted = input.paste_untouched(id, untouched - 1, &bytes).map_err(not_typed)?;
+            let pasted = input.paste_untouched(id, front, untouched - 1, &bytes).map_err(not_typed)?;
             if !pasted {
                 return Err(not_typed(Failure::new(
                     FailureKind::Conflict,
@@ -248,7 +259,7 @@ impl Prompts {
         let agent = loop {
             let shown = input.output_count();
             let Some(permit) = wanted() else { return Err(conflict(UNWANTED)) };
-            let (agent, now) = ready(sessions, id, manner, workspace).map_err(typed)?;
+            let (agent, now, front) = ready(sessions, id, manner, place).map_err(typed)?;
             if !now.is_same_run(&input) {
                 return Err(conflict("the terminal was restarted"));
             }
@@ -257,7 +268,7 @@ impl Prompts {
             {
                 return Err(conflict("the agent has finished meanwhile"));
             }
-            match input.submit_untouched(id, untouched, |line| !has_news(shown) && is_ours(line)) {
+            match input.submit_untouched(id, front, untouched, |line| !has_news(shown) && is_ours(line)) {
                 Ok(true) => break agent,
                 Ok(false) if has_news(shown) && Instant::now() < until => drop(permit),
                 Ok(false) if has_news(shown) => {
@@ -265,9 +276,9 @@ impl Prompts {
                     return Err(Unsent { failure, text: Text::Unread });
                 }
                 Ok(false) => {
-                    // It may have begun to ask something just now.
-                    ready(sessions, id, manner, workspace).map_err(typed)?;
-                    return Err(conflict("somebody is typing there, too"));
+                    // It may have begun to ask something just now, or moved to another process.
+                    ready(sessions, id, manner, place).map_err(typed)?;
+                    return Err(conflict("somebody is typing there, too, or the agent is no longer in front"));
                 }
                 // It has not read all of the text yet. An Enter that waits behind it could not be taken back.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),
@@ -296,9 +307,12 @@ impl Prompts {
         };
         while let Some(permit) = is_silent().then(look).flatten()
             && is_silent()
-            && ready(sessions, id, manner, workspace).is_ok_and(|(_, now)| now.is_same_run(&input))
         {
-            match input.submit_untouched(id, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
+            let Ok((_, now, front)) = ready(sessions, id, manner, place) else { break };
+            if !now.is_same_run(&input) {
+                break;
+            }
+            match input.submit_untouched(id, front, untouched, |line| !has_news(shown.get()) && line.len() == Some(0)) {
                 Ok(false) if has_news(shown.get()) && Instant::now() < until => drop(permit),
                 // The program has not read since, so it has not lost the first one either.
                 Err(TerminalError::InputFull) if Instant::now() < until => drop(permit),

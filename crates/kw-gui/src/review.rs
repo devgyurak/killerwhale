@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_app::api::{Failure, Look, Reply, Request};
-use kw_core::diff::{Pair, Row, Whitespace};
+use kw_core::diff::{Pair, Row, Whitespace, side_by_side};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
 use kw_core::notes::Commentable;
@@ -152,6 +152,10 @@ pub struct Review {
     capped_checked: HashSet<PathBuf>,
     /// Staged paths known to have an unstaged entry outside the capped list.
     capped_newer: HashSet<PathBuf>,
+    /// Generation of the newest exact-entry lookup; replies from older rounds are ignored.
+    capped_generation: u64,
+    /// An exact-entry lookup is on its way.
+    capped_in_flight: bool,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -358,6 +362,8 @@ impl Review {
             commentable: HashMap::new(),
             capped_checked: HashSet::new(),
             capped_newer: HashSet::new(),
+            capped_generation: 0,
+            capped_in_flight: false,
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -435,6 +441,7 @@ impl Review {
                 if !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
                     self.refresh_pinned(cx);
                 }
+                self.verify_capped_staged(cx);
             }
         }
     }
@@ -463,6 +470,16 @@ impl Review {
         if !immutable && !self.extra.is_empty() {
             self.refresh_pinned(cx);
         }
+        self.verify_capped_staged(cx);
+    }
+
+    /// Forgets what was verified about hidden unstaged entries, and ignores any lookup on its way.
+    fn reset_capped(&mut self) {
+        self.capped_generation = self.capped_generation.wrapping_add(1);
+        self.capped_in_flight = false;
+        self.capped_checked.clear();
+        self.capped_newer.clear();
+        self.commentable.clear();
     }
 
     /// The working tree is like this now.
@@ -478,8 +495,7 @@ impl Review {
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
         if !is_first {
-            self.capped_checked.clear();
-            self.capped_newer.clear();
+            self.reset_capped();
         }
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
@@ -706,6 +722,7 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
+        self.reset_capped();
         // A jump that leads out of the comparison goes on waiting, and so does the reason why nothing opens.
         let leads_out = self.awaited.as_ref().is_some_and(|(path, ..)| !self.is_allowed(path));
         if !leads_out {
@@ -820,51 +837,78 @@ impl Review {
         cx.notify();
     }
 
-    /// Asks once for the exact entries of staged rows when the capped list may hide a newer unstaged one.
+    /// Asks for the exact entries of staged rows when the capped list may hide a newer unstaged one.
     fn verify_capped_staged(&mut self, cx: &mut Context<Self>) {
-        if !self.tree.as_ref().is_some_and(|tree| tree.left_out > 0) {
-            return;
-        }
-        let sections = self.sheet.sections();
-        let paths: Vec<PathBuf> = sections
-            .iter()
-            .filter(|section| {
-                section.file.area == Area::Staged
-                    && !sections
-                        .iter()
-                        .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
-            })
-            .map(|section| section.file.path.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .filter(|path| !self.capped_checked.contains(path))
-            .collect();
+        let capped = self.tree.as_ref().is_some_and(|tree| tree.left_out > 0);
+        let paths: Vec<PathBuf> = if capped {
+            let sections = self.sheet.sections();
+            sections
+                .iter()
+                .filter(|section| {
+                    section.file.area == Area::Staged
+                        && !sections
+                            .iter()
+                            .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
+                })
+                .map(|section| section.file.path.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         if paths.is_empty() {
+            if !self.capped_checked.is_empty() || !self.capped_newer.is_empty() || self.capped_in_flight {
+                self.reset_capped();
+                self.reconcile_draft(cx);
+                cx.notify();
+            }
             return;
         }
+        // Keep a verified row available to an open note until this lookup answers; new rows wait for it.
+        let draft_path = self.notes.read(cx).draft_end().map(|(path, _)| path);
+        let mut changed = false;
+        for path in &paths {
+            if draft_path.as_ref() != Some(path) {
+                changed |= self.capped_checked.remove(path);
+                changed |= self.capped_newer.remove(path);
+            }
+        }
+        if changed {
+            self.commentable.clear();
+            self.reconcile_draft(cx);
+        }
+        self.capped_generation = self.capped_generation.wrapping_add(1);
+        let generation = self.capped_generation;
+        self.capped_in_flight = true;
         let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
         let look = Look::ChangesAtMany { paths: paths.clone() };
         let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
         cx.spawn(async move |review, cx| {
-            let Ok(reply) = reply.recv().await else { return };
+            let reply = reply.recv().await;
             let _ = review.update(cx, |review, cx| {
-                let Ok(Reply::WorkingTree(tree)) = reply else { return };
+                if review.capped_generation != generation {
+                    return;
+                }
+                review.capped_in_flight = false;
+                let Ok(Ok(Reply::WorkingTree(tree))) = reply else {
+                    // The row stays unchecked and the next poll tries again.
+                    cx.notify();
+                    return;
+                };
                 let newer: HashSet<PathBuf> =
                     tree.files.into_iter().filter(|file| file.area == Area::Changes).map(|file| file.path).collect();
-                let mut changed = false;
                 for path in paths {
-                    changed |= review.capped_checked.insert(path.clone());
+                    review.capped_checked.insert(path.clone());
                     if newer.contains(&path) {
-                        changed |= review.capped_newer.insert(path);
+                        review.capped_newer.insert(path);
                     } else {
-                        changed |= review.capped_newer.remove(&path);
+                        review.capped_newer.remove(&path);
                     }
                 }
-                if changed {
-                    review.commentable.clear();
-                    review.reconcile_draft(cx);
-                    cx.notify();
-                }
+                review.commentable.clear();
+                review.reconcile_draft(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -944,6 +988,8 @@ impl Review {
                 _ => self.classes = None,
             }
         }
+        self.reset_capped();
+        self.verify_capped_staged(cx);
         cx.notify();
     }
 
@@ -1667,25 +1713,41 @@ impl Review {
             if self.sheet.sections()[section].file.path != path {
                 continue;
             }
-            let mut previous: Option<u32> = None;
-            let mut removed = false;
+            let mut rows = Vec::new();
+            let mut pairs = Vec::new();
+            let mut is_sides = false;
             for at in self.sheet.items(section) {
                 let Some(Item::Line(_, line)) = self.sheet.item(at) else { continue };
-                if let Some(after) = line.after() {
+                match line {
+                    Line::Inline(row) => rows.push(row),
+                    Line::Sides(pair) => {
+                        is_sides = true;
+                        pairs.push(pair);
+                    }
+                }
+            }
+            // Both renderings use the logical pairs, so a deletion-only row stops the same lines inline and side by side.
+            let pairs = if is_sides { pairs } else { side_by_side(&rows) };
+            let mut previous: Option<u32> = None;
+            let mut removed = false;
+            for pair in pairs {
+                let after = match pair {
+                    Pair::Same { after, .. } => Some(after),
+                    Pair::Changed { after, .. } => after,
+                    Pair::Folded { .. } => None,
+                };
+                if let Some(after) = after {
                     let number = after + 1;
-                    let replacement = matches!(line, Line::Inline(Row::Added(_)));
                     if let Some(prev) = previous
                         && number == prev.saturating_add(1)
                         && removed
-                        && !replacement
                     {
                         lines.stop_after(prev);
                     }
                     lines.insert(number);
                     previous = Some(number);
                     removed = false;
-                } else if matches!(line, Line::Inline(Row::Removed(_)) | Line::Sides(Pair::Changed { after: None, .. }))
-                {
+                } else if matches!(pair, Pair::Changed { after: None, .. }) {
                     removed = true;
                 }
             }

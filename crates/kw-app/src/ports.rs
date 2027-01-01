@@ -719,6 +719,8 @@ pub trait Processes: Send + Sync {
 pub trait AgentPrograms: Send + Sync {
     /// The ones the user's shell finds.
     fn installed(&self) -> Vec<AgentKind>;
+    /// The ones the user's shell finds when it starts in `dir`.
+    fn installed_in(&self, dir: &Path) -> Vec<AgentKind>;
     /// Command line that runs a program from the user's login shell, with everything the profile sets up, and leaves the
     /// user in that shell afterwards.
     fn in_shell(&self, command: &[String]) -> Vec<String>;

@@ -597,14 +597,14 @@ impl Sessions {
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         bytes: &[u8],
-        only_if: Option<(&AgentId, LineCheck<'_>)>,
+        only_if: Option<KeyCheck<'_>>,
     ) -> Result<bool, TerminalError> {
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
         let front = terminal.foreground();
         let target = self.agents.id_at(id, front);
-        let is_answer = match only_if {
+        let is_answer = match only_if.as_ref() {
             // Another one can be in the background of the same terminal, and ask something there.
-            Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
+            Some(guard) => self.agents.get(guard.agent).is_ok_and(|agent| agent.is_alive() && agent.is_asking()),
             None => {
                 target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
             }
@@ -615,8 +615,16 @@ impl Sessions {
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if only_if.is_some_and(|(_, allows)| is_answer || !allows(live, &draft)) {
-            return Ok(false);
+        if let Some(guard) = &only_if {
+            let now_front = terminal.foreground();
+            let bound = now_front.is_some_and(|now| now == guard.front)
+                && self
+                    .agents
+                    .get(guard.agent)
+                    .is_ok_and(|agent| agent.is_alive() && self.agents.is_in_front(&agent, now_front));
+            if is_answer || !bound || !(guard.allows)(live, &draft) {
+                return Ok(false);
+            }
         }
         match only_if {
             None => terminal.write(bytes)?,
@@ -653,18 +661,21 @@ impl Sessions {
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         agent: &AgentId,
+        front: u32,
         typed: u64,
         bytes: &[u8],
     ) -> Result<bool, TerminalError> {
-        let front = terminal.foreground();
-        let target = self.agents.id_at(id, front);
-        let is_answer = self.agents.get(agent).is_ok_and(|agent| agent.is_asking());
+        let target = self.agents.id_at(id, terminal.foreground());
         let mut table = self.table();
+        let now_front = terminal.foreground();
+        let bound = now_front == Some(front)
+            && self.agents.get(agent).is_ok_and(|agent| agent.is_alive() && self.agents.is_in_front(&agent, now_front));
+        let is_answer = self.agents.get(agent).is_ok_and(|agent| agent.is_alive() && agent.is_asking());
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if is_answer || live.typed != typed || !draft.is_empty() {
+        if !bound || is_answer || live.typed != typed || !draft.is_empty() {
             return Ok(false);
         }
         terminal.write(bytes)?;
@@ -1087,6 +1098,13 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
 /// Decides by the terminal and what is on its input line.
 type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
 
+struct KeyCheck<'a> {
+    agent: &'a AgentId,
+    /// Foreground process group checked before the key; the terminal must still have it in front.
+    front: u32,
+    allows: LineCheck<'a>,
+}
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -1100,9 +1118,10 @@ impl TerminalInput {
         self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
     }
 
-    /// Puts a prompt on the line only while it is still empty and nobody typed since `typed`.
-    pub fn paste_untouched(&self, agent: &AgentId, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
-        self.sessions.paste_untouched(&self.id, &self.terminal, agent, typed, bytes).map_err(terminal_failure)
+    /// Puts a prompt on the line only while `agent` is still the verified foreground process, it is still empty and
+    /// nobody typed since `typed`.
+    pub fn paste_untouched(&self, agent: &AgentId, front: u32, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
+        self.sessions.paste_untouched(&self.id, &self.terminal, agent, front, typed, bytes).map_err(terminal_failure)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -1147,11 +1166,13 @@ impl TerminalInput {
     pub fn submit_untouched(
         &self,
         agent: &AgentId,
+        front: u32,
         count: u64,
         line: impl Fn(&Draft) -> bool,
     ) -> Result<bool, TerminalError> {
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some((agent, &is_untouched)))
+        let guard = KeyCheck { agent, front, allows: &is_untouched };
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(guard))
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

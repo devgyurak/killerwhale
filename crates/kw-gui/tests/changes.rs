@@ -479,7 +479,7 @@ fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> 
 }
 
 fn starts(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn says(request: &Request, wanted: &str) -> bool {

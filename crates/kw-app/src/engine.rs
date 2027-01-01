@@ -46,7 +46,7 @@ use crate::ledger::Ledger;
 use crate::ports::{
     AgentPrograms, Attachment, ComputerUse, Files, Git, GitError, WatchError, WatchPaths, Watched, Watches,
 };
-use crate::prompts::{Manner, Prompts};
+use crate::prompts::{Manner, Prompts, Where};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
 use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
@@ -436,6 +436,11 @@ impl Engine {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
     }
 
+    /// Workspace of a live folder, or None when git cannot verify it or it belongs to none.
+    fn live_owner(&self, dir: &Path) -> Option<WorkspaceId> {
+        self.sure_owner_of(dir).ok().flatten().flatten().map(|workspace| workspace.id)
+    }
+
     /// None when git fails, which tells nothing about the folder.
     fn sure_owner_of(&self, dir: &Path) -> Result<Option<Option<Workspace>>, Failure> {
         let known = self.owner_of(dir)?;
@@ -558,16 +563,15 @@ impl Engine {
         )
     }
 
-    /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
-    fn create_session(
+    /// Folder and owning workspace where a terminal of `caller` would start.
+    fn launch_place(
         &self,
         caller: &Caller,
-        new: NewSession,
-        first: Option<Vec<String>>,
-        id: Option<SessionId>,
-    ) -> Result<Session, Failure> {
-        let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
-        let dir = match (new.dir, &given) {
+        dir: Option<PathBuf>,
+        workspace: Option<&WorkspaceId>,
+    ) -> Result<(PathBuf, Option<Workspace>), Failure> {
+        let given = workspace.map(|id| self.workspace(id)).transpose()?;
+        let dir = match (dir, &given) {
             (Some(dir), _) if dir.is_absolute() => dir,
             (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
                 Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
@@ -584,6 +588,18 @@ impl Engine {
             let message = format!("{} is not in the workspace {}", dir.as_path().display(), given.path);
             return Err(Failure::new(FailureKind::Conflict, message));
         }
+        Ok((dir, workspace))
+    }
+
+    /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
+    fn create_session(
+        &self,
+        caller: &Caller,
+        new: NewSession,
+        first: Option<Vec<String>>,
+        id: Option<SessionId>,
+    ) -> Result<Session, Failure> {
+        let (dir, workspace) = self.launch_place(caller, new.dir, new.workspace.as_ref())?;
         let session = self.sessions.create(NewTerminal {
             id,
             workspace: workspace.as_ref(),
@@ -621,14 +637,19 @@ impl Engine {
             return Err(still_runs(left));
         }
         let kind = new.kind;
-        if notes && !self.programs.installed().contains(&kind) {
-            return Err(Failure::new(
-                FailureKind::Unavailable,
-                format!("{} is not installed, or cannot be found in the shell", kind.label()),
-            ));
+        if notes {
+            let (dir, _) = self.launch_place(caller, new.dir.clone(), new.workspace.as_ref())?;
+            if !self.programs.installed_in(&dir).contains(&kind) {
+                return Err(Failure::new(
+                    FailureKind::Unavailable,
+                    format!("{} is not installed, or cannot be found in the shell", kind.label()),
+                ));
+            }
         }
+        let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
         let options = LaunchOptions {
-            prompt: new.prompt,
+            // Notes are delivered only after the live harness is verified in its worktree, through the guarded path.
+            prompt: if notes { None } else { new.prompt },
             model: new.model,
             resume: new.resume,
             extra: self.programs.reporting(kind),
@@ -640,7 +661,6 @@ impl Engine {
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
         let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
         if notes {
-            // The notes were given as the launch prompt. They stay until the requested harness is live in its worktree.
             let expected = session.workspace.clone();
             let until = Instant::now() + Duration::from_secs(10);
             loop {
@@ -659,7 +679,28 @@ impl Engine {
                             format!("{} started in another worktree, so the notes were kept", kind.label()),
                         ));
                     }
-                    break;
+                    let Some(text) = notes_text.as_deref() else { return Ok(session) };
+                    let Some(workspace) = expected.as_ref() else {
+                        return Err(Failure::new(
+                            FailureKind::Conflict,
+                            format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
+                        ));
+                    };
+                    let owner = |dir: &Path| self.live_owner(dir);
+                    let place = Where { workspace, owner: &owner };
+                    match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
+                        Ok(()) => return Ok(session),
+                        Err(unsent)
+                            if !unsent.is_typed()
+                                && unsent.failure.kind == FailureKind::Conflict
+                                && unsent.failure.message.contains("has not told what it is doing")
+                                && Instant::now() < until =>
+                        {
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
+                        Err(unsent) => return Err(unsent.into()),
+                    }
                 }
                 if agents.iter().any(in_session) {
                     return Err(Failure::new(
@@ -669,7 +710,7 @@ impl Engine {
                 }
                 let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
                 if !running {
-                    let _ = self.sessions.close_terminal(&session.id, true);
+                    let _ = self.sessions.close_terminal(&session.id, false);
                     return Err(Failure::new(
                         FailureKind::Unavailable,
                         format!("{} did not start in its terminal, so the notes were kept", kind.label()),
@@ -679,14 +720,30 @@ impl Engine {
                     if !verified {
                         return Err(Failure::new(
                             FailureKind::Unavailable,
-                            format!("could not verify whether {} started; the notes were kept", kind.label()),
+                            format!(
+                                "could not verify whether {} started; the notes and terminal were kept",
+                                kind.label()
+                            ),
                         ));
                     }
-                    let _ = self.sessions.close_terminal(&session.id, true);
-                    return Err(Failure::new(
-                        FailureKind::Unavailable,
-                        format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
-                    ));
+                    match self.sessions.close_terminal(&session.id, false) {
+                        Ok(()) => {
+                            return Err(Failure::new(
+                                FailureKind::Unavailable,
+                                format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(Failure::new(
+                                FailureKind::Unavailable,
+                                format!(
+                                    "{} did not appear in its terminal and the terminal is not idle; the notes and \
+                                     terminal were kept",
+                                    kind.label()
+                                ),
+                            ));
+                        }
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -1310,7 +1367,9 @@ impl Engine {
                 Reply::Done
             }
             Request::ReviewAgent { agent, text, unsure, workspace } => {
-                self.prompts.send_review(&self.sessions, &agent, &text, workspace.as_ref(), unsure)?;
+                let owner = |dir: &Path| self.live_owner(dir);
+                let place = workspace.as_ref().map(|workspace| Where { workspace, owner: &owner });
+                self.prompts.send_review(&self.sessions, &agent, &text, place, unsure)?;
                 self.note_review(&agent);
                 Reply::Done
             }
