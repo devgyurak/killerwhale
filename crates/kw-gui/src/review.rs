@@ -2183,7 +2183,8 @@ impl Review {
                     if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
                         && takes
                     {
-                        review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, cx));
+                        let unverified = review.capped_pending.contains(&path);
+                        review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, unverified, cx));
                         review.draft_base = Some((path.clone(), new));
                     }
                     review.reconcile_draft(cx);

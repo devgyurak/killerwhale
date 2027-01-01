@@ -835,14 +835,14 @@ impl Notes {
     }
 
     /// Moves an open note through a refreshed file, as Orca remaps a draft. When no line is left, the text becomes a note.
-    pub fn remap_draft(&mut self, path: &Path, old: &Text, new: &Text, cx: &mut Context<Self>) {
+    pub fn remap_draft(&mut self, path: &Path, old: &Text, new: &Text, unverified: bool, cx: &mut Context<Self>) {
         let matches = self.draft.as_ref().is_some_and(|draft| draft.lines.path == path);
         if !matches {
             return;
         }
         if new.is_empty() {
             self.draft_held = false;
-            self.save_draft(false, cx);
+            self.save_draft(unverified, cx);
             cx.emit(NotesSignal::Resized);
             cx.emit(NotesSignal::Refocus);
             cx.notify();

@@ -350,9 +350,7 @@ pub fn describe(blocker: Blocker, facts: &RemovalFacts) -> String {
             |count| tn!(count, "Lose {count} ignored file or folder", "Lose {count} ignored files and folders"),
             t!("Lose an unknown number of ignored files and folders"),
         ),
-        Blocker::UnsavedFiles => {
-            tn!(facts.unsaved_files, "Lose unsaved text in {count} file", "Lose unsaved text in {count} files")
-        }
+        Blocker::UnsavedFiles => t!("Lose unsaved text or collected notes").into(),
         Blocker::MissingFolder => {
             t!("Forget a folder that is not there. If it comes back, staged changes are lost").into()
         }

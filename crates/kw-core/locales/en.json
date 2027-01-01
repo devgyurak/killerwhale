@@ -351,10 +351,7 @@
   "Lose changes that git status does not show": "Lose changes that git status does not show",
   "Lose the merge or rebase that is under way": "Lose the merge or rebase that is under way",
   "Lose the repositories of its submodules": "Lose the repositories of its submodules",
-  "Lose unsaved text in {count} files": {
-    "one": "Lose unsaved text in {count} file",
-    "other": "Lose unsaved text in {count} files"
-  },
+  "Lose unsaved text or collected notes": "Lose unsaved text or collected notes",
   "Lose {count} ignored files and folders": {
     "one": "Lose {count} ignored file or folder",
     "other": "Lose {count} ignored files and folders"

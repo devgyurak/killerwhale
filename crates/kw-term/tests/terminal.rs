@@ -190,17 +190,19 @@ fn given_guard_that_refuses_after_first_chunk_when_writing_bracketed_paste_then_
     // When
     let receipt = terminal.write_guarded(&bytes, delivery).unwrap();
     let outcome = receipt.wait(Duration::from_secs(10)).unwrap().unwrap();
-    eventually("the closing marker reaches the program", || {
-        std::fs::read(&out).is_ok_and(|got| got.ends_with(b"\x1b[201~"))
+    terminal.write(b"AFTER").unwrap();
+    eventually("the closing marker and later input reach the program", || {
+        std::fs::read(&out).is_ok_and(|got| got.ends_with(b"\x1b[201~AFTER"))
     });
     let got = std::fs::read(&out).unwrap();
 
     // Then
     assert_eq!(outcome, Delivered::Partial);
     assert!(got.starts_with(b"\x1b[200~"));
-    assert!(got.ends_with(b"\x1b[201~"));
+    let before_close = &got[..got.len() - 6 - 5];
+    assert!(bytes.starts_with(before_close));
+    assert_eq!(&got[before_close.len()..], b"\x1b[201~AFTER");
     assert!(got.len() < bytes.len());
-    assert!(bytes.starts_with(&got[..got.len() - 6]));
 }
 
 #[test]

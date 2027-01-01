@@ -170,6 +170,8 @@ struct Shared {
     /// The reader has taken output from the kernel and not put it into the queue yet.
     reading: AtomicBool,
     terminating: AtomicBool,
+    /// A partial bracketed paste is being closed before any later input goes out.
+    recovering: AtomicBool,
     /// Closing the other end wakes the reader and writer.
     wake: Mutex<Option<UnixStream>>,
 }
@@ -218,6 +220,7 @@ impl Shared {
             has_reader: AtomicBool::new(true),
             reading: AtomicBool::new(false),
             terminating: AtomicBool::new(false),
+            recovering: AtomicBool::new(false),
             wake: Mutex::new(None),
         };
         (shared, input)
@@ -437,7 +440,17 @@ fn stops_writer(outcome: &Result<Delivered, TerminalError>) -> bool {
 }
 
 fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
-    while let Ok(queued) = queue.recv() {
+    let mut closing: Vec<u8> = Vec::new();
+    loop {
+        if !closing.is_empty() {
+            if !write_recovery(shared, woken, &closing) {
+                shared.recovering.store(false, Ordering::Release);
+                return;
+            }
+            closing.clear();
+            shared.recovering.store(false, Ordering::Release);
+        }
+        let Ok(queued) = queue.recv() else { break };
         let total = queued.bytes.len();
         let mut rest = queued.bytes.as_slice();
         let mut outcome = Ok(Delivered::All);
@@ -486,22 +499,25 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
                 }
             }
         }
-        let mut fatal = stops_writer(&outcome);
-        if matches!(outcome, Ok(Delivered::Partial))
-            && let Some(close) = paste_close_after(&queued.bytes, rest)
-            && !write_recovery(shared, woken, &close)
-        {
-            outcome = Err(TerminalError::Ended);
-            fatal = true;
+        let fatal = stops_writer(&outcome);
+        let close =
+            if matches!(outcome, Ok(Delivered::Partial)) { paste_close_after(&queued.bytes, rest) } else { None };
+        if close.is_some() {
+            shared.recovering.store(true, Ordering::Release);
         }
         shared.input.pending.fetch_sub(total, Ordering::AcqRel);
         if let Some(reply) = queued.reply {
             reply.set(outcome);
             if fatal {
+                shared.recovering.store(false, Ordering::Release);
                 return;
             }
         } else if outcome.is_err() {
+            shared.recovering.store(false, Ordering::Release);
             return;
+        }
+        if let Some(close) = close {
+            closing = close;
         }
     }
 }
@@ -671,7 +687,7 @@ impl Terminal for PtyTerminal {
         if queue.is_none() || self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        if self.0.input.pending.load(Ordering::Acquire) > 0 {
+        if self.0.input.pending.load(Ordering::Acquire) > 0 || self.0.recovering.load(Ordering::Acquire) {
             return Err(TerminalError::InputFull);
         }
         match rustix::io::write(&self.0.master, &[key]) {

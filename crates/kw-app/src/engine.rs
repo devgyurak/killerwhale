@@ -261,7 +261,7 @@ impl From<WorkspaceError> for Failure {
         };
         let message = e.to_string();
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
-        Self { kind, message, blockers, session: None }
+        Self { kind, message, blockers, session: None, retryable: false }
     }
 }
 
@@ -825,15 +825,7 @@ impl Engine {
                     let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
                     match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
                         Ok(()) => return Ok(session),
-                        Err(unsent)
-                            if !unsent.is_typed()
-                                && unsent.failure.kind == FailureKind::Conflict
-                                && (unsent.failure.message.contains("has not told what it is doing")
-                                    || unsent.failure.message.contains("cannot tell where it works yet")
-                                    || unsent.failure.message.contains("belongs to no verifiable worktree now")
-                                    || unsent.failure.message.contains("does not take bracketed paste"))
-                                && Instant::now() < until =>
-                        {
+                        Err(unsent) if !unsent.is_typed() && unsent.failure.retryable && Instant::now() < until => {
                             std::thread::sleep(Duration::from_millis(100));
                             continue;
                         }
@@ -848,11 +840,10 @@ impl Engine {
                 }
                 let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
                 if !running {
-                    let _ = self.sessions.close_terminal(&session.id, false);
-                    return Err(Failure::new(
+                    return Err(with_session(Failure::new(
                         FailureKind::Unavailable,
                         format!("{} did not start in its terminal, so the notes were kept", kind.label()),
-                    ));
+                    )));
                 }
                 if Instant::now() >= until {
                     if !verified {

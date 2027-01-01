@@ -592,13 +592,15 @@ fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_t
 }
 
 #[test]
-fn given_agent_without_readable_start_time_when_prompting_then_the_prompt_is_typed_and_submitted() {
+fn given_agent_without_readable_start_time_when_prompting_on_a_free_line_then_the_prompt_is_typed_and_submitted() {
     // Given
     let s = setup("claude", Some("SessionStart"));
     s.processes.hide_started(AGENT);
 
     // When
-    let sent = s.send(false);
+    let sent = Prompts::default()
+        .send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, || Some(()))
+        .map_err(|e| Failure::from(e).message);
 
     // Then
     assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
@@ -786,6 +788,15 @@ fn owner_of_review(nested: bool, dir: &Path) -> Option<WorkspaceId> {
     if nested { Some(WorkspaceId::new("ws_other")) } else { Some(WorkspaceId::new("ws_app")) }
 }
 
+/// Records when the permit is dropped.
+struct PermitFlag(Arc<AtomicBool>);
+
+impl Drop for PermitFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Takes the queued guarded write a review note is waiting on.
 fn held_guarded(s: &Setup) -> support::HeldGuarded {
     use std::collections::VecDeque;
@@ -926,6 +937,32 @@ fn given_user_types_while_review_paste_is_rejected_when_it_settles_then_their_te
     assert!(!s.sessions.input_unknown(&session));
     assert!(s.sessions.has_draft(&session));
     assert_eq!(held.bytes(), TYPED.as_bytes());
+}
+
+#[test]
+fn given_prompt_without_worktree_check_when_paste_waits_then_its_permit_is_released_before_the_writer_answers() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let released = Arc::new(AtomicBool::new(false));
+    let flag = released.clone();
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending = std::thread::spawn(move || {
+        Prompts::default()
+            .send_while(&sessions, &agent, "fix `it`", Manner::Seen, move || Some(PermitFlag(flag.clone())))
+            .map_err(|e| Failure::from(e).message)
+    });
+    let held = held_guarded(&s);
+
+    // When
+    let while_waiting = released.load(Ordering::SeqCst);
+    held.settle();
+    let sent = sending.join().unwrap();
+
+    // Then
+    assert!(while_waiting);
+    assert_eq!(sent, Ok(()));
+    assert_eq!(s.typed(), format!("{TYPED}\r"));
 }
 
 #[test]

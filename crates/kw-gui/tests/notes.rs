@@ -1493,9 +1493,7 @@ fn failed_after_start_answers(request: &Request, new: &Session) -> Option<Result
     }
 }
 
-#[test]
-fn given_notes_started_but_not_delivered_when_the_agent_is_running_then_its_terminal_is_shown_and_notes_stay() {
-    // Given
+fn failed_start_desk() -> Desk {
     let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
     let mut desk = changed_with(
         selected("ws_2"),
@@ -1508,25 +1506,61 @@ fn given_notes_started_but_not_delivered_when_the_agent_is_running_then_its_term
     desk.write("Once");
     collect(&mut desk);
     desk.settle();
-
-    // When
     desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
     desk.asked("the installed agents", |request| {
         matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
     });
     desk.settle();
+    desk.write("Do it");
     desk.press("enter", "enter");
     desk.asked("the launch", starts_agent);
     desk.settle();
+    desk
+}
+
+fn start_notes_prompts(desk: &Desk) -> Vec<String> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::StartAgentWithNotes(new) => new.prompt.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn given_notes_started_but_not_delivered_when_the_agent_is_running_then_its_terminal_is_shown_and_notes_stay() {
+    // Given
+    let desk = failed_start_desk();
+
+    // When
+    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
+    let asking = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
+    let launches = desk.daemon.count(starts_agent);
 
     // Then
-    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
     assert!(tabs.iter().any(|tab| tab == "se_9"), "{tabs:?}");
     assert_eq!(notes(&desk), [note(3, 3, "Once")]);
-    let asking = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
     assert!(!asking);
-    let launches = desk.daemon.count(starts_agent);
     assert_eq!(launches, 1);
+}
+
+#[test]
+fn given_start_notes_failure_when_starting_again_then_the_typed_task_is_still_there() {
+    // Given
+    let mut desk = failed_start_desk();
+
+    // When
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.settle();
+    let prompts = start_notes_prompts(&desk);
+
+    // Then
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts.iter().all(|prompt| prompt.contains("Do it")), "{prompts:?}");
 }
 
 #[test]

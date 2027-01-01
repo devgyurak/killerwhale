@@ -125,11 +125,11 @@ fn ready(
         return Err(conflict("has ended"));
     }
     if let Some(place) = place {
-        let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet"))?;
+        let cwd = agents.live_cwd(&agent).ok_or_else(|| conflict("cannot tell where it works yet").retryable())?;
         match place.owner.owner(&cwd) {
             Some(workspace) if workspace == place.workspace => {}
             Some(_) => return Err(conflict("belongs to another worktree now")),
-            None => return Err(conflict("belongs to no verifiable worktree now")),
+            None => return Err(conflict("belongs to no verifiable worktree now").retryable()),
         }
     }
     let session = agent.session.clone().ok_or_else(|| conflict("runs in another terminal application"))?;
@@ -137,7 +137,8 @@ fn ready(
         // Enter would answer the question, and may allow something nobody has read.
         Activity::NeedsYou(_) => return Err(conflict("is waiting for an answer in its terminal")),
         _ if !matches!(manner, Manner::Unsure | Manner::ReviewUnsure) && may_be_asking(&agent) => {
-            return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal"));
+            return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal")
+                .retryable());
         }
         _ => {}
     }
@@ -148,9 +149,9 @@ fn ready(
     let input = sessions.input(&session)?;
     let front = input.foreground();
     if !agents.is_in_front(&agent, front) {
-        return Err(conflict("is not in front in its terminal; it may be suspended"));
+        return Err(conflict("is not in front in its terminal; it may be suspended").retryable());
     }
-    let front = front.ok_or_else(|| conflict("is not in front in its terminal; it may be suspended"))?;
+    let front = front.ok_or_else(|| conflict("is not in front in its terminal; it may be suspended").retryable())?;
     Ok((agent, input, front))
 }
 
@@ -172,7 +173,9 @@ fn free(
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
         let state = if manner == Manner::Working { "does not work" } else { "is busy" };
-        return Err(Failure::new(FailureKind::Conflict, format!("agent {id} {state}, or somebody is typing there")));
+        return Err(
+            Failure::new(FailureKind::Conflict, format!("agent {id} {state}, or somebody is typing there")).retryable()
+        );
     }
     Ok((agent, input, front))
 }
@@ -245,22 +248,33 @@ impl Prompts {
         // After `wanted`, which can take long: the agent may ask something since.
         let (_, input, front) = free(sessions, id, manner, place.clone()).map_err(not_typed)?;
         if matches!(manner, Manner::Review | Manner::ReviewUnsure) && !input.bracketed_paste().map_err(not_typed)? {
-            return Err(not_typed(Failure::new(
-                FailureKind::Conflict,
-                format!("agent {id} does not take bracketed paste, so a review note cannot be sent safely"),
-            )));
+            return Err(not_typed(
+                Failure::new(
+                    FailureKind::Conflict,
+                    format!("agent {id} does not take bracketed paste, so a review note cannot be sent safely"),
+                )
+                .retryable(),
+            ));
         }
         let untouched = input.typing_count() + 1;
+        let mut permit = Some(permit);
         // A queue that is full means that the program does not read, so there is no waiting for it.
         if manner.needs_free_line() {
             let target = target(id, front, place.clone(), manner);
-            match input.paste_untouched_status(&target, untouched - 1, &bytes).map_err(not_typed)? {
+            let status = if place.is_none() {
+                // A prompt without a worktree check lets the user say no while its paste waits for the program.
+                let held = permit.take();
+                input.paste_untouched_status_when(&target, untouched - 1, &bytes, move || drop(held))
+            } else {
+                input.paste_untouched_status(&target, untouched - 1, &bytes)
+            };
+            match status.map_err(not_typed)? {
                 Paste::All => {}
                 Paste::Rejected => {
-                    return Err(not_typed(Failure::new(
-                        FailureKind::Conflict,
-                        format!("agent {id} is busy, or somebody is typing there"),
-                    )));
+                    return Err(not_typed(
+                        Failure::new(FailureKind::Conflict, format!("agent {id} is busy, or somebody is typing there"))
+                            .retryable(),
+                    ));
                 }
                 Paste::Partial => {
                     return Err(Unsent {

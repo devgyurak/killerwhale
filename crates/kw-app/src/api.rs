@@ -1047,10 +1047,18 @@ pub struct Failure {
     /// A terminal that started even though the request failed afterwards, such as notes that could not be delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Box<Session>>,
+    /// The refusal may clear up while an agent finishes starting.
+    #[serde(skip)]
+    pub retryable: bool,
 }
 
 impl Failure {
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), blockers: Vec::new(), session: None }
+        Self { kind, message: message.into(), blockers: Vec::new(), session: None, retryable: false }
+    }
+
+    pub fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
     }
 }

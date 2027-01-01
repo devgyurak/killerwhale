@@ -1525,6 +1525,8 @@ impl Shell {
             let done_held = held.clone();
             let fail_held = held;
             let (error_window, error_shell) = (window, shell.clone());
+            let kept_prompt =
+                unsent.as_ref().map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
             let then = move |store: &mut Store, reply, cx: &mut Context<Store>| {
                 let Reply::Session(session) = reply else {
                     if let Some(held) = &done_held {
@@ -1570,10 +1572,19 @@ impl Shell {
                             let started = failure.session.take();
                             cx.emit(Trouble(failure));
                             if let Some(session) = started {
-                                if reveal_session(store, *session, edge, cx) {
+                                let shown = reveal_session(store, *session, edge, cx);
+                                if let Some((kind, workspace, prompt)) = kept_prompt {
+                                    let _ = error_window.update(cx, |_, _, cx| {
+                                        let _ = error_shell.update(cx, |shell, _| {
+                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                        });
+                                    });
+                                }
+                                if shown {
+                                    let focus_shell = error_shell.clone();
                                     cx.defer(move |cx| {
                                         let _ = error_window.update(cx, |_, window, cx| {
-                                            error_shell.update(cx, |shell, cx| shell.focus_tab(window, cx))
+                                            focus_shell.update(cx, |shell, cx| shell.focus_tab(window, cx))
                                         });
                                     });
                                 }

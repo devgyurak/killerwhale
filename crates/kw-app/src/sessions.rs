@@ -708,6 +708,10 @@ impl Sessions {
     /// delivery guard is checked by the terminal writer before writing, the sessions lock is released while waiting for
     /// its result, the paste bytes are reserved in the draft while in flight so user typing stays after them, and a
     /// rejected paste rolls the reservation back.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the sessions lock, terminal, target, verified folder, count, bytes and wake hook"
+    )]
     pub(crate) fn paste_untouched(
         self: &Arc<Self>,
         id: &SessionId,
@@ -716,6 +720,7 @@ impl Sessions {
         verified_cwd: Option<&Path>,
         typed: u64,
         bytes: &[u8],
+        when_queued: impl FnOnce(),
     ) -> Result<Paste, TerminalError> {
         let receipt = {
             let mut table = self.table();
@@ -748,6 +753,7 @@ impl Sessions {
             }
             receipt
         };
+        when_queued();
         let outcome = receipt.wait(std::time::Duration::from_secs(10));
         if outcome.is_none() {
             receipt.cancel();
@@ -1385,9 +1391,20 @@ impl TerminalInput {
     /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
     /// is still empty, and nobody typed since `typed`, telling whether all, none, or only part may have been written.
     pub fn paste_untouched_status(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<Paste, Failure> {
+        self.paste_untouched_status_when(target, typed, bytes, || {})
+    }
+
+    /// The same, calling `when_queued` once the bytes are queued and before waiting for the writer.
+    pub fn paste_untouched_status_when(
+        &self,
+        target: &Target<'_>,
+        typed: u64,
+        bytes: &[u8],
+        when_queued: impl FnOnce(),
+    ) -> Result<Paste, Failure> {
         let Some(verified) = self.verified_cwd(target) else { return Ok(Paste::Rejected) };
         self.sessions
-            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes)
+            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes, when_queued)
             .map_err(terminal_failure)
     }
 
