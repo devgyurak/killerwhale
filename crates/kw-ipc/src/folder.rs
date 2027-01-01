@@ -365,6 +365,41 @@ mod tests {
     }
 
     #[rstest]
+    #[case::as_we_call_it("me/.killerwhale", true)]
+    #[case::home_behind_a_link("link/.killerwhale", true)]
+    #[case::in_another_folder("other/.killerwhale", false)]
+    #[case::in_one_that_is_gone("gone/.killerwhale", false)]
+    #[case::longer_name("me/.killerwhales", false)]
+    #[case::new_name("me/.seiren", false)]
+    #[case::the_home_itself("me", false)]
+    fn given_folder_that_has_moved_when_asking_for_a_place_then_only_that_in_the_home_was_it(
+        #[case] place: &str,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let folder = home(&["me/.seiren/state.db", "other/.killerwhale/state.db"]);
+        std::os::unix::fs::symlink("me", folder.path().join("link")).unwrap();
+
+        // When
+        let was_in = DataFolder::new(folder.path().join("me"), None).was_in(&folder.path().join(place));
+
+        // Then
+        assert_eq!(was_in, expected);
+    }
+
+    #[test]
+    fn given_old_name_in_other_letter_case_when_asking_for_it_then_the_disk_decides() {
+        // Given
+        let folder = home(&["me/.seiren/state.db"]);
+
+        // When
+        let was_in = DataFolder::new(folder.path().join("me"), None).was_in(&folder.path().join("me/.Killerwhale"));
+
+        // Then
+        assert_eq!(was_in, folder.path().join("ME").exists());
+    }
+
+    #[rstest]
     #[case::nobody_has(None, None, None)]
     #[case::new_name(Some("/a"), None, Some("/a"))]
     #[case::old_name(None, Some("/b"), Some("/b"))]

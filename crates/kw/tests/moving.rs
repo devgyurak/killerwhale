@@ -89,6 +89,31 @@ impl Home {
         serde_json::from_str(&self.kw("", &["--json", "status"])).unwrap()
     }
 
+    /// Also has a project that somebody has put in the folder, with a terminal. Git tells where our worktrees are, but nobody
+    /// does for that one. The daemon has ended, and the terminals are as it knew them.
+    fn with_own_project(folder: &str) -> (Self, Vec<(String, String)>) {
+        let home = Self::spelled(folder);
+        home.git("", &["clone", "-q", "app", ".killerwhale/own"]);
+        home.kw(".killerwhale/own", &["project", "add"]);
+        home.kw(".killerwhale/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+        let before = home.owners();
+        home.kw("", &["daemon", "stop", "--force"]);
+        (home, before)
+    }
+
+    fn start_in_own_project(&self) {
+        self.kw("", &["daemon", "start"]);
+        self.kw(".seiren/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    }
+
+    fn assert_own_project_is_known(&self, before: &[(String, String)]) {
+        let real = self.written.canonicalize().unwrap();
+        let place = |path: &str| format!("{:?}", real.join(path).to_str().unwrap());
+        let own = (place(".seiren/own/packages/web"), before[0].1.clone());
+        let fix = (place(".seiren/worktrees/app/fix/packages/web"), before[1].1.clone());
+        assert_eq!(self.owners(), [own.clone(), own, fix]);
+    }
+
     /// Where each terminal is, and the workspace it belongs to.
     fn owners(&self) -> Vec<(String, String)> {
         let state = self.state();
@@ -204,34 +229,36 @@ fn go_through_a_link(home: &mut Home) {
     std::os::unix::fs::symlink(".", &home.written).unwrap();
 }
 
-/// Git tells where our worktrees are, but nobody does for a project that somebody has put in the folder.
+#[test]
+fn given_project_in_the_folder_and_home_behind_a_link_when_it_is_moved_then_a_subfolder_still_belongs_to_it() {
+    // Given
+    let (mut home, before) = Home::with_own_project(OLD);
+    go_through_a_link(&mut home);
+
+    // When
+    home.start_in_own_project();
+
+    // Then
+    home.assert_own_project_is_known(&before);
+}
+
 #[cfg(target_os = "macos")]
 #[rstest]
 #[case::home_renamed(OLD, rename)]
 #[case::home_behind_a_link(".Killerwhale", go_through_a_link)]
-fn given_project_in_the_folder_under_another_name_when_it_is_moved_then_a_subfolder_still_belongs_to_it(
+fn given_project_in_the_folder_in_other_letter_case_when_it_is_moved_then_a_subfolder_still_belongs_to_it(
     #[case] folder: &str,
     #[case] change: fn(&mut Home),
 ) {
     // Given
-    let mut home = Home::spelled(folder);
-    home.git("", &["clone", "-q", "app", ".killerwhale/own"]);
-    home.kw(".killerwhale/own", &["project", "add"]);
-    home.kw(".killerwhale/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
-    let before = home.owners();
-    home.kw("", &["daemon", "stop", "--force"]);
+    let (mut home, before) = Home::with_own_project(folder);
     change(&mut home);
 
     // When
-    home.kw("", &["daemon", "start"]);
-    home.kw(".seiren/own/packages/web", &["terminal", "create", "--", "sleep", "600"]);
+    home.start_in_own_project();
 
     // Then
-    let real = home.written.canonicalize().unwrap();
-    let place = |path: &str| format!("{:?}", real.join(path).to_str().unwrap());
-    let own = (place(".seiren/own/packages/web"), before[0].1.clone());
-    let fix = (place(".seiren/worktrees/app/fix/packages/web"), before[1].1.clone());
-    assert_eq!(home.owners(), [own.clone(), own, fix]);
+    home.assert_own_project_is_known(&before);
 }
 
 #[rstest]
