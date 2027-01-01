@@ -152,9 +152,20 @@ const CPP: &str = r#"
 (union_specifier name: (type_identifier) @name body: (_)) @decl
 (declaration declarator: (identifier) @name) @decl
 (declaration declarator: (init_declarator declarator: (identifier) @name)) @decl
+(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier) @name))) @decl
+(declaration declarator: (init_declarator declarator: (array_declarator declarator: (identifier) @name))) @decl
+(declaration declarator: (init_declarator declarator: (reference_declarator (identifier) @name))) @decl
 (declaration declarator: (pointer_declarator declarator: (identifier) @name)) @decl
+(declaration declarator: (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @name))) @decl
+(declaration declarator: (pointer_declarator declarator: (array_declarator declarator: (identifier) @name))) @decl
 (declaration declarator: (array_declarator declarator: (identifier) @name)) @decl
+(declaration declarator: (array_declarator declarator: (array_declarator declarator: (identifier) @name))) @decl
+(declaration declarator: (reference_declarator (identifier) @name)) @decl
+(function_declarator declarator: (operator_name) @name) @decl
+(function_declarator declarator: (qualified_identifier name: (operator_name) @name)) @decl
 (type_definition declarator: (type_identifier) @name) @decl
+(type_definition declarator: (pointer_declarator declarator: (type_identifier) @name)) @decl
+(type_definition declarator: (array_declarator declarator: (type_identifier) @name)) @decl
 (alias_declaration name: (type_identifier) @name) @decl
 (namespace_definition name: (namespace_identifier) @name) @decl
 (preproc_def name: (identifier) @name) @decl
@@ -604,7 +615,11 @@ fn parse_tree(
             return Err(Stuck::Unavailable);
         };
         let mut blanks = blanks;
-        blanks.retain(|blank| !blank.in_head || !is_ordinary_declarator(original.root_node(), blank));
+        blanks.retain(|blank| {
+            !blank.in_head
+                || !(is_ordinary_declarator(original.root_node(), blank)
+                    || is_named_type_definition(original.root_node(), blank))
+        });
         let needs_masks = original.root_node().has_error() || blanks.iter().any(|blank| blank.in_head);
         if !needs_masks || blanks.is_empty() {
             return Ok(original);
@@ -881,6 +896,25 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
     Ok(blanks)
 }
 
+fn is_named_type_definition(root: Node<'_>, blank: &MacroBlank) -> bool {
+    let Some(node) = root.descendant_for_byte_range(blank.range.start, blank.range.end) else {
+        return false;
+    };
+    let mut here = Some(node);
+    while let Some(node) = here {
+        if matches!(node.kind(), "class_specifier" | "struct_specifier" | "enum_specifier" | "union_specifier")
+            && node.child_by_field_name("body").is_some()
+        {
+            return true;
+        }
+        if matches!(node.kind(), "translation_unit" | "function_definition") {
+            break;
+        }
+        here = node.parent();
+    }
+    false
+}
+
 fn is_ordinary_declarator(root: Node<'_>, blank: &MacroBlank) -> bool {
     let Some(node) = root.descendant_for_byte_range(blank.range.start, blank.range.end) else {
         return false;
@@ -1010,7 +1044,7 @@ fn collect(
         }
         if language == Language::Cpp
             && decl.kind() == "declaration"
-            && !matches!(decl.parent().map(|parent| parent.kind()), Some("translation_unit" | "declaration_list"))
+            && ancestor(decl, &["function_definition", "compound_statement", "lambda_expression"]).is_some()
         {
             continue;
         }
@@ -2973,6 +3007,52 @@ mod tests {
         assert_eq!(
             names(&outline),
             ["Foo:Class", " Companion:Class", "  create:Method", "Bar:Class", " Factory:Class", "  make:Method",]
+        );
+    }
+
+    #[test]
+    fn given_cpp_all_caps_classes_with_labels_constructors_or_bases_when_reading_then_they_keep_their_names() {
+        // Given
+        let cases = [
+            ("class API {\npublic:\n    void f();\n};\n", vec!["API:Class", " f:Method"]),
+            ("struct API {\npublic:\n    int x;\n};\n", vec!["API:Struct", " x:Property"]),
+            ("class API {\n  API();\n};\n", vec!["API:Class", " API:Method"]),
+            ("class URL :\n    Base {};\n", vec!["URL:Class"]),
+        ];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|(code, _)| outline_of("allcaps.hpp", code)).collect();
+
+        // Then
+        assert_eq!(
+            outlines.iter().map(names).collect::<Vec<_>>(),
+            cases.iter().map(|(_, expected)| expected.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn given_cpp_common_declarator_forms_when_reading_then_variables_aliases_macros_and_operators_are_listed() {
+        // Given
+        let code = "static const char* kName = \"x\";\nint a[2] = {1, 2};\nint& r = value;\nint** pp;\ntypedef struct Node* NodeRef;\n#ifdef X\nint flags = 1;\n#endif\nextern \"C\" { int c_var = 1; }\ntemplate<class T> constexpr T value = 0;\nclass A { bool operator==(const A&) const; };\n";
+
+        // When
+        let outline = outline_of("forms.hpp", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            [
+                "kName:Constant",
+                "a:Variable",
+                "r:Variable",
+                "pp:Variable",
+                "NodeRef:Type",
+                "flags:Variable",
+                "c_var:Variable",
+                "value:Constant",
+                "A:Class",
+                " operator==:Method",
+            ]
         );
     }
 }

@@ -215,8 +215,8 @@ pub struct FileView {
     /// The cursor the preview has followed.
     followed: usize,
     outline: OutlineState,
-    /// The view itself is replacing the text, so a waiting outline jump is kept.
-    replacing: bool,
+    /// How many of the view's own replacements still owe an input edit event, so a waiting outline jump is kept.
+    replacing: usize,
     _events: [Subscription; 3],
 }
 
@@ -315,7 +315,7 @@ impl FileView {
             wanted: None,
             followed: 0,
             outline: OutlineState::default(),
-            replacing: false,
+            replacing: 0,
             _events: [news, advice, end],
         };
         if let Some(draft) = draft {
@@ -422,7 +422,9 @@ impl FileView {
 
     fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some((_, text)) = event.edits().last() else { return };
-        if !self.replacing {
+        if self.replacing > 0 {
+            self.replacing -= 1;
+        } else {
             // The user has begun writing somewhere else; a jump that waited for this text is no longer wanted.
             self.outline.pending = None;
         }
@@ -740,9 +742,10 @@ impl FileView {
             open.shows_lossy = open.buffer.is_lossy;
             // The editor takes no text while it is only for reading, not even ours.
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
-            self.replacing = true;
-            replace(&open.editor, &text, window, cx);
-            self.replacing = false;
+            if !is_text(open.editor.read(cx).text(), &text) {
+                self.replacing += 1;
+                replace(&open.editor, &text, window, cx);
+            }
             open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
             self.refresh_preview(cx);
             self.consult(cx);
@@ -1082,9 +1085,11 @@ impl FileView {
                 (Shown::Text(open), Ok(Ok(edits))) => {
                     let editor = open.editor.clone();
                     if *editor.read(cx).text() == text && !edits.is_empty() {
-                        view.replacing = true;
-                        replace(&editor, &formatted(&text, edits), window, cx);
-                        view.replacing = false;
+                        let formatted = formatted(&text, edits);
+                        if !is_text(editor.read(cx).text(), &formatted) {
+                            view.replacing += 1;
+                            replace(&editor, &formatted, window, cx);
+                        }
                         view.edited(cx);
                     }
                 }
