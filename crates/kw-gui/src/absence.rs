@@ -249,7 +249,7 @@ impl Store {
     /// The user has opened a worktree. What happens there later is told again.
     pub(crate) fn open_news(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let now = now();
-        self.attendance.open(workspace, now);
+        self.attendance.open(workspace, &self.state.news.events, now);
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
         self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
     }
@@ -361,11 +361,7 @@ impl Shell {
         }
         let unknown = unknown.into_iter().filter(|id| {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
-            if stage == Stage::PutOff || saved.contains(id) {
-                is_there
-            } else {
-                is_there && outcomes.trouble_with(id).is_some()
-            }
+            if stage == Stage::PutOff { is_there } else { is_there && outcomes.trouble_with(id).is_some() }
         });
         let events: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)

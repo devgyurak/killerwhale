@@ -1912,8 +1912,14 @@ fn given_walk_in_progress_when_later_is_clicked_then_outstanding_entries_stay_pu
 
     // Then
     assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(3)));
-    let texts: Vec<_> = listed(&desk).into_iter().map(|(what, _)| what).collect();
-    assert!(texts.iter().any(|what| what.starts_with("New conflict")), "{texts:?}");
+    assert_eq!(
+        listed(&desk),
+        [
+            ("New conflict with checkout".to_owned(), "shop / fix-login".to_owned()),
+            ("The check has passed".to_owned(), "shop / fix-login".to_owned()),
+            ("The check has passed".to_owned(), "shop / main".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -2071,6 +2077,14 @@ fn given_walk_in_progress_when_later_is_clicked_then_late_news_in_the_walk_stays
 
     // Then
     assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(3)));
+    assert_eq!(
+        listed(&desk),
+        [
+            ("The check has failed".to_owned(), "notes / main".to_owned()),
+            ("The check has failed".to_owned(), "shop / fix-login".to_owned()),
+            ("Claude Code is done".to_owned(), "notes / main".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -2471,4 +2485,28 @@ fn given_over_walk_entry_after_worktree_opened_when_later_then_it_is_not_put_off
     // Then
     assert_eq!(over.as_deref(), Some("2 of 2 · The check has failed · main · no longer there"));
     assert_eq!((stage(&desk), unlooked(&desk), words(&desk)), (Stage::Idle, None, None));
+}
+
+#[test]
+fn given_put_off_moved_completion_when_old_worktree_is_removed_then_it_stays_in_the_list() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!(unlooked(&desk), Some(1));
+
+    // When
+    value["agents"][2]["workspace"] = json!("ws_2");
+    value["news"] = json!({"events": [event_at("ws_2", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    value["sessions"].as_array_mut().unwrap().retain(|session| session["id"] != json!("se_4"));
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "shop / fix-login".to_owned())]);
 }

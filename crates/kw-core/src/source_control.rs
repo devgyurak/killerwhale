@@ -169,7 +169,7 @@ pub struct Digest {
 impl Digest {
     /// The first view of the changes that is worth showing, or none when there is nothing to review.
     pub fn review_scope(&self) -> Option<Scope> {
-        if self.uncommitted > 0 || self.conflicts > 0 || self.operation.is_some() {
+        if self.uncommitted > 0 || self.conflicts > 0 {
             return Some(Scope::Uncommitted);
         }
         let has_commits = self
@@ -702,11 +702,18 @@ mod tests {
         let none = Digest::default();
 
         let ahead_without_base = Digest { ahead: 2, ..Digest::default() };
+        let operation = Digest { operation: Some(Operation::Merge), ..Digest::default() };
 
         // When / Then
         assert_eq!(
-            (uncommitted.review_scope(), branch.review_scope(), none.review_scope(), ahead_without_base.review_scope()),
-            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None)
+            (
+                uncommitted.review_scope(),
+                branch.review_scope(),
+                none.review_scope(),
+                ahead_without_base.review_scope(),
+                operation.review_scope(),
+            ),
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None)
         );
     }
 }

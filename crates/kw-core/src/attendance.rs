@@ -363,10 +363,24 @@ impl Attendance {
                     return;
                 }
                 let in_snapshot = |event: &Event| {
-                    going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own == event))
+                    going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own.same_result(event)))
                 };
+                let carried: Vec<_> = saved
+                    .told
+                    .into_iter()
+                    .filter(|event| !Self::has_same(&self.known, event) && !in_snapshot(event))
+                    .map(Entry::Event)
+                    .collect();
+                let carried_unknown: Vec<_> = saved
+                    .told_unknown
+                    .into_iter()
+                    .filter(|workspace| !going.entries().iter().any(|entry| entry.workspace() == workspace))
+                    .map(Entry::Unknown)
+                    .collect();
                 let extra: Vec<_> =
                     fresh.iter().filter(|event| !in_snapshot(event)).cloned().map(Entry::Event).collect();
+                going.extend(carried);
+                going.extend(carried_unknown);
                 going.extend(extra);
                 self.reminder.stage = Stage::Line;
                 self.reminder.going = Some(going);
@@ -438,18 +452,18 @@ impl Attendance {
     }
 
     fn is_unseen(&self, event: &Event) -> bool {
-        self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !self.known.contains(event)
+        self.seen.get(&event.workspace).is_none_or(|seen| event.at > *seen) && !Self::has_same(&self.known, event)
     }
 
     /// The user does something with a worktree before them. Gives what the daemon has to hear of: only what is there, because
     /// something from the absence may be told only later.
     pub fn look(&mut self, workspace: &WorkspaceId, events: &[Event], until: Millis) -> Option<LookedAt> {
         // An answered question, and a check that has passed since then, are no news any more.
-        self.kept.retain(|event| events.contains(event));
-        self.known.retain(|event| events.contains(event));
+        self.kept.retain(|event| events.iter().any(|own| Self::is_same(event, own)));
+        self.known.retain(|event| events.iter().any(|own| Self::is_same(event, own)));
         let is_new = |event: &&Event| {
             let is_own = event.workspace == *workspace && event.at <= until;
-            is_own && self.is_unseen(event) && !self.kept.contains(event)
+            is_own && self.is_unseen(event) && !Self::has_same(&self.kept, event)
         };
         let is_told = |event: &Event| match self.reminder.stage {
             Stage::PutOff => self.reminder.told.iter().any(|own| Self::is_same(own, event)),
@@ -460,17 +474,20 @@ impl Attendance {
         self.know(over)
     }
 
-    /// The user has opened a worktree.
-    pub fn open(&mut self, workspace: &WorkspaceId, now: Millis) {
-        self.kept.retain(|event| event.workspace != *workspace);
+    /// The user has opened a worktree. A moved result belongs to the worktree it is in now.
+    pub fn open(&mut self, workspace: &WorkspaceId, events: &[Event], now: Millis) {
+        let effective =
+            |event: &Event| events.iter().find(|live| Self::is_same(live, event)).unwrap_or(event).workspace.clone();
+        self.kept.retain(|event| effective(event) != *workspace);
         self.seen.insert(workspace.clone(), now);
-        self.reminder.told.retain(|event| event.workspace != *workspace);
+        self.reminder.told.retain(|event| effective(event) != *workspace);
         self.reminder.told_unknown.retain(|id| id != workspace);
     }
 
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
     pub fn look_at(&mut self, subject: &Subject, events: &[Event]) -> Option<LookedAt> {
-        let is_it = |event: &&Event| event.subject == *subject && (self.is_unseen(event) || self.kept.contains(event));
+        let is_it =
+            |event: &&Event| event.subject == *subject && (self.is_unseen(event) || Self::has_same(&self.kept, event));
         self.know(events.iter().filter(is_it).cloned().collect())
     }
 
@@ -478,14 +495,18 @@ impl Attendance {
         one.same_result(other)
     }
 
+    fn has_same(list: &[Event], event: &Event) -> bool {
+        list.iter().any(|own| Self::is_same(own, event))
+    }
+
     /// The user has opened one exact entry. A newer event of the same subject stays unseen, and the event counts even
     /// when the same completion moved to another worktree with its agent or is no longer in the daemon's live list.
     pub fn look_at_event(&mut self, event: &Event, events: &[Event]) -> Option<LookedAt> {
-        let is_it = |own: &Event| Self::is_same(own, event) && (self.is_unseen(own) || self.kept.contains(own));
+        let is_it = |own: &Event| Self::is_same(own, event) && (self.is_unseen(own) || Self::has_same(&self.kept, own));
         let mut found: Vec<Event> = events.iter().filter(|own| is_it(own)).cloned().collect();
         if found.is_empty()
             && !events.iter().any(|own| Self::is_same(own, event))
-            && (self.is_unseen(event) || self.kept.contains(event))
+            && (self.is_unseen(event) || Self::has_same(&self.kept, event))
         {
             found.push(event.clone());
         }
@@ -501,7 +522,7 @@ impl Attendance {
     }
 
     fn know(&mut self, events: Vec<Event>) -> Option<LookedAt> {
-        self.kept.retain(|event| !events.contains(event));
+        self.kept.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.reminder.told.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.known.extend(events.iter().cloned());
         (!events.is_empty()).then_some(LookedAt::These(events))
@@ -521,7 +542,9 @@ impl Attendance {
         self.forget_later_than(now);
         let has_kept = |id: &WorkspaceId| self.kept.iter().any(|event| event.workspace == *id);
         let is_late = |id: &WorkspaceId, until: Millis| {
-            events.iter().any(|event| event.workspace == *id && event.at <= until && !self.known.contains(event))
+            events
+                .iter()
+                .any(|event| event.workspace == *id && event.at <= until && !Self::has_same(&self.known, event))
         };
         let late = self.seen.iter().filter(|(id, until)| !has_kept(id) && is_late(id, **until));
         late.map(|(id, until)| LookedAt::Worktree { workspace: id.clone(), until: *until }).collect()
@@ -608,11 +631,19 @@ impl Attendance {
 
     /// What the user has not looked at, and without a return all of that. What needs them comes first, and then the newest.
     pub fn news(&self, events: &[Event]) -> Vec<Event> {
-        let kept = |event: &Event| self.kept.contains(event);
+        let kept = |event: &Event| Self::has_same(&self.kept, event);
         let mut news: Vec<Event> = if self.reminder.stage == Stage::PutOff {
-            // What was put off stays until it was looked at or its worktree was opened, also when the daemon has
-            // replaced or dropped it since then.
-            self.reminder.told.clone()
+            // What was put off stays until it was looked at or its current worktree was opened, also when the daemon
+            // has replaced or dropped it since then; a moved result is shown in the worktree it is in now.
+            let mut resolved: Vec<Event> = Vec::new();
+            for saved in &self.reminder.told {
+                let event =
+                    events.iter().find(|live| Self::is_same(saved, live)).cloned().unwrap_or_else(|| saved.clone());
+                if !resolved.iter().any(|own| Self::is_same(own, &event)) {
+                    resolved.push(event);
+                }
+            }
+            resolved
         } else {
             let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
             let mut live: Vec<Event> =
@@ -632,7 +663,7 @@ impl Attendance {
 
     /// Everything unread now, also what came after the return.
     pub fn unread(&self, events: &[Event]) -> Vec<Event> {
-        let is_new = |event: &Event| self.is_unseen(event) || self.kept.contains(event);
+        let is_new = |event: &Event| self.is_unseen(event) || Self::has_same(&self.kept, event);
         let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
@@ -680,7 +711,7 @@ mod tests {
     fn given_worktree_that_was_opened_when_the_clock_is_set_back_then_what_happens_there_is_told() {
         // Given
         let mut user = back();
-        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.open(&WorkspaceId::new("ws_1"), &[], 700 * MINUTE);
         user.note(Sign::Input, 640 * MINUTE);
         user.note(Sign::Locked, 641 * MINUTE);
         let events = [check("ws_1", 645)];
@@ -697,7 +728,7 @@ mod tests {
     fn given_clock_that_is_set_back_while_the_user_is_away_when_news_comes_then_it_waits_for_them() {
         // Given
         let mut user = back();
-        user.open(&WorkspaceId::new("ws_1"), 700 * MINUTE);
+        user.open(&WorkspaceId::new("ws_1"), &[], 700 * MINUTE);
         user.note(Sign::Locked, 701 * MINUTE);
         let events = [check("ws_1", 645)];
 
@@ -732,7 +763,7 @@ mod tests {
         // When
         let is_told = user.look(&own, &events, 30 * MINUTE);
         let before = user.news(&events);
-        user.open(&own, 31 * MINUTE);
+        user.open(&own, &events, 31 * MINUTE);
         let after = user.news(&events);
 
         // Then
@@ -815,7 +846,7 @@ mod tests {
         let mut user = back();
         let pulls = ["ws_1", "ws_2", "ws_3"].map(WorkspaceId::new);
         user.hear(&pulls[0], 31 * MINUTE);
-        user.open(&pulls[1], 31 * MINUTE);
+        user.open(&pulls[1], &[], 31 * MINUTE);
 
         // When
         let unheard = user.unheard(&pulls);
@@ -902,7 +933,7 @@ mod tests {
         // Given
         let mut user = back();
         let own = WorkspaceId::new("ws_1");
-        user.open(&own, 31 * MINUTE);
+        user.open(&own, &[], 31 * MINUTE);
 
         // When
         let before = user.late(&[check("ws_1", 32), check("ws_2", 10)], 32 * MINUTE);
@@ -1083,7 +1114,7 @@ mod tests {
         user.begin_going(entries.clone());
 
         // When
-        user.open(&WorkspaceId::new("ws_1"), 30 * MINUTE);
+        user.open(&WorkspaceId::new("ws_1"), &[], 30 * MINUTE);
         user.going_mut().unwrap().advance();
 
         // Then
@@ -1306,7 +1337,7 @@ mod tests {
         user.put_off(&events, &[]);
 
         // When
-        user.open(&WorkspaceId::new("ws_1"), 31 * MINUTE);
+        user.open(&WorkspaceId::new("ws_1"), &events, 31 * MINUTE);
         let after_open = user.reminder().told.clone();
         let told = user.look_at_event(&events[1], &events);
 
@@ -1451,7 +1482,7 @@ mod tests {
         opened.restore(saved, std::slice::from_ref(&moved), 31 * MINUTE);
 
         // Then
-        assert_eq!((opened.stage(), opened.news(std::slice::from_ref(&moved))), (Stage::PutOff, vec![old]));
+        assert_eq!((opened.stage(), opened.news(std::slice::from_ref(&moved))), (Stage::PutOff, vec![moved]));
     }
 
     #[test]
@@ -1475,7 +1506,7 @@ mod tests {
         let entries = events.iter().cloned().map(Entry::Event).collect();
         user.begin_going(entries);
         user.going_mut().unwrap().advance();
-        user.open(&WorkspaceId::new("ws_1"), 31 * MINUTE);
+        user.open(&WorkspaceId::new("ws_1"), &events, 31 * MINUTE);
 
         // When
         user.note(Sign::Locked, 40 * MINUTE);
@@ -1528,5 +1559,75 @@ mod tests {
             (marked, going.is_over(), going.current(), going.left().count()),
             (true, false, Some(&entries[0]), 1)
         );
+    }
+    #[test]
+    fn given_put_off_moved_completion_when_old_worktree_is_opened_then_it_stays() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+
+        // When
+        user.open(&WorkspaceId::new("ws_1"), std::slice::from_ref(&moved), 31 * MINUTE);
+
+        // Then
+        assert_eq!((user.reminder().told.len(), user.news(std::slice::from_ref(&moved))), (1, vec![moved]));
+    }
+
+    #[test]
+    fn given_put_off_moved_completion_when_current_worktree_is_opened_then_it_goes() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+
+        // When
+        user.open(&WorkspaceId::new("ws_2"), std::slice::from_ref(&moved), 31 * MINUTE);
+
+        // Then
+        assert_eq!((user.reminder().told.len(), user.news(std::slice::from_ref(&moved))), (0, Vec::new()));
+    }
+
+    #[test]
+    fn given_looked_completion_when_its_agent_moves_then_it_is_not_unseen_again() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
+        let mut user = back();
+        let told = user.look_at_event(&old, std::slice::from_ref(&old));
+
+        // When / Then
+        assert_eq!(
+            (told, user.news(std::slice::from_ref(&moved)), user.unread(std::slice::from_ref(&moved))),
+            (Some(LookedAt::These(vec![old])), Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn given_saved_line_walk_when_a_carried_event_is_not_in_the_walk_then_it_is_added() {
+        // Given
+        let carried = check("ws_1", 10);
+        let other = check("ws_2", 12);
+        let carried_entry = Entry::Event(carried.clone());
+        let saved = Reminder {
+            stage: Stage::Line,
+            told: vec![carried],
+            told_unknown: Vec::new(),
+            going: Some(Going::new(vec![Entry::Event(other)])),
+        };
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        assert!(opened.going().is_some_and(|going| going.entries().iter().any(|entry| entry.same(&carried_entry))));
     }
 }
