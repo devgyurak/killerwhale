@@ -3395,3 +3395,37 @@ fn given_finished_walk_on_screen_when_the_agent_keeps_asking_then_typing_does_no
     desk.settle();
     assert_eq!((stage(&desk), unlooked(&desk)), (Stage::Idle, None));
 }
+
+#[test]
+fn given_over_permission_when_a_newer_permission_comes_then_next_opens_it_instead_of_skipping() {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["status"]["activity"] = json!({"needs_you": "question"});
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"question": "claude"}), 10),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    value["agents"][1]["status"]["activity"] = json!("working");
+    value["news"] = json!({"events": []});
+    desk.learns(value.clone());
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("2 of 2 · Codex asks for permission · checkout · no longer there"));
+
+    // When
+    value["agents"][1]["status"]["activity"] = json!({"needs_you": "permission"});
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 10),
+    ]});
+    desk.learns(value);
+    let replaced = words(&desk);
+    next(&mut desk);
+
+    // Then
+    assert_eq!(replaced.as_deref(), Some("2 of 2 · Codex asks for permission · checkout"));
+    assert_eq!(desk.selected(), "ws_3");
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert!(seen(&desk).iter().any(|one| one == "ws_3"), "{:?}", seen(&desk));
+}

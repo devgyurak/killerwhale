@@ -224,6 +224,9 @@ impl Going {
             };
             if let Some(at) = replacement {
                 self.entries[at] = entry;
+                if self.outstanding() == Some(at) {
+                    self.is_over = false;
+                }
             } else {
                 self.entries.push(entry);
                 self.done.push(false);
@@ -433,6 +436,32 @@ impl Attendance {
                         self.ensure_card(now);
                         if is_front {
                             self.presence.arrived(now);
+                        }
+                    }
+                    return;
+                }
+                if going.is_finished() {
+                    self.carry(saved.told, saved.told_unknown);
+                    self.ensure_home(now);
+                    if is_front {
+                        self.presence.arrived(now);
+                    }
+                    let done: Vec<Event> = going
+                        .done()
+                        .filter_map(|entry| match entry {
+                            Entry::Event(event) => Some(
+                                events
+                                    .iter()
+                                    .find(|live| Self::is_same(live, event))
+                                    .cloned()
+                                    .unwrap_or_else(|| event.clone()),
+                            ),
+                            Entry::Unknown(_) => None,
+                        })
+                        .collect();
+                    for event in done {
+                        if !Self::has_same(&self.known, &event) {
+                            self.known.push(event);
                         }
                     }
                     return;
@@ -1952,7 +1981,7 @@ mod tests {
         opened.restore(saved, std::slice::from_ref(&event), 31 * MINUTE);
 
         // Then
-        assert_eq!((opened.stage(), opened.unheard(std::slice::from_ref(&pull))), (Stage::Line, vec![&pull]));
+        assert_eq!((opened.stage(), opened.unheard(std::slice::from_ref(&pull))), (Stage::Idle, vec![&pull]));
     }
 
     #[test]
@@ -2204,5 +2233,40 @@ mod tests {
 
         // Then
         assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
+    }
+    #[test]
+    fn given_over_walk_step_when_a_newer_agent_event_replaces_it_then_it_is_not_over() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let mut going = Going::new(vec![Entry::Event(old.clone())]);
+        going.mark_over();
+
+        // When
+        let changed = going.extend_late([Entry::Event(newer.clone())]);
+
+        // Then
+        assert!(changed);
+        assert_eq!((going.is_over(), going.current(), going.left().count()), (false, Some(&Entry::Event(newer)), 1));
+    }
+
+    #[test]
+    fn given_finished_saved_walk_when_restored_then_it_is_no_line_and_new_news_is_a_card() {
+        // Given
+        let old = check("ws_1", 10);
+        let new = check("ws_2", 20);
+        let mut going = Going::new(vec![Entry::Event(old.clone())]);
+        going.advance();
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+        let news = opened.news(&[old.clone(), new.clone()]);
+
+        // Then
+        assert_eq!((opened.stage(), opened.going().is_some(), news), (Stage::Card, false, vec![new]));
     }
 }
