@@ -20,7 +20,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
-use kw_core::notes::describe;
+use kw_core::notes::{Note, describe};
 use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
@@ -54,7 +54,7 @@ use crate::review::{Review, ReviewSignal};
 use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
-use crate::store::{Connection, Store, Trouble, now, state_of};
+use crate::store::{Connection, HeldNotes, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
@@ -1402,11 +1402,11 @@ impl Shell {
 
     pub(crate) fn new_terminal(&mut self, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.place(cx) else { return };
-        self.open_new(Request::CreateSession(new), edge, None, window, cx);
+        self.open_new(Request::CreateSession(new), edge, None, None, window, cx);
     }
 
-    fn new_agent(briefing: &Briefing) -> Request {
-        let said = (!briefing.notes.is_empty()).then(|| describe(&briefing.notes));
+    fn new_agent(briefing: &Briefing, notes: &[Note]) -> Request {
+        let said = (!notes.is_empty()).then(|| describe(notes));
         let own = Some(briefing.prompt.clone()).filter(|text| !text.is_empty());
         let prompt = Some(own.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
         Request::StartAgent(NewAgent {
@@ -1422,12 +1422,20 @@ impl Shell {
     }
 
     pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new(Self::new_agent(&briefing), None, Some(briefing), window, cx);
+        let held = self.store.update(cx, |store, cx| {
+            let held = store.reserve_notes(&briefing.workspace, &briefing.notes);
+            cx.notify();
+            held
+        });
+        let notes: Vec<Note> = held.notes().cloned().collect();
+        let request = Self::new_agent(&briefing, &notes);
+        let held = (!held.is_empty()).then_some(held);
+        self.open_new(request, None, Some(briefing), held, window, cx);
     }
 
     /// The user has gone on to something else, and stays there.
     pub(crate) fn start_quietly(&mut self, briefing: Briefing, cx: &mut Context<Self>) {
-        let (request, shell) = (Self::new_agent(&briefing), cx.weak_entity());
+        let (request, shell) = (Self::new_agent(&briefing, &[]), cx.weak_entity());
         self.store.update(cx, |store, cx| {
             store.ask_or(
                 request,
@@ -1452,23 +1460,34 @@ impl Shell {
         request: Request,
         edge: Option<Edge>,
         briefing: Option<Briefing>,
+        held: Option<HeldNotes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
-        let notes = briefing.as_ref().map(|briefing| briefing.notes.clone()).unwrap_or_default();
         let unsent = briefing.filter(|briefing| !briefing.prompt.is_empty());
         let owner = shell.clone();
         self.store.update(cx, |store, cx| {
+            let has_held = held.is_some();
+            let saved = has_held.then(|| store.saved_ack(cx));
+            let done_held = held.clone();
+            let fail_held = held;
             let then = move |store: &mut Store, reply, cx: &mut Context<Store>| {
-                let Reply::Session(session) = reply else { return };
+                let Reply::Session(session) = reply else {
+                    if let Some(held) = &done_held {
+                        store.finish_notes(held, false, cx);
+                    }
+                    return;
+                };
                 let (id, workspace) = (session.id.clone(), session.workspace.clone());
                 // The state with the new terminal may arrive after this answer.
                 if !store.state.sessions.iter().any(|s| s.id == id) {
                     store.state.sessions.push(session);
                 }
+                if let Some(held) = &done_held {
+                    store.finish_notes(held, true, cx);
+                }
                 let Some(workspace) = workspace else { return };
-                store.remove_notes(&workspace, &notes, cx);
                 store.select(&workspace, cx);
                 store.change_layout(
                     |layout| {
@@ -1491,7 +1510,7 @@ impl Shell {
                         window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
                 });
             };
-            store.ask_or(request, cx, then, move |cx| {
+            let otherwise = move |cx: &mut Context<Store>| {
                 let Some(unsent) = unsent else { return };
                 cx.defer(move |cx| {
                     // Nothing is left to keep the text for when the window is gone.
@@ -1499,7 +1518,31 @@ impl Shell {
                         owner.update(cx, |shell, cx| shell.offer_again(unsent, window, cx))
                     });
                 });
-            });
+            };
+            if let Some(saved) = saved {
+                cx.spawn(async move |store, cx| {
+                    let reply = match saved.await {
+                        Ok(()) => {
+                            let Ok(task) = store.update(cx, |store, cx| store.request(request, cx)) else { return };
+                            task.await
+                        }
+                        Err(failure) => Err(failure),
+                    };
+                    let _ = store.update(cx, |store, cx| match reply {
+                        Ok(reply) => then(store, reply, cx),
+                        Err(failure) => {
+                            if let Some(held) = &fail_held {
+                                store.finish_notes(held, false, cx);
+                            }
+                            cx.emit(Trouble(failure));
+                            otherwise(cx);
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                store.ask_or(request, cx, then, otherwise);
+            }
         });
     }
 
@@ -1898,7 +1941,7 @@ impl Render for Shell {
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &StartWithNotes, window, cx| {
                 let store = shell.store.read(cx);
-                let notes = store.selected().map(|workspace| store.notes(&workspace.id).to_vec()).unwrap_or_default();
+                let notes = store.selected().map(|workspace| store.unsent_note_ids(&workspace.id)).unwrap_or_default();
                 shell.ask_agent(notes, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &CloseTab, window, cx| {

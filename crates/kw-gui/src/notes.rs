@@ -515,6 +515,9 @@ impl Notes {
     }
 
     fn send_current(&mut self, agent: AgentId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.as_ref().is_none_or(|draft| draft.text(cx).trim().is_empty()) {
+            return;
+        }
         let Some(id) = self.commit_draft(window, cx) else { return };
         let workspace = self.workspace.clone();
         self.store.update(cx, |store, cx| {
@@ -534,7 +537,7 @@ impl Notes {
         match button {
             DraftButton::Cancel | DraftButton::StartAgent => true,
             DraftButton::Collect => !draft.text(cx).trim().is_empty(),
-            DraftButton::Send => Self::send_reason(&self.targets(cx)).is_none(),
+            DraftButton::Send => !draft.text(cx).trim().is_empty() && Self::send_reason(&self.targets(cx)).is_none(),
             DraftButton::KeepWriting | DraftButton::Discard | DraftButton::Back => true,
             DraftButton::Agent(id) => self.targets(cx).iter().any(|target| target.id == *id && target.reason.is_none()),
         }
@@ -558,6 +561,9 @@ impl Notes {
         let mut buttons = vec![DraftButton::Cancel, DraftButton::Collect];
         if !targets.is_empty() {
             buttons.push(DraftButton::Send);
+            if !targets.iter().any(|target| target.reason.is_none()) {
+                buttons.push(DraftButton::StartAgent);
+            }
         } else {
             buttons.push(DraftButton::StartAgent);
         }
@@ -1099,18 +1105,8 @@ impl Notes {
             send
         };
         controls.push(send.into_any_element());
-        if !targets.is_empty() {
-            let start = Self::chrome_button(
-                "notes-start",
-                t!("Start an agent\u{2026}"),
-                ButtonKind::Quiet,
-                true,
-                false,
-                palette,
-            );
-            let start = start.on_click(cx.listener(|view, _, window, cx| view.start_agent(window, cx)));
-            controls.push(start.into_any_element());
-        } else {
+        // A new agent would get the notes that are on their way to another one.
+        if !self.store.read(cx).any_note_sending(&self.workspace) {
             let start = Self::chrome_button(
                 "notes-start",
                 t!("Start an agent\u{2026}"),

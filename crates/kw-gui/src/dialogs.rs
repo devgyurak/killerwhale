@@ -17,7 +17,6 @@ use kw_core::files::Names;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::TabId;
-use kw_core::notes::Note;
 use kw_core::project::{Millis, Workspace, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
 use kw_core::source_control::Discard;
@@ -42,7 +41,7 @@ use crate::permissions::Allowed;
 use crate::questions::Question;
 use crate::settings::{self, SettingsForm};
 use crate::shell::{NextChoice, NextRow, NextValue, PreviousChoice, PreviousRow, PreviousValue, Shell};
-use crate::store::state_of;
+use crate::store::{NoteId, state_of};
 use crate::theme::{self, Palette, doing, dp};
 use crate::tour::Stop;
 use crate::turns::TurnsForm;
@@ -106,7 +105,7 @@ pub(crate) enum Modal {
         chosen: usize,
         prompt: Text,
         /// What it is told as well.
-        notes: Vec<Note>,
+        notes: Vec<NoteId>,
         /// The task as we have written it, for an agent that puts two sides together.
         offered: Option<String>,
     },
@@ -188,7 +187,7 @@ pub(crate) struct Briefing {
     /// Where it starts, whatever happens to the selection meanwhile.
     pub(crate) workspace: WorkspaceId,
     pub(crate) prompt: String,
-    pub(crate) notes: Vec<Note>,
+    pub(crate) notes: Vec<NoteId>,
 }
 
 impl Modal {
@@ -478,7 +477,7 @@ impl Shell {
         self.ask_plain(Modal::Archives, window, cx);
     }
 
-    pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_agent(&mut self, notes: Vec<NoteId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
         let kept = self.kept.prompts.remove(&workspace);
         self.brief(workspace, kept, notes, window, cx);
@@ -498,7 +497,7 @@ impl Shell {
         &mut self,
         workspace: WorkspaceId,
         before: Option<(Option<AgentKind>, String)>,
-        notes: Vec<Note>,
+        notes: Vec<NoteId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

@@ -106,7 +106,9 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | HTML in Markdown | Prepared for the library that draws the text, instead of a web view or a renderer of our own. A web view would cost the memory this project is about, and run what is in the file |
 | SVG files in Markdown | Drawn by a process of their own with limits for memory and time. Rules that judge a file before were tried first, and every review found another way around them. It takes about 0.1 seconds for each file |
 | Which languages are checked | 14 tools for the languages that are common in projects with agents. The user installs them, as for Zed or Neovim. VSCode downloads them, which would run programs nobody has chosen |
-| Notes with no agent | The main button is "Collect", with "Start an agent…" beside it. A note can always be kept, while starting an agent needs its kind and folder chosen first |
+| Notes with no agent, or none that can take text | The main button is "Collect", with "Start an agent…" beside it, and Send is off with the reason when agents exist but cannot take text now. A note can always be kept, while starting an agent needs its kind and folder chosen first |
+| A note changed while on its way | The earlier text reaches the agent and the edited note stays, because sending removes only the version it took. A new agent holds the notes it takes by identity and version, so a like note collected meanwhile stays |
+| A note that cannot be saved | It is not sent until the daemon has stored the look with it, and a failed save leaves it as a note with the reason |
 | Notes with several agents | Send asks which agent each time and does not remember the last one. A remembered agent could be the wrong one to edit files on the next note |
 | Choosing several lines with the keyboard | After the note shortcut, Shift+Up and Shift+Down extend the range while the field is empty. The field has no text selection to conflict with then, and the shortcut starts at the line the user stepped to |
 | Enter while editing a collected note | Saves instead of sending. A collected note might be sent by accident while it is being polished |

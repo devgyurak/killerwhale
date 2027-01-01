@@ -11,8 +11,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Div, Entity, FocusHandle, Focusable, Font, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, actions, canvas, div, list, px,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions, canvas, div, list, px,
 };
 use gpui_component::input::Escape;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
@@ -223,8 +223,8 @@ struct Drag {
     serial: u64,
     /// When the last frame at the edge was drawn.
     last: Instant,
-    /// Dropping it ends the frames at the edge.
-    _task: Option<Task<()>>,
+    /// Whether frames are running at the edge.
+    scrolling: bool,
 }
 
 fn exact_target<'a>(files: &'a [(ChangedFile, Comparison)], first: &Path) -> Option<&'a (ChangedFile, Comparison)> {
@@ -1558,8 +1558,8 @@ impl Review {
         self.sheet.sections().iter().map(|section| section.file.path.clone()).collect()
     }
 
-    fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_drag(window, cx);
+    fn picked(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_drag_at(Some(event.position), window, cx);
     }
 
     /// Whether a drag for choosing lines is running.
@@ -1618,12 +1618,40 @@ impl Review {
         }
     }
 
-    fn start_drag(&mut self, path: PathBuf, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        // Dropping an older drag ends its frames, but keeps the lines that were just picked.
+    fn start_drag(&mut self, path: PathBuf, pointer: Point<Pixels>, _cx: &mut Context<Self>) {
+        // An older drag keeps the lines that were just picked, and its frames stop at the next tick.
         self.drag = None;
         self.drag_serial = self.drag_serial.wrapping_add(1);
         let serial = self.drag_serial;
-        let task = cx.spawn(async move |review, cx| {
+        self.drag = Some(Drag { path, pointer, serial, last: Instant::now(), scrolling: false });
+    }
+
+    fn finish_drag_at(&mut self, pointer: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pointer) = pointer
+            && let Some(path) = self.drag.as_ref().map(|drag| drag.path.clone())
+        {
+            let viewport = self.list.viewport_bounds();
+            let y = pointer.y.max(viewport.top() + px(1.0)).min(viewport.bottom() - px(1.0));
+            if let Some((found, line)) = self.line_at_y(y)
+                && found == path
+            {
+                let available = self.commentable_lines(&path);
+                self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+            }
+        }
+        // Frames at the edge end when they no longer belong to a drag.
+        self.drag = None;
+        self.notes.update(cx, |notes, cx| notes.picked(window, cx));
+        cx.notify();
+    }
+
+    /// Starts frames at the edge of the view while the pointer rests there.
+    fn ensure_scroll_frames(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut().filter(|drag| !drag.scrolling) else { return };
+        drag.scrolling = true;
+        drag.last = Instant::now();
+        let serial = drag.serial;
+        cx.spawn(async move |review, cx| {
             loop {
                 cx.background_executor().timer(FRAME).await;
                 let keep = review.update(cx, |review, cx| review.scroll_tick(serial, cx)).unwrap_or(false);
@@ -1631,15 +1659,8 @@ impl Review {
                     break;
                 }
             }
-        });
-        self.drag = Some(Drag { path, pointer, serial, last: Instant::now(), _task: Some(task) });
-    }
-
-    fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Dropping the task ends the frames at the edge.
-        self.drag = None;
-        self.notes.update(cx, |notes, cx| notes.picked(window, cx));
-        cx.notify();
+        })
+        .detach();
     }
 
     fn cancel_drag(&mut self, cx: &mut Context<Self>) {
@@ -1654,7 +1675,7 @@ impl Review {
         let viewport = self.list.viewport_bounds();
         let from = self.list.logical_scroll_top().item_ix;
         for at in from..self.sheet.len() {
-            let Some(bounds) = self.list.bounds_for_item(at) else { continue };
+            let Some(bounds) = self.list.bounds_for_item(at) else { break };
             if bounds.top() > viewport.bottom() {
                 break;
             }
@@ -1682,10 +1703,18 @@ impl Review {
         let viewport = self.list.viewport_bounds();
         let step =
             drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer.y), frame_ms);
-        if step != 0.0 {
+        let moved = if step != 0.0 {
+            let before = self.list.logical_scroll_top();
             self.list.scroll_by(px(step));
-            cx.notify();
-        }
+            if self.list.logical_scroll_top() != before {
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let y = pointer.y.max(viewport.top() + px(1.0)).min(viewport.bottom() - px(1.0));
         if let Some((found, line)) = self.line_at_y(y)
             && found == path
@@ -1693,7 +1722,10 @@ impl Review {
             let available = self.commentable_lines(&path);
             self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
         }
-        true
+        if !moved && let Some(drag) = self.drag.as_mut().filter(|drag| drag.serial == serial) {
+            drag.scrolling = false;
+        }
+        moved
     }
 
     fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1702,17 +1734,24 @@ impl Review {
         }
         if event.pressed_button != Some(MouseButton::Left) {
             // The release came too far away to be seen.
-            self.finish_drag(window, cx);
+            self.finish_drag_at(None, window, cx);
             return;
         }
         let Some(drag) = self.drag.as_mut() else { return };
         drag.pointer = event.position;
         let path = drag.path.clone();
-        if let Some((found, line)) = self.line_at_y(event.position.y)
+        let pointer_y = event.position.y;
+        if let Some((found, line)) = self.line_at_y(pointer_y)
             && found == path
         {
             let available = self.commentable_lines(&path);
             self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+        }
+        let viewport = self.list.viewport_bounds();
+        let step =
+            drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer_y), 16.0);
+        if step != 0.0 {
+            self.ensure_scroll_frames(cx);
         }
     }
 
@@ -2384,12 +2423,12 @@ impl Render for Review {
                                 view.update(cx, |review, cx| review.mouse_moved(event, window, cx));
                             });
                             let ups = view;
-                            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| {
+                            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 if phase != DispatchPhase::Bubble {
                                     return;
                                 }
                                 let Some(view) = ups.upgrade() else { return };
-                                view.update(cx, |review, cx| review.finish_drag(window, cx));
+                                view.update(cx, |review, cx| review.picked(event, window, cx));
                             });
                         },
                     )
@@ -2448,8 +2487,11 @@ impl Render for Review {
                     review.cancel_drag(cx);
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|review, event, window, cx| review.picked(event, window, cx)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|review, event, window, cx| review.picked(event, window, cx)),
+            )
             .on_action(cx.listener(|review, _: &ToggleSplit, _, cx| {
                 review.style(|style| style.is_split = !style.is_split, cx);
             }))

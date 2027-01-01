@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use support::desk::{Desk, busy, desk_with, selected, state};
-use support::shot;
+use support::{shot, wait_for};
 
 /// Places in the tab with the order.
 const LOGIN: (f32, f32) = (396.0, 396.0);
@@ -233,6 +233,12 @@ fn given_conflict_comparison_when_collecting_a_note_then_it_belongs_to_the_first
     desk.press("cmd-shift-m", "ctrl-shift-m");
     desk.settle();
     desk.click(MouseButton::Left, LOGIN.0, LOGIN.1);
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the conflict lines", |cx| {
+        shell
+            .read_with(cx, |shell, _| shell.clash_review(&WorkspaceId::new("ws_2")))
+            .is_some_and(|review| !review.read_with(cx, |review, _| review.is_loading()))
+    });
     desk.settle();
     shot(&mut desk.cx, desk.window.into(), "notes-clash");
 

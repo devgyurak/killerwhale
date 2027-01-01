@@ -48,6 +48,37 @@ pub fn now() -> Millis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NoteId(u64);
 
+/// A note taken for one send or agent launch, with the version that was taken.
+#[derive(Debug, Clone)]
+pub struct HeldNote {
+    id: NoteId,
+    revision: u64,
+    note: Note,
+}
+
+impl HeldNote {
+    pub fn note(&self) -> &Note {
+        &self.note
+    }
+}
+
+/// Notes that one send or agent launch has taken, so nothing else sends them meanwhile.
+#[derive(Debug, Clone)]
+pub struct HeldNotes {
+    workspace: WorkspaceId,
+    notes: Vec<HeldNote>,
+}
+
+impl HeldNotes {
+    pub fn notes(&self) -> impl Iterator<Item = &Note> {
+        self.notes.iter().map(|held| &held.note)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
     /// Nothing is known yet.
@@ -72,8 +103,10 @@ pub struct Store {
     /// An id for every note, in the same order as its workspace's notes.
     note_ids: HashMap<WorkspaceId, Vec<NoteId>>,
     next_note_id: u64,
-    /// Notes on their way to an agent, so no other view sends them again.
-    sending_notes: HashMap<WorkspaceId, Vec<NoteId>>,
+    /// How often the words or lines of a note have changed, by its identity.
+    note_revisions: HashMap<NoteId, u64>,
+    /// Notes on their way to an agent, with the version that left, so no other view sends them again.
+    sending_notes: HashMap<WorkspaceId, Vec<(NoteId, u64)>>,
     /// Why the last note could not be sent, and what was typed without being submitted.
     note_errors: HashMap<WorkspaceId, String>,
     /// What the user has chosen, also what the daemon has not heard yet.
@@ -133,7 +166,7 @@ impl EventEmitter<Trouble> for Store {}
 struct Look {
     ui: Box<Ui>,
     revision: u64,
-    done: mpsc::Sender<()>,
+    done: mpsc::Sender<Result<(), Failure>>,
 }
 
 /// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
@@ -142,13 +175,20 @@ fn save_looks(backend: Shared, kept: Arc<AtomicU64>) -> mpsc::Sender<Look> {
     let (saver, looks) = mpsc::channel::<Look>();
     std::thread::spawn(move || {
         while let Ok(first) = looks.recv() {
-            let newest = looks.try_iter().last().unwrap_or(first);
-            // After a failure the store sends it again.
-            if backend.request(Request::SaveUi { ui: newest.ui }).is_ok() {
-                kept.store(newest.revision, Ordering::SeqCst);
+            let mut pending = vec![first];
+            pending.extend(looks.try_iter());
+            let Some(last) = pending.pop() else { continue };
+            let Look { ui, revision, done } = last;
+            let mut dones: Vec<_> = pending.into_iter().map(|look| look.done).collect();
+            dones.push(done);
+            let outcome = backend.request(Request::SaveUi { ui }).map(|_| ());
+            if outcome.is_ok() {
+                kept.store(revision, Ordering::SeqCst);
             }
-            // Nobody waits for it, unless the application ends.
-            let _ = newest.done.send(());
+            for done in dones {
+                // Nobody waits for it, unless the application ends.
+                let _ = done.send(outcome.clone());
+            }
         }
     });
     saver
@@ -236,6 +276,7 @@ impl Store {
             ui: Ui::default(),
             note_ids: HashMap::new(),
             next_note_id: 1,
+            note_revisions: HashMap::new(),
             sending_notes: HashMap::new(),
             note_errors: HashMap::new(),
             settings: Settings::default(),
@@ -492,6 +533,15 @@ impl Store {
     /// Gives every note an id, keeping the ids that are there.
     fn sync_note_ids(&mut self) {
         let workspaces: Vec<WorkspaceId> = self.ui.notes.keys().cloned().collect();
+        let dropped: Vec<NoteId> = self
+            .note_ids
+            .iter()
+            .filter(|(workspace, _)| !workspaces.contains(workspace))
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        for id in dropped {
+            self.note_revisions.remove(&id);
+        }
         self.note_ids.retain(|workspace, _| workspaces.contains(workspace));
         for workspace in workspaces {
             self.sync_workspace_ids(&workspace);
@@ -502,10 +552,16 @@ impl Store {
         let count = self.ui.notes.get(workspace).map_or(0, Vec::len);
         let ids = self.note_ids.entry(workspace.clone()).or_default();
         while ids.len() < count {
-            ids.push(NoteId(self.next_note_id));
+            let id = NoteId(self.next_note_id);
             self.next_note_id += 1;
+            self.note_revisions.insert(id, 0);
+            ids.push(id);
         }
-        ids.truncate(count);
+        while ids.len() > count {
+            if let Some(id) = ids.pop() {
+                self.note_revisions.remove(&id);
+            }
+        }
         if ids.is_empty() {
             self.note_ids.remove(workspace);
         }
@@ -524,6 +580,7 @@ impl Store {
         self.sync_workspace_ids(workspace);
         let id = NoteId(self.next_note_id);
         self.next_note_id += 1;
+        self.note_revisions.insert(id, 0);
         self.ui.notes.entry(workspace.clone()).or_default().push(note);
         self.note_ids.entry(workspace.clone()).or_default().push(id);
         self.note_errors.remove(workspace);
@@ -540,6 +597,7 @@ impl Store {
             return false;
         };
         *own = note;
+        *self.note_revisions.entry(id).or_insert(0) += 1;
         self.note_errors.remove(workspace);
         self.save(cx);
         true
@@ -560,7 +618,8 @@ impl Store {
         let note = self.ui.notes.get_mut(workspace)?.remove(index);
         if let Some(ids) = self.note_ids.get_mut(workspace) {
             if index < ids.len() {
-                ids.remove(index);
+                let id = ids.remove(index);
+                self.note_revisions.remove(&id);
             }
             if ids.is_empty() {
                 self.note_ids.remove(workspace);
@@ -572,29 +631,18 @@ impl Store {
         Some(note)
     }
 
-    /// Removes one copy of each of these notes, as after they were given to a new agent.
-    pub fn remove_notes(&mut self, workspace: &WorkspaceId, notes: &[Note], cx: &mut Context<Self>) {
-        let mut changed = false;
-        for target in notes {
-            let Some(index) = self.ui.notes.get(workspace).and_then(|all| all.iter().position(|own| own == target))
-            else {
-                continue;
-            };
-            changed |= self.remove_at(workspace, index).is_some();
-        }
-        if changed {
-            self.save(cx);
-        }
-    }
-
     /// Keeps the notes that are on their way, and forgets the rest.
     pub fn clear_notes_except_sending(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let sending = self.sending_notes.get(workspace).cloned().unwrap_or_default();
         let Some(notes) = self.ui.notes.get(workspace) else { return };
         let ids = self.note_ids.get(workspace).cloned().unwrap_or_default();
-        let kept: Vec<Note> =
-            notes.iter().zip(ids.iter()).filter(|(_, id)| sending.contains(id)).map(|(note, _)| note.clone()).collect();
-        let kept_ids: Vec<NoteId> = ids.into_iter().filter(|id| sending.contains(id)).collect();
+        let kept: Vec<Note> = notes
+            .iter()
+            .zip(ids.iter())
+            .filter(|(_, id)| sending.iter().any(|(own, _)| own == *id))
+            .map(|(note, _)| note.clone())
+            .collect();
+        let kept_ids: Vec<NoteId> = ids.into_iter().filter(|id| sending.iter().any(|(own, _)| own == id)).collect();
         if kept.is_empty() {
             self.ui.notes.remove(workspace);
             self.note_ids.remove(workspace);
@@ -607,11 +655,94 @@ impl Store {
     }
 
     pub fn is_note_sending(&self, workspace: &WorkspaceId, id: NoteId) -> bool {
-        self.sending_notes.get(workspace).is_some_and(|ids| ids.contains(&id))
+        self.sending_notes.get(workspace).is_some_and(|ids| ids.iter().any(|(own, _)| *own == id))
+    }
+
+    /// Whether any note of this workspace is on its way to an agent or a new one.
+    pub fn any_note_sending(&self, workspace: &WorkspaceId) -> bool {
+        self.sending_notes.get(workspace).is_some_and(|ids| !ids.is_empty())
     }
 
     pub fn note_error(&self, workspace: &WorkspaceId) -> Option<&str> {
         self.note_errors.get(workspace).map(String::as_str)
+    }
+
+    /// The notes that can be sent now, in the order they are kept.
+    pub fn unsent_note_ids(&self, workspace: &WorkspaceId) -> Vec<NoteId> {
+        self.note_ids
+            .get(workspace)
+            .map(|ids| ids.iter().copied().filter(|id| !self.is_note_sending(workspace, *id)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Takes these notes for one send or agent launch, so nothing else sends them meanwhile.
+    pub fn reserve_notes(&mut self, workspace: &WorkspaceId, ids: &[NoteId]) -> HeldNotes {
+        self.sync_workspace_ids(workspace);
+        let own = self.ui.notes.get(workspace).cloned().unwrap_or_default();
+        let own_ids = self.note_ids.get(workspace).cloned().unwrap_or_default();
+        let already = self.sending_notes.get(workspace).cloned().unwrap_or_default();
+        let mut chosen: Vec<(NoteId, u64)> = Vec::new();
+        let mut held: Vec<HeldNote> = Vec::new();
+        for id in ids {
+            if chosen.iter().any(|(own, _)| own == id) || already.iter().any(|(own, _)| own == id) {
+                continue;
+            }
+            let Some(index) = own_ids.iter().position(|own| own == id) else { continue };
+            let Some(note) = own.get(index).cloned() else { continue };
+            let revision = self.note_revisions.get(id).copied().unwrap_or(0);
+            chosen.push((*id, revision));
+            held.push(HeldNote { id: *id, revision, note });
+        }
+        if !held.is_empty() {
+            self.sending_notes.entry(workspace.clone()).or_default().extend(chosen);
+        }
+        HeldNotes { workspace: workspace.clone(), notes: held }
+    }
+
+    fn finish_sending(&mut self, workspace: &WorkspaceId, ids: &[NoteId]) {
+        let Some(sending) = self.sending_notes.get_mut(workspace) else { return };
+        sending.retain(|(id, _)| !ids.contains(id));
+        if sending.is_empty() {
+            self.sending_notes.remove(workspace);
+        }
+    }
+
+    /// Gives held notes back, and forgets those that were sent without being changed meanwhile.
+    pub fn finish_notes(&mut self, held: &HeldNotes, sent: bool, cx: &mut Context<Self>) {
+        let ids: Vec<NoteId> = held.notes.iter().map(|own| own.id).collect();
+        self.finish_sending(&held.workspace, &ids);
+        let mut changed = false;
+        if sent {
+            for own in &held.notes {
+                let unchanged = self.note_revisions.get(&own.id).copied() == Some(own.revision);
+                let index = self.note_ids.get(&held.workspace).and_then(|all| all.iter().position(|id| *id == own.id));
+                if unchanged && let Some(index) = index {
+                    changed |= self.remove_at(&held.workspace, index).is_some();
+                }
+            }
+        }
+        if changed {
+            if !self.ui.notes.contains_key(&held.workspace) {
+                self.note_errors.remove(&held.workspace);
+            }
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Stores the look as it is now and lets the caller wait until the daemon has it.
+    pub(crate) fn saved_ack(&mut self, cx: &App) -> Task<Result<(), Failure>> {
+        let cut_off = t!("the request was cut off").to_owned();
+        if self.is_ready && self.connection == Connection::Live && !self.is_kept() {
+            let done = self.send_ui();
+            let wait = cut_off.clone();
+            let outcome =
+                off_thread(move || done.recv().unwrap_or_else(|_| Err(Failure::new(FailureKind::Unavailable, wait))));
+            return cx.background_spawn(async move {
+                outcome.recv().await.unwrap_or_else(|_| Err(Failure::new(FailureKind::Unavailable, cut_off)))
+            });
+        }
+        cx.background_spawn(async { Ok(()) })
     }
 
     /// Sends exactly these notes to one agent, each marked on its way before the request leaves.
@@ -622,65 +753,38 @@ impl Store {
         agent: AgentId,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.sync_workspace_ids(workspace);
-        let sending = self.sending_notes.get(workspace).cloned().unwrap_or_default();
-        let own = self.ui.notes.get(workspace).cloned().unwrap_or_default();
-        let own_ids = self.note_ids.get(workspace).cloned().unwrap_or_default();
-        let chosen: Vec<(NoteId, Note)> = ids
-            .iter()
-            .filter(|id| !sending.contains(id))
-            .filter_map(|id| {
-                let index = own_ids.iter().position(|own| own == id)?;
-                Some((*id, own.get(index)?.clone()))
-            })
-            .collect();
-        if chosen.is_empty() {
+        let held = self.reserve_notes(workspace, ids);
+        if held.is_empty() {
             return false;
         }
-        let ids: Vec<NoteId> = chosen.iter().map(|(id, _)| *id).collect();
-        let notes: Vec<Note> = chosen.into_iter().map(|(_, note)| note).collect();
-        self.sending_notes.entry(workspace.clone()).or_default().extend(ids.iter().copied());
         self.note_errors.remove(workspace);
+        let notes: Vec<Note> = held.notes().cloned().collect();
         let request = Request::PromptAgent { agent, text: describe(&notes), unsure: false, is_review: true };
-        let reply = self.request(request, cx);
-        let (workspace, ids) = (workspace.clone(), ids);
+        let saved = self.saved_ack(cx);
+        let backend = self.backend.clone();
+        let cut_off = t!("the request was cut off").to_owned();
+        let workspace = workspace.clone();
+        let fail_held = held.clone();
         cx.spawn(async move |store, cx| {
-            let reply = reply.await;
-            let _ = store.update(cx, |store, cx| {
-                store.finish_sending(&workspace, &ids);
-                match reply {
-                    Ok(_) => store.remove_by_ids(&workspace, &ids, cx),
-                    Err(failure) => {
-                        store.note_errors.insert(workspace.clone(), failure.message);
-                        cx.notify();
-                    }
+            let reply = match saved.await {
+                Ok(()) => {
+                    let reply = off_thread(move || backend.request(request));
+                    reply.recv().await.unwrap_or_else(|_| Err(Failure::new(FailureKind::Unavailable, cut_off)))
+                }
+                Err(failure) => Err(failure),
+            };
+            let _ = store.update(cx, |store, cx| match reply {
+                Ok(_) => store.finish_notes(&held, true, cx),
+                Err(failure) => {
+                    store.finish_notes(&fail_held, false, cx);
+                    store.note_errors.insert(workspace, failure.message);
+                    cx.notify();
                 }
             });
         })
         .detach();
         cx.notify();
         true
-    }
-
-    fn finish_sending(&mut self, workspace: &WorkspaceId, ids: &[NoteId]) {
-        let Some(sending) = self.sending_notes.get_mut(workspace) else { return };
-        sending.retain(|id| !ids.contains(id));
-        if sending.is_empty() {
-            self.sending_notes.remove(workspace);
-        }
-    }
-
-    fn remove_by_ids(&mut self, workspace: &WorkspaceId, ids: &[NoteId], cx: &mut Context<Self>) {
-        let mut changed = false;
-        for id in ids {
-            let Some(index) = self.note_ids.get(workspace).and_then(|own| own.iter().position(|at| at == id)) else {
-                continue;
-            };
-            changed |= self.remove_at(workspace, index).is_some();
-        }
-        if changed {
-            self.save(cx);
-        }
     }
 
     /// The window has notes that somebody put there themselves, as a test does.
@@ -707,7 +811,7 @@ impl Store {
         let wait = moment(&mut self.waits_since, SAVE_AFTER, cx);
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(wait).await;
-            let mut on_its_way: Option<mpsc::Receiver<()>> = None;
+            let mut on_its_way: Option<mpsc::Receiver<Result<(), Failure>>> = None;
             // An error means that the application ends, which has stored it itself.
             while let Ok(true) = store.update(cx, |store, _| {
                 let is_waiting =
@@ -722,7 +826,7 @@ impl Store {
         }));
     }
 
-    fn send_ui(&mut self) -> mpsc::Receiver<()> {
+    fn send_ui(&mut self) -> mpsc::Receiver<Result<(), Failure>> {
         self.waits_since = None;
         let (done, is_done) = mpsc::channel();
         // The thread lives as long as the sender.
