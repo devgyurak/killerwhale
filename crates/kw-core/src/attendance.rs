@@ -241,7 +241,21 @@ impl Attendance {
         match saved.stage {
             Stage::PutOff => {
                 let has_new = fresh.iter().any(|event| !saved.told.contains(event));
-                if has_new || (saved.told.is_empty() && saved.told_unknown.is_empty()) {
+                if has_new {
+                    for event in saved.told {
+                        if !self.known.contains(&event) && !self.reminder.told.contains(&event) {
+                            self.reminder.told.push(event);
+                        }
+                    }
+                    for workspace in saved.told_unknown {
+                        if !self.reminder.told_unknown.contains(&workspace) {
+                            self.reminder.told_unknown.push(workspace);
+                        }
+                    }
+                    self.presence.arrived(now);
+                    return;
+                }
+                if saved.told.is_empty() && saved.told_unknown.is_empty() {
                     return;
                 }
                 self.reminder = Reminder {
@@ -288,11 +302,9 @@ impl Attendance {
         true
     }
 
-    /// The return is shown as the line above the terminals from now on.
+    /// The return is shown as the line above the terminals from now on, also when a walk starts while idle.
     pub fn show_line(&mut self) {
-        if matches!(self.reminder.stage, Stage::Card | Stage::PutOff) {
-            self.reminder.stage = Stage::Line;
-        }
+        self.reminder.stage = Stage::Line;
     }
 
     /// Starts going through the current entries one after the other.
@@ -373,17 +385,25 @@ impl Attendance {
         self.know(events.iter().filter(is_it).cloned().collect())
     }
 
+    /// Whether two events are the same result. Agent and decision results can move to another worktree; checks,
+    /// conflicts, and pull requests belong to theirs.
+    fn is_same(one: &Event, other: &Event) -> bool {
+        let is_anywhere = matches!(one.subject, Subject::Agent(_) | Subject::Decision(_));
+        one.subject == other.subject
+            && one.what == other.what
+            && one.at == other.at
+            && (is_anywhere || one.workspace == other.workspace)
+    }
+
     /// The user has opened one exact entry. A newer event of the same subject stays unseen, and the event counts even
     /// when the same completion moved to another worktree with its agent or is no longer in the daemon's live list.
     pub fn look_at_event(&mut self, event: &Event, events: &[Event]) -> Option<LookedAt> {
-        let is_it = |own: &Event| {
-            own.subject == event.subject
-                && own.what == event.what
-                && own.at == event.at
-                && (self.is_unseen(own) || self.kept.contains(own))
-        };
+        let is_it = |own: &Event| Self::is_same(own, event) && (self.is_unseen(own) || self.kept.contains(own));
         let mut found: Vec<Event> = events.iter().filter(|own| is_it(own)).cloned().collect();
-        if !found.iter().any(is_it) && (self.is_unseen(event) || self.kept.contains(event)) {
+        if found.is_empty()
+            && !events.iter().any(|own| Self::is_same(own, event))
+            && (self.is_unseen(event) || self.kept.contains(event))
+        {
             found.push(event.clone());
         }
         self.know(found)
@@ -397,13 +417,9 @@ impl Attendance {
         self.know(all)
     }
 
-    fn same_news(one: &Event, other: &Event) -> bool {
-        one.subject == other.subject && one.what == other.what && one.at == other.at
-    }
-
     fn know(&mut self, events: Vec<Event>) -> Option<LookedAt> {
         self.kept.retain(|event| !events.contains(event));
-        self.reminder.told.retain(|event| !events.iter().any(|known| Self::same_news(event, known)));
+        self.reminder.told.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.known.extend(events.iter().cloned());
         (!events.is_empty()).then_some(LookedAt::These(events))
     }
@@ -424,6 +440,13 @@ impl Attendance {
     pub fn put_off(&mut self, events: &[Event], unknown: &[WorkspaceId]) {
         let mut told = self.news(events);
         let mut unknown = unknown.to_vec();
+        if self.reminder.going.is_some() {
+            for event in self.unread(events) {
+                if !self.known.contains(&event) && !told.contains(&event) {
+                    told.push(event);
+                }
+            }
+        }
         if let Some(going) = &self.reminder.going {
             for entry in going.left() {
                 match entry {
@@ -486,7 +509,14 @@ impl Attendance {
             self.reminder.told.clone()
         } else {
             let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
-            events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect()
+            let mut live: Vec<Event> =
+                events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect();
+            for event in &self.reminder.told {
+                if !self.known.contains(event) && !live.contains(event) {
+                    live.push(event.clone());
+                }
+            }
+            live
         };
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
@@ -1113,14 +1143,30 @@ mod tests {
     fn given_event_moved_to_another_worktree_when_looking_at_the_old_one_then_it_is_known() {
         // Given
         let mut user = back();
-        let old = event("ws_1", Subject::Check, What::CheckFailed, 10);
-        let moved = event("ws_2", Subject::Check, What::CheckFailed, 10);
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let moved = event("ws_2", subject, DONE, 10);
 
         // When
         let told = user.look_at_event(&old, std::slice::from_ref(&moved));
 
         // Then
         assert_eq!(told, Some(LookedAt::These(vec![moved])));
+    }
+
+    #[test]
+    fn given_two_checks_at_the_same_time_when_looking_at_one_then_only_its_worktree_is_known() {
+        // Given
+        let mut user = back();
+        let one = event("ws_1", Subject::Check, What::CheckFailed, 10);
+        let other = event("ws_2", Subject::Check, What::CheckFailed, 10);
+        user.put_off(&[one.clone(), other.clone()], &[]);
+
+        // When
+        let told = user.look_at_event(&one, &[one.clone(), other.clone()]);
+
+        // Then
+        assert_eq!((told, user.reminder().told.clone()), (Some(LookedAt::These(vec![one])), vec![other]));
     }
 
     #[test]
@@ -1160,6 +1206,52 @@ mod tests {
         assert_eq!(
             (after_open, told, user.reminder().told.clone()),
             (vec![events[1].clone()], Some(LookedAt::These(vec![events[1].clone()])), Vec::new())
+        );
+    }
+    #[test]
+    fn given_put_off_reminder_when_new_news_comes_while_closed_then_its_entries_stay_in_the_new_return() {
+        // Given
+        let old = check("ws_1", 10);
+        let new = check("ws_3", 12);
+        let saved = Reminder {
+            stage: Stage::PutOff,
+            told: vec![old.clone()],
+            told_unknown: vec![WorkspaceId::new("ws_2")],
+            going: None,
+        };
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&new), 31 * MINUTE);
+
+        // Then
+        assert_eq!(
+            (opened.stage(), opened.news(std::slice::from_ref(&new)), opened.put_off_unknown()),
+            (Stage::Card, vec![new, old], &[WorkspaceId::new("ws_2")][..],)
+        );
+    }
+
+    #[test]
+    fn given_walk_started_while_idle_when_the_window_opens_again_then_it_continues() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        let entries: Vec<_> = events.iter().cloned().map(Entry::Event).collect();
+        let mut user = Attendance::default();
+        user.opened_entry(entries.clone(), &entries[0]);
+        let saved = user.reminder().clone();
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &events, 31 * MINUTE);
+
+        // Then
+        assert_eq!(
+            (user.stage(), opened.stage(), opened.going().map(|going| going.current().cloned())),
+            (Stage::Line, Stage::Line, Some(Some(entries[1].clone())))
         );
     }
 }

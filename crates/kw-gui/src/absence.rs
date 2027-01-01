@@ -31,7 +31,7 @@ const EXACT: Millis = 60_000;
 const ON_CARD: usize = 3;
 
 /// A line of the list. The list changes by itself while the user reads it.
-type RowId = (WorkspaceId, Option<Subject>);
+type RowId = (WorkspaceId, Option<(Subject, What, Millis)>);
 
 /// For tests: groups with their title, and each entry with task, what happened, and button.
 pub type NewsGrouped = Vec<(String, Vec<(String, String, String)>)>;
@@ -52,7 +52,7 @@ enum Row {
 impl Row {
     fn id(&self) -> RowId {
         match self {
-            Self::Event(event) => (event.workspace.clone(), Some(event.subject.clone())),
+            Self::Event(event) => (event.workspace.clone(), Some((event.subject.clone(), event.what, event.at))),
             Self::Unknown(workspace) => (workspace.clone(), None),
         }
     }
@@ -341,15 +341,25 @@ impl Shell {
         let store = self.store.read(cx);
         let outcomes = self.outcomes.read(cx);
         let stage = store.attendance.stage();
-        let unknown: Vec<WorkspaceId> = if stage == Stage::PutOff {
-            store.attendance.put_off_unknown().to_vec()
+        let saved = store.attendance.put_off_unknown().to_vec();
+        let mut unknown: Vec<WorkspaceId> = if stage == Stage::PutOff {
+            saved.clone()
         } else {
             let pulls = outcomes.pulls_to_hear_of(store);
             store.attendance.unheard(&pulls).into_iter().cloned().collect()
         };
+        for id in &saved {
+            if !unknown.contains(id) {
+                unknown.push(id.clone());
+            }
+        }
         let unknown = unknown.into_iter().filter(|id| {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
-            if stage == Stage::PutOff { is_there } else { is_there && outcomes.trouble_with(id).is_some() }
+            if stage == Stage::PutOff || saved.contains(id) {
+                is_there
+            } else {
+                is_there && outcomes.trouble_with(id).is_some()
+            }
         });
         let events: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)
@@ -666,7 +676,7 @@ impl Shell {
                     return false;
                 }
             }
-            if matches!(event.subject, Subject::Check) && !store.state.news.events.contains(event) {
+            if matches!(event.subject, Subject::Agent(_) | Subject::Check) && !store.state.news.events.contains(event) {
                 return self.entry_is_live(entry, cx);
             }
         }

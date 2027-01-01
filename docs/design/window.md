@@ -74,7 +74,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - The palette, the menus, and "Keyboard shortcuts" in the settings are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
 - "Go to the next thing that happened while you were away" has Cmd+Option+N on macOS and Ctrl+Alt+N elsewhere. It goes on to the next entry of what the return told, one at a time. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
-- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
+- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them, including the shortcut for the next news. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
 - Keys that write or edit text, such as Cmd+Z or on macOS Option with a letter, cannot be chosen, except those that a command has from the beginning. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
 - Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and the settings, so nobody is locked in.
 

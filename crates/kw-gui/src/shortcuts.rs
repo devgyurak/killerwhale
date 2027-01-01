@@ -22,7 +22,7 @@ use crate::{commands, editor, review, terminal};
 const NUMBERS: usize = 9;
 
 /// Commands with usual shortcuts from after 0.1.1. Until then users could give the same ones to others.
-const LATE: &[&str] = &["settings", "all_worktrees"];
+const LATE: &[&str] = &["settings", "all_worktrees", "next_news"];
 
 fn all() -> impl Iterator<Item = &'static Command> {
     NUMBERED.iter().chain(COMMANDS).chain(LOCAL)
@@ -630,6 +630,7 @@ mod tests {
     #[rstest]
     #[case::settings("settings", "cmd+,")]
     #[case::all_worktrees("all_worktrees", "cmd+alt+m")]
+    #[case::next_news("next_news", "cmd+alt+n")]
     fn given_command_newer_than_the_choice_of_the_user_when_they_have_its_keys_elsewhere_then_these_stay_there(
         #[case] late: &str,
         #[case] keys: &str,

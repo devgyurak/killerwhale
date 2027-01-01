@@ -1981,3 +1981,79 @@ fn given_walk_in_progress_when_marking_all_as_seen_with_late_news_then_the_list_
     assert!(listed(&desk).is_empty(), "{:?}", listed(&desk));
     assert_eq!(words(&desk), None);
 }
+
+#[test]
+fn given_put_off_permission_when_it_was_answered_elsewhere_then_opening_it_says_it_is_gone() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["agents"][1]["status"]["activity"] = json!("working");
+    value["news"] = json!({"events": [event("ws_3", json!({"agent": "ag_2"}), json!({"done": "codex"}), 5)]});
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!desk.tabs().iter().any(|tab| tab == "se_3"), "{:?}", desk.tabs());
+    assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
+}
+
+#[test]
+fn given_walk_in_progress_when_later_is_clicked_then_late_news_in_the_walk_stays_put_off() {
+    // Given
+    let mut value = eventful();
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    let events = value["news"]["events"].as_array_mut().unwrap();
+    events.push(event_at("ws_4", json!("check"), json!("check_failed"), now() + 1_000));
+    desk.learns(value);
+
+    // When
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(3)));
+}
+
+#[test]
+fn given_saved_walk_with_a_failed_check_when_a_later_check_passed_then_the_list_keeps_both() {
+    // Given
+    let at = now();
+    let old = event_at("ws_2", json!("check"), json!("check_failed"), at - 10 * MINUTE);
+    let old: kw_core::absence::Event = serde_json::from_value(old).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(old)])), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [event_at("ws_2", json!("check"), json!("check_passed"), at - MINUTE)]});
+    let mut desk = desk(ui, value);
+    desk.settle();
+
+    // When
+    desk.does(ShowNews);
+    let rows = listed(&desk);
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, "The check has failed");
+    assert_eq!(rows[1].0, "The check has passed");
+    assert_eq!(trouble, None);
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+}
