@@ -490,6 +490,8 @@ fn returns(folder: PathBuf) {
     film.shows_all_worktrees(LINE);
     film.take("shape");
     film.desk.does(ReviewChanges);
+    // Choosing Classes in All changes left the shared setting on classes; show the lines for the next part.
+    film.desk.press("alt-c", "alt-c");
     // Colors of the code come from another thread.
     film.desk.pass(1000);
     film.desk.settle();
