@@ -2783,13 +2783,15 @@ fn given_put_off_conflict_when_resolved_elsewhere_then_opening_it_says_it_is_gon
 }
 
 #[test]
-fn given_finished_agent_in_a_gone_worktree_without_a_terminal_when_going_through_then_it_is_over() {
+fn given_finished_agent_in_a_gone_worktree_without_a_terminal_when_the_folder_returns_then_it_opens() {
     // Given
-    let mut value = busy();
+    let base = busy();
+    let session = base["sessions"][3].clone();
+    let mut value = base;
     value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
     value["workspaces"][3]["present"] = json!(false);
     value["sessions"].as_array_mut().unwrap().retain(|session| session["id"] != json!("se_4"));
-    let mut desk = desk(left(42), value);
+    let mut desk = desk_with(left(42), value.clone(), answers_any_digest(Digest::default()));
     front(&mut desk);
 
     // When
@@ -2797,11 +2799,22 @@ fn given_finished_agent_in_a_gone_worktree_without_a_terminal_when_going_through
 
     // Then
     assert_eq!(desk.daemon.count(|request| is_digest_for(request, "ws_4")), 0);
-    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
     assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
+
+    // The folder returns, and the next walk offers it again.
+    value["workspaces"][3]["present"] = json!(true);
+    value["sessions"].as_array_mut().unwrap().push(session);
+    desk.learns(value);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
     next(&mut desk);
+    wait_for(&mut desk.cx, "the terminal", |cx| desk.store.read_with(cx, |store, _| shows_terminal(store, "se_4")));
+
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))));
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
-    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::Line, None));
 }
 
 #[test]
@@ -2945,7 +2958,7 @@ fn given_finished_agent_when_the_digest_keeps_failing_then_the_next_step_leaves_
     assert_eq!(daemon.count(is_digest_of_ws4), 1);
     assert_eq!(desk.selected(), "ws_2");
     assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_5"))));
-    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
     assert!(seen(&desk).iter().any(|one| one.contains("Codex is done")), "{:?}", seen(&desk));
     assert!(!seen(&desk).iter().any(|one| one.contains("Claude Code is done")), "{:?}", seen(&desk));
 }
@@ -3030,7 +3043,7 @@ fn given_failed_check_when_its_rerun_is_active_then_next_leaves_it_behind_on_the
     // Then
     assert_eq!(first.0.as_deref(), Some("The check is not finished yet"));
     assert_eq!(first.1.as_deref(), Some("1 of 2 · The check has failed · fix-login"));
-    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
 }
 
 #[test]
@@ -3147,7 +3160,7 @@ fn given_finished_agent_when_a_failed_step_is_left_behind_then_a_later_walk_asks
     let after_skip = (words(&desk), listed(&desk));
 
     // Then
-    assert_eq!(after_skip, (Some("You have looked at everything".to_owned()), Vec::new()));
+    assert_eq!(after_skip, (Some("1 step left to look at again".to_owned()), Vec::new()));
     assert_eq!(daemon.count(is_digest_of_ws4), 1);
     desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
     desk.settle();
@@ -3472,7 +3485,7 @@ fn given_failed_walk_step_left_behind_when_window_reopens_then_it_is_still_told(
     wait_for(&mut first.cx, "the failed digest", |_| daemon.asked(is_digest_of_ws4));
     first.pass(100);
     next(&mut first);
-    assert_eq!(words(&first).as_deref(), Some("You have looked at everything"));
+    assert_eq!(words(&first).as_deref(), Some("1 step left to look at again"));
     first.pass(600);
     wait_for(&mut first.cx, "the saved walk", |_| {
         saved.lock().unwrap().as_ref().is_some_and(|ui| ui.reminder.going.as_ref().is_some_and(Going::is_finished))
@@ -3484,13 +3497,16 @@ fn given_failed_walk_step_left_behind_when_window_reopens_then_it_is_still_told(
     note(&mut first, Sign::Front, 2);
     let mut reopened = desk(ui, value);
     reopened.settle();
+    let still_told =
+        |desk: &Desk| listed(desk).iter().any(|(what, place)| what == "Claude Code is done" && place == "notes / main");
+    let before_front =
+        (stage(&reopened), still_told(&reopened), words(&reopened).is_some_and(|line| line.contains("1 done")));
     front(&mut reopened);
 
     // Then
-    let still_told =
-        |desk: &Desk| listed(desk).iter().any(|(what, place)| what == "Claude Code is done" && place == "notes / main");
     assert_eq!(stage(&first), Stage::Card);
     assert!(still_told(&first), "{:?}", listed(&first));
+    assert_eq!(before_front, (Stage::Card, true, true));
     assert_eq!(stage(&reopened), Stage::Card);
     assert!(still_told(&reopened), "{:?}", listed(&reopened));
 }
@@ -3519,7 +3535,7 @@ fn given_refused_check_walk_step_left_behind_when_window_reopens_then_it_is_stil
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · The check has failed · fix-login"));
     next(&mut desk);
-    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
 
     // When
     note(&mut desk, Sign::Closed, 1);
@@ -3528,4 +3544,48 @@ fn given_refused_check_walk_step_left_behind_when_window_reopens_then_it_is_stil
     // Then
     assert_eq!(stage(&desk), Stage::Card);
     assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}
+
+#[test]
+fn given_two_entries_in_one_worktree_when_the_daemon_drops_them_after_opening_then_a_skipped_step_returns() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let done_at = at - 5 * MINUTE;
+    let mut value = busy();
+    value["agents"][2]["status"]["since"] = json!(done_at);
+    value["news"] = json!({"events": [
+        event_at("ws_4", json!("check"), json!("check_failed"), failed_at),
+        event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), done_at),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_4", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_4", "session": null, "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk = desk_with(left(42), value.clone(), digest_fails);
+    front(&mut desk);
+    next(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed digest", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
+
+    // When the daemon has dropped both events because the worktree was seen:
+    value["news"] = json!({"events": []});
+    value["checks"] = json!([{
+        "workspace": "ws_4", "standing": "fresh", "stage": null, "evidence": null,
+    }]);
+    desk.learns(value);
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Front, 2);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "notes / main".to_owned())]);
 }

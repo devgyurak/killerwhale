@@ -496,6 +496,11 @@ impl Shell {
 
     fn going_words(&self, going: &Going, cx: &App) -> String {
         if going.is_finished() {
+            let skipped = going.skipped_count();
+            if skipped > 0 {
+                return tn!(skipped, "{count} step left to look at again", "{count} steps left to look at again")
+                    .to_owned();
+            }
             return t!("You have looked at everything").to_owned();
         }
         let Some(current) = going.current() else { return String::new() };
@@ -734,12 +739,19 @@ impl Shell {
         let current = rows.iter().find(|row| row.entry().same(&stored)).cloned();
         let entry = current.as_ref().map_or_else(|| stored.clone(), Row::entry);
         if !self.entry_live(&entry, cx) {
+            let missing_folder = self.entry_folder_missing(&entry, cx);
             self.store.update(cx, |store, cx| {
-                if let Some(going) = store.attendance.going_mut() {
-                    going.mark_over();
-                }
-                if let Entry::Event(event) = &entry {
-                    store.attendance.note_over(event);
+                if missing_folder {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.skip();
+                    }
+                } else {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.mark_over();
+                    }
+                    if let Entry::Event(event) = &entry {
+                        store.attendance.note_over(event);
+                    }
                 }
                 store.save(cx);
             });
@@ -799,6 +811,17 @@ impl Shell {
         self.rows_now(cx).iter().any(|row| row.entry().same(entry)) || self.entry_is_live(entry, cx)
     }
 
+    /// A registered worktree whose folder is not there now may come back with its disk; do not mark it over.
+    fn entry_folder_missing(&self, entry: &Entry, cx: &App) -> bool {
+        let Entry::Event(event) = self.live_entry(entry, cx) else { return false };
+        self.store
+            .read(cx)
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == event.workspace && !workspace.present)
+    }
+
     fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
         let store = self.store.read(cx);
         match entry {
@@ -843,11 +866,16 @@ impl Shell {
         let rows = self.news_rows(cx);
         let entry = row.entry();
         if !self.entry_live(&entry, cx) {
+            let missing_folder = self.entry_folder_missing(&entry, cx);
             self.dismiss(window, cx);
             let entries: Vec<_> = rows.iter().map(Row::entry).collect();
             self.store.update(cx, |store, cx| {
                 store.attendance.opened_entry(entries, &entry);
-                if let Row::Event(event) = &row {
+                if missing_folder {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.skip_entry(&entry);
+                    }
+                } else if let Row::Event(event) = &row {
                     store.attendance.note_over(event);
                 }
                 store.save(cx);
@@ -1241,6 +1269,9 @@ impl Shell {
             return None;
         }
         if stage == Stage::Card && going.is_none() {
+            return None;
+        }
+        if stage == Stage::Idle && going.is_none() {
             return None;
         }
         if let Some(going) = going {

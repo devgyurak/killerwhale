@@ -857,7 +857,7 @@
   "What should it do? (optional)": "What should it do? (optional)",
   "What starts in a new worktree": "What starts in a new worktree",
   "What you have not looked at": "What you have not looked at",
-  "What you put off stays here at the top of the sidebar, with how many things are left to look at.": "What you put off stays here at the top of the sidebar, with how many things are left to look at.",
+  "What you put off stays at the top of the sidebar, with how many things are left to look at.": "What you put off stays here at the top of the sidebar, with how many things are left to look at.",
   "What {name} changes": "What {name} changes",
   "Whatever runs in this terminal ends with it.": "Whatever runs in this terminal ends with it.",
   "When something happened while you were away, a card over the terminal tells what it was, then a line above the terminals.": "When something happened while you were away, a card over the terminal tells what it was, then a line above the terminals.",
@@ -1184,6 +1184,10 @@
     "other": "{count} settings are different, and remarks or entries that are not known here"
   },
   "{count} spaces": "{count} spaces",
+  "{count} steps left to look at again": {
+    "one": "{count} step left to look at again",
+    "other": "{count} steps left to look at again"
+  },
   "{count} themes of Ghostty are there.": {
     "one": "One theme of Ghostty is there.",
     "other": "{count} themes of Ghostty are there."

@@ -179,6 +179,29 @@ impl Going {
         self.is_over = false;
     }
 
+    /// Leaves this exact entry behind for this walk without opening it.
+    pub fn skip_entry(&mut self, entry: &Entry) -> bool {
+        let Some(at) = self.entries.iter().position(|own| own.same(entry)) else {
+            return false;
+        };
+        self.fit();
+        self.done[at] = true;
+        self.skipped[at] = true;
+        if self.outstanding() == Some(at) {
+            self.is_over = false;
+        }
+        true
+    }
+
+    /// How many entries were skipped for this walk.
+    pub fn skipped_count(&self) -> usize {
+        self.skipped
+            .iter()
+            .enumerate()
+            .filter(|(at, skipped)| **skipped && self.done.get(*at).copied().unwrap_or(false))
+            .count()
+    }
+
     /// An entry was opened from somewhere else. It counts as opened; going on continues at the first outstanding one.
     pub fn went_to(&mut self, entry: &Entry) {
         if let Some(at) = self.entries.iter().position(|own| own.same(entry)) {
@@ -217,6 +240,17 @@ impl Going {
             .enumerate()
             .filter(|(at, _)| {
                 self.done.get(*at).copied().unwrap_or(false) && !self.skipped.get(*at).copied().unwrap_or(false)
+            })
+            .map(|(_, entry)| entry)
+    }
+
+    /// Entries left behind only for this walk, to be offered again later.
+    pub fn skipped(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| {
+                self.done.get(*at).copied().unwrap_or(false) && self.skipped.get(*at).copied().unwrap_or(false)
             })
             .map(|(_, entry)| entry)
     }
@@ -343,7 +377,7 @@ impl Attendance {
         let mut told = previous.told;
         let mut told_unknown = previous.told_unknown;
         if let Some(going) = &previous.going {
-            for entry in going.left() {
+            for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
                         let is_known = self.known.iter().any(|own| Self::is_same(own, event));
@@ -506,17 +540,36 @@ impl Attendance {
                             Entry::Unknown(_) => false,
                         })
                     };
-                    let told = saved.told.into_iter().filter(|event| !is_handled(event)).collect();
-                    let unknown: Vec<WorkspaceId> = handled
+                    let mut told: Vec<Event> = saved.told.into_iter().filter(|event| !is_handled(event)).collect();
+                    let mut has_news = !told.is_empty();
+                    let handled_unknown: Vec<WorkspaceId> = handled
                         .iter()
                         .filter_map(|entry| match entry {
                             Entry::Unknown(workspace) => Some(workspace.clone()),
                             Entry::Event(_) => None,
                         })
                         .collect();
-                    let told_unknown = saved.told_unknown.into_iter().filter(|id| !unknown.contains(id)).collect();
+                    let mut told_unknown: Vec<WorkspaceId> =
+                        saved.told_unknown.into_iter().filter(|id| !handled_unknown.contains(id)).collect();
+                    has_news |= !told_unknown.is_empty();
+                    for entry in going.skipped() {
+                        match entry {
+                            Entry::Event(event) => told.push(event.clone()),
+                            Entry::Unknown(workspace) if !told_unknown.contains(workspace) => {
+                                told_unknown.push(workspace.clone());
+                            }
+                            Entry::Unknown(_) => {}
+                        }
+                    }
+                    has_news |= !told.is_empty()
+                        || !told_unknown.is_empty()
+                        || fresh.iter().any(|event| !is_handled(event) && !Self::has_same(&self.known, event));
                     self.carry(told, told_unknown);
-                    self.ensure_home(now);
+                    if has_news {
+                        self.ensure_card(now);
+                    } else {
+                        self.ensure_home(now);
+                    }
                     if is_front {
                         self.presence.arrived(now);
                     }
@@ -575,10 +628,19 @@ impl Attendance {
                         self.known.push(event);
                     }
                 }
+                let mut told = Vec::new();
+                let mut told_unknown = Vec::new();
+                for entry in going.skipped() {
+                    match entry {
+                        Entry::Event(event) if !Self::has_same(&self.known, event) => told.push(event.clone()),
+                        Entry::Event(_) => {}
+                        Entry::Unknown(workspace) => told_unknown.push(workspace.clone()),
+                    }
+                }
                 self.reminder.stage = Stage::Line;
                 self.reminder.going = Some(going);
-                self.reminder.told = Vec::new();
-                self.reminder.told_unknown = Vec::new();
+                self.reminder.told = told;
+                self.reminder.told_unknown = told_unknown;
                 self.ensure_home(now);
                 if is_front {
                     self.presence.arrived(now);
@@ -887,7 +949,7 @@ impl Attendance {
             }
         }
         if let Some(going) = &self.reminder.going {
-            for entry in going.left() {
+            for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
                         if !is_handled(&self.known, &told, event) {
@@ -2389,10 +2451,35 @@ mod tests {
         opened.resume(Some(30 * MINUTE), 31 * MINUTE);
 
         // When
-        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+        opened.restore(saved, &[], 31 * MINUTE);
 
         // Then
-        assert_eq!(opened.news(std::slice::from_ref(&old)), [old]);
+        assert_eq!(opened.news(&[]), [old]);
+    }
+
+    #[test]
+    fn given_skipped_step_after_worktree_opened_and_dropped_when_later_or_return_then_it_is_carried() {
+        // Given
+        let first = check("ws_1", 10);
+        let second = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 11);
+        let mut put = back();
+        put.open(&WorkspaceId::new("ws_1"), &[], 31 * MINUTE);
+        put.begin_going(vec![Entry::Event(first.clone()), Entry::Event(second.clone())]);
+        put.going_mut().unwrap().advance();
+        put.going_mut().unwrap().skip();
+
+        // When
+        put.put_off(&[], &[]);
+
+        // Then
+        assert_eq!((put.stage(), put.news(&[])), (Stage::PutOff, vec![second.clone()]));
+
+        // And a new return carries it as well.
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(second.clone())]);
+        user.going_mut().unwrap().skip();
+        let returned = user.note(Sign::Locked, 40 * MINUTE) || user.note(Sign::Unlocked, 41 * MINUTE);
+        assert_eq!((returned, user.stage(), user.news(&[])), (true, Stage::Card, vec![second]));
     }
     #[test]
     fn given_finished_walk_with_replaced_agent_event_when_restored_then_old_told_does_not_return() {

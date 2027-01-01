@@ -91,9 +91,7 @@ impl Stop {
                 later!(
                     "When something happened while you were away, a card over the terminal tells what it was, then a line above the terminals."
                 ),
-                later!(
-                    "What you put off stays here at the top of the sidebar, with how many things are left to look at."
-                ),
+                later!("What you put off stays at the top of the sidebar, with how many things are left to look at."),
             ],
             Self::Tabs => &[later!("These buttons open another terminal: in a new tab, on the right, or below.")],
             Self::Status => &[
