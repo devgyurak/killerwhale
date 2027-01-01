@@ -551,7 +551,7 @@ mod system {
 
     fn notification(news: &SystemNotification) -> Notification {
         Notification::new()
-            .appname("killerwhale")
+            .appname("Seiren")
             .summary(&news.title)
             .body(&news.body)
             .action(CLICK, CLICK)

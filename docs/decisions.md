@@ -4,21 +4,35 @@ What was decided while building, without asking first. Each one works today and 
 
 A new entry gets one row: what was chosen, and the reason, in at most three sentences.
 
+## The name
+
+killerwhale became Seiren with 0.2.0.
+
+| Decision | What it is now, and why |
+| --- | --- |
+| Name of the command | User decision: `sr` from 0.2.0 on, before that `kw`. `kw` stays as a link to it during 0.2.x, because hooks in the settings of agents and scripts of users call it, and goes with 0.3.0. The crates keep `kw` in their names, which nobody sees |
+| Variables | `SEIREN_…`. Terminals get those with `KILLERWHALE_…` as well during 0.2.x, because scripts of users have them, such as the one with the port. `KILLERWHALE_HOME` still counts where `SEIREN_HOME` is not set. When both name different folders, nothing runs: with the wrong one, a script that only tries something would work on the data of the user |
+| Packages | Homebrew gets a renamed cask, and apt, dnf, and zypper an empty package `killerwhale` that brings `seiren`, because apt and zypper look only for the name that is installed. So an update as always is enough. The archive has a link `killerwhale` to the window, because it is unpacked over the older one, which would stay there otherwise |
+| Hooks | The entries in the settings of agents keep their mark `killerwhale-hook`, and our files there their names. An older version that runs again would not know new ones, and add its own beside them, so that every event would be told twice |
+| What nobody sees | Refs of the archive, the mark and the format of backups, their branch, the entry in the keychain, the folder of a socket with a long path, the metadata of crates, and the tools of this repository keep the old name. With another one, older archives and backups would not be found |
+
 ## Terminals and daemon
 
 | Decision | What it is now, and why |
 | --- | --- |
 | Terminal library | Only `libghostty-vt`, the public C API for terminal state. Drawing and input are ours. The full `ghostty.h` is internal to the Ghostty macOS app and changes without notice |
 | Rust binding for libghostty | `libghostty-rs` pinned to a git commit, because its published release cannot build the library from source. Move to a release when one can |
-| Data folder | `~/.killerwhale` on both systems, like the agents' own folders. One place to look at, back up, or delete |
+| Data folder | `~/.seiren` on both systems, like the agents' own folders. One place to look at, back up, or delete |
+| Moving the old data folder | All of `~/.killerwhale` moves, also its worktrees, as the user chose, and only while no daemon and no window uses it. A link takes the old place in the same step, because programs that run, submodules and build folders still name it, and without it `git worktree prune` could drop worktrees in the middle of the move |
+| Conversations of moved worktrees | Claude Code finds a conversation by its id only from the folder it was held in. From another one it gets the path of the file, with which it goes on under the same id, and the newest file of an id is read |
 | Settings in a file | `settings.toml` has what the user chooses, the database what the window remembers by itself, such as tabs and widths. What is done around agents (watching for conflicts, going on after a limit, staying awake) is in `[agents]` of the file. Whether checkpoints are kept is not, because turning that off deletes them, which a slip in a text file should not do; nor are the checks of projects, because a check is a command the user has to agree to |
 | Starting the daemon | Any client starts it on demand. No login item or system service is installed |
 | Stopping the daemon | Refused while terminals run, because agents would end. `--force` ends them |
 | Terminals that were cut off | Shells and agents with a conversation start again when their tab is shown, as Orca does for its panes. Not all at once, because many agents would start that nobody needs now. Commands such as `make deploy` wait for the user, because running them twice may do harm |
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
-| Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
-| Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise |
-| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol stays at 1 as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one |
+| Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `sr` ran |
+| Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise. An agent silent for more than two hours stops keeping the computer awake even if its state still says that it works or may still have background work, unless its unchanged title still shows work |
+| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol number stays the same as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one; it became 2 when waiting for background work became a state of its own. Going back to an older version is not supported: 0.1.2 and older cannot read an agent stored while it waited for background work and drop that record |
 
 ## Workspaces
 
@@ -32,7 +46,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Commits of a worktree without a branch | Permanent deletion puts them on a new branch, `detached-<name>-<commit>`, as Orca does. When that fails nothing is deleted; Orca deletes and shows the command that recovers them. Commits the user has reset away before are only in the reflog of the worktree and go with it, as with `git worktree remove` and in Orca. git may delete them at its next cleanup |
 | Branch of a deleted worktree | Deleted with it when it is merged, as Orca does, and kept otherwise |
 | Private files in an archive | `.env` and other ignored files stay on disk next to the old place, and are never written into git |
-| `--lose running` | Ends the terminals of the worktree. Programs outside of killerwhale are never ended, and block the removal |
+| `--lose running` | Ends the terminals of the worktree. Programs outside of Seiren are never ended, and block the removal |
 | Programs started with `sudo` | A terminal with one counts in every workspace, because the system does not tell the folder of another user's program |
 | Shells in other terminals | They block a removal unless their terminal shows a waiting prompt. `dash` always counts, because it does not show that it waits |
 | Identity of a workspace | Its folder (file number and creation time), and not its path, so it survives `git worktree move` |
@@ -43,7 +57,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when killerwhale moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `kw` command they read, and can say no there. An agent that runs `kw` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
+| Hooks in the user's settings | User decision: added by themselves to every installed agent, as Orca does, because nobody should have to install something before they are told that an agent is done. What the user takes out stays out, and `add_hooks` in `settings.toml` turns it off. What they changed in our entries stays, too, so those do not follow when Seiren moves. The user is told before the first one is written, in the first questions, above the terminals, or by the first `sr` command they read, and can say no there. An agent that runs `sr` in a terminal of another application counts as the user then, because nothing tells the two apart. Who used a version that said nothing is told once what was added, and can have it taken out (#45). Only for the usual data folder, so that a try with another one changes nothing. Nothing is written when the shell of the user does not tell where the settings are |
 | Codex trust | Left to the user. Orca writes the trust hashes itself |
 | Limits of agents that do not run | Asked only when the user asks. Grok and OpenCode start a service of their own for the answer, which may go on; at first they were asked only while they ran, and so the user never saw theirs |
 | Agents that run as `cursor-agent` | They are shown as Grok, so that none of them is overlooked, also the older program of Cursor, which was another one. We start, resume, and ask them only as `grok`, so somebody who has only `cursor-agent` sees no limits and cannot start one from the window |
@@ -53,13 +67,14 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Subagents after a restart | Not stored. They end with their agent, and a restarted agent tells about new ones |
 | Several conversations in one OpenCode | A terminal counts as doing what it shows. One that goes on in the background of the server is not seen until it is shown again |
 | Agents in other terminals | All that have a terminal are shown, those outside every workspace as unregistered. Removing a workspace cannot pull the folder away from them |
-| Agents of other applications | Known to the daemon and to `kw`, but not shown in the window (user request) |
+| Agents of other applications | Known to the daemon and to `sr`, but not shown in the window (user request) |
 | Prompts to silent agents | Refused unless `--unsure` is given. Without hooks nobody can say whether Enter would allow something |
 | Titles that end a question | A title that rested and shows work again counts as an answer, because hooks tell about it only after the work. A program that prints two such titles while a question is open could fake that |
-| Interrupting background work | After Ctrl-C an agent that still has work in the background stays "working", because the interrupt ends only the turn |
+| Interrupting background work | After Ctrl-C an agent that still has work in the background waits for it, because the interrupt ends only the turn, while Ctrl-C at an idle background wait finishes it with background doubt after three seconds; an unconfirmed Claude wait after a cancelled turn becomes interrupted with background doubt after three seconds unless child work proves it continues, while a turn ending without a task list after a started background task keeps its outcome and background doubt; when a subagent question is open during a waited turn, Escape closes that question and returns to waiting |
 | Changing the agent | The next one starts in the same terminal, so that the tab, the task and the mail stay, and the old output is above it. It gets the talk as text in its first prompt. A summary by the old agent would be better, but costs usage and is not possible after a limit |
-| Agents after a usage limit | They go on by themselves only when the user has said so, because it spends their usage, also a week later when they may have forgotten the agent. The window asks once, when a limit has stopped an agent for the first time; `kw limits --resume on\|off`, a command of the window, and the settings change the answer. Agents cannot ask for it through `kw`. This is no wall, because their programs can write the file as the user can |
+| Agents after a usage limit | They go on by themselves only when the user has said so, because it spends their usage, also a week later when they may have forgotten the agent. The window asks once, when a limit has stopped an agent for the first time; `sr limits --resume on\|off`, a command of the window, and the settings change the answer. Agents cannot ask for it through `sr`. This is no wall, because their programs can write the file as the user can |
 | Costs and scores | At the prices of the API, also with a subscription, because a plan has no price for one task. Prices are in the program and get old with it, so their date is shown; asking for them would be a request to the network. Scores are only shown, and nothing chooses an agent by them. A review is what the user says is one, because nobody can tell that from the words of a prompt |
+| Waiting for background work | A state of its own, with a ring and square in the sidebar and diagram. It does not become unknown after 30 minutes of silence, but after four hours without a report, because the end can be lost. A begun tool keeps a working agent for the same four hours, and our OpenCode and Pi extensions repeat a report every three minutes while a turn runs |
 
 ## Orchestration
 
@@ -67,7 +82,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Coordinators | A terminal coordinates one open run at a time, and coordinating another releases the first. Mail then always has one reader |
 | A worker that cannot start | Its task has failed and is tried again only with `--retry`, as in Orca, because the reason rarely goes away by itself |
-| Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |
+| Mail | Agents are only told that there is mail, and fetch it with `sr mail check` |
 | Who may decide | Workers only about what is below their own task, and nobody in a run answers a question for the user. Names of terminals are believed, because programs of the same user can do everything the user can |
 | Graph of agents and subagents | A tab with one tree for each agent the user started, for the whole project. A line means that one was told to have started the other |
 
@@ -79,14 +94,14 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Rewriting commits | No button amends, rebases, or pushes by force. The terminal is there for that |
 | Merging the base | A merge, and not a rebase as in Orca: nothing here rewrites commits an agent or a pull request may already use |
 | Asking GitHub about pull requests | By itself, in the background, with the user's `gh`, because Orca does and the list would be old otherwise. Only while the window is in front, at most one question every ten seconds after the first round, except right after the user has done something with the branch. Who does not want it signs `gh` out or does not install it; a switch can follow |
-| Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `kw conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
+| Conflicts between worktrees | Agents are told, not only the user. They are the ones who can keep a change small while it is made. `sr conflicts --watch show` or the tab "Merge order" turns that off, and `off` also the looking |
 | Solving a conflict | By an agent in the worktree that comes later, and only when the user starts it. Its task is shown before, because it asks the agent to merge into the branch of that worktree. Not while another agent may be at work there |
 | Checks of worktrees | Never without a command from the user, and by themselves only when they want that, because tests can take long and cost battery. The window asks about it once for each project that is added there: right after the first one, and later in a line above the terminals, which is in nobody's way (#44). The command the files of the project tell is only a suggestion, and none is made when they tell more than one. The swap check is off at first, because most projects need a command to prepare a fresh copy |
-| Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `kw rewind --keep off` deletes it |
+| Checkpoints of files | Kept without being asked, because nobody knows beforehand which turn goes wrong, and only in our own folder. Files that git does not ignore are copied there, which can include secrets that somebody forgot to ignore; the folder is readable only by the user, and `sr rewind --keep off` deletes it |
 | Class diagram | Relations of declarations only, for twelve languages, with rules after `draftsman` but parsers of our own. Read anew for each question in a short process, without a cache: a few seconds for the largest repositories, and no memory in between |
 | Changes of all worktrees: conflicts | Looked for by the tab itself, also while the watch is on, because the watch does not say which changes it has looked at. Only when several have changed the same file, and once for each state of the changes |
 | Changes of all worktrees: main worktree | Counts like the others, because agents work there, too. It has no changes, and is not shown, while nobody does |
-| Class diagram: JavaScript, Swift, PHP, and Ruby | All four are in, although `kw` grows by 7.9 MB, from 37.6 to 45.5 MB. Swift is about half of that, Ruby and PHP a quarter each, and JavaScript has 0.4 MB. Leaving Swift out would be the way to win most of it back |
+| Class diagram: JavaScript, Swift, PHP, and Ruby | All four are in, although `sr` grows by 7.9 MB, from 37.6 to 45.5 MB. Swift is about half of that, Ruby and PHP a quarter each, and JavaScript has 0.4 MB. Leaving Swift out would be the way to win most of it back |
 
 ## Files and editor
 
@@ -112,10 +127,12 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | --- | --- |
 | Window toolkit | GPUI with `gpui-component`, as Zed uses it. It draws on the GPU in Rust, and a web view would cost the memory and speed this project is about |
 | Look of the window | An instrument panel: warm graphite or paper white, one raised sheet for the content, three sizes of text, and one orange that only means "needs you" (after a review by the user). The layout follows Orca, so that its users find their way |
+| New versions | Asked GitHub at a start when the last answer is a few hours old, and once a day while it runs, with a failed try retried after an hour and then less and less often; many starts in a row do not ask each time because an address shares 60 requests an hour. The user can ask by hand at any time, even with `new_versions` off or after dismissing a version, and is told when GitHub's limit of requests allows another try. The notice is in the status bar, on from the beginning, with a switch, and nothing is downloaded. |
 | Size of the text of the window | In steps for the whole window, apart from that of terminals, because Ghostty already says how large letters in terminals are |
 | Changes of all worktrees in the title bar | A fourth view "Worktrees" beside agents, classes, and merges, because it is about the whole project, too. The names of all four give way to their signs in a window below 990 points instead of 900 |
 | One kind of split | Splits of tab groups, as in VSCode and Zed. Orca has tab groups and, within a tab, panes that are split again, which are two ways to do the same |
 | First questions | A welcome with the logo, then agent, look, and project. Orca also asks about GitHub and notifications, which need nothing from the user here |
+| Sidebar spacing | Worktree rows grow from 26 or 40 to 30 or 44 and agent rows from 24 to 28, inside the whole clickable row. The room above each project and group grows from 10 to 16, above "No project" from 8 to 16, above "Archived" from 14 to 16, and below the name of each project from 3 to 4. Each project reads as one group with room around it, at the cost of a list about a sixth taller |
 | Tour of the window | One card after the other beside the real buttons, once, after the first project. The window below takes no clicks until it ends, so that each part is still there when the card points at it |
 | Notifications | All on, with a switch for each kind and none for all of them: both systems have that one for each app. Orca has one switch for permission and questions together, and none for work that failed. Not sent while the window is in front, as in Orca |
 | Screen for the settings | One dialog with all parts below each other and one search, and the shortcuts are a part of it. Orca has a page with more than forty parts. A list that is short enough to scroll needs no pages |
@@ -125,7 +142,6 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Whether somebody is at the computer | Only what the window sees itself. The system could tell when the mouse was moved last in any application, but somebody who works elsewhere has not seen the window either |
 | Sound of notifications | The one of the system, as in Orca at first, without a choice of others. A choice can follow when somebody misses it |
 | Notifications the system does not show | One line above the terminals, once, with a way to the settings. Whoever refused them on purpose does not want to be asked again |
-| New versions | Asked of GitHub once a day and told in the status bar, on from the beginning, with a switch. Nothing is downloaded: an app that updates itself can follow |
 | Daemon of an earlier version | Goes on until the user restarts it from the window, after a list of what would end. Restarting an idle one without a word, as Orca does, would also end shells somebody still wants |
 | Closed window | On macOS the application stays with its icon in the menu bar, and tells what happens. User decision, because the agents go on. On Linux closing the window ends it as before: GNOME shows such icons only with an extension, and an application nobody can see or end would be worse. An icon where the desktop has a place for one can follow |
 | Icon in the menu bar | The logo, a mark, and one number, on from the beginning. A second number would make it wider than most icons, and the menu has them all |
@@ -156,7 +172,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 
 | Decision | What it is now, and why |
 | --- | --- |
-| Identity of the app | `dev.killerwhale`. Notifications and permissions of the system are tied to it, so it should not change after the first release |
+| Identity of the app | `dev.killerwhale`, also since the app is called Seiren. Notifications and permissions of the system are tied to it, so every user would be asked for all of them again |
 | Oldest systems | macOS 15, which is the oldest one Apple still repairs and GitHub has computers with; taking pictures of windows would work from 14 on. Linux with glibc 2.35 (Ubuntu 22.04, Debian 12) |
 | Packages | A disk image for macOS and an archive for Linux, both for arm64 and x86_64. An app that updates itself can follow |
 | Packages for apt, dnf, and zypper | From a repository of our own, so that they are there on the day of a release. Those of the systems themselves take packages only slowly, and build them without a network |
@@ -165,9 +181,11 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | AUR and Homebrew | A package that takes the finished archive, and a cask in a tap of our own. Building from source would need Zig and the source of Ghostty on every computer, and the list of Homebrew itself takes only projects that are known well enough. `--zap` leaves the worktrees, because work in them may be nowhere else |
 | No AUR in 0.1.1 | Its registration was closed because of malicious packages, and we have no account, so a release leaves the AUR out until there is a key. Its code and tests stay. `README.md` does not name a package that somebody else could put there first, and neither does the window, which only links to the release |
 | Korean documents | `README.md` and `CONTRIBUTING.md` are translated as `*.ko.md` next to them, and English stays the source. The pages in `docs/` stay English, because they are for those who work on the code and change with it, so a second copy would soon be wrong |
-| License | MIT, in the name of "The killerwhale authors" |
-| Where the site runs | A Worker of Cloudflare named `killerwhale` that only serves files. The domain is there already, and it needs no program of ours |
+| License | MIT, in the name of "The Seiren authors" |
+| Where the site runs | A Worker of Cloudflare that only serves files. The domains are there already, and it needs no program of ours. It is still named `killerwhale`: with another name it would be a new Worker, and the domains would have to move in the middle of a release |
 | When the site changes | With a release, and not with one to try such as `v0.2.0-rc.1`. It then describes the version that people download |
+| Logo and name | Three waves that roll on as one line, always black and white. Nobody has checked yet whether the name is free to use |
+| Colors of the site | Those of the program: black, white, and the warm grays between them. Orange is the only accent, and still only means that an agent needs the user. In the wave at the top it is the one voice that waits |
 | Branches of versions | The work for a version is collected on `release/v<version>`, and gets to `develop` when it is finished, so that `develop` is always a whole version |
 | Checks before a merge | GitHub does not insist on them: the maintainer waits for them, and the release runs all of them again. With a required check, a pull request on which it does not run could never be merged |
 
@@ -176,11 +194,11 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Decision | What it is now, and why |
 | --- | --- |
 | Another password | It counts from the next backup on, and older ones in the branch stay readable with the old one. Taking them away needs a forced push, which could lose the backup of another computer. The dialog says so |
-| Message of the commit | Always "Back up the settings of killerwhale [skip ci]", from "killerwhale" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
+| Message of the commit | Always "Back up the settings of Seiren [skip ci]", from "Seiren" and not from the user. Everybody who sees the repository can read it, and what changed is nobody else's business |
 | Who made a backup and when | Inside of what is encrypted. The time of the commit can still be seen, because git needs one |
 | Weak passwords | Refused below three of four points of `zxcvbn`, instead of asking for capitals and digits, which people satisfy with passwords that are easy to guess |
 | Libraries for it | `aes-gcm` and `argon2` of RustCrypto, `zxcvbn`, `zeroize`, and the keychains with `security-framework` and `secret-service`. Encryption written by ourselves would be a risk without a benefit |
-| Dates of backups | In UTC, because `kw` and the daemon do not know the time zone without another library |
+| Dates of backups | In UTC, because `sr` and the daemon do not know the time zone without another library |
 
 ## Languages
 
@@ -189,7 +207,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Which languages | English and Korean. Orca has eleven. The others wait for somebody who reads them over; adding one is a file and an entry |
 | Who reads the Korean texts over | Nobody has yet: an agent has written them |
 | What is the key of a text | The English text itself. One sees in the program what is shown, and a text that is missing somewhere is still right |
-| Reasons from the daemon, git, and GitHub | Stay English, because `kw` and agents get the same ones. A translation would need a number for each |
+| Reasons from the daemon, git, and GitHub | Stay English, because `sr` and agents get the same ones. A translation would need a number for each |
 | Particles after names in Korean | Both forms in brackets, because the names are mostly English and nobody can tell how they are read. Texts about agents say "agent" behind the name and need none |
 
 ## Ideas from other tools

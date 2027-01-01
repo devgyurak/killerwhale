@@ -1,7 +1,7 @@
 //! The texts of the window in the language of the user.
 //!
 //! The English text stands in the program and is the key in `locales/<language>.json`. What a file does not have is shown
-//! in English. Only the window chooses another language: `kw`, the daemon, the logs, and what agents read stay English,
+//! in English. Only the window chooses another language: `sr`, the daemon, the logs, and what agents read stay English,
 //! because agents and scripts read them.
 
 use std::cell::Cell;

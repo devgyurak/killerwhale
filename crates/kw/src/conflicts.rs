@@ -1,4 +1,4 @@
-//! `kw conflicts` and `kw merge-order`
+//! `sr conflicts` and `sr merge-order`
 
 use clap::ValueEnum;
 use kw_app::api::{Reply, Request, State};
@@ -79,7 +79,7 @@ fn told(state: &State, findings: &Findings, own: Option<&WorkspaceId>) -> String
     ];
     for (count, one, many, what) in elsewhere.into_iter().filter(|(count, ..)| *count > 0) {
         let (noun, it) = if count == 1 { (one, "it") } else { (many, "them") };
-        lines.push(format!("{count} {noun} elsewhere in this project{what}; `kw conflicts --all` shows {it}"));
+        lines.push(format!("{count} {noun} elsewhere in this project{what}; `sr conflicts --all` shows {it}"));
     }
     lines.join("\n")
 }

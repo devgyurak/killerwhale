@@ -10,7 +10,7 @@ use crate::dialogs::Modal;
 use crate::shell::Shell;
 use crate::theme::{self, Palette, dp};
 
-/// Rows of a part that are shown. The dearest are first, and `kw cost` has them all.
+/// Rows of a part that are shown. The dearest are first, and `sr cost` has them all.
 const SHOWN: usize = 12;
 
 pub(crate) struct Costs {
@@ -35,7 +35,7 @@ fn row(name: String, detail: String, value: String, palette: Palette) -> Div {
 
 fn more(all: usize, palette: Palette) -> Option<Div> {
     let left = all.checked_sub(SHOWN).filter(|left| *left > 0)?;
-    Some(div().text_size(theme::SMALL).text_color(palette.dim).child(t!("and {left} more in \"kw cost\"", left = left)))
+    Some(div().text_size(theme::SMALL).text_color(palette.dim).child(t!("and {left} more in \"sr cost\"", left = left)))
 }
 
 impl Shell {

@@ -13,7 +13,7 @@ use support::{World, isolated, write_program};
 
 /// Does what its brief says, and what its mail says.
 const AGENT: &str = r#"#!/bin/sh
-kw="$KILLERWHALE_CLI"
+kw="$SEIREN_CLI"
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$kw" hook claude >/dev/null; }
 work() {
     case "$1" in
@@ -66,7 +66,7 @@ impl Team {
     /// What somebody in another terminal would run.
     fn command_in(&self, terminal: &str, args: &[&str]) -> Command {
         let mut command = self.world.command(&self.world.path("app/packages/web"), args);
-        command.env("KILLERWHALE_SESSION", terminal);
+        command.env("SEIREN_SESSION", terminal);
         command
     }
 
@@ -77,13 +77,13 @@ impl Team {
     /// What the coordinator gets from a command that must succeed.
     fn kw(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
-        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "sr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     fn refusal(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
-        assert!(!out.status.success(), "kw {args:?} succeeded");
+        assert!(!out.status.success(), "sr {args:?} succeeded");
         String::from_utf8(out.stderr).unwrap()
     }
 

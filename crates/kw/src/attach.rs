@@ -101,7 +101,7 @@ fn forward_input(writer: &Input) {
 
 pub fn run(client: Client, session: SessionId) -> Result<(), Box<dyn Error>> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Err("attaching needs a terminal; use `kw terminal read` and `send` in scripts".into());
+        return Err("attaching needs a terminal; use `sr terminal read` and `send` in scripts".into());
     }
     let mut stream = client.attach(session, window_size())?;
     // First: a signal that comes before this ends the program at once, and nobody puts the terminal back.

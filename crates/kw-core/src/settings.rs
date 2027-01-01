@@ -14,7 +14,9 @@ use crate::ui::{EditStyle, ReviewStyle, StartsWith, TerminalLook, or_none};
 use crate::words::Language;
 
 pub const FILE: &str = "settings.toml";
-const HEAD: &str = "# Settings of killerwhale. A change counts as soon as the file is saved.\n";
+const HEAD: &str = "# Settings of Seiren. A change counts as soon as the file is saved.\n";
+/// How the files of versions before 0.2.0 begin.
+const OLD_HEAD: &str = "# Settings of killerwhale. A change counts as soon as the file is saved.\n";
 const KEYS: &str = "keys";
 /// Problems that are named. Whoever has more has another file there.
 const MOST_PROBLEMS: usize = 20;
@@ -47,7 +49,7 @@ impl Default for AgentCare {
 pub struct Presence {
     /// An icon in the menu bar of macOS tells about the agents, also while the window is closed.
     pub menu_bar: bool,
-    /// The window asks GitHub once a day whether there is a newer version.
+    /// The window asks GitHub by itself whether there is a newer version, and a check by hand may ask, too.
     pub new_versions: bool,
 }
 
@@ -508,7 +510,7 @@ fn told(item: &Item, path: String, all: &mut BTreeMap<String, String>) {
     }
 }
 
-/// The remarks in a text that can be read, wherever they are. The one that every file of killerwhale begins with is none.
+/// The remarks in a text that can be read, wherever they are. The one that every file of Seiren begins with is none.
 fn remarks(text: &str) -> Vec<&str> {
     let mut all = Vec::new();
     let mut rest = text;
@@ -527,7 +529,7 @@ fn remarks(text: &str) -> Vec<&str> {
             behind(&rest[1..], quote, quote == "\"")
         };
     }
-    all.retain(|remark| *remark != HEAD.trim_end());
+    all.retain(|remark| ![HEAD, OLD_HEAD].contains(&format!("{remark}\n").as_str()));
     all.sort_unstable();
     all
 }
@@ -680,6 +682,7 @@ toggle-panel = []
     }
 
     #[rstest]
+    #[case::heading_of_an_older_version(&[OLD_HEAD, "[agents]\nawake = \"off\"\n"].concat(), &[HEAD, "[agents]\nawake = \"off\"\n"].concat(), true)]
     #[case::own_heading_at_another_entry(&[HEAD, "[agents]\nawake = \"off\"\n"].concat(), "[agents]\nawake = \"off\"\n", true)]
     #[case::order("a = 1\n# mine\nb = 2\n", "b = 2\na = 1 # mine\n", true)]
     #[case::other_way_to_write_a_table("a.b = 1\n", "[a]\nb = 1\n", true)]
@@ -920,7 +923,7 @@ new-terminal = ["cmd-t", "cmd-alt-n"]
         let text = edited("", &Settings::default(), &to).unwrap();
 
         // Then
-        let head = "# Settings of killerwhale. A change counts as soon as the file is saved.";
+        let head = "# Settings of Seiren. A change counts as soon as the file is saved.";
         assert_eq!(text, format!("{head}\n\ntext_size = 115\n\n[keys]\nzoom = \"f11\"\n"));
     }
 

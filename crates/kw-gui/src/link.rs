@@ -40,6 +40,10 @@ pub trait Backend: Send + Sync + 'static {
     fn daemon_version(&self) -> Option<String>;
     /// Ends the daemon and starts one of this version. Without `ends_all` it is refused while a program runs in a terminal.
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure>;
+    /// Where the daemon keeps its files, when it can say.
+    fn home(&self) -> Option<PathBuf> {
+        None
+    }
     /// Opens a watch for the paths of the workspace. It ends when the returned value is dropped.
     fn watch(&self, workspace: &WorkspaceId, paths: &WatchPaths) -> Result<Watch, Failure>;
 }
@@ -157,7 +161,7 @@ pub struct Attached {
 /// The daemon of this user.
 pub struct Daemon {
     pub endpoint: Endpoint,
-    /// The `kw` program, which starts it.
+    /// The `sr` program, which starts it.
     pub program: PathBuf,
     version: Mutex<Option<String>>,
 }
@@ -203,7 +207,9 @@ impl Daemon {
         let failed =
             |why: String| Failure::new(FailureKind::Unavailable, t!("cannot start the daemon: {why}", why = why));
         let mut command = Command::new(&self.program);
-        command.arg("daemon").args(what).env("KILLERWHALE_HOME", self.endpoint.home()).stdin(Stdio::null());
+        command.arg("daemon").args(what).env("SEIREN_HOME", self.endpoint.home()).stdin(Stdio::null());
+        // What the window was started with is in there already. Two names for two folders would be refused.
+        command.env_remove("KILLERWHALE_HOME");
         let output = command.output().map_err(|e| failed(format!("{}: {e}", self.program.display())))?;
         let why = String::from_utf8_lossy(&output.stderr);
         if output.status.success() { Ok(()) } else { Err(failed(why.trim().to_owned())) }
@@ -259,6 +265,10 @@ impl Backend for Daemon {
         self.version.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    fn home(&self) -> Option<PathBuf> {
+        Some(self.endpoint.home().to_path_buf())
+    }
+
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {
         // An update may have replaced it while this window went on. Everything would end for a daemon that differs again.
         let answer = Command::new(&self.program).arg("--version").stdin(Stdio::null()).output();
@@ -272,7 +282,7 @@ impl Backend for Daemon {
         let version = answer.split_whitespace().next_back().unwrap_or(t!("unknown"));
         if version != VERSION {
             let why = t!(
-                "`kw` is version {version} by now, and this window is {window}. Quit killerwhale and open it again first",
+                "`sr` is version {version} by now, and this window is {window}. Quit Seiren and open it again first",
                 version = version,
                 window = VERSION
             );
@@ -380,14 +390,14 @@ mod tests {
         assert_eq!(longest, seconds.map(Duration::from_secs));
     }
 
-    /// A `kw` of this version, which writes down what else it is asked to do.
+    /// A `sr` of this version, which writes down what else it is asked to do.
     fn daemon_with(version: &str, dir: &std::path::Path) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
 
-        let program = dir.join("kw");
+        let program = dir.join("sr");
         let asked = dir.join("asked");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'kw {version}'; else echo \"$@\" >> '{}'; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'sr {version}'; else echo \"$@\" >> '{}'; fi\n",
             asked.display()
         );
         std::fs::write(&program, script).unwrap();

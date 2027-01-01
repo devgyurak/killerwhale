@@ -206,6 +206,7 @@ impl Palette {
             NodeState::NeedsYou => self.signal,
             NodeState::Failed => self.danger,
             NodeState::Working | NodeState::Done => self.text,
+            NodeState::Background => self.dim,
             NodeState::Idle | NodeState::Stopped | NodeState::Unknown => self.faint,
         }
     }
@@ -224,6 +225,10 @@ impl Palette {
                 let core = div().size(dp(4.0)).rounded_full().bg(color);
                 base.rounded_full().border_1().border_color(color).opacity(self.breath).child(core)
             }
+            NodeState::Background => {
+                let core = div().size(dp(3.0)).rounded(dp(1.0)).bg(color);
+                base.rounded_full().border_1().border_color(color).child(core)
+            }
             NodeState::Done => base.rounded_full().bg(color),
             NodeState::Idle => base.rounded_full().border_1().border_color(color),
             NodeState::Failed => base.child(icon(CLOSE, dp(11.0), color)),
@@ -238,6 +243,7 @@ pub fn name(state: NodeState) -> &'static str {
     match state {
         NodeState::NeedsYou => t!("needs you"),
         NodeState::Working => t!("working"),
+        NodeState::Background => t!("waiting for background work"),
         NodeState::Done => t!("done, not seen yet"),
         NodeState::Idle => t!("idle"),
         NodeState::Failed => t!("failed"),

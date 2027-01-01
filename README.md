@@ -1,16 +1,16 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/horizontal-reversed.svg" />
-    <img src="assets/logo/svg/horizontal.svg" alt="killerwhale" width="440" />
+    <img src="assets/logo/svg/horizontal.svg" alt="Seiren" width="300" />
   </picture>
 </h1>
 
 <p align="center">
-  <strong>Step away. Catch up fast.</strong>
+  <strong>Many voices. One harmony.</strong>
 </p>
 
 <p align="center">
-  Run several coding agents, each in its own git worktree. While they work, killerwhale keeps their turns recoverable, spots conflicts early, and can run your tests itself. When you're back, one line says what happened and who needs you first.
+  Share the work between several coding agents, each in its own git worktree, and step away for a while. When you're back, one line says where code conflicts and who waits for your answer.
 </p>
 
 <p align="center">
@@ -36,17 +36,19 @@
   </a>
 </p>
 
-killerwhale is a development environment for working with several coding agents at once. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer. It is built with coding agents itself: [these checks](docs/agentic-workflow.md) guard its changes.
+**You conduct. They perform. Seiren listens.** It is a development environment for working with several coding agents at once: you decide what to make, the agents work, and Seiren tells you when they need you. It is written in Rust, and its terminals are built on the library of [Ghostty](https://ghostty.org). It follows the features of [Orca](https://github.com/stablyai/orca), but it is a separate program, and both can run on one computer. It is built with coding agents itself: [these checks](docs/agentic-workflow.md) guard its changes.
 
 > [!NOTE]
-> killerwhale is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/killerwhale/issues).
+> Seiren was called killerwhale before version 0.2.0. [What the update changes](#coming-from-killerwhale).
+>
+> It is young and under development. When something does not work, please [open an issue](https://github.com/devgyurak/seiren/issues).
 
 ## While you're away
 
 - **Agents keep working.** They run in the background, not in the window. Close it, or let it crash, and the work goes on.
 - **You can go back.** When an agent reports its turns, the files are kept before and after them, and going back can be undone. [Its limits](docs/design/conflicts.md#going-back).
 - **Conflicts show up early.** Worktrees are tried against each other before you merge, with what is not committed, too.
-- **"Tests pass" gets checked.** Set a test command once, and killerwhale runs it without the agent when you ask. The window asks whether it should also do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
+- **"Tests pass" gets checked.** Set a test command once, and Seiren runs it without the agent when you ask. The window asks whether it should also do so by itself when the agents of a worktree are done, and it can check that new tests fail on the old code.
 
 You have to agree to a check for each project, because it runs the code of the repository.
 
@@ -57,23 +59,23 @@ You have to agree to a check for each project, because it runs the code of the r
 - **See the shape of a change first.** A class diagram shows which classes, members, and relations are new or gone.
 - **See all agents' work at once.** One view lays the changes of all worktrees over each other, by file or by class, and says who has changed what.
 - **Answer in the diff.** Leave notes at lines, and send them straight to the agent.
-- **Know what to merge first.** killerwhale tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
+- **Know what to merge first.** Seiren tries out what is ready first, then what is in the way of the fewest others, and puts conflicts last.
 
 ## Get started
 
 ### Download
 
-[The latest release](https://github.com/devgyurak/killerwhale/releases/latest) has packages for these systems:
+[The latest release](https://github.com/devgyurak/seiren/releases/latest) has packages for these systems:
 
 | System | At least | Packages |
 | --- | --- | --- |
 | macOS | 15 (Sequoia) | `arm64` for Apple silicon, `x86_64` for Intel |
 | Linux | glibc 2.35: Ubuntu 22.04, Debian 12, Fedora, openSUSE Tumbleweed or Leap 16, or later | `x86_64` and `aarch64` |
 
-- **macOS**: open the disk image and drag killerwhale into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `kw` on your path:
+- **macOS**: open the disk image and drag the app into Applications. Start it from there. It is signed and notarized by Apple. Or with [Homebrew](https://brew.sh), which also puts `sr` on your path:
 
   ```bash
-  brew install --cask devgyurak/tap/killerwhale
+  brew install --cask devgyurak/tap/seiren
   ```
 
 - **Linux**: let the package manager of your system install it. It gets new versions together with everything else.
@@ -81,33 +83,33 @@ You have to agree to a check for each project, because it runs the code of the r
   Debian and Ubuntu:
 
   ```bash
-  sudo wget -qO /etc/apt/sources.list.d/killerwhale.sources https://killerwhale.devgyurak.com/apt/killerwhale.sources
-  sudo apt update && sudo apt install killerwhale
+  sudo wget -qO /etc/apt/sources.list.d/seiren.sources https://seiren.dev/apt/seiren.sources
+  sudo apt update && sudo apt install seiren
   ```
 
   Fedora:
 
   ```bash
-  sudo curl -fsSLo /etc/yum.repos.d/killerwhale.repo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo dnf install killerwhale
+  sudo curl -fsSLo /etc/yum.repos.d/seiren.repo https://seiren.dev/rpm/seiren.repo
+  sudo dnf install seiren
   ```
 
   openSUSE:
 
   ```bash
-  sudo zypper addrepo https://killerwhale.devgyurak.com/rpm/killerwhale.repo
-  sudo zypper install killerwhale
+  sudo zypper addrepo https://seiren.dev/rpm/seiren.repo
+  sudo zypper install seiren
   ```
 
-  Terminals and agents that run go on during an update, and after killerwhale is removed. Your projects and settings stay in `~/.killerwhale`.
+  Terminals and agents that run go on during an update, and after Seiren is removed. Your projects and settings stay in `~/.seiren`.
 
   On Arch Linux and other systems, or without being an administrator, unpack the archive over `~/.local`. The command expects one archive in the folder; with several, write the name of the one you want. The window needs Vulkan, `libxkbcommon-x11`, and `fontconfig`:
 
   ```bash
-  mkdir -p ~/.local && tar -xzf killerwhale-*-linux-$(uname -m).tar.gz -C ~/.local
+  mkdir -p ~/.local && tar -xzf seiren-*-linux-$(uname -m).tar.gz -C ~/.local
   ```
 
-  Start it with `~/.local/bin/killerwhale`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
+  Start it with `~/.local/bin/seiren`. After you have logged in again, it is in the menu of your desktop, too, when `~/.local/bin` is in your `PATH`. Debian and Ubuntu see to that.
 
   On Arch Linux, install what it needs first, with the Vulkan driver of your graphics card. For the menu, also add `~/.local/bin` to your `PATH` where your desktop reads it, for example in `~/.bash_profile`:
 
@@ -120,6 +122,16 @@ You have to agree to a check for each project, because it runs the code of the r
   Without a graphics card the window stayed black with the drivers of Debian 12 (Mesa 22.3) and worked with those of Debian 13 (Mesa 25.0).
 
 You also need git 2.34 or later (2.38 to see conflicts before the merge) and at least one coding agent.
+
+### Coming from killerwhale
+
+Update as always with Homebrew, apt, dnf, or zypper: that brings Seiren in place of killerwhale. From the disk image, quit killerwhale, drag Seiren into Applications, and delete `killerwhale.app`. An archive is unpacked over the old one.
+
+- Terminals and agents that run go on. On macOS, agents of the old version stop reporting what they do until you let the window start the daemon again.
+- Your projects, settings, and worktrees move from `~/.killerwhale` to `~/.seiren` the first time Seiren starts while nothing of the old version runs. A link stays in the old place.
+- The command is `sr` now. `kw` still works until version 0.3.0, and so do the variables that begin with `KILLERWHALE_`. New ones begin with `SEIREN_`. Only `KILLERWHALE_HOME` is no longer set in terminals: use `SEIREN_HOME` there.
+- On Linux, the package `surfraw` also has a command `sr`, so the two cannot be installed together. Remove `surfraw` first, or Seiren stays at the old version. On macOS, with `surfraw` from Homebrew, `sr` stays that one: run `brew unlink surfraw`, then `brew reinstall --cask seiren`.
+- Backups of your settings can be restored as before.
 
 ### Build it yourself
 
@@ -134,13 +146,13 @@ sudo apt-get install build-essential pkg-config libxkbcommon-x11-dev libfontconf
 Then build the package:
 
 ```bash
-git clone https://github.com/devgyurak/killerwhale.git
-cd killerwhale
+git clone https://github.com/devgyurak/seiren.git
+cd seiren
 scripts/setup_zig.sh          # once: fetches Zig, which builds the terminal library
 python3 scripts/package.py    # prints where the package is
 ```
 
-- **macOS**: move `target/package/killerwhale.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
+- **macOS**: move `target/package/Seiren.app` to your applications and open it. It is signed only for the computer that built it, so macOS stops it on others.
 - **Linux**: unpack the archive with `tar -xzf <archive> -C ~/.local`. It needs Vulkan, `libxkbcommon-x11`, and `fontconfig`.
 
 ### First start
@@ -172,7 +184,7 @@ What you have not looked at is still there the next time, also after a restart.
 
 ### Conflicts before the merge
 
-killerwhale tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
+Seiren tries every merge out before you do it. Click a file to see what both sides changed, or let an agent put them together. You read its task first.
 
 Agents at work there can be told, too: Claude Code, Codex, Gemini, OpenCode, and Pi.
 
@@ -291,13 +303,13 @@ And also:
 - **Worktrees** with ten ports of their own each, so dev servers do not collide. Removing one archives it with what is not committed, except for caches that git ignores.
 - **Terminals** in tabs and splits, with the colors, fonts, and keys of your Ghostty.
 - **Restoring** tabs, folders, and old output after a crash or a restart. Agents that told their conversation go on with it.
-- **Agents in other terminals, too:** `kw agent list` shows them and the folders they run in.
+- **Agents in other terminals, too:** `sr agent list` shows them and the folders they run in.
 - **Computer use.** Agents can read and operate the windows of other applications, once you allow it.
 - **Going back** to the files as they were before a turn of an agent.
 - **Another agent in the middle.** Codex can go on with what Claude Code has begun, with the conversation so far.
 - **Plan limits** in the status bar: how much the agents of a project have used of your plans. A click shows all limits, and when each starts anew. Claude Code can go on by itself once it does, if you allow it.
 - **Costs and scores.** What each task has cost, how often the first check passed, and how much was changed after a review, for each agent.
-- **Your keys and settings** on one screen with a search, and in one file, `~/.killerwhale/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
+- **Your keys and settings** on one screen with a search, and in one file, `~/.seiren/settings.toml`. You choose which notifications you get, and whether the window is in English or Korean.
 - **A backup of your settings**, encrypted, in a git repository of yours. Any computer that can reach the repository can restore it with your password.
 - **Staying awake** while an agent works, so the computer does not fall asleep in the middle of it.
 
@@ -307,41 +319,41 @@ Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and GitHub Copilot. <!-- sync: c
 
 They run with your own accounts, in real terminals. Every other command line program runs in a terminal too, but is not shown as an agent.
 
-So that agents can tell when they work, need you, or are done, killerwhale adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
+So that agents can tell when they work, need you, or are done, Seiren adds hooks to the settings of those that are installed: Claude Code, Codex, Grok, Gemini, Copilot, Pi, and OpenCode. It tells you before it does, and you can say no. Everything else in these files stays. You can also decide it later:
 
 ```bash
-kw hooks status           # where hooks are
-kw hooks remove codex     # takes exactly those entries out, and they stay out
-kw hooks install codex    # puts them back
-kw hooks off              # adds none by itself, and takes out those it has added
+sr hooks status           # where hooks are
+sr hooks remove codex     # takes exactly those entries out, and they stay out
+sr hooks install codex    # puts them back
+sr hooks off              # adds none by itself, and takes out those it has added
 ```
 
-With `add_hooks = false` under `[agents]` in `~/.killerwhale/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
+With `add_hooks = false` under `[agents]` in `~/.seiren/settings.toml`, or with "Hooks of agents" in the command palette, none are added by themselves.
 
 Codex runs them once you trust them with `/hooks`.
 
 ## Command line
 
-`kw` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `killerwhale.app/Contents/MacOS/kw`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
+`sr` controls the same projects, worktrees, terminals, and agents as the window. Agents use it too. On macOS it is inside the app, at `Seiren.app/Contents/MacOS/sr`. On Linux it is in `/usr/bin`, or in `~/.local/bin` when you have unpacked the archive.
 
 ```bash
-kw project add .                          # the repository that contains this folder
-kw worktree create fix-login              # a worktree with its own branch
-kw agent start claude "Fix the login" --worktree fix-login
-kw status                                 # projects, worktrees, and terminals
-kw agent tree                             # who works for whom
-kw changes fix-login                      # what has changed
-kw changes --all                          # what all worktrees have changed, and who
-kw conflicts --all                        # which worktrees would conflict, and in which files
-kw merge-order                            # what to merge first
-kw check set "cargo test"                 # how this project is tested
-kw check run fix-login                    # runs it, whatever the agent says
-kw rewind                                 # the files before and after each turn of an agent
-kw settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
-kw worktree rm fix-login                  # archives it, once nothing runs in it any more
+sr project add .                          # the repository that contains this folder
+sr worktree create fix-login              # a worktree with its own branch
+sr agent start claude "Fix the login" --worktree fix-login
+sr status                                 # projects, worktrees, and terminals
+sr agent tree                             # who works for whom
+sr changes fix-login                      # what has changed
+sr changes --all                          # what all worktrees have changed, and who
+sr conflicts --all                        # which worktrees would conflict, and in which files
+sr merge-order                            # what to merge first
+sr check set "cargo test"                 # how this project is tested
+sr check run fix-login                    # runs it, whatever the agent says
+sr rewind                                 # the files before and after each turn of an agent
+sr settings backup --to <repository>      # the settings, encrypted, to a git repository of yours
+sr worktree rm fix-login                  # archives it, once nothing runs in it any more
 ```
 
-`kw --help` lists everything, and `--json` prints JSON for scripts. `kw guide` tells agents how to work together, and `kw computer guide` how to operate other applications.
+`sr --help` lists everything, and `--json` prints JSON for scripts. `sr guide` tells agents how to work together, and `sr computer guide` how to operate other applications.
 
 ## Keyboard shortcuts
 
@@ -357,15 +369,15 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
 
-The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
+The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.seiren/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
 
 ## Your data
 
-Everything is on your computer, in `~/.killerwhale` or in the folder that `KILLERWHALE_HOME` names. killerwhale never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
+Everything is on your computer, in `~/.seiren` or in the folder that `SEIREN_HOME` names. Seiren never reads or sends the tokens of your agents, and it does not log terminal output or prompts.
 
-By itself, killerwhale uses the network for four things, and for a fifth one when you turn it on:
+By itself, Seiren uses the network for four things, and for a fifth one when you turn it on:
 
-- the list of its own releases on GitHub, about once a day, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns it off
+- the list of its own releases on GitHub, once a day, and at a start when the last answer is a few hours old, or when you ask it to, to tell you about a new version. Nothing about you is sent and nothing is downloaded. `new_versions = false` below `[window]` in the settings turns this automatic question off
 - pictures of repository owners from GitHub
 - the state of your pull requests, asked with your own `gh` while the window is in front
 - your plan limits, which the programs of the agents ask their providers for

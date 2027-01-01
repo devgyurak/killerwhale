@@ -447,7 +447,7 @@ impl Desktop for Mac {
         let id = window.id.ok_or_else(|| Refusal::new(Code::ScreenshotFailed, "the window has no number"))?;
         let is_own = apps::on_screen().iter().any(|shown| shown.id == id && shown.pid == std::process::id());
         if !is_own && !permissions::has_screenshots() {
-            let message = "macOS does not allow killerwhale to take pictures of windows yet";
+            let message = "macOS does not allow Seiren to take pictures of windows yet";
             return Err(Refusal::new(Code::PermissionDenied, message));
         }
         crate::picture::save(&capture::take(id, is_own)?, window.frame.width, wish, file)

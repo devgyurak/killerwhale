@@ -1,9 +1,10 @@
 //! What the worktrees in the sidebar have come to: how much they changed, and what became of their pull requests.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Entity, Hsla, Subscription, Task};
+use gpui::{App, Context, Entity, Global, Hsla, Subscription, Task};
 use kw_app::api::{Look, Reply, Request};
 use kw_app::ports::PullError;
 use kw_core::agent::Activity;
@@ -212,7 +213,9 @@ impl Outcomes {
         let store = self.store.read(cx);
         let (is_live, selected) = (store.connection == Connection::Live, store.ui.selected.clone());
         let mark = |workspace: &Workspace| {
-            let at_work = store.agents_in(&workspace.id).filter(|agent| agent.status.activity == Activity::Working);
+            let at_work = store
+                .agents_in(&workspace.id)
+                .filter(|agent| matches!(agent.status.activity, Activity::Working | Activity::Background));
             (workspace.head.clone(), at_work.count())
         };
         let marks: HashMap<_, _> = shown.iter().map(|(workspace, _)| (workspace.id.clone(), mark(workspace))).collect();
@@ -496,10 +499,18 @@ pub fn tone_of(tone: Tone, palette: &Palette) -> Hsla {
     }
 }
 
+/// Where the link of a pull request is opened. Without one, the browser of the system is asked.
+pub struct Opener(pub Arc<dyn Fn(&str) + Send + Sync>);
+
+impl Global for Opener {}
+
 /// Shows it in the browser. The address comes from another program, which could name anything.
 pub fn open_pull(url: &str, cx: &App) {
     if url.starts_with("https://") {
-        cx.open_url(url);
+        match cx.try_global::<Opener>() {
+            Some(opener) => (opener.0)(url),
+            None => cx.open_url(url),
+        }
     }
 }
 

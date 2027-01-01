@@ -27,7 +27,7 @@ pub enum Code {
     ScreenshotFailed,
     AccessibilityError,
     WaitTimeout,
-    /// Something of killerwhale itself is in the way.
+    /// Something of Seiren itself is in the way.
     NotReady,
 }
 
@@ -46,7 +46,7 @@ const WITH_CONSENT: &str = "If only input in the foreground can do it, stop and 
     you retry with `--restore-window`: it brings the app forward and takes over screen, keyboard, and pointer. Never \
     add it on your own.";
 const LOOK_AGAIN: &str =
-    "Run `kw computer get-app-state --app <app> --json` and use an element index from the fresh tree.";
+    "Run `sr computer get-app-state --app <app> --json` and use an element index from the fresh tree.";
 
 impl Refusal {
     #[must_use]
@@ -66,15 +66,15 @@ impl Refusal {
         let mut steps = Vec::new();
         if self.may_have_happened {
             steps.push(
-                "The input may already have been delivered. Run `kw computer get-app-state --app <app> --json` and check \
+                "The input may already have been delivered. Run `sr computer get-app-state --app <app> --json` and check \
                  whether it took effect before you retry.",
             );
         }
         steps.extend_from_slice(match self.code {
             Code::AppNotFound => &[
-                "Run `kw computer list-apps --json` and retry with the exact name or bundle ID.",
+                "Run `sr computer list-apps --json` and retry with the exact name or bundle ID.",
                 "For a website or web app, choose the browser window that shows it: `--app` names applications of the desktop.",
-                "If the app is not running, start it with `kw computer launch-app <app>` on macOS; on Linux ask the user to.",
+                "If the app is not running, start it with `sr computer launch-app <app>` on macOS; on Linux ask the user to.",
             ],
             Code::AppBlocked => &["Do not go on with this app. Choose another one, or ask the user to do it."],
             Code::AppLaunchFailed => &["Check the name with the user. Do not start it with `open`, which takes the focus."],
@@ -83,7 +83,7 @@ impl Refusal {
                 "Add `--allow-system-shortcut` only when the user has asked for this very shortcut.",
             ],
             Code::WindowNotFound => &[
-                "Run `kw computer list-windows --app <app> --json` and choose one of the listed windows.",
+                "Run `sr computer list-windows --app <app> --json` and choose one of the listed windows.",
                 "If there is none, ask the user to open one. Do not add `--restore-window` on your own.",
             ],
             Code::WindowNotFocused if self.may_have_happened => &[],
@@ -96,12 +96,12 @@ impl Refusal {
                  `perform-secondary-action` if one fits.",
                 WITH_CONSENT,
             ],
-            Code::WindowStale => &["Run `kw computer list-windows --app <app> --json` and choose a current window."],
+            Code::WindowStale => &["Run `sr computer list-windows --app <app> --json` and choose a current window."],
             Code::UnsupportedCapability => {
-                &["Run `kw computer capabilities --json` and choose something this desktop can do."]
+                &["Run `sr computer capabilities --json` and choose something this desktop can do."]
             }
             Code::PermissionDenied => &[
-                "Run `kw computer permissions` and ask the user to allow what is missing, then retry.",
+                "Run `sr computer permissions` and ask the user to allow what is missing, then retry.",
                 "Do not retry before that.",
             ],
             Code::ScreenLocked => &["Nothing is missing. Ask the user to unlock the screen, then look again before you act."],
@@ -130,12 +130,12 @@ impl Refusal {
             ],
             Code::ScreenshotFailed => &["Go on with `--no-screenshot` if the tree is enough."],
             Code::AccessibilityError => &[
-                "Run `kw computer capabilities --json` to see whether this desktop can be used.",
+                "Run `sr computer capabilities --json` to see whether this desktop can be used.",
                 "Do not repeat the same action while nothing has changed.",
             ],
             Code::NotReady => &["Stop and tell the user what the message says. Do not retry before the user has set it right."],
             Code::WaitTimeout => &[
-                "Run `kw computer get-app-state --app <app> --json` to see what the app shows now.",
+                "Run `sr computer get-app-state --app <app> --json` to see what the app shows now.",
                 "Wait again only if it is still working. Otherwise wait for text that the tree really shows.",
             ],
         });

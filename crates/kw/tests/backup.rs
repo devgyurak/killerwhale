@@ -1,4 +1,4 @@
-//! `kw settings`, with the password typed into a terminal.
+//! `sr settings`, with the password typed into a terminal.
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 
@@ -33,7 +33,7 @@ fn terminal() -> (File, File) {
     (File::from(outer), inner)
 }
 
-/// Runs `kw` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
+/// Runs `sr` in a terminal and types an answer after each question. Returns all that was to be seen, and whether it went well.
 fn type_into(world: &World, args: &[&str], answers: &[(&str, &str)]) -> (String, bool) {
     let (mut outer, inner) = terminal();
     let mut command = world.command(&world.path(""), args);

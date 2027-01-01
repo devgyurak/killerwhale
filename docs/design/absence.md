@@ -16,8 +16,8 @@ In short:
 
 ## What is noted
 
-- An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. <!-- sync: crates/kw-core/src/absence.rs::What -->
-- An agent that is done or has failed is told also when it has ended since then. A turn that ends counts also when the next one begins at once, for agents that report by hooks. One in a folder of no worktree is only in the sidebar and in notifications, because what was looked at is kept by worktree.
+- An agent waits for an answer, is done, or has failed. A run needs a decision. A check has passed or failed. There is a new conflict. The state of a pull request has changed. A finished turn that may still have background work is not told as done until that doubt is cleared, except once the agent has ended since then, and desktop notifications also withhold done while that doubt remains. <!-- sync: crates/kw-core/src/absence.rs::What -->
+- An agent that is done or has failed is told also when it has ended since then. A turn that ends counts also when the next one begins at once, for agents that report by hooks, except a turn whose empty task list keeps a short grace wait open while a new turn begins. One in a folder of no worktree is only in the sidebar and in notifications, because what was looked at is kept by worktree.
 - More output is no news, and neither is a worker that is done, because its coordinator hears of it.
 - Of each agent, check, conflict, and pull request only the last news is kept. Who has got an answer meanwhile, and a conflict that is gone, are taken out. The line and the list show only what the daemon has now. <!-- sync: crates/kw-core/src/absence.rs::Chronicle -->
 - The daemon keeps names, times, and what kind of news it is.
@@ -33,7 +33,7 @@ In short:
 - An agent that is done counts as seen only while somebody is there, and not in front of a locked screen. <!-- sync: crates/kw-gui/src/shell.rs::notice -->
 - An agent that the user goes to is left out as well when its terminal is in another worktree. What else is new in the worktree that it works in stays. <!-- sync: crates/kw-core/src/absence.rs::LookedAt -->
 - A result that was looked at is no news in another worktree, such as when an agent goes there or its own one is removed. The last 1000 things are remembered. <!-- sync: crates/kw-core/src/absence.rs::MOST_KNOWN=1000 -->
-- "Mark all as seen" empties the list. What the list does not have yet comes the next time. Only the user can do that, and no agent in one of our terminals. Whoever is in none counts as the user, as everywhere in `kw`. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
+- "Mark all as seen" empties the list. What the list does not have yet comes the next time. Only the user can do that, and no agent in one of our terminals. Whoever is in none counts as the user, as everywhere in `sr`. <!-- sync: crates/kw-app/src/engine/news.rs::see_news -->
 
 ## The line and the list
 

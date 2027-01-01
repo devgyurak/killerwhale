@@ -39,8 +39,20 @@ fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Fields are dropped in this order.
+pub struct AllLocks {
+    _window: Lock,
+    _daemon: Lock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InUse {
+    ByDaemon,
+    ByWindow,
+}
+
 impl Endpoint {
-    /// `home` is the data folder of killerwhale.
+    /// `home` is the data folder of Seiren.
     pub fn new(home: impl Into<PathBuf>) -> Self {
         Self { home: home.into() }
     }
@@ -78,8 +90,33 @@ impl Endpoint {
         self.lock_file("window.lock")
     }
 
+    /// Both of them, in a folder that is there: it is not created again when somebody has moved it. That of the daemon is
+    /// taken first and given back last, so a window that is locked alone is open.
+    pub fn lock_all(&self) -> io::Result<Result<AllLocks, InUse>> {
+        let Some(daemon) = self.lock_there("daemon.lock")? else { return Ok(Err(InUse::ByDaemon)) };
+        let window = self.lock_there("window.lock")?;
+        Ok(window.map(|window| AllLocks { _window: window, _daemon: daemon }).ok_or(InUse::ByWindow))
+    }
+
     fn lock_file(&self, name: &str) -> io::Result<Option<Lock>> {
         self.prepare()?;
+        self.lock_there(name)
+    }
+
+    /// Has a daemon this folder, or does somebody look just now? Creates nothing.
+    pub fn is_held(&self) -> io::Result<bool> {
+        match File::options().write(true).open(self.home.join("daemon.lock")) {
+            Ok(file) => match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(false),
+                Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
+                Err(e) => Err(e.into()),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn lock_there(&self, name: &str) -> io::Result<Option<Lock>> {
         let mut options = File::options();
         let file = options.create(true).truncate(false).write(true).mode(0o600).open(self.home.join(name))?;
         match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {

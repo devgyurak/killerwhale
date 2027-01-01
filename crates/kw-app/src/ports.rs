@@ -52,7 +52,7 @@ pub trait Ids: Send + Sync {
 pub enum StoreError {
     #[error("cannot open or read the store: {0}")]
     Unavailable(String),
-    #[error("data was written by a newer killerwhale (version {found}, supported {supported})")]
+    #[error("data was written by a newer Seiren (version {found}, supported {supported})")]
     TooNew { found: u32, supported: u32 },
 }
 
@@ -693,6 +693,9 @@ pub trait AgentPrograms: Send + Sync {
     fn line(&self, line: &str) -> Vec<String>;
     /// Arguments that make an agent report to us for as long as it runs. The user's configuration is not touched.
     fn reporting(&self, kind: AgentKind) -> Vec<String>;
+    /// How an agent that is started in `dir` has to be told which conversation to continue. Claude Code finds one by its id
+    /// only from the folder it was held in, which may have been moved since.
+    fn resuming(&self, kind: AgentKind, conversation: &str, dir: &Path) -> String;
     /// Whether our entries are in the settings of the agents that can have them.
     fn hooks(&self) -> Vec<AgentHooks>;
     /// Adds our entries to the settings of an agent, or takes them out. Everything else there stays. None when it can have

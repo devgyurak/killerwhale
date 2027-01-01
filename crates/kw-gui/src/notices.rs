@@ -1,4 +1,4 @@
-//! Whether the system shows what killerwhale has to tell.
+//! Whether the system shows what Seiren has to tell.
 
 #![cfg_attr(target_os = "macos", allow(unsafe_code, reason = "UserNotifications of macOS"))]
 
@@ -144,7 +144,7 @@ impl Shell {
     pub(crate) fn silence_text(&self) -> Option<&'static str> {
         match self.permission {
             Permission::Refused => Some(t!(
-                "macOS does not show notifications of killerwhale, so nothing tells you that an agent needs you while you do something else."
+                "macOS does not show notifications of Seiren, so nothing tells you that an agent needs you while you do something else."
             )),
             Permission::NoService => Some(t!(
                 "Nothing on this desktop shows notifications, so nothing tells you that an agent needs you while you do something else."

@@ -6,7 +6,7 @@ In short:
 - Nothing schedules by itself: the coordinator starts every worker.
 - A worker counts as gone only when its process is.
 
-A coordinator splits an objective into tasks, and workers do them and report. Both are ordinary agents in terminals. `kw guide` prints what they need to know, and nothing schedules by itself: the coordinator starts every worker.
+A coordinator splits an objective into tasks, and workers do them and report. Both are ordinary agents in terminals. `sr guide` prints what they need to know, and nothing schedules by itself: the coordinator starts every worker.
 
 ## The board
 
@@ -26,7 +26,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 ## Who may do what
 
 - The coordinator and the user may do everything.
-- A worker decides only about tasks split off below its own and about workers started below it. <!-- sync: crates/kw-core/src/orchestration/board.rs::Charge --> It cannot close the run, or settle, stop, or answer what others do. That also holds for its terminal after its report, unless the user or somebody in that terminal makes it the coordinator with `kw run use`.
+- A worker decides only about tasks split off below its own and about workers started below it. <!-- sync: crates/kw-core/src/orchestration/board.rs::Charge --> It cannot close the run, or settle, stop, or answer what others do. That also holds for its terminal after its report, unless the user or somebody in that terminal makes it the coordinator with `sr run use`.
 - The terminal that led the run before is not told.
 - A worker reports and asks to the one that started it, and when that one has ended, to the next one above.
 - A decision can be made by nobody in a terminal of its run. This prevents mistakes and is no security boundary: every program of the same user can claim to be any terminal.
@@ -41,7 +41,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 
 ## Silence proves nothing
 
-- A worker that shows no sign for a minute after its terminal opened becomes unconfirmed, and one that rests for 15 seconds without a report or a question is reported as stalled. Both keep their task.
+- A worker that shows no sign for a minute after its terminal opened becomes unconfirmed, and one that rests for 15 seconds without a report or a question is reported as stalled. Both keep their task. A worker waiting for background work counts as resting for mail and does not count as stalled, and a wait that began before the worker was hired is not proof that it took its task; one whose completed turn still has background doubt is neither proof that it works nor a stall, so the start timeout still applies to it, while a failed or interrupted worker can still be reported as stalled.
 - Only an agent that is really gone frees it.
 - After three workers in a row vanished the task has failed. <!-- sync: crates/kw-core/src/orchestration/board.rs::MAX_LOSSES=3 -->
 
@@ -55,7 +55,7 @@ Tasks wait until the tasks they come after are completed, and wait again when on
 - Mail stays unread until the program that fetched it says that it was printed.
 - What a worker had not read when it ended is reported to the coordinator.
 - A mailbox takes 1000 unread messages, and reports always. <!-- sync: crates/kw-core/src/orchestration/mail.rs::MAX_UNREAD=1_000 -->
-- An agent that rests is told that it has mail, by a prompt of one line, never while it works, asks the user something, or somebody is typing in its terminal. That is checked again together with Enter: nothing can be typed in between. It is told again after ten minutes, or when more arrives.
+- An agent that rests, including one waiting for background work, is told that it has mail, by a prompt of one line, never while it works, asks the user something, or somebody is typing in its terminal. That is checked again together with Enter: nothing can be typed in between. It is told again after ten minutes, or when more arrives.
 - Bodies are not typed, so mail cannot be cut in half or look like the words of the user.
 
 ## Decisions
@@ -64,12 +64,13 @@ Decisions are questions only the user can answer. Their task waits, and the firs
 
 ## Ending
 
-- `kw worker stop` ends only terminals that were started for the task.
+- `sr worker stop` ends only terminals that were started for the task.
 - Worktrees and branches of workers stay.
 
 ## Who works for whom
 
-`kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `kw agent tree` prints it for a project, and the Agents tab of the window draws it.
+`kw_core::graph` builds one tree per run and per agent: coordinator, workers, the workers they started, and the subagents each agent started itself. <!-- sync: crates/kw-core/src/graph.rs::Node --> `sr agent tree` prints it for a project, and the Agents tab of the window draws it.
+- An agent whose turn is over while background work goes on has the state waiting for background work; its node has its own mark and says so in its tooltip. <!-- sync: crates/kw-core/src/graph.rs::NodeState -->
 
 Subagents are known from the hooks of all agents that have hooks. <!-- sync: crates/kw-core/src/agent/crew.rs::CrewEvent --> They differ in what they tell:
 

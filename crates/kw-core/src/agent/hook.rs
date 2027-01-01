@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{AgentKind, Call, Crew, CrewEvent, Listed, Need, Outcome, Parent, Signal};
+use super::{AgentKind, Call, Crew, CrewEvent, Listed, Need, Outcome, Parent, Signal, ToolChange};
 
 const TASK_CHARS: usize = 200;
 
@@ -17,7 +17,7 @@ const TASK_CHARS: usize = 200;
 #[serde(rename_all = "snake_case")]
 pub enum HookState {
     Installed,
-    /// From another version, or for a `kw` that is somewhere else now.
+    /// From another version, or for a `sr` that is somewhere else now.
     Outdated,
     Missing,
 }
@@ -57,8 +57,48 @@ pub struct HookReport {
     pub crew: Option<CrewEvent>,
     /// What the event is about.
     pub call: Call,
+    /// The tool that began or ended, when the event is about one.
+    pub tool: Option<ToolChange>,
     /// The turn has ended because the provider allows no more for now.
     pub is_limited: bool,
+    /// Grok's background wait holds only subagents.
+    pub background_subagents_only: bool,
+    /// Grok reports that its subagents have ended.
+    pub subagents_ended: bool,
+    /// Ids of Grok shell tasks that were running when the turn ended.
+    pub grok_shell_ids: Vec<String>,
+    /// Grok's wait includes subagent tasks.
+    pub grok_subagents: bool,
+    /// Grok's task_complete message, naming the finished task.
+    pub grok_task_message: Option<String>,
+    /// Grok listed a running task that cannot be matched to a completion report.
+    pub grok_unknown_tasks: bool,
+    /// Grok's post tool event says a background shell just started.
+    pub grok_started_task: Option<String>,
+    /// Ids of Claude background tasks the turn end listed as still running.
+    pub background_ids: Vec<String>,
+    /// A Claude tool event says a background task started.
+    pub starts_background: bool,
+    /// Id of the Claude background task that started, when known.
+    pub background_started_id: Option<String>,
+    /// A Claude own task notification says background work ended.
+    pub background_ended: bool,
+    /// Ids named by Claude task notifications with a status, in order.
+    pub background_ended_ids: Vec<String>,
+    /// Id named by a successful Claude TaskStop response, when known.
+    pub background_stopped_id: Option<String>,
+}
+
+/// How the event reports a tool that begins or ends.
+fn tool_change(kind: AgentKind, event: &str) -> Option<ToolChange> {
+    match event {
+        "pretooluse" | "beforetool" | "toolcall" | "toolexecutionstart" => Some(ToolChange::Started),
+        "permissionrequest" if kind == AgentKind::Copilot => Some(ToolChange::StartedIfMissing),
+        "posttooluse" | "posttoolusefailure" | "posttoolbatch" | "aftertool" | "toolexecutionend" => {
+            Some(ToolChange::Finished)
+        }
+        _ => None,
+    }
 }
 
 /// `PreToolUse`, `pre_tool_use` and `preToolUse` are the same event of different agents.
@@ -163,9 +203,25 @@ fn background_tasks(payload: &Value) -> Option<&Vec<Value>> {
     payload.get("background_tasks").or_else(|| payload.get("backgroundTasks"))?.as_array()
 }
 
+fn grok_task(task: &Value) -> Option<&'static str> {
+    let kind = text(task, &["type"]).map(plain)?;
+    match kind.as_str() {
+        "subagent" | "agent" | "localagent" => Some("subagent"),
+        "shell" => Some("shell"),
+        _ => None,
+    }
+}
+
 /// Work that goes on after the agent has answered. None when the agent does not say.
-fn background_work(payload: &Value) -> Option<bool> {
+fn background_work(kind: AgentKind, payload: &Value) -> Option<bool> {
     let tasks = background_tasks(payload)?;
+    if kind == AgentKind::Grok {
+        return Some(
+            tasks
+                .iter()
+                .any(|task| !has_ended(task) && !text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor")),
+        );
+    }
     let is_ambient = |task: &Value| {
         let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
         is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
@@ -173,6 +229,70 @@ fn background_work(payload: &Value) -> Option<bool> {
     // They are listed as running for as long as the team exists, also when they are done.
     let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
     Some(tasks.iter().any(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task)))
+}
+
+fn claude_background_ids(payload: &Value) -> Vec<String> {
+    let Some(tasks) = background_tasks(payload) else { return Vec::new() };
+    let is_ambient = |task: &Value| {
+        let is_monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
+        is_monitor && text(task, &["description"]).is_some_and(|text| AMBIENT.iter().any(|own| text.starts_with(own)))
+    };
+    let is_teammate = |task: &Value| text(task, &["type"]).is_some_and(|kind| plain(kind) == "teammate");
+    tasks
+        .iter()
+        .filter(|task| !has_ended(task) && !is_ambient(task) && !is_teammate(task))
+        .map(|task| text(task, &["id"]).unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn grok_shell_ids(payload: &Value) -> Vec<String> {
+    let Some(tasks) = background_tasks(payload) else { return Vec::new() };
+    tasks
+        .iter()
+        .filter(|task| !has_ended(task) && grok_task(task) == Some("shell"))
+        .filter_map(|task| text(task, &["id"]).map(str::to_owned))
+        .collect()
+}
+
+fn grok_started_task(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_task_started"]) {
+        return Some(id.to_owned());
+    }
+    let result = payload.get("toolResult").or_else(|| payload.get("tool_response"))?;
+    if text(result, &["type"]) != Some("BackgroundTaskStarted") {
+        return None;
+    }
+    text(result, &["task_id", "taskId"]).map(str::to_owned)
+}
+
+fn grok_unknown_tasks(payload: &Value) -> bool {
+    let Some(tasks) = background_tasks(payload) else { return false };
+    tasks.iter().filter(|task| !has_ended(task)).any(|task| {
+        let monitor = text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor");
+        !monitor && (grok_task(task).is_none() || text(task, &["id"]).is_none())
+    })
+}
+
+fn grok_has_subagent(payload: &Value) -> bool {
+    let Some(tasks) = background_tasks(payload) else { return false };
+    tasks.iter().any(|task| !has_ended(task) && grok_task(task) == Some("subagent"))
+}
+
+fn background_subagents_only(kind: AgentKind, payload: &Value) -> bool {
+    if kind != AgentKind::Grok {
+        return false;
+    }
+    let Some(tasks) = background_tasks(payload) else { return false };
+    let mut any = false;
+    for task in tasks.iter().filter(|task| !has_ended(task)) {
+        match grok_task(task) {
+            Some("subagent") => any = true,
+            Some(_) => return false,
+            None if text(task, &["type"]).is_some_and(|kind| plain(kind) == "monitor") => {}
+            None => return false,
+        }
+    }
+    any
 }
 
 /// Elements that agents put around messages of their own. Others are what the user wrote.
@@ -203,6 +323,7 @@ const CONTINUATION: &str = "this session is being continued from a previous conv
 const OWN_BEGINNINGS: &[&str] = &[
     "<channel source=",
     "[request interrupted",
+    "[system notification - not user input]",
     "a message arrived from ",
     "another claude session sent a message",
     "no response requested.",
@@ -362,7 +483,8 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
         // The text is that of the error.
         "agenterror" => None,
         "idleprompt" if text(payload, &["agent_id"]).is_some() => None,
-        "idleprompt" => Some(Signal::Finished { outcome: Outcome::Completed, background: false }),
+        "idleprompt" => Some(Signal::Idle),
+        "taskcomplete" => None,
         // Sent before every tool, also when nobody has to answer.
         "permissionprompt" if message.trim() == "tool permission requested" => None,
         _ if ["permission", "approv", "allow", "confirm"].iter().any(|word| message.contains(word)) => {
@@ -377,15 +499,18 @@ fn notification(kind: AgentKind, payload: &Value) -> Option<Signal> {
 
 fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
     let child = text(payload, &["agent_id", "agentId"]).is_some();
-    let goes_on = background_work(payload).unwrap_or(false);
-    let finished = |outcome| Some(Signal::Finished { outcome, background: goes_on });
+    let listed = background_tasks(payload).is_some();
+    let goes_on = background_work(kind, payload).unwrap_or(false);
+    let finished = |outcome| {
+        Some(if listed { Signal::Finished { outcome, background: goes_on } } else { Signal::Unlisted { outcome } })
+    };
     let working = || Some(if child { Signal::ChildWorking } else { Signal::Working });
     let asks = || text(payload, &["tool_name", "toolName", "name"]).is_some_and(asks_the_user);
     match event {
         // Some of these are the only event at the end of a subagent. When it does not list what still runs, something may.
         // Orca: `claude-events.ts` and `codex-events.ts`, where children never decide about the turn.
         "stop" | "stopfailure" | "stopcancelled" | "interrupt" | "subagentstop" if child || event == "subagentstop" => {
-            Some(Signal::ChildFinished { background: background_work(payload).unwrap_or(true) })
+            Some(Signal::ChildFinished { background: background_work(kind, payload).unwrap_or(true) })
         }
         "erroroccurred" if child && payload.get("recoverable") != Some(&Value::Bool(true)) => {
             Some(Signal::ChildFinished { background: true })
@@ -401,6 +526,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         }
         // Compacting restarts the session in the middle of a turn.
         "sessionstart" => (text(payload, &["source"]) != Some("compact")).then_some(Signal::Started),
+        "userpromptsubmit" if text(payload, &["prompt"]).is_some_and(is_own) => Some(Signal::OwnTurn),
         "userpromptsubmit" | "beforeagent" | "beforeagentstart" | "agentstart" => Some(Signal::NewTurn),
         // Copilot also sends it for what is allowed without asking, and not for everything it asks about. So every tool
         // that has begun may be the one, except those that only wait for a subagent.
@@ -429,6 +555,7 @@ fn signal(kind: AgentKind, event: &str, payload: &Value) -> Option<Signal> {
         "stopcancelled" | "interrupt" => finished(Outcome::Interrupted),
         "postcompact" if text(payload, &["trigger"]) == Some("manual") => finished(Outcome::Completed),
         "sessionend" => Some(Signal::Ended),
+        "heartbeat" => Some(Signal::Alive),
         _ => None,
     }
 }
@@ -523,13 +650,209 @@ pub fn shorten(payload: &Value) -> Value {
             running.map(|task| words(task, &["id", "type", "status", "agent_type", "agentType", "description"]));
         short.insert("background_tasks".into(), known.take(MOST_TASKS).collect());
     }
+    if let Some(calls) = payload.get("tool_calls").and_then(Value::as_array) {
+        let ids = calls
+            .iter()
+            .filter_map(|call| Some(json!({"tool_use_id": text(call, &["tool_use_id", "toolUseId"])?})))
+            .take(MOST_TASKS);
+        short.insert("tool_calls".into(), ids.collect());
+    }
+    let ended_ids = text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default();
+    short.insert("background_ended_ids".into(), ended_ids.into());
     if let Some((kind, task)) = called(payload) {
         short.insert("tool_input".into(), json!({"agent_type": kind, "description": task}));
+    }
+    if let Some(task) = grok_started_task(payload) {
+        short.insert("background_task_started".into(), task.into());
+    }
+    if starts_claude_background(payload) {
+        short.insert("starts_background".into(), true.into());
+        if let Some(id) = claude_background_task_id(payload) {
+            short.insert("background_started_id".into(), id.into());
+        }
+    }
+    if let Some(id) = claude_stopped_task(payload) {
+        short.insert("background_stopped_id".into(), id.into());
     }
     if let Some(mark) = input_mark(payload) {
         short.insert(INPUT_MARK.into(), mark.into());
     }
     Value::Object(short)
+}
+
+fn plugin_only_batch(payload: &Value) -> bool {
+    let calls = payload.get("tool_calls").and_then(Value::as_array).filter(|calls| !calls.is_empty());
+    calls.is_some_and(|calls| {
+        calls
+            .iter()
+            .all(|call| text(call, &["tool_use_id", "toolUseId"]).is_some_and(|id| id.starts_with("toolu_plugin_")))
+    })
+}
+
+fn starts_claude_background(payload: &Value) -> bool {
+    if payload.get("starts_background").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let Some(response) = payload.get("tool_response").or_else(|| payload.get("toolResult")) else { return false };
+    let is_async = response.get("isAsync").and_then(Value::as_bool) == Some(true)
+        || response.get("is_async").and_then(Value::as_bool) == Some(true);
+    let agent = text(response, &["agentId", "agent_id"]).is_some();
+    let shell = text(response, &["backgroundTaskId", "background_task_id"]).is_some();
+    let monitor = text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "monitor")
+        && text(response, &["taskId", "task_id"]).is_some();
+    is_async && agent || shell || monitor
+}
+
+fn claude_background_task_id(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_started_id"]) {
+        return Some(id.to_owned());
+    }
+    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"))?;
+    let monitor = text(payload, &["tool_name", "toolName", "name"]).is_some_and(|tool| plain(tool) == "monitor");
+    text(response, &["backgroundTaskId", "background_task_id"])
+        .or_else(|| text(response, &["agentId", "agent_id"]))
+        .or_else(|| monitor.then(|| text(response, &["taskId", "task_id"])).flatten())
+        .map(str::to_owned)
+}
+
+fn tag_value<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim())
+}
+
+fn notification_task(block: &str) -> Option<(String, bool)> {
+    let text = block.trim().strip_prefix("<task-notification>").unwrap_or(block.trim());
+    let id = tag_value(text, "task-id").or_else(|| tag_value(text, "task_id"))?;
+    if id.is_empty() {
+        return None;
+    }
+    let summary_at = text.find("<summary>").unwrap_or(text.len());
+    let status = tag_value(&text[..summary_at], "status")
+        .is_some_and(|status| !status.is_empty() && status.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    Some((id.to_owned(), status))
+}
+
+fn notification_tasks(prompt: &str) -> Vec<String> {
+    let trimmed = prompt.trim_start();
+    let rest = if trimmed.starts_with("[SYSTEM NOTIFICATION - NOT USER INPUT]") {
+        let Some(at) = trimmed.find("<task-notification>") else { return Vec::new() };
+        &trimmed[at..]
+    } else {
+        trimmed
+    };
+    if !rest.starts_with("<task-notification>") {
+        return Vec::new();
+    }
+    let tag = "</task-notification>";
+    let mut ends = Vec::new();
+    let mut from = 0;
+    while let Some(at) = rest[from..].find(tag) {
+        let end = from + at + tag.len();
+        ends.push(end);
+        from = end;
+        if ends.len() >= 256 {
+            break;
+        }
+    }
+    let mut memo: std::collections::HashMap<usize, Option<Vec<String>>> = std::collections::HashMap::new();
+    fn solve(
+        rest: &str,
+        start: usize,
+        ends: &[usize],
+        memo: &mut std::collections::HashMap<usize, Option<Vec<String>>>,
+        depth: usize,
+    ) -> Option<Vec<String>> {
+        if let Some(known) = memo.get(&start) {
+            return known.clone();
+        }
+        if depth > 255 {
+            return None;
+        }
+        let found = (|| {
+            for &end in ends.iter().filter(|end| **end > start) {
+                let block = rest.get(start..end)?;
+                if !block.starts_with("<task-notification>") {
+                    continue;
+                }
+                let opens = block.matches("<result>").count();
+                let closes = block.matches("</result>").count();
+                if closes > opens || closes == 0 && opens > 0 {
+                    continue;
+                }
+                let Some((id, ended)) = notification_task(block) else { continue };
+                let tail = &rest[end..];
+                if tail.matches("</result>").count() > tail.matches("<result>").count() {
+                    continue;
+                }
+                let trimmed = tail.trim_start();
+                let suffix = if trimmed.is_empty() {
+                    Some(Vec::new())
+                } else if trimmed.starts_with("</") {
+                    None
+                } else if trimmed.starts_with("<task-notification>") {
+                    let next = end + tail.len() - trimmed.len();
+                    solve(rest, next, ends, memo, depth + 1)
+                } else if let Some(at) = tail.find("<task-notification>") {
+                    solve(rest, end + at, ends, memo, depth + 1).or(Some(Vec::new()))
+                } else {
+                    Some(Vec::new())
+                };
+                let Some(mut suffix) = suffix else { continue };
+                let mut ids = if ended { vec![id] } else { Vec::new() };
+                ids.append(&mut suffix);
+                return Some(ids);
+            }
+            None
+        })();
+        memo.insert(start, found.clone());
+        found
+    }
+    if let Some(ids) = solve(rest, 0, &ends, &mut memo, 0) {
+        return ids;
+    }
+    rest.find("</task-notification>")
+        .and_then(|end| notification_task(&rest[..end]))
+        .filter(|(_, ended)| *ended)
+        .map(|(id, _)| vec![id])
+        .unwrap_or_default()
+}
+
+fn claude_stopped_task(payload: &Value) -> Option<String> {
+    if let Some(id) = text(payload, &["background_stopped_id"]) {
+        return Some(id.to_owned());
+    }
+    let tool = plain(text(payload, &["tool_name", "toolName", "name"])?);
+    let response = payload.get("tool_response").or_else(|| payload.get("toolResult"));
+    if tool == "taskstop" {
+        return response.and_then(|response| text(response, &["task_id", "taskId"])).map(str::to_owned);
+    }
+    if tool != "taskoutput" {
+        return None;
+    }
+    let response = response?;
+    let ended = |status: &str| ENDED.contains(&plain(status).as_str());
+    let is_ended = match response {
+        Value::String(text) => tag_value(text, "status").is_some_and(ended),
+        Value::Object(_) => {
+            let check = |value: &Value| text(value, &["status", "task_status", "taskStatus"]).is_some_and(ended);
+            check(response) || response.get("task").is_some_and(check)
+        }
+        _ => false,
+    };
+    if !is_ended {
+        return None;
+    }
+    let from_response = match response {
+        Value::String(text) => tag_value(text, "task_id").or_else(|| tag_value(text, "task-id")).map(str::to_owned),
+        _ => text(response, &["task_id", "taskId"]).map(str::to_owned),
+    };
+    from_response.or_else(|| {
+        let input = payload.get("tool_input").or_else(|| payload.get("toolInput"))?;
+        text(input, &["task_id", "taskId"]).map(str::to_owned)
+    })
 }
 
 /// None when the payload is not a hook event.
@@ -547,8 +870,58 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
             == Some(true);
     let payload = &*with_subagent(kind, payload, origin);
     let event = event_name(payload)?;
-    let signal = signal(kind, &event, payload);
+    let plugin_batch = kind == AgentKind::Claude && event == "posttoolbatch" && plugin_only_batch(payload);
+    let signal = signal(kind, &event, payload).filter(|_| !plugin_batch);
     let call = call(kind, &event, payload);
+    let background_subagents_only = kind == AgentKind::Grok
+        && matches!(signal, Some(Signal::Finished { background: true, .. }))
+        && background_subagents_only(kind, payload);
+    let listed_background =
+        kind == AgentKind::Grok && matches!(signal, Some(Signal::Finished { background: true, .. }));
+    let background_ids = if kind == AgentKind::Claude
+        && matches!(
+            signal,
+            Some(Signal::Finished { background: true, .. } | Signal::ChildFinished { background: true })
+        ) {
+        claude_background_ids(payload)
+    } else {
+        Vec::new()
+    };
+    let grok_shell_ids = if listed_background { grok_shell_ids(payload) } else { Vec::new() };
+    let grok_subagents = listed_background && grok_has_subagent(payload);
+    let grok_unknown_tasks = listed_background && grok_unknown_tasks(payload);
+    let grok_task_message = (kind == AgentKind::Grok
+        && event == "notification"
+        && topic(payload) == "taskcomplete"
+        && call.agent.is_none())
+    .then(|| text(payload, &["message"]).unwrap_or_default().to_owned());
+    let subagents_ended = kind == AgentKind::Grok
+        && event == "notification"
+        && topic(payload) == "idleprompt"
+        && call.agent.is_none()
+        && origin.crew.is_some_and(|crew| crew.has_subagents() && crew.alive_subagents() == 0);
+    let grok_started_task = (kind == AgentKind::Grok && event == "posttooluse" && call.agent.is_none() && !is_late)
+        .then(|| grok_started_task(payload))
+        .flatten();
+    let starts_background = kind == AgentKind::Claude
+        && event == "posttooluse"
+        && call.agent.is_none()
+        && !plugin_batch
+        && starts_claude_background(payload);
+    let background_started_id = starts_background.then(|| claude_background_task_id(payload)).flatten();
+    let background_ended_ids = if kind == AgentKind::Claude && event == "userpromptsubmit" && call.agent.is_none() {
+        match payload.get("background_ended_ids").and_then(Value::as_array) {
+            Some(ids) => ids.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            None => text(payload, &["prompt"]).map(notification_tasks).unwrap_or_default(),
+        }
+    } else {
+        Vec::new()
+    };
+    let background_ended = !background_ended_ids.is_empty();
+    let background_stopped_id = (kind == AgentKind::Claude && event == "posttooluse" && call.agent.is_none())
+        .then(|| claude_stopped_task(payload))
+        .flatten();
+    let tool = if plugin_batch { None } else { tool_change(kind, &event) };
     let prompt = text(payload, &["prompt"]).filter(|_| signal == Some(Signal::NewTurn));
     // A subagent can have a conversation of its own. Copilot does not say whose event it is, but these are never of one.
     let is_own = match kind {
@@ -562,6 +935,20 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         signal,
         crew: crew(kind, &event, payload).filter(|_| !is_late),
         is_limited: is_own && event == "stopfailure" && text(payload, &["error"]) == Some("rate_limit"),
+        background_subagents_only,
+        subagents_ended,
+        background_ids,
+        grok_shell_ids,
+        grok_subagents,
+        grok_task_message,
+        grok_unknown_tasks,
+        grok_started_task,
+        starts_background,
+        background_started_id,
+        background_ended,
+        background_ended_ids,
+        background_stopped_id,
+        tool,
         call,
     })
 }
@@ -601,12 +988,12 @@ mod tests {
     #[case(AgentKind::Claude, json!({"hook_event_name": "SessionStart", "source": "compact"}), None)]
     #[case(AgentKind::Claude, json!({"hook_event_name": "PreCompact"}), None)]
     #[case(AgentKind::Codex, json!({"hook_event_name": "PreToolUse", "tool_name": "request_user_input"}), Some(Signal::NeedsYou(Need::Question)))]
-    #[case(AgentKind::Codex, json!({"hook_event_name": "Interrupt"}), Some(Signal::Finished { outcome: Outcome::Interrupted, background: false }))]
+    #[case(AgentKind::Codex, json!({"hook_event_name": "Interrupt"}), Some(Signal::Unlisted { outcome: Outcome::Interrupted }))]
     #[case(AgentKind::Grok, json!({"hookEventName": "post_tool_use"}), Some(Signal::Working))]
     #[case(AgentKind::Grok, json!({"hookEventName": "notification", "notificationType": "permission_prompt", "message": "Tool permission requested"}), None)]
     #[case(AgentKind::Grok, json!({"hookEventName": "notification", "message": "Grok needs your approval"}), Some(Signal::NeedsYou(Need::Permission)))]
-    #[case(AgentKind::Gemini, json!({"hook_event_name": "AfterAgent"}), Some(DONE))]
-    #[case(AgentKind::Pi, json!({"event": "agent_end", "interrupted": true}), Some(Signal::Finished { outcome: Outcome::Interrupted, background: false }))]
+    #[case(AgentKind::Gemini, json!({"hook_event_name": "AfterAgent"}), Some(Signal::Unlisted { outcome: Outcome::Completed }))]
+    #[case(AgentKind::Pi, json!({"event": "agent_end", "interrupted": true}), Some(Signal::Unlisted { outcome: Outcome::Interrupted }))]
     fn given_event_when_reading_then_its_meaning_is_known(
         #[case] kind: AgentKind,
         #[case] payload: Value,
@@ -655,7 +1042,8 @@ mod tests {
         let report = read_hook(AgentKind::Claude, &event).unwrap();
 
         // Then
-        assert_eq!((report.task.as_deref(), report.signal), (expected, Some(Signal::NewTurn)));
+        let signal = expected.map_or(Signal::OwnTurn, |_| Signal::NewTurn);
+        assert_eq!((report.task.as_deref(), report.signal), (expected, Some(signal)));
     }
 
     #[test]
@@ -1005,8 +1393,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::end("Stop", DONE)]
-    #[case::error("ErrorOccurred", Signal::Finished { outcome: Outcome::Failed, background: false })]
+    #[case::end("Stop", Signal::Unlisted { outcome: Outcome::Completed })]
+    #[case::error("ErrorOccurred", Signal::Unlisted { outcome: Outcome::Failed })]
     fn given_end_of_a_turn_in_another_conversation_of_copilot_when_reading_then_it_is_never_the_agents_own(
         #[case] name: &str,
         #[case] of_the_agent: Signal,
@@ -1023,6 +1411,430 @@ mod tests {
         // Then
         assert_eq!(known.signal, Some(Signal::ChildFinished { background: true }));
         assert_eq!((known.crew, unknown.signal), (None, Some(of_the_agent)));
+    }
+
+    #[test]
+    fn given_grok_stop_with_only_a_monitor_when_read_then_it_is_done() {
+        // Given
+        let payload = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [{"id": "m", "type": "monitor", "status": "running"}]});
+
+        // When
+        let report = read_hook(AgentKind::Grok, &payload).unwrap();
+
+        // Then
+        assert_eq!(report.signal, Some(DONE));
+    }
+
+    #[test]
+    fn given_plugin_only_tool_batch_when_read_then_it_does_not_report_work() {
+        // Given
+        let plugin = json!({"hook_event_name": "PostToolBatch", "tool_calls": [{"tool_use_id": "toolu_plugin_1"}]});
+        let normal = json!({"hook_event_name": "PostToolBatch", "tool_calls": [{"tool_use_id": "toolu_01"}]});
+
+        // When
+        let plugin = read_hook(AgentKind::Claude, &shorten(&plugin)).unwrap();
+        let normal = read_hook(AgentKind::Claude, &shorten(&normal)).unwrap();
+
+        // Then
+        assert_eq!((plugin.signal, plugin.tool), (None, None));
+        assert_eq!((normal.signal, normal.tool), (Some(Signal::Working), Some(ToolChange::Finished)));
+    }
+
+    #[test]
+    fn given_grok_task_complete_when_read_then_only_the_main_message_is_kept() {
+        // Given
+        let main = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "c1", "message": "b1 done"});
+        let child = json!({"hookEventName": "notification", "notificationType": "task_complete", "sessionId": "a1", "agent_id": "a1"});
+
+        // When
+        let main = read_hook(AgentKind::Grok, &main).unwrap();
+        let child = read_hook(AgentKind::Grok, &child).unwrap();
+
+        // Then
+        assert_eq!((main.signal, main.grok_task_message.as_deref()), (None, Some("b1 done")));
+        assert_eq!((child.signal, child.grok_task_message), (None, None));
+    }
+
+    #[test]
+    fn given_grok_background_shell_started_when_read_then_its_task_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hookEventName": "post_tool_use",
+            "sessionId": "c1",
+            "toolResult": {"type": "BackgroundTaskStarted", "task_id": "b2"}
+        });
+
+        // When
+        let short = shorten(&payload);
+        let report = read_hook(AgentKind::Grok, &short).unwrap();
+
+        // Then
+        assert_eq!(report.grok_started_task.as_deref(), Some("b2"));
+    }
+
+    #[test]
+    fn given_claude_stop_with_running_tasks_when_read_then_it_lists_their_ids() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "Stop",
+            "background_tasks": [
+                {"id": "b1", "type": "shell", "status": "running"},
+                {"id": "b2", "type": "shell", "status": "completed"}
+            ]
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_claude_background_launch_when_read_then_it_says_work_started() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_response": {"backgroundTaskId": "b1"}
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(report.starts_background);
+        assert_eq!(report.background_started_id.as_deref(), Some("b1"));
+    }
+
+    #[test]
+    fn given_claude_task_notification_when_read_then_it_names_the_task() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(report.background_ended);
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_long_first_notification_when_read_then_the_later_id_survives_truncation() {
+        // Given
+        let long = "x".repeat(5_000);
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": format!("<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>{long}</result></task-notification><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary></task-notification>")
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_quoted_closing_notification_and_text_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>b1</summary><result>quote </result></task-notification><task-notification><task-id>b2</task-id><status>completed</status></task-notification> x</result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_status_notification_followed_by_other_block_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>\n<system-reminder>other</system-reminder>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_status_notifications_with_text_between_when_read_then_both_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>done</summary></task-notification>\nplain text between\n<task-notification><task-id>b</task-id><status>completed</status><summary>done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_two_complete_notifications_quoted_in_result_when_read_then_only_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary><result>b</result></task-notification><task-notification><task-id>c</task-id><status>completed</status><summary>c</summary><result>c</result></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_status_notification_with_trailing_text_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>\nNote: followed by text"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_system_notification_frame_before_blocks_when_read_then_the_id_is_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification><task-id>b1</task-id><status>completed</status><summary>done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.signal, Some(Signal::OwnTurn));
+        assert!(report.task.is_none());
+        assert_eq!(report.background_ended_ids, ["b1"]);
+    }
+
+    #[test]
+    fn given_two_quoted_notifications_before_prose_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes <task-notification><task-id>b1</task-id><status>completed</status></task-notification><task-notification><task-id>b2</task-id><status>completed</status></task-notification> then prose</result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_quoted_notification_before_prose_and_real_block_when_read_then_both_real_ids_count() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes <task-notification><task-id>b1</task-id><status>completed</status></task-notification> then prose</result></task-notification><task-notification><task-id>c</task-id><status>completed</status><summary>c</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "c"]);
+    }
+
+    #[test]
+    fn given_closing_notification_tags_in_result_when_read_then_only_the_outer_id_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>quotes </result></task-notification><task-notification><task-id>b</task-id><status>completed</status></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_literal_result_tag_in_result_when_read_then_later_notifications_still_count() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result>literal <result> tag</result></task-notification><task-notification><task-id>b</task-id><status>completed</status><summary>b</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn given_notification_quoted_inside_result_when_read_then_the_outer_id_only_counts() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a</summary><result></task-notification><task-notification><task-id>b</task-id><status>completed</status></task-notification></result></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a"]);
+    }
+
+    #[test]
+    fn given_child_stop_listing_running_work_when_read_then_its_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "SubagentStop",
+            "agent_id": "a1",
+            "background_tasks": [{"id": "s1", "type": "shell", "status": "running"}]
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ids, ["s1"]);
+    }
+
+    #[test]
+    fn given_many_statusless_notifications_and_trailing_text_when_read_then_none_become_ended() {
+        // Given
+        let prompt = format!("{} trailing", "<task-notification><task-id>x</task-id></task-notification>".repeat(40));
+
+        // When
+        let ids = notification_tasks(&prompt);
+
+        // Then
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn given_prompt_without_notifications_when_shortened_then_the_ids_field_is_empty_and_present() {
+        // Given
+        let payload = json!({"hook_event_name": "UserPromptSubmit", "prompt": "hello"});
+
+        // When
+        let short = shorten(&payload);
+
+        // Then
+        assert_eq!(short.get("background_ended_ids"), Some(&json!([])));
+    }
+
+    #[test]
+    fn given_two_claude_notifications_when_read_then_both_ids_are_kept() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification><task-id>a</task-id><status>completed</status><summary>a done</summary></task-notification><task-notification><task-id>b</task-id><status>failed</status><summary>b done</summary></task-notification>"
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_ended_ids, ["a", "b"]);
+    }
+
+    #[rstest]
+    #[case::monitor_event(
+        "<task-notification><task-id>m1</task-id><summary>Monitor event: x</summary></task-notification>"
+    )]
+    #[case::status_after_summary(
+        "<task-notification><task-id>m1</task-id><summary>done</summary><status>completed</status></task-notification>"
+    )]
+    fn given_claude_notification_without_status_before_summary_when_read_then_it_has_not_ended(#[case] prompt: &str) {
+        // Given
+        let payload = json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert!(!report.background_ended);
+        assert!(report.background_ended_ids.is_empty());
+    }
+
+    #[rstest]
+    #[case::final_status(json!({"status": "completed", "task_id": "b1"}), Some("b1"))]
+    #[case::nested_final_status(json!({"task": {"status": "failed", "task_id": "b1"}}), Some("b1"))]
+    #[case::still_running(json!({"status": "running", "task_id": "b1"}), None)]
+    fn given_claude_task_output_response_when_read_then_only_a_final_status_names_the_task(
+        #[case] response: Value,
+        #[case] expected: Option<&str>,
+    ) {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "TaskOutput",
+            "tool_input": {"task_id": "b1"},
+            "tool_response": response
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_stopped_id.as_deref(), expected);
+    }
+
+    #[test]
+    fn given_claude_task_stop_response_when_read_then_it_names_the_stopped_task() {
+        // Given
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "TaskStop",
+            "tool_response": {"task_id": "b1"}
+        });
+
+        // When
+        let report = read_hook(AgentKind::Claude, &shorten(&payload)).unwrap();
+
+        // Then
+        assert_eq!(report.background_stopped_id.as_deref(), Some("b1"));
+    }
+
+    #[test]
+    fn given_grok_stop_with_only_a_subagent_when_read_then_it_says_the_wait_is_on_subagents() {
+        // Given
+        let payload = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "a1", "type": "subagent", "status": "running"}
+        ]});
+        let shell = json!({"hookEventName": "stop", "sessionId": "c1", "backgroundTasks": [
+            {"id": "b1", "type": "shell", "status": "running"}
+        ]});
+
+        // When
+        let subagent = read_hook(AgentKind::Grok, &payload).unwrap();
+        let shell = read_hook(AgentKind::Grok, &shell).unwrap();
+
+        // Then
+        assert_eq!((subagent.background_subagents_only, shell.background_subagents_only), (true, false));
     }
 
     #[test]
@@ -1048,7 +1860,7 @@ mod tests {
 
         // Then
         assert_eq!((late.crew, late.signal), (None, Some(Signal::ChildWorking)));
-        assert_eq!(own.signal, Some(DONE));
+        assert_eq!(own.signal, Some(Signal::Unlisted { outcome: Outcome::Completed }));
         assert!(named.crew.is_some(), "it has begun again");
         assert!(after.crew.is_some(), "the turn of the agent has ended");
     }
@@ -1131,8 +1943,8 @@ mod tests {
     #[case::question(json!({"event": "PermissionRequest", "tool_name": "ask_user"}), Signal::NeedsYou(Need::Question))]
     #[case::question_that_begins(json!({"event": "PreToolUse", "tool_name": "ask_user"}), Signal::NeedsYou(Need::Question))]
     #[case::permission(json!({"event": "Notification", "notification_type": "permission_prompt"}), Signal::Notified)]
-    #[case::error(json!({"event": "ErrorOccurred", "recoverable": false}), Signal::Finished { outcome: Outcome::Failed, background: false })]
-    #[case::end(json!({"event": "agentStop"}), DONE)]
+    #[case::error(json!({"event": "ErrorOccurred", "recoverable": false}), Signal::Unlisted { outcome: Outcome::Failed })]
+    #[case::end(json!({"event": "agentStop"}), Signal::Unlisted { outcome: Outcome::Completed })]
     fn given_event_of_copilot_when_reading_then_it_tells_what_copilot_does(
         #[case] payload: Value,
         #[case] expected: Signal,
@@ -1229,5 +2041,63 @@ mod tests {
 
         // Then
         assert_eq!(report.is_limited, expected);
+    }
+
+    #[rstest]
+    #[case::started(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Started)
+    )]
+    #[case::finished(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Finished)
+    )]
+    #[case::failed(
+        AgentKind::Claude,
+        json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_use_id": "t1"}),
+        Some(Signal::Working),
+        Some(ToolChange::Finished)
+    )]
+    #[case::copilot_request(
+        AgentKind::Copilot,
+        json!({"event": "PermissionRequest", "tool_name": "bash"}),
+        Some(Signal::Pending),
+        Some(ToolChange::StartedIfMissing)
+    )]
+    #[case::prompt(AgentKind::Claude, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}), Some(Signal::NewTurn), None)]
+    fn given_hook_of_a_tool_when_reading_then_it_tells_which_tool_changed(
+        #[case] kind: AgentKind,
+        #[case] payload: Value,
+        #[case] signal: Option<Signal>,
+        #[case] change: Option<ToolChange>,
+    ) {
+        // Given
+        let payload = payload;
+
+        // When
+        let report = read_hook(kind, &payload);
+
+        // Then
+        assert_eq!(report.map(|report| (report.signal, report.tool)), Some((signal, change)));
+    }
+
+    #[test]
+    fn given_heartbeat_when_reading_then_it_is_only_a_sign_of_life() {
+        // Given
+        let payload = json!({"event": "heartbeat", "session_id": "c1"});
+
+        // When
+        let report = read_hook(AgentKind::Opencode, &payload);
+
+        // Then
+        let report = report.unwrap();
+        assert_eq!(
+            (report.signal, report.task, report.conversation.as_deref()),
+            (Some(Signal::Alive), None, Some("c1"))
+        );
     }
 }

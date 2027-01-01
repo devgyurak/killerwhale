@@ -1,4 +1,4 @@
-//! The side of the `kw` command and the GUI.
+//! The side of the `sr` command and the GUI.
 
 use std::io::{self, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kw_app::api::{Caller, Failure, PROTOCOL, Reply, Request, State, StreamEvent};
+use kw_app::api::{Caller, Failure, Reply, Request, State, StreamEvent};
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::session::GridSize;
 
@@ -19,11 +19,11 @@ pub enum ClientError {
     #[error("the daemon is not running")]
     NotRunning,
     #[error(
-        "the running daemon is version {0}, which this program cannot talk to; restart it with `kw daemon restart`"
+        "the running daemon is version {0}, which this program cannot talk to; restart it with `sr daemon restart`"
     )]
     OtherVersion(String),
     #[error(
-        "the running daemon was started by another version of killerwhale, which does not know this ({0}); restart it with `kw daemon restart` when nothing runs in the terminals"
+        "the running daemon was started by another version of Seiren, which does not know this ({0}); restart it with `sr daemon restart` when nothing runs in the terminals"
     )]
     Unknown(String),
     #[error("lost the connection to the daemon: {0}")]
@@ -71,10 +71,12 @@ pub struct WatchCloser(UnixStream);
 impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
         let (mut client, welcome) = Self::greet(endpoint)?;
-        if welcome.protocol != PROTOCOL {
+        // Protocol 1 has every request and state this client reads; a daemon of it simply never sends the newer state.
+        // Each bump decides explicitly which older protocols stay compatible.
+        if !matches!(welcome.protocol, 1 | 2) {
             return Err(ClientError::OtherVersion(welcome.version));
         }
-        client.introduce(PROTOCOL, caller)?;
+        client.introduce(welcome.protocol, caller)?;
         client.daemon_version = welcome.version;
         Ok(client)
     }

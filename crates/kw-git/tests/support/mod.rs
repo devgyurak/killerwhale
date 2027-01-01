@@ -76,7 +76,7 @@ pub struct FakeSessions {
     count: Mutex<Known<u32>>,
     /// Runs when the service asks for the count, which it does right after inspecting the worktree.
     then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Programs outside killerwhale that are found once the worktree was moved aside.
+    /// Programs outside Seiren that are found once the worktree was moved aside.
     late: std::sync::atomic::AtomicU32,
 }
 

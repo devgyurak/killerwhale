@@ -89,6 +89,8 @@ mod tests {
         "GetSessionByPID",
         "LockedHint",
         "PropertiesChanged",
+        // Our name is the same in every language.
+        "Seiren",
         "Finding",
         "Review",
         "VmRSS:",

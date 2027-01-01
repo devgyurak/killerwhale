@@ -82,7 +82,7 @@ const DEV: Line[] = [
   ["cmd", "npm run dev"],
   ["plain", ""],
   ["plain", "> shop@2.4.0 dev"],
-  ["plain", "> vite --port $KILLERWHALE_PORT"],
+  ["plain", "> vite --port 41010"],
   ["plain", ""],
   ["plain", "  VITE  ready in 312 ms"],
   ["plain", ""],
@@ -512,7 +512,7 @@ function choose(id: string) {
 }
 
 /** What an agent is told about a conflict, as a prompt. The words of tidings() in crates/kw-core/src/radar.rs. */
-const tidings = (other: string): Line => ["you", `[killerwhale] 1 file of this worktree would conflict with the work in the worktree "${other}". \`kw conflicts\` shows which. This is only for you to know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it.`];
+const tidings = (other: string): Line => ["you", `[Seiren] 1 file of this worktree would conflict with the work in the worktree "${other}". \`sr conflicts\` shows which. This is only for you to know: keep changes there small, tell the user about it at the end, and do not merge or undo anything because of it.`];
 
 setInterval(() => {
   for (const agent of Object.values(agents)) {
@@ -631,7 +631,7 @@ one("[data-new]").addEventListener("click", () => {
 });
 const AWAKE = [
   ["Awake with agents", "The computer does not fall asleep while an agent works."],
-  ["Always awake", "The computer does not fall asleep while killerwhale runs."],
+  ["Always awake", "The computer does not fall asleep while Seiren runs."],
   ["Sleep allowed", "The computer may fall asleep while agents work."],
 ];
 one("[data-awake]").addEventListener("click", (event) => {

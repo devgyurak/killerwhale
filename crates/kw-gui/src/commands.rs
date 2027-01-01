@@ -26,7 +26,7 @@ impl Place {
     pub fn name(self) -> &'static str {
         match self {
             // macOS shows the name of the application for the first one.
-            Self::App => "killerwhale",
+            Self::App => "Seiren",
             Self::File => t!("File"),
             Self::View => t!("View"),
             Self::Go => t!("Go"),
@@ -64,7 +64,7 @@ impl Command {
         text(self.name)
     }
 
-    /// What it can be looked for with. The English name counts as well: it stands in what others write about killerwhale.
+    /// What it can be looked for with. The English name counts as well: it stands in what others write about Seiren.
     pub fn words(&self) -> String {
         [self.shown(), self.name, self.id, self.place.name()].join(" ")
     }
@@ -187,17 +187,18 @@ pub const COMMANDS: &[Command] = commands! {
     Changes go_back_to_earlier_files: "Go back to earlier files\u{2026}", Everywhere [] [] => shell::ShowTurns;
     Changes set_test_command: "Set the test command of the project\u{2026}", Everywhere [] [] => shell::SetCheck;
     Changes class_diagram: "Class diagram of the changes", Everywhere ["cmd+alt+c"] ["ctrl+alt+c"] => shell::ReviewClasses;
-    App set_up: "Set up killerwhale: default agent, look, first project\u{2026}", Everywhere [] [] => shell::SetUp;
+    App set_up: "Set up Seiren: default agent, look, first project\u{2026}", Everywhere [] [] => shell::SetUp;
     App show_around: "Show me around", Everywhere [] [] => shell::ShowAround;
     App menu_bar_icon: "Show the agents in the menu bar of macOS", Everywhere [] [] => shell::ToggleMenuBar, on if |on| on.menu_bar;
-    App new_versions: "Tell about new versions of killerwhale", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
+    App new_versions: "Tell about new versions of Seiren", Everywhere [] [] => shell::ToggleNewVersions, on if |on| on.new_versions;
+    App check_new_version: "Look for a new version now", Everywhere [] [] => shell::CheckNewVersion;
     App language_servers: "Use language servers and linters", Everywhere [] [] => shell::ToggleServers, on if |on| on.edit.asks_servers;
     App settings: "Settings\u{2026}", Everywhere ["cmd+,"] ["ctrl+,"] => shell::ShowSettings;
     App backup: "Back up or restore the settings\u{2026}", Everywhere [] [] => shell::ShowBackups;
     App shortcuts: "Keyboard shortcuts\u{2026}", Everywhere [] [] => shell::ShowKeys;
     App settings_file: "Open the file with the settings", Everywhere [] [] => shell::OpenSettings;
     App restart_language_servers: "Restart language servers and linters", Everywhere [] [] => shell::RestartServers;
-    App quit: "Quit killerwhale", Everywhere ["cmd+q"] ["ctrl+shift+q"] => shell::Quit;
+    App quit: "Quit Seiren", Everywhere ["cmd+q"] ["ctrl+shift+q"] => shell::Quit;
 };
 
 /// Of use only where the keyboard is, so menus and the palette do not have them.
@@ -288,7 +289,7 @@ mod tests {
             Some(name.to_string())
         });
         let expected = [
-            "Tell about new versions of killerwhale",
+            "Tell about new versions of Seiren",
             "Use language servers and linters",
             "Save files automatically",
             "Let agents go on after a usage limit",

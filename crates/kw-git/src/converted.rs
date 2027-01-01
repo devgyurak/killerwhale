@@ -109,7 +109,7 @@ impl SystemGit {
     /// Files whose content git does not have yet and that are closed to others. What git stores can be read by everybody
     /// who can read the repository, so they are left out of the snapshot. `index` is a copy of the index. `mode` is that of
     /// the worktree, which is closed for a while when it is being restored. Folders above it do not count: ours are in
-    /// the data folder of killerwhale, which is closed for other reasons.
+    /// the data folder of Seiren, which is closed for other reasons.
     pub(crate) fn private(
         &self,
         worktree: &Path,

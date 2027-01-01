@@ -1,4 +1,4 @@
-//! `kw`: controls killerwhale from a shell, a script or an agent. Also contains the daemon.
+//! `sr`: controls Seiren from a shell, a script or an agent. Also contains the daemon.
 
 mod agents;
 mod attach;
@@ -10,6 +10,7 @@ mod conflicts;
 mod daemon;
 mod hook;
 mod ledger;
+mod moving;
 mod overlay;
 mod rewind;
 mod select;
@@ -30,7 +31,7 @@ use kw_core::id::{ProjectId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::removal::{Blocker, RemovalMode};
 use kw_core::session::{Session, SessionState};
-use kw_ipc::{Client, ClientError, Endpoint};
+use kw_ipc::{Client, ClientError, DataFolder, Endpoint};
 use serde::Serialize;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
@@ -39,7 +40,7 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 const TIMED_OUT: u8 = 75;
 
 #[derive(Parser)]
-#[command(name = "kw", version, about = "Run and organize coding agents in git worktrees")]
+#[command(name = "sr", version, about = "Run and organize coding agents in git worktrees")]
 struct Cli {
     /// Print JSON.
     #[arg(long, global = true)]
@@ -387,6 +388,9 @@ enum TerminalCommand {
 enum DaemonCommand {
     /// Run in the foreground.
     Run,
+    /// Give the data folder its present name, for the window before it opens.
+    #[command(hide = true)]
+    Settle,
     Start,
     /// End the daemon. Refused while terminals run.
     Stop {
@@ -407,7 +411,8 @@ struct App {
 }
 
 fn caller() -> Caller {
-    let session = std::env::var("KILLERWHALE_SESSION").ok().filter(|id| !id.is_empty()).map(SessionId::new);
+    // A terminal of a daemon before 0.2.0 has only the old name.
+    let session = daemon::variable("SESSION").map(SessionId::new);
     Caller { session, cwd: std::env::current_dir().ok() }
 }
 
@@ -416,7 +421,7 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
-/// Writes to a closed pipe end quietly, as with `kw … | head`.
+/// Writes to a closed pipe end quietly, as with `sr … | head`.
 fn print(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
@@ -510,7 +515,7 @@ impl App {
                 let rest = leftover.as_ref().map(|dir| format!("\ncould not delete all of {}", dir.display()));
                 let without =
                     if dropped.is_empty() { String::new() } else { format!(" without {}", dropped.join(", ")) };
-                format!("removed; `kw worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
+                format!("removed; `sr worktree restore {id}` brings it back{without}{}", rest.unwrap_or_default())
             }
             Reply::Removed { leftover, branch, preserved, .. } => {
                 let branch = branch.as_ref().map(|name| format!(" with its merged branch {name}")).unwrap_or_default();
@@ -537,7 +542,7 @@ impl App {
         }
         match self.ask(&Request::Resolve { dir: dir.clone() })? {
             Reply::Owner(Some(workspace)) => Ok(workspace),
-            _ => Err(format!("{} is in no known worktree; add it with `kw project add`", dir.display()).into()),
+            _ => Err(format!("{} is in no known worktree; add it with `sr project add`", dir.display()).into()),
         }
     }
 
@@ -608,7 +613,7 @@ impl App {
                 lines.push("unregistered".into());
                 lines.extend(stray.iter().map(|session| format!("    {}", session_line(session))));
             }
-            if lines.is_empty() { "nothing here yet; start with `kw project add`".into() } else { lines.join("\n") }
+            if lines.is_empty() { "nothing here yet; start with `sr project add`".into() } else { lines.join("\n") }
         })
     }
 
@@ -800,7 +805,7 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
         Err(ClientError::NotRunning) => {
             // A client that only looks holds the lock for a moment.
             let until = Instant::now() + Duration::from_secs(1);
-            while endpoint.lock()?.is_none() {
+            while endpoint.is_held()? {
                 if Instant::now() > until {
                     let pid = endpoint.owner().map_or_else(|| "unknown".into(), |pid| pid.to_string());
                     return Err(
@@ -815,7 +820,7 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
     }
     // The lock is free once the process is really gone. Longer than the daemon gives itself for its end.
     let until = Instant::now() + Duration::from_secs(30);
-    while endpoint.lock()?.is_none() {
+    while endpoint.is_held()? {
         if Instant::now() > until {
             return Err("the daemon did not end in time".into());
         }
@@ -824,9 +829,14 @@ fn stop_daemon(endpoint: &Endpoint, force: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> Result<()> {
+fn control_daemon(data: &DataFolder, command: &DaemonCommand, json: bool) -> Result<()> {
+    let endpoint = &Endpoint::new(data.now());
     match command {
-        DaemonCommand::Run => return daemon::run(endpoint.home()),
+        DaemonCommand::Run => return daemon::run(&moving::settle(data)),
+        DaemonCommand::Settle => {
+            moving::settle(data);
+            return Ok(());
+        }
         DaemonCommand::Stop { force } => {
             print(if stop_daemon(endpoint, *force)? { "stopped" } else { "not running" });
             return Ok(());
@@ -839,7 +849,7 @@ fn control_daemon(endpoint: &Endpoint, command: &DaemonCommand, json: bool) -> R
             print(if json { "null" } else { "not running" });
             return Ok(());
         }
-        Err(ClientError::NotRunning) => daemon::start(endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(data, &caller())?,
         other => other?,
     };
     let reply = client.request(&Request::Ping)?;
@@ -857,9 +867,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         classes::answer()?;
         return Ok(ExitCode::SUCCESS);
     }
-    let endpoint = Endpoint::new(daemon::home()?);
+    let data = DataFolder::of_user()?;
+    if data.is_foreign() {
+        let place = data.now().display().to_string();
+        let help = "set SEIREN_HOME to a folder that Seiren can use";
+        return Err(format!("{place} belongs to another program; {help}").into());
+    }
+    let endpoint = Endpoint::new(data.now());
     if let Command::Daemon(command) = &cli.command {
-        control_daemon(&endpoint, command, cli.json)?;
+        control_daemon(&data, command, cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Hooks(command) = &cli.command {
@@ -871,7 +887,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let client = match Client::connect(&endpoint, caller()) {
-        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(&data, &caller())?,
         other => other?,
     };
     let mut app = App { client, json: cli.json };

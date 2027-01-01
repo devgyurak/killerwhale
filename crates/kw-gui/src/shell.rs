@@ -123,6 +123,7 @@ actions!(
         ShowHooks,
         ShowKeys,
         ShowSettings,
+        CheckNewVersion,
         ShowBackups,
         OpenSettings,
         ToggleChanges,
@@ -347,7 +348,7 @@ impl Focusable for Shell {
 /// Some desktops on Linux have no dialog to choose a folder.
 pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
     t!(
-        "The system shows no dialog for folders ({error}). `kw project add <folder>` in a terminal adds one, too.",
+        "The system shows no dialog for folders ({error}). `sr project add <folder>` in a terminal adds one, too.",
         error = error
     )
 }
@@ -1559,7 +1560,7 @@ impl Shell {
                 AwakeMode::Always,
             ),
             AwakeMode::Always => {
-                (t!("Always awake"), t!("The computer does not fall asleep while killerwhale runs."), AwakeMode::Off)
+                (t!("Always awake"), t!("The computer does not fall asleep while Seiren runs."), AwakeMode::Off)
             }
         };
         let lid = if cfg!(target_os = "macos") { t!("Closing the lid still lets it sleep.") } else { "" };
@@ -1866,6 +1867,11 @@ impl Render for Shell {
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowSettings, window, cx| {
                 shell.show_settings(None, window, cx)
+            }))
+            .on_action(Self::unless_asked(cx, |shell, _: &CheckNewVersion, window, cx| {
+                shell.show_settings(Some(Part::Network), window, cx);
+                shell.choose_check_version(cx);
+                shell.check_versions_now(cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowBackups, window, cx| shell.show_backups(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenSettings, _, cx| shell.open_settings(cx)))

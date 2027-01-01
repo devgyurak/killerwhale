@@ -60,7 +60,7 @@ impl Engine {
 
     fn plan_of(&self, workspace: &Workspace) -> Result<CheckPlan, Failure> {
         let plan = self.checks.plan(&workspace.project);
-        plan.ok_or_else(|| refused("nobody has set how this project is checked; the user can with `kw check set`"))
+        plan.ok_or_else(|| refused("nobody has set how this project is checked; the user can with `sr check set`"))
     }
 
     /// `swaps` is None for what the user has chosen for the project.
@@ -250,7 +250,10 @@ impl Engine {
         let is_in_check = |agent: &&Agent| agent.session.as_ref().is_some_and(|id| self.checks.is_own(id));
         let own = || agents.iter().filter(|a| a.workspace.as_ref() == Some(workspace)).filter(|a| !is_in_check(a));
         let mut alive = own().filter(|agent| agent.is_alive());
-        let is_busy = alive.any(|agent| matches!(agent.status.activity, Activity::Working | Activity::NeedsYou(_)));
+        let is_busy = alive.any(|agent| {
+            matches!(agent.status.activity, Activity::Working | Activity::Background | Activity::NeedsYou(_))
+                || agent.status.might_have_background()
+        });
         // Some end as soon as they have finished.
         let finished = own().filter(|agent| agent.status.activity == Activity::Done(Outcome::Completed));
         let finished = finished.map(|agent| agent.status.since).max();

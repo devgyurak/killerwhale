@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -23,8 +23,6 @@ use crate::{claude, codex};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a shell is left alone that has not answered.
 const SILENT: Duration = Duration::from_secs(60);
-/// The usual data folder, in the home folder.
-const DATA: &str = ".killerwhale";
 /// Told apart from what startup files print.
 const FOUND: &str = "killerwhale-found:";
 /// Where programs often are, for when the shell of the user does not tell.
@@ -71,10 +69,12 @@ impl Theirs {
 }
 
 pub struct Programs {
-    /// The `kw` program.
+    /// The `sr` program.
     pub cli: PathBuf,
-    /// Data folder of killerwhale.
+    /// Data folder of Seiren.
     pub home: PathBuf,
+    /// The one that is used when nobody asks for another.
+    pub usual: PathBuf,
     pub shell: LoginShell,
     /// What the user has set for their terminals, once somebody had to ask.
     pub theirs: Theirs,
@@ -100,7 +100,7 @@ impl Programs {
     fn uncertain(hooks: AgentHooks) -> AgentHooks {
         let kind = hooks.kind.id();
         let why = format!(
-            "your shell did not tell where its settings are; run `kw hooks install {kind}` in a terminal instead"
+            "your shell did not tell where its settings are; run `sr hooks install {kind}` in a terminal instead"
         );
         AgentHooks { state: Err(why), ..hooks }
     }
@@ -171,7 +171,7 @@ impl AgentPrograms for Programs {
 
     fn adds_hooks(&self) -> bool {
         // Whoever has another data folder tries something, and the settings of the agents belong to the usual one.
-        resolved(&self.home) == resolved(&self.shell.home().join(DATA))
+        resolved(&self.home) == resolved(&self.usual)
     }
 
     fn add_hooks(&self, running: &[AgentKind], with_installed: bool) -> bool {
@@ -237,6 +237,20 @@ impl AgentPrograms for Programs {
             // Others can only be told in the user's own configuration. See `add_hooks`.
             _ => Vec::new(),
         }
+    }
+
+    fn resuming(&self, kind: AgentKind, conversation: &str, dir: &Path) -> String {
+        let (home, own) = (self.shell.home(), |name: &str| std::env::var_os(name));
+        // It is started in a login shell, so what that has set counts. A conversation of another profile stays there.
+        let look = || match self.theirs.get(|| self.shell.variables()) {
+            Some(theirs) => {
+                let theirs = |name: &str| theirs.get(OsStr::new(name)).cloned();
+                transcripts::resumed(&Folders { home, variable: &theirs }, conversation, dir)
+            }
+            None => transcripts::resumed(&Folders { home, variable: &own }, conversation, dir),
+        };
+        let found = if kind == AgentKind::Claude { look() } else { None };
+        found.and_then(|found| found.into_string().ok()).unwrap_or_else(|| conversation.to_owned())
     }
 
     fn conversation(&self, kind: AgentKind, pid: u32, began: SystemTime, known: Option<&str>) -> Option<String> {

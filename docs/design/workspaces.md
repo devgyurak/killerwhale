@@ -15,7 +15,7 @@ In short:
 
 ## Creating
 
-git makes a worktree while nothing is locked, because a checkout hook may start a terminal in it or ask `kw` something. Its place is reserved until then. <!-- sync: crates/kw-app/src/workspaces.rs::Reserved -->
+git makes a worktree while nothing is locked, because a checkout hook may start a terminal in it or ask `sr` something. Its place is reserved until then. <!-- sync: crates/kw-app/src/workspaces.rs::Reserved -->
 
 Everything else goes on while git makes a worktree, also one for a worker of a run: the hook of the user that git runs in it can take minutes. <!-- sync: crates/kw-app/src/engine.rs::make_worktree -->
 
@@ -40,7 +40,7 @@ Facts are gathered right before removing, and when something could not be checke
 
 - A terminal counts in the workspace it was started in and in every one its programs are in.
 - What a program prints about its folder does not count, because any program can print that.
-- Programs outside our terminals count, too, except `kw` with one of its commands, `git` that the daemon asks (also when it is a script), what the window has started, and shells that wait at their prompt.
+- Programs outside our terminals count, too, except `sr` with one of its commands, `git` that the daemon asks (also when it is a script), what the window has started, and shells that wait at their prompt.
 - The window ends its language servers in the folder before it asks for the removal. <!-- sync: crates/kw-core/src/session.rs::is_helper -->
 - A shell runs loops and `source` itself, so only its terminal tells: at the prompt it takes single keys. One that does not edit lines, such as `dash`, always counts. <!-- sync: crates/kw-app/src/ports.rs::TerminalUse -->
 

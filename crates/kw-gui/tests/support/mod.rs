@@ -176,6 +176,8 @@ pub struct FakeDaemon {
     pub watch_refusal: Mutex<Option<Failure>>,
     /// Refuses watches that include this path with this failure.
     pub watch_refusal_with: Mutex<Option<(std::path::PathBuf, Failure)>>,
+    /// Where the daemon keeps its files, when a test names it.
+    pub home: Mutex<Option<std::path::PathBuf>>,
     /// Paths that the next watch leaves out, as the real watcher does for unsafe paths.
     pub watch_dropped: Mutex<WatchPaths>,
     /// Looks in flight, keyed by workspace and paths.
@@ -341,6 +343,10 @@ impl Backend for FakeDaemon {
 
     fn daemon_version(&self) -> Option<String> {
         self.version.lock().unwrap().clone()
+    }
+
+    fn home(&self) -> Option<std::path::PathBuf> {
+        self.home.lock().unwrap().clone()
     }
 
     fn restart_daemon(&self, ends_all: bool) -> Result<(), Failure> {

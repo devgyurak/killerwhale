@@ -10,7 +10,7 @@
 
 The other libraries are listed in `Cargo.lock`. `scripts/package.py` puts the licenses of all that are built in into `THIRD-PARTY.txt` of the package.
 
-The icons of agents show the marks of their owners, only to tell which agent runs in a terminal. Those of files show the marks of languages and tools, only to tell what a file is. killerwhale is not made or endorsed by any of them.
+The icons of agents show the marks of their owners, only to tell which agent runs in a terminal. Those of files show the marks of languages and tools, only to tell what a file is. Seiren is not made or endorsed by any of them.
 
 The license of Orca and of Ghostty:
 

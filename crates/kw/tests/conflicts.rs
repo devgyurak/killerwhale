@@ -10,7 +10,7 @@ use support::World;
 
 /// Works for as long as it runs, and shows what is typed.
 const AGENT: &str = r#"#!/bin/sh
-printf '{"hook_event_name":"UserPromptSubmit","session_id":"talk-1","prompt":"p"}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+printf '{"hook_event_name":"UserPromptSubmit","session_id":"talk-1","prompt":"p"}' | "$SEIREN_CLI" hook claude >/dev/null
 echo ready
 while read -r line; do echo "heard $line"; done
 "#;
@@ -58,7 +58,7 @@ fn given_edits_nobody_has_committed_when_asking_from_a_subfolder_then_the_confli
     let others = [three.as_str(), "app", "app/packages/web"].map(|folder| world.kw(folder, &["conflicts"]));
 
     // Then
-    let elsewhere = "1 conflict elsewhere in this project; `kw conflicts --all` shows it";
+    let elsewhere = "1 conflict elsewhere in this project; `sr conflicts --all` shows it";
     assert_eq!(first, "one and two conflict in\n    packages/web/main.ts");
     let expected = ["three", "app", "app"].map(|name| format!("no conflicts in {name}\n{elsewhere}"));
     assert_eq!(others, expected);
@@ -92,7 +92,7 @@ fn given_worktree_nobody_can_look_at_when_asking_from_another_one_then_the_answe
 
     // Then
     let expected = "one and two conflict in\n    packages/web/main.ts\n\
-                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+                    1 worktree elsewhere in this project could not be looked at; `sr conflicts --all` shows it";
     assert_eq!(answer, expected);
 }
 
@@ -123,7 +123,7 @@ fn given_worktree_whose_folder_was_moved_away_when_asking_from_another_one_then_
 
     // Then
     let expected = "no conflicts in one with the worktrees that could be looked at\n\
-                    1 worktree elsewhere in this project could not be looked at; `kw conflicts --all` shows it";
+                    1 worktree elsewhere in this project could not be looked at; `sr conflicts --all` shows it";
     assert_eq!(answer, expected);
 }
 
@@ -167,7 +167,7 @@ fn given_agents_that_work_when_their_worktrees_conflict_then_those_two_are_told_
     let [one, two, three] = work_in(&world, ["one", "two", "three"]);
 
     // Then
-    world.until_shown(&one, "heard [killerwhale] 1 file of this worktree would conflict");
+    world.until_shown(&one, "heard [Seiren] 1 file of this worktree would conflict");
     world.until_shown(&two, "would conflict with the work in the worktree \"one\"");
     let texts = [&one, &three].map(|terminal| world.kw("", &["terminal", "read", terminal]));
     assert!(!texts[0].contains("main.ts"), "{}", texts[0]);

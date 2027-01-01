@@ -197,6 +197,7 @@ mod tests {
             "TERM_PROGRAM",
             "CLAUDECODE",
             "LC_TERMINAL",
+            "SEIREN_HOME",
             "KILLERWHALE_HOME",
             "PATH",
             "LC_ALL",

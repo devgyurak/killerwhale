@@ -26,7 +26,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: What `kw --version` says. The commit, when you built it yourself.
+      description: What `sr --version` says. The commit, when you built it yourself.
     validations:
       required: true
   - type: input

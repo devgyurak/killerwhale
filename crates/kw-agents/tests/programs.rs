@@ -56,7 +56,8 @@ impl Home {
 
     fn programs(&self, shell: &str) -> Programs {
         let shell = LoginShell::new(Some(shell.into()), self.path(""));
-        Programs { cli: "/opt/kw".into(), home: self.path("kw"), shell, theirs: Theirs::default() }
+        let (home, usual) = (self.path("kw"), self.path(".seiren"));
+        Programs { cli: "/opt/kw".into(), home, usual, shell, theirs: Theirs::default() }
     }
 }
 
@@ -109,16 +110,17 @@ fn given_shell_that_fails_after_its_profile_when_installing_hooks_then_no_file_i
     let listed = programs.hooks();
 
     // Then
-    assert!(told.state.unwrap_err().contains("run `kw hooks install codex` in a terminal"));
+    assert!(told.state.unwrap_err().contains("run `sr hooks install codex` in a terminal"));
     assert!(listed.iter().all(|hooks| hooks.state.is_err()));
     assert_eq!([".codex", "mine"].map(|folder| home.path(folder).exists()), [false, false]);
 }
 
 /// Codex and Gemini are installed. Grok runs.
 #[rstest]
-#[case::all_that_are_installed(".killerwhale", true, &["codex", "grok", "gemini"])]
-#[case::one_that_runs(".killerwhale", false, &["grok"])]
+#[case::all_that_are_installed(".seiren", true, &["codex", "grok", "gemini"])]
+#[case::one_that_runs(".seiren", false, &["grok"])]
 #[case::in_a_data_folder_for_a_try("kw", true, &[])]
+#[case::in_an_old_one_that_is_not_the_usual_any_more(".killerwhale", true, &[])]
 fn given_agents_when_adding_hooks_unasked_then_they_get_them_only_for_the_usual_data_folder(
     #[case] data: &str,
     #[case] with_installed: bool,
@@ -146,7 +148,7 @@ fn given_settings_in_a_form_we_do_not_touch_when_adding_hooks_unasked_then_the_o
     let home = Home::new();
     home.write(".profile", "unset CODEX_HOME\n");
     home.write(".gemini/settings.json", "{ // mine\n}");
-    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+    let programs = Programs { home: home.path(".seiren"), ..home.programs("/bin/sh") };
 
     // When
     let is_done = programs.add_hooks(&[AgentKind::Gemini, AgentKind::Codex], false);
@@ -161,7 +163,7 @@ fn given_shell_that_fails_after_its_profile_when_adding_hooks_unasked_then_no_fi
     // Given
     let home = Home::new();
     home.write(".profile", "export CODEX_HOME=\"$HOME/mine\"\nexit 3\n");
-    let programs = Programs { home: home.path(".killerwhale"), ..home.programs("/bin/sh") };
+    let programs = Programs { home: home.path(".seiren"), ..home.programs("/bin/sh") };
 
     // When
     let is_done = programs.add_hooks(&[AgentKind::Codex], false);
@@ -545,7 +547,7 @@ fn given_status_lines_of_user_and_repository_when_ours_runs_then_only_that_of_th
     let status = json!({"workspace": {"project_dir": home.path("app")}, "model": "x"});
     home.write("claude/settings.json", r#"{"statusLine": {"type": "command", "command": "cat; echo ' mine'"}}"#);
     home.write("app/.claude/settings.json", r#"{"statusLine": {"command": "echo from the repository"}}"#);
-    let ours = r#"{"statusLine": {"command": ": killerwhale-hook; exec kw statusline"}}"#;
+    let ours = r#"{"statusLine": {"command": ": killerwhale-hook; exec sr statusline"}}"#;
     home.write("ours/settings.json", ours);
 
     // When
@@ -597,4 +599,128 @@ fn given_conversation_in_a_folder_only_the_profile_names_when_reading_it_often_t
     // Then
     assert_eq!((missing, home.read("asked.txt").as_str()), ([None, None], "asked\n"));
     assert!(short.is_some() && long.is_some() && short != long);
+}
+
+#[rstest]
+#[case::held_there(".claude/projects/{old}/talk-1.jsonl", "w", None)]
+#[case::folder_was_moved(".claude/projects/{old}/talk-1.jsonl", "moved", Some(".claude/projects/{old}/talk-1.jsonl"))]
+#[case::nothing_written(".claude/projects/{old}/talk-2.jsonl", "moved", None)]
+fn given_conversation_of_claude_when_it_goes_on_in_a_folder_then_it_is_named_so_that_it_is_found_from_there(
+    #[case] written: &str,
+    #[case] dir: &str,
+    #[case] expected: Option<&str>,
+) {
+    // Given
+    let home = Home::new();
+    let old = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    home.write(&written.replace("{old}", &old), "{}\n");
+    home.write("w/main.ts", "");
+    home.write("moved/main.ts", "");
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path(dir));
+
+    // Then
+    let file = expected.map(|file| home.path(&file.replace("{old}", &old)).to_str().unwrap().to_owned());
+    assert_eq!(named, file.unwrap_or("talk-1".into()));
+}
+
+#[test]
+fn given_conversation_that_went_on_elsewhere_later_when_going_on_in_its_first_folder_then_the_newest_file_is_named() {
+    // Given
+    let home = Home::new();
+    let first = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let (old, new) = (format!(".claude/projects/{first}/talk-1.jsonl"), ".claude/projects/-elsewhere/talk-1.jsonl");
+    home.write("w/main.ts", "");
+    home.write(&old, "{}\n");
+    home.write(new, "{}\n{}\n");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(home.path(&old)).unwrap().set_modified(an_hour_ago).unwrap();
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(named, home.path(new).to_str().unwrap());
+}
+
+#[test]
+fn given_conversation_with_two_files_when_the_one_of_this_folder_is_the_newest_then_that_file_is_named() {
+    // Given
+    let home = Home::new();
+    let own = home.path("w").to_str().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let (old, new) = (".claude/projects/-before/talk-1.jsonl", format!(".claude/projects/{own}/talk-1.jsonl"));
+    home.write("w/main.ts", "");
+    home.write(old, "{}\n");
+    home.write(&new, "{}\n{}\n");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(home.path(old)).unwrap().set_modified(an_hour_ago).unwrap();
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(named, home.path(&new).to_str().unwrap());
+}
+
+#[test]
+fn given_login_shell_with_its_own_folder_for_claude_when_going_on_then_a_copy_in_the_usual_one_does_not_count() {
+    // Given
+    let home = Home::new();
+    home.write(".profile", "export CLAUDE_CONFIG_DIR=\"$HOME/work\"\n");
+    home.write("w/main.ts", "");
+    home.write("work/projects/-before/talk-1.jsonl", "{}\n");
+    home.write(".claude/projects/-before/talk-1.jsonl", "{}\n{}\n");
+
+    // When
+    let named = home.programs("/bin/sh").resuming(AgentKind::Claude, "talk-1", &home.path("w"));
+
+    // Then
+    assert_eq!(std::path::Path::new(&named), home.path("work/projects/-before/talk-1.jsonl"));
+}
+
+#[test]
+fn given_conversation_that_went_on_in_another_folder_when_reading_it_then_the_newest_file_is_read() {
+    // Given
+    let home = Home::new();
+    let line = |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
+    let write = |folder: &str, text: &str, age: u64| {
+        let file = format!(".claude/projects/{folder}/talk-1.jsonl");
+        home.write(&file, &line(text));
+        let written = std::time::SystemTime::now() - Duration::from_secs(age);
+        std::fs::File::open(home.path(&file)).unwrap().set_modified(written).unwrap();
+    };
+    write("a", "old", 60);
+    write("b", "new", 0);
+    write("c", "older", 120);
+
+    // When
+    let mut records = Vec::new();
+    let found =
+        home.programs("/bin/sh").transcript(AgentKind::Claude, "talk-1", false, &mut |record| records.push(record));
+
+    // Then
+    let told = format!("{records:?}");
+    assert!(found.unwrap() && told.contains("new") && !told.contains("old"), "{told}");
+}
+
+#[test]
+fn given_subagents_that_worked_before_the_conversation_went_on_elsewhere_when_reading_it_then_they_count() {
+    // Given
+    let home = Home::new();
+    let line = |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
+    home.write(".claude/projects/a/talk-1/subagents/agent-1.jsonl", &line("by a subagent"));
+    home.write(".claude/projects/a/talk-1.jsonl", &line("before"));
+    home.write(".claude/projects/b/talk-1.jsonl", &line("after"));
+    let old = std::fs::File::open(home.path(".claude/projects/a/talk-1.jsonl")).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+
+    // When
+    let mut records = Vec::new();
+    let found =
+        home.programs("/bin/sh").transcript(AgentKind::Claude, "talk-1", true, &mut |record| records.push(record));
+
+    // Then
+    let told = format!("{records:?}");
+    assert!(found.unwrap() && told.contains("after") && told.contains("by a subagent"), "{told}");
 }

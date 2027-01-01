@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 kw-app.workspace = true
+kw-core.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true
 

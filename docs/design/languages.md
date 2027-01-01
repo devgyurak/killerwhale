@@ -3,7 +3,7 @@
 In short:
 
 - The window is in English or Korean. It follows the system unless the settings name a language.
-- `kw`, the logs, and everything that agents read stay English.
+- `sr`, the logs, and everything that agents read stay English.
 - A text that a language does not have is shown in English.
 
 ## Which language
@@ -15,7 +15,7 @@ In short:
 
 ## What stays English
 
-- `kw` and the logs, because agents and scripts read them. Only the window chooses a language, so the same function of the core gives English in the daemon. <!-- sync: crates/kw-core/src/words.rs::speak -->
+- `sr` and the logs, because agents and scripts read them. Only the window chooses a language, so the same function of the core gives English in the daemon. <!-- sync: crates/kw-core/src/words.rs::speak -->
 - What the window writes for agents: notes about changes, the briefing of another agent, and the task to solve a conflict.
 - What it gets from elsewhere: reasons from the daemon, git, and GitHub, and problems in `settings.toml`.
 - Names of products, commands, and entries of the settings. The list of commands and the settings are found by their English names, too. <!-- sync: crates/kw-gui/src/commands.rs::words -->

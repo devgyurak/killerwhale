@@ -16,15 +16,16 @@ a { color: inherit; text-underline-offset: 0.25em; text-decoration-thickness: 1p
 [data-theme="dark"] .on-dark { display: block; }
 [hidden] { display: none !important; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-h1, h2 { font-weight: 650; letter-spacing: -0.035em; line-height: 1.04; margin: 0; text-wrap: balance; }
-h1 { font-size: clamp(2.6rem, 5.8vw, 4.7rem); }
-h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-height: 1.12; }
+h1, h2, h3 { font-weight: 500; letter-spacing: -0.035em; line-height: 1.04; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(2.8rem, 6.6vw, 5.4rem); }
+h2 { font-size: clamp(2rem, 4vw, 3.3rem); letter-spacing: -0.03em; line-height: 1.12; }
+h3 { font-size: clamp(1.6rem, 2.7vw, 2.2rem); font-weight: 600; letter-spacing: -0.026em; line-height: 1.16; }
 .text { color: var(--dim); max-width: 60ch; margin: 14px 0 0; text-wrap: pretty; }
 /* A link at the end of a text keeps to one line. */
 .beside .text a { display: inline-block; }
 :lang(ko) body { word-break: keep-all; }
-:lang(ko) h1 { font-size: clamp(2.3rem, 5.2vw, 4.3rem); line-height: 1.16; }
-:lang(ko) h2 { line-height: 1.25; }
+:lang(ko) h1 { font-size: clamp(2.5rem, 6vw, 4.9rem); line-height: 1.16; }
+:lang(ko) :is(h2, h3) { line-height: 1.28; }
 
 /* Two sizes of buttons, and one way to pick between two things. */
 .button { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 46px; padding: 0 22px; font: 550 16px/1 var(--font); color: var(--ground); background: var(--text); border: 1px solid var(--text); border-radius: 6px; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background 150ms, opacity 150ms; }
@@ -64,16 +65,18 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .top nav .theme { display: grid; place-items: center; width: 36px; height: 36px; margin-inline: -8px; padding: 0; border-radius: 6px; } .top nav .theme:hover { background: var(--hover); }
 .top nav :is(a, button) { text-decoration: none; color: var(--dim); font: inherit; background: none; border: 0; padding: 8px 0; cursor: pointer; white-space: nowrap; }
 .top nav :is(a, button):hover { color: var(--text); }
-.logo { display: flex; }
+.logo { flex: none; color: var(--text); }
+.logo svg { display: block; width: auto; height: 30px; }
 
-.hero { row-gap: 32px; align-items: start; padding-block: clamp(28px, 5vw, 60px) 28px; }
+.hero { row-gap: 32px; align-items: start; padding-block: clamp(28px, 5vw, 64px) 0; }
+.gathering { margin-block: -8px -22px; }
 /* The first line begins at the height of the letters of the title. */
 .intro { padding-top: 0.35em; }
 .intro p { margin: 0; color: var(--dim); text-wrap: balance; }
 .intro .actions { display: flex; align-items: center; gap: 22px; margin-top: 20px; }
 .actions a:not(.button) { color: var(--text); }
 
-.stage { --window: 520px; --level-open: 370; --level-closed: 74; --hint: 52px; position: relative; height: calc(var(--hint) + var(--window) + 138px); overflow: clip; background: linear-gradient(var(--ground), var(--air) calc(var(--level-open) * 1px)); }
+.stage { --window: 520px; --level-open: 370; --level-closed: 74; --hint: 52px; position: relative; height: calc(var(--hint) + var(--window) + 176px); overflow: clip; background: linear-gradient(var(--ground), var(--air) calc(var(--level-open) * 1px)); }
 .water { position: absolute; inset: 0; width: 100%; height: 100%; }
 .water [data-water] { fill: var(--water); }
 .water [data-surface] { fill: none; stroke: var(--surface); stroke-width: 1.25; }
@@ -90,7 +93,8 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .is-closed [data-open] { opacity: 1; visibility: visible; transition-delay: 400ms; }
 .depth [data-away], .is-closed .depth [data-here] { display: none; } .is-closed .depth [data-away] { display: inline; }
 .keeps { display: grid; grid-template-columns: repeat(var(--count, 3), minmax(0, 1fr)); gap: var(--gap); margin-top: 12px; }
-.keeps article { border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
+.keeps article { min-width: 0; }
+.voice { display: block; width: 100%; height: 44px; margin-bottom: 6px; color: var(--voice); } .keeps [data-state="needs"] .voice { color: var(--signal); }
 .keeps article > p { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; font: 13px/1.4 system-ui, sans-serif; }
 .keeps article > p > span:not(.mark, .icon) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .keeps small { margin-left: auto; white-space: nowrap; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -102,40 +106,40 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .tail .line { margin-top: 0 !important; }
 
 .known { background: var(--water); padding-top: 56px; } .known .names { margin-top: 40px; }
-.scene { background: var(--water); padding-top: var(--space); }
-/* The space between the two belongs to the first, for the rings to fade in. */
-.clash-scene { overflow: clip; padding-bottom: calc(var(--space) - 16px); background: linear-gradient(var(--water), var(--deepest)); }
-.deepest { background: var(--deepest); padding-top: 16px; }
-.rising { background: linear-gradient(var(--deepest), var(--water)); padding-bottom: calc(var(--space) - 40px); }
+.conduct { font-size: clamp(2.2rem, 5.4vw, 4.4rem); } .conduct span { display: block; } .conduct span:nth-child(-n + 2) { color: var(--faint); }
+.known .text { margin-top: 24px; }
+/* The four parts go down, and the last one comes up. */
+.part { padding-top: var(--space); overflow: clip; }
+.echo { background: linear-gradient(var(--water), var(--deepest)); } .conductor, .harmony { background: var(--deepest); } .encore { background: linear-gradient(var(--deepest), var(--water)); padding-bottom: calc(var(--space) - 40px); }
+.part > .voices { margin-bottom: 28px; } .harmony > .voices { margin-block: 72px 0; }
+.follows { margin-top: 56px; } .features { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); margin-top: calc(var(--space) - 16px); }
+.features figure { margin: 0; } .features figcaption { margin-bottom: 32px; }
 /* The dark lies above here: the page comes up again. */
 .edge { --level-open: 60; position: relative; height: 120px; background: var(--water); overflow: clip; margin-bottom: -1px; }
 .edge .water [data-water] { fill: var(--ground); }
 /* And goes under once more at the end. */
 .edge.last-dive { background: var(--ground); } .edge.last-dive [data-water] { fill: var(--deepest); } .edge.last-dive [data-surface] { stroke: none; }
 
-.real { display: grid; gap: var(--space); padding-block: calc(var(--space) - 60px) var(--space); }
-.real figure { margin: 0; } .real figcaption { margin-bottom: 32px; }
 /* The title on the left, and what is said about it beside its last line. */
 .head { align-items: end; } .head .text { margin: 0; }
-.real .turned { align-items: center; } .turned figcaption { order: 1; margin: 0; }
+.turned { align-items: center; } .features .turned figcaption { order: 1; margin: 0; }
 /* The tab of the window without the list of agents: this much of it, in its own measures, from its upper left corner. */
-.picture { --wide: 892; --high: 453; position: relative; aspect-ratio: var(--wide) / var(--high); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
-.picture.is-part { --wide: 752; --high: 412; }
+.picture { --wide: 752; --high: 412; position: relative; aspect-ratio: var(--wide) / var(--high); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sunken); }
 .picture img { width: calc(1180 / var(--wide) * 100%); max-width: none; height: auto; margin: calc(-35 / var(--wide) * 100%) 0 0 calc(-281 / var(--wide) * 100%); }
 .picture > div { position: absolute; inset: 0; overflow: hidden; } [data-pushed]:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: 10px; }
+/* The changed lines alone, up to where the list of files begins. The diagram fills the same frame, and loses a little of its empty right edge. */
+.either { --wide: 573; --high: 437; } .either [data-shown="worktrees"] img { width: calc(584 / var(--wide) * 100%); margin: 0; }
 .either > div { transition: opacity 200ms, visibility 200ms; } .either > .is-away { opacity: 0; visibility: hidden; }
 
 /* Words, and beside them a part of the window at its own size. */
 .beside { align-items: center; row-gap: 32px; }
-.beside .on-light { display: block; } [data-theme="dark"] .beside .on-light { display: none; }
-.beside img { height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.beside img { display: block; height: auto; } .pushes img { border: 1px solid var(--line); border-radius: 10px; }
+.beside .reads { margin: 14px 0 0; font-size: 14px; line-height: 1.5; color: var(--faint); text-wrap: balance; }
 /* This one has an edge of its own. */
-.rising .beside img { display: block; border: 0; }
-.waits { display: grid; gap: var(--space); padding-block: calc(var(--space) - 60px) 0; } .everyone { padding-top: var(--space); } .everyone + .real { padding-block: var(--space); }
-.sorts + .real { padding-top: var(--space); }
+.pushes.bare img { border: 0; }
 .film { padding-bottom: var(--space); scroll-margin-top: 40px; }
 
-.any { padding-bottom: var(--space); } .any .find { margin-top: 32px; }
+.any { padding-block: calc(var(--space) - 60px) var(--space); } .any .find { margin-top: 32px; }
 .names { list-style: none; margin-block: 0; padding: 0; display: flex; justify-content: space-between; gap: 16px 28px; color: var(--dim); font-size: 15px; }
 .names li { display: flex; align-items: center; gap: 9px; }
 
@@ -143,8 +147,10 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .also dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 28px var(--gap); }
 .also dt { font-weight: 650; } .also dd { margin: 4px 0 0; color: var(--dim); font-size: 16px; text-wrap: pretty; }
 
-.start { row-gap: 32px; padding-bottom: calc(var(--space) - 60px); scroll-margin-top: 40px; }
-.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin: 0 0 20px; font-size: 15px; color: var(--dim); }
+.last-call { text-align: center; padding-bottom: 64px; } .last-call h2 { font-size: clamp(2.2rem, 5.4vw, 4.4rem); }
+.start { row-gap: 32px; padding-bottom: calc(var(--space) - 60px); scroll-margin-top: 40px; } .start .text a + a { margin-left: 20px; } .renamed { font-size: 15px; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 14px; }
+.which { margin: 0 0 24px; font-size: 15px; color: var(--dim); text-wrap: pretty; } .which a { white-space: nowrap; color: var(--text); }
 .step { margin: 0 0 8px; font-size: 15px; color: var(--dim); }
 .code { display: flex; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .code pre { flex: 1; min-width: 0; margin: 0; padding: 22px 24px; overflow-x: auto; font: 14px/1.75 var(--mono); }
@@ -152,39 +158,39 @@ h2 { font-size: clamp(1.8rem, 3.2vw, 2.7rem); letter-spacing: -0.028em; line-hei
 .code .button { margin: 10px 10px 0 0; }
 
 footer { background: var(--deepest); padding-block: 24px 72px; }
-footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
+footer .last .logo { margin-bottom: 18px; }
+footer .logo svg { height: 38px; }
 .last { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px 40px; color: var(--dim); font-size: 15px; }
 .last p { margin: 0; max-width: 52ch; } .last nav { display: flex; gap: 22px; }
 
 @media (max-width: 1100px) { .names { display: grid; grid-template-columns: repeat(4, auto); } }
 @media (max-width: 1200px) {
   /* Beside the words the picture would be too small to read. */
-  .turned { grid-template-columns: minmax(0, 1fr); } .turned figcaption { order: 0; margin-bottom: 32px; } .picture.is-part { --wide: 892; --high: 453; }
+  .turned { grid-template-columns: minmax(0, 1fr); } .features .turned figcaption { order: 0; margin-bottom: 32px; } .turned .picture { --wide: 892; --high: 453; }
 }
 @media (max-width: 860px) {
   .five-seven, .seven-five { grid-template-columns: minmax(0, 1fr); }
-  .stage { --window: 560px; --level-open: 400; --hint: 82px; height: calc(var(--hint) + var(--window) + 250px + (var(--count, 3) - 3) * 50px); }
+  .stage { --window: 560px; --level-open: 400; --hint: 82px; height: calc(var(--hint) + var(--window) + 330px + (var(--count, 3) - 3) * 80px); }
   .hint { height: auto; min-height: 52px; padding-bottom: 10px; } .hint .demo { flex: 99 1 180px; }
   .hint { flex-wrap: wrap; gap: 10px 16px; }
   .head .text { margin-top: 14px; } .intro { padding-top: 0; }
-  .picture { --wide: 720; } .picture.is-part { --wide: 752; --high: 412; }
-  /* Its changed lines end here, where the list of files begins. */
-  [data-shown="review"] { --wide: 573; }
+  .turned .picture { --wide: 752; --high: 412; }
   /* Not there yet, so it takes no room from the words. */
   .depth { position: relative; gap: 16px; } .stage:not(.is-closed) [data-open] { position: absolute; right: 0; top: 0; }
   .hint [data-said]:not(:empty) { flex: 1; margin: 0; } .hint:has([data-said]:not(:empty)) .demo { display: none; }
   .keeps { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .voice { height: 26px; margin-bottom: 0; }
   .is-closed .tail { height: calc(450px / var(--count, 3)); height: round(down, 450px / var(--count, 3), 21px); } .is-closed .keeps { gap: 10px; }
   .tail { display: flex; flex-direction: column; justify-content: flex-end; } .tail .line { flex: none; }
 }
 /* Less of it, so that it can be read. The rest of the tab is there to be pushed into view. */
-@media (max-width: 640px) { .picture, .picture.is-part, [data-shown="review"] { --wide: 390; } .picture.is-part { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
+@media (max-width: 640px) { .turned .picture, .either { --wide: 390; } .turned .picture { --high: 385; } .picture > div, .pushes { overflow: auto hidden; } .pushes { border-radius: 10px; } .has-more { mask-image: linear-gradient(to left, transparent, #000 48px); } }
 @media (max-width: 860px) {
   /* Each line of the title keeps to one line. */
   h1 { font-size: min(3.4rem, (100vw - 32px) / 9.1); } :lang(ko) h1 { font-size: min(3rem, (100vw - 32px) / 10.1); }
 }
 @media (max-width: 560px) {
-  :root { --space: 60px; } .pushes img { width: 519px !important; max-width: none; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .real figcaption { margin-bottom: 20px; }
+  :root { --space: 60px; } .pushes img { width: 519px !important; max-width: none; } .known { padding-top: 40px; } .hero { row-gap: 20px; } .features figcaption { margin-bottom: 20px; }
   /* The button stands beside the name of the step, and the command has the whole width. */
   .step { display: flex; align-items: center; min-height: 44px; } .code { position: relative; } .code .button { position: absolute; right: 0; bottom: calc(100% + 8px); margin: 0; }
   .code pre { padding: 16px; font-size: 13px; }
@@ -192,7 +198,7 @@ footer img { display: block; width: 200px; height: auto; margin-bottom: 16px; }
 /* For fingers */
 @media (pointer: coarse) {
   .button.small, .pick button { height: 44px; } .top nav :is(a, button) { padding-block: 12px; } .top nav .theme { width: 44px; height: 44px; }
-  .actions a:not(.button), .start .text a, .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
+  .actions a:not(.button), .start .text a, .which a, .last nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 32px; }
 }
-@media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .logo img { width: 118px; height: auto; } }
+@media (max-width: 560px) { .names { grid-template-columns: 1fr 1fr; } .also dl { grid-template-columns: minmax(0, 1fr); } .wrap { width: calc(100% - 32px); } .top nav { gap: 14px; font-size: 14px; } .top nav a[href*="github"] { display: none; } .top .logo svg { height: 26px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }

@@ -1,6 +1,6 @@
 ---
 name: feature
-description: The sequence to follow when adding a feature, fixing a bug, or refactoring in killerwhale. Spec check, layer placement, failing test, implementation, doc sync, verification, adversarial review. Start with this skill for any request that changes code in crates/.
+description: The sequence to follow when adding a feature, fixing a bug, or refactoring in Seiren. Spec check, layer placement, failing test, implementation, doc sync, verification, adversarial review. Start with this skill for any request that changes code in crates/.
 ---
 
 # Feature work sequence

@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kw_core::agent::Agent;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
+use kw_core::moving::rebased;
 use kw_core::path::CanonicalPath;
 use kw_core::project::Workspace;
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
-    Draft, GridSize, Session, SessionState, is_bystander, is_helper, is_interrupt, is_ours, is_shell, program,
+    Draft, GridSize, Session, SessionState, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours, is_shell,
+    program,
 };
 
 use crate::agents::{AgentPorts, Agents, Place};
@@ -172,12 +174,6 @@ impl Move {
     pub(crate) fn rebased(&self, path: &Path) -> Option<PathBuf> {
         rebased(path, self.from.as_path(), self.to.as_path())
     }
-}
-
-/// Where something is now that was in a folder before that was moved.
-fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    // An empty rest would leave a slash at the end.
-    path.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
 /// The same for a folder above `from`, when one further up got a new name in its place.
@@ -383,12 +379,17 @@ impl Sessions {
         // Recorded first: a terminal nobody knows about could not be counted or stopped after a crash.
         self.ports.store.commit(&[record(session)?]).map_err(stored)?;
         let mut env = self.env.clone();
-        env.push(("KILLERWHALE_SESSION".into(), session.id.to_string()));
+        let mut tell = |name: &str, value: String| {
+            env.push((format!("SEIREN_{name}"), value.clone()));
+            // Scripts of the user, and hooks and agents of versions before 0.2.0, know this one. It goes with 0.3.0.
+            env.push((format!("KILLERWHALE_{name}"), value));
+        };
+        tell("SESSION", session.id.to_string());
         if let Some(workspace) = workspace {
-            env.push(("KILLERWHALE_WORKSPACE".into(), workspace.id.to_string()));
-            env.push(("KILLERWHALE_WORKSPACE_PATH".into(), workspace.path.as_path().to_string_lossy().into_owned()));
+            tell("WORKSPACE", workspace.id.to_string());
+            tell("WORKSPACE_PATH", workspace.path.as_path().to_string_lossy().into_owned());
             if let Some(port) = workspace.port_base {
-                env.push(("KILLERWHALE_PORT".into(), port.to_string()));
+                tell("PORT", port.to_string());
             }
         }
         let spec = TerminalSpec {
@@ -537,7 +538,7 @@ impl Sessions {
         }
         drop(table);
         if is_interrupt(bytes) {
-            self.agents.interrupted(id);
+            self.agents.interrupted_key(id, is_ctrl_c(bytes));
         }
         Ok(true)
     }
@@ -731,7 +732,7 @@ impl Sessions {
             let line = std::iter::successors(Some(pid), |pid| parents.get(pid).map(|process| process.parent));
             line.take(MAX_ANCESTORS).find_map(|pid| processes.cwd(pid))
         };
-        // At its prompt, or it waits for the `kw` that asks us.
+        // At its prompt, or it waits for the `sr` that asks us.
         let waits = |pid: u32| {
             processes.terminal_of(pid).is_some_and(|now| {
                 (now.is_own && now.reads_keys) || parents.get(&now.foreground).is_some_and(|p| is_ours(&p.arguments))

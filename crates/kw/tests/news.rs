@@ -15,7 +15,7 @@ use support::World;
 const WEB: &str = "app/packages/web";
 /// Has done something, and then something else on the next line.
 const DONE: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 tell Stop
 echo ready
@@ -28,14 +28,14 @@ read -r line
 
 /// Is gone as soon as it has done something.
 const HASTY: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 tell Stop
 "#;
 
 /// Goes on at once after it has done something, as when a message waits in its queue.
 const BUSY: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"secret plan"}' "$1" "$$" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 tell Stop
 tell UserPromptSubmit

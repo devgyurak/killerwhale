@@ -23,6 +23,7 @@ use crate::look::LookForm;
 use crate::shell::Shell;
 use crate::shortcuts::{Edit, Piece, Recording, Slot};
 use crate::theme::{self, Palette, dp};
+use crate::versions::{asked_text, check_text};
 use crate::words::name_of_system;
 
 /// Problems of the file that are shown. The first one is what the user repairs first.
@@ -77,7 +78,7 @@ impl Part {
             Self::Notifications => Some(t!(
                 "Sent while the window is closed or in the background. What is off here is still in the sidebar and the status bar."
             )),
-            Self::Network => Some(t!("What killerwhale asks for on the internet by itself.")),
+            Self::Network => Some(t!("What Seiren asks for on the internet by itself.")),
             _ => None,
         }
     }
@@ -126,7 +127,7 @@ macro_rules! switch {
 
 /// All of the file but the shortcuts, which have a line for each command. A test fails when one is missing.
 const LINES: &[Line] = lines! {
-    Look "language": "Language", "Of the window. The terminals and kw have their own." => Control::Choice(
+    Look "language": "Language", "Of the window. The terminals and sr have their own." => Control::Choice(
         // Each by its own name, so that whoever cannot read the others finds it.
         &["As the system", "English", "\u{d55c}\u{ad6d}\u{c5b4}"],
         |settings| LANGUAGES.iter().position(|language| *language == settings.language),
@@ -149,7 +150,7 @@ const LINES: &[Line] = lines! {
         |settings| COMEBACKS.iter().position(|choice| *choice == settings.agents.goes_on),
         |settings, nth| settings.agents.goes_on = COMEBACKS.get(nth).copied().flatten(),
     );
-    Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as killerwhale runs." => Control::Choice(
+    Agents "agents.stay_awake": "Keep the computer awake", "Never, while an agent works, or as long as Seiren runs." => Control::Choice(
         &["Never", "With agents", "Always"],
         |settings| AWAKE.iter().position(|mode| *mode == settings.agents.awake),
         |settings, nth| settings.agents.awake = AWAKE.get(nth).copied().unwrap_or_default(),
@@ -169,7 +170,7 @@ const LINES: &[Line] = lines! {
     Notifications "notifications.failed": "An agent has failed", "" => switch!(notifications.failed);
     Notifications "notifications.decision": "A run needs a decision", "" => switch!(notifications.decision);
     Network "editor.web_pictures": "Load pictures from the web in Markdown", "Whoever has them there learns that you look at them." => switch!(edit.web_pictures);
-    Network "window.new_versions": "Tell about new versions of killerwhale", "Asks GitHub once a day. The question says nothing about you." => switch!(window.new_versions);
+    Network "window.new_versions": "Tell about new versions of Seiren", "Asks GitHub once a day, and at a start when the last answer is a few hours old. The question says nothing about you." => switch!(window.new_versions);
 };
 
 impl Line {
@@ -182,6 +183,8 @@ impl Line {
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
     Line(&'static Line),
+    /// The button beside a setting that asks GitHub now.
+    CheckVersion,
     /// Not a setting: opens a dialog of its own.
     Backup,
     /// The shortcuts of a command.
@@ -192,6 +195,7 @@ impl Row {
     fn part(self) -> Part {
         match self {
             Self::Line(line) => line.part,
+            Self::CheckVersion => Part::Network,
             Self::Backup => Part::Backup,
             Self::Keys(_) => Part::Shortcuts,
         }
@@ -201,6 +205,7 @@ impl Row {
     fn group(self) -> (Part, Option<&'static str>) {
         match self {
             Self::Line(line) => (line.part, None),
+            Self::CheckVersion => (Part::Network, None),
             Self::Backup => (Part::Backup, None),
             Self::Keys(command) => (Part::Shortcuts, Some(command.place.name())),
         }
@@ -209,6 +214,7 @@ impl Row {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Line(line) => line.id,
+            Self::CheckVersion => "check-version",
             Self::Backup => "backup",
             Self::Keys(command) => command.id,
         }
@@ -225,7 +231,7 @@ const BACKUP: [&str; 2] = [
 ];
 const OF_BACKUP: &str = later!("restore password encryption sync");
 
-/// What can be looked for: as it is shown, and in English, as it stands in what others write about killerwhale.
+/// What can be looked for: as it is shown, and in English, as it stands in what others write about Seiren.
 fn in_all_languages(texts: &[&'static str]) -> String {
     texts.iter().flat_map(|own| [text(own), " ", own, " "]).collect::<String>().to_lowercase()
 }
@@ -245,29 +251,66 @@ fn finds_backup(text: &str) -> bool {
 }
 
 /// Whose name, place in the file, or explanation has all these words.
-fn found_lines(text: &str) -> Vec<&'static Line> {
+fn line_matches(line: &Line, text: &str, with_button: bool) -> bool {
     let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
-    let is_found = |line: &&Line| {
-        let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
-        let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
-        let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
-        words.iter().all(|word| all.contains(word))
+    let choices = if let Control::Choice(names, ..) = line.control { names } else { &[] };
+    let own = in_all_languages(&[line.name, line.about]) + &in_all_languages(choices);
+    let own = if with_button && line.id == "window.new_versions" {
+        format!("{own} {}", in_all_languages(&[later!("Check for a new version")]))
+    } else {
+        own
     };
-    let mut found: Vec<_> = LINES.iter().filter(|line| line.is_here()).filter(is_found).collect();
+    let all = [&own, line.id, &line.part.name().to_lowercase()].join(" ");
+    words.iter().all(|word| all.contains(word))
+}
+
+fn line_name_matches(line: &Line, text: &str) -> bool {
+    let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
+    let own = in_all_languages(&[line.name]);
+    words.iter().all(|word| own.contains(word))
+}
+
+fn check_button_matches(text: &str) -> bool {
+    let words: Vec<_> = text.split_whitespace().map(str::to_lowercase).collect();
+    let own = in_all_languages(&[later!("Check for a new version")]).to_lowercase();
+    !words.is_empty() && words.iter().all(|word| own.contains(word))
+}
+
+fn first_row(rows: &[Row], text: &str) -> usize {
+    if !check_button_matches(text) {
+        return 0;
+    }
+    let trimmed = text.trim();
+    let exact =
+        trimmed.eq_ignore_ascii_case(later!("Check for a new version")) || trimmed == t!("Check for a new version");
+    let line_at = rows.iter().position(|row| matches!(row, Row::Line(line) if line.id == "window.new_versions"));
+    let Some(at) = line_at else { return 0 };
+    let Row::Line(line) = rows[at] else { return 0 };
+    if exact || at == 0 && !line_name_matches(line, text) { at + 1 } else { 0 }
+}
+
+fn found_lines(text: &str) -> Vec<&'static Line> {
+    let mut found: Vec<_> =
+        LINES.iter().filter(|line| line.is_here()).filter(|line| line_matches(line, text, true)).collect();
     found.sort_by_key(|line| PARTS.iter().position(|part| *part == line.part));
     found
 }
 
 /// Where each row is in the list, in which the names of groups are lines, too.
 fn places(rows: &[Row]) -> Vec<usize> {
-    let (mut heads, mut last) = (0, None);
-    let place = |(at, row): (usize, &Row)| {
-        if last.replace(row.group()) != Some(row.group()) {
-            heads += 1;
-        }
-        at + heads
-    };
-    rows.iter().enumerate().map(place).collect()
+    let (mut heads, mut last, mut lines): (usize, Option<(Part, Option<&'static str>)>, usize) = (0, None, 0);
+    rows.iter()
+        .map(|row| {
+            if matches!(row, Row::CheckVersion) {
+                return lines.saturating_sub(1) + heads;
+            }
+            if last.replace(row.group()) != Some(row.group()) {
+                heads += 1;
+            }
+            lines += 1;
+            lines - 1 + heads
+        })
+        .collect()
 }
 
 /// One further in this direction, or the same at the end.
@@ -331,10 +374,20 @@ impl Shell {
     pub(crate) fn show_settings(&mut self, part: Option<Part>, window: &mut Window, cx: &mut Context<Self>) {
         let query =
             self.field(later!("Search settings, commands, or keys such as cmd+d"), window, cx, |shell, _, cx| {
+                let (at, place) = shell
+                    .settings_form()
+                    .map(|form| {
+                        let text = form.query.input.read(cx).value();
+                        let rows = shell.setting_rows(cx);
+                        let at = first_row(&rows, &text);
+                        let place = places(&rows).get(at).copied().unwrap_or(at);
+                        (at, if place == 1 { 0 } else { place })
+                    })
+                    .unwrap_or((0, 0));
                 if let Some(form) = shell.settings_form_mut() {
-                    form.go_to(0);
+                    form.go_to(at);
                     form.is_on_row = false;
-                    form.scroll.scroll_to_item(0);
+                    form.scroll.scroll_to_item(place);
                     shell.modal_scroll.set_offset(Point::default());
                     cx.notify();
                 }
@@ -387,7 +440,11 @@ impl Shell {
         let text = form.query.input.read(cx).value();
         let commands = self.found_keys(&text);
         let backup = finds_backup(&text).then_some(Row::Backup);
-        found_lines(&text).into_iter().map(Row::Line).chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
+        let lines = found_lines(&text).into_iter().flat_map(|line| {
+            let check = (line.id == "window.new_versions").then_some(Row::CheckVersion);
+            std::iter::once(Row::Line(line)).chain(check)
+        });
+        lines.chain(backup).chain(commands.into_iter().map(Row::Keys)).collect()
     }
 
     fn go_to_part(&mut self, part: Part, cx: &mut Context<Self>) {
@@ -399,7 +456,17 @@ impl Shell {
         form.recording = None;
         form.go_to(at);
         // With the name of the part above it.
-        form.scroll.scroll_to_top_of_item(places.get(at).map_or(0, |place| place - 1));
+        form.scroll.scroll_to_top_of_item(places.get(at).map_or(0, |place| place.saturating_sub(1)));
+        cx.notify();
+    }
+
+    /// Chooses the check button so that Enter runs another check instead of flipping a nearby switch.
+    pub(crate) fn choose_check_version(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.setting_rows(cx).iter().position(|row| matches!(row, Row::CheckVersion)) else { return };
+        if let Some(form) = self.settings_form_mut() {
+            form.go_to(at);
+        }
+        self.reveal_setting(cx);
         cx.notify();
     }
 
@@ -478,6 +545,7 @@ impl Shell {
         match self.chosen_setting(cx) {
             Some(Row::Keys(command)) => self.accept_piece(command.id, window, cx),
             Some(Row::Line(line)) => self.next_value(line, window, cx),
+            Some(Row::CheckVersion) => self.check_versions_now(cx),
             Some(Row::Backup) => self.show_backups(window, cx),
             None => {}
         }
@@ -526,7 +594,7 @@ impl Shell {
                 self.step_piece(command.id, step, cx);
                 return true;
             }
-            Some(Row::Backup) | None => return false,
+            Some(Row::Backup | Row::CheckVersion) | None => return false,
         };
         let settings = &self.store.read(cx).settings;
         match line.control {
@@ -571,14 +639,21 @@ impl Shell {
         let mut lines = Vec::new();
         let mut group = None;
         for (at, row) in rows.iter().enumerate() {
+            if matches!(row, Row::CheckVersion) {
+                continue;
+            }
             if group != Some(row.group()) {
                 let is_first = group.is_none_or(|(part, _)| part != row.part());
                 group = Some(row.group());
                 lines.push(self.setting_head(*row, is_first, palette).into_any_element());
             }
             let is_chosen = has_choice && at == form.at;
+            let check_chosen = has_choice && matches!(rows.get(at + 1), Some(Row::CheckVersion)) && at + 1 == form.at;
             lines.push(match row {
-                Row::Line(line) => self.setting_line(line, is_chosen, form, cx).into_any_element(),
+                Row::Line(line) => {
+                    self.setting_line(line, is_chosen || check_chosen, check_chosen, form, cx).into_any_element()
+                }
+                Row::CheckVersion => continue,
                 Row::Backup => self.backup_line(is_chosen, cx).into_any_element(),
                 Row::Keys(command) => self.keys_row(command, is_chosen, form, cx).into_any_element(),
             });
@@ -636,6 +711,7 @@ impl Shell {
                     t!("\u{2190} \u{2192}: another one, Enter: search the themes, or type \"as in Ghostty\"")
                 }
             },
+            Some(Row::CheckVersion) => t!("Enter: check now"),
             Some(Row::Backup) => t!("Enter: back up or restore"),
             None => t!("\u{2191} \u{2193}: a setting, or type what you look for"),
         };
@@ -716,6 +792,7 @@ impl Shell {
         &self,
         line: &'static Line,
         is_chosen: bool,
+        check_chosen: bool,
         form: &SettingsForm,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -724,12 +801,52 @@ impl Shell {
         let content = match line.control {
             Control::Switch(is_on, set) => {
                 let is_on = is_on(settings);
-                Self::named(line, palette).child(
-                    switch(is_on, palette)
-                        .id("switch")
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.set(|settings| set(settings, !is_on), cx))),
-                )
+                let toggle = switch(is_on, palette)
+                    .id("switch")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |shell, _, _, cx| shell.set(|settings| set(settings, !is_on), cx)));
+                if line.id != "window.new_versions" {
+                    Self::named(line, palette).child(toggle)
+                } else {
+                    let check =
+                        self.button("check-version", t!("Check for a new version"), false, cx).bg(palette.panel);
+                    let check = check.when(check_chosen, |button| button.border_color(palette.text));
+                    let check = check.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, window, cx| {
+                            shell.pick_setting(Row::CheckVersion, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    );
+                    let check = check.on_click(cx.listener(|shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.check_versions_now(cx);
+                    }));
+                    let controls = div().flex().flex_none().items_center().gap(dp(8.0)).child(check).child(toggle);
+                    let row = Self::named(line, palette).child(controls);
+                    let now = crate::store::now();
+                    let asked = asked_text(self.store.read(cx).ui.versions.last_asked(), now);
+                    let status = self.store.read(cx).version_check_at(now).map(|check| match check {
+                        crate::versions::Check::Found(version) => {
+                            let address = crate::versions::page(version);
+                            div()
+                                .id("version-found")
+                                .text_size(theme::SMALL)
+                                .text_color(palette.faint)
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(palette.text).underline())
+                                .child(check_text(check, now))
+                                .on_click(move |_, _, cx| cx.open_url(&address))
+                        }
+                        other => div()
+                            .id("version-status")
+                            .text_size(theme::SMALL)
+                            .text_color(palette.faint)
+                            .child(check_text(other, now)),
+                    });
+                    let small = |text: String| div().text_size(theme::SMALL).text_color(palette.faint).child(text);
+                    div().flex().flex_col().gap(dp(4.0)).child(row).child(small(asked)).children(status)
+                }
             }
             Control::Choice(names, now, set) => {
                 let now = now(settings);
@@ -891,10 +1008,46 @@ mod tests {
         assert_eq!(on_screen.collect::<BTreeSet<_>>(), in_file);
     }
 
+    fn rows_for(text: &str) -> Vec<Row> {
+        found_lines(text)
+            .into_iter()
+            .flat_map(|line| {
+                let check = (line.id == "window.new_versions").then_some(Row::CheckVersion);
+                std::iter::once(Row::Line(line)).chain(check)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn given_a_partial_word_matching_a_setting_before_the_check_button_when_searching_then_the_first_row_stays() {
+        // Given
+        let rows = rows_for("for");
+
+        // When
+        let first = first_row(&rows, "for");
+
+        // Then
+        assert_eq!(first, 0);
+    }
+
+    #[test]
+    fn given_the_exact_check_button_label_when_searching_then_that_row_is_first() {
+        // Given
+        let text = "check for a new version";
+        let rows = rows_for(text);
+
+        // When
+        let first = first_row(&rows, text);
+
+        // Then
+        assert!(matches!(rows.get(first), Some(Row::CheckVersion)));
+    }
+
     #[rstest]
     #[case::name("wrap long", &["editor.wrap", "changes.wrap"])]
     #[case::in_the_file("notifications.done", &["notifications.done"])]
     #[case::part("network", &["editor.web_pictures", "window.new_versions"])]
+    #[case::check_button("check for a new version", &["window.new_versions"])]
     #[case::choice("show tell agents", &["agents.watch_conflicts"])]
     #[case::nothing("no such thing", &[])]
     fn given_words_when_searching_then_the_settings_that_have_all_of_them_are_found(

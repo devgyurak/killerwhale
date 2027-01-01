@@ -1,4 +1,4 @@
-//! What is done with the answers of the disk. The disk itself is tested in `kw-host`, and both together in `kw`.
+//! What is done with the answers of the disk. The disk itself is tested in `kw-host`, and both together in `sr`.
 
 #![allow(clippy::unwrap_used, reason = "helpers outside #[test] functions are test code too")]
 

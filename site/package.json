@@ -2,7 +2,7 @@
   "name": "killerwhale-site",
   "private": true,
   "type": "module",
-  "description": "Landing page and documentation for killerwhale, built from the repository's own Markdown and pictures.",
+  "description": "Landing page and documentation for Seiren, built from the repository's own Markdown and pictures.",
   "scripts": {
     "sync": "node scripts/sync-docs.mjs",
     "dev": "npm run sync && astro dev",

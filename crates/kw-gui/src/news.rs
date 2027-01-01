@@ -96,7 +96,7 @@ fn waiting(state: &State) -> Waiting {
                 needs.collect()
             }
             NodeState::Failed => vec![(NoticeKind::Failed, t!("{agent} has failed", agent = name), since)],
-            NodeState::Done if !is_worker(session) => {
+            NodeState::Done if !is_worker(session) && !agent.status.might_have_background() => {
                 vec![(NoticeKind::Done, t!("{agent} is done", agent = name), since)]
             }
             _ => Vec::new(),

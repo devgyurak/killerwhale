@@ -1,4 +1,4 @@
-//! `kw computer` with the real process for windows. Nothing here reads a window or asks the user for anything.
+//! `sr computer` with the real process for windows. Nothing here reads a window or asks the user for anything.
 
 mod support;
 

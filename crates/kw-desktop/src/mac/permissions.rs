@@ -37,7 +37,7 @@ pub(super) fn missing_accessibility() -> Refusal {
     if is_locked() {
         return Refusal::new(Code::ScreenLocked, "the screen is locked, so windows cannot be seen or used");
     }
-    Refusal::new(Code::PermissionDenied, "macOS does not allow killerwhale to use accessibility yet")
+    Refusal::new(Code::PermissionDenied, "macOS does not allow Seiren to use accessibility yet")
 }
 
 pub(super) fn check() -> Result<(), Refusal> {

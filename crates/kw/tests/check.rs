@@ -17,7 +17,7 @@ const PREPARE: &str =
     "test -f packages/web/main.ts && { test -e seen || test ! -e packages/web/new.ts; } && touch seen";
 /// Works until somebody types a line, and has finished then.
 const AGENT: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
 echo ready
 read -r line
@@ -112,7 +112,7 @@ fn given_code_that_does_not_pass_when_checking_then_the_command_fails_and_the_ou
     // Then
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(text.contains("failed with 1 after") && text.contains("output: kw terminal read ses_"), "{text}");
+    assert!(text.contains("failed with 1 after") && text.contains("output: sr terminal read ses_"), "{text}");
 }
 
 #[rstest]
@@ -176,7 +176,7 @@ fn given_project_that_is_checked_by_itself_when_an_agent_has_finished_then_its_w
 fn given_agent_in_a_terminal_when_it_wants_to_change_how_the_project_is_checked_then_it_is_refused() {
     // Given
     let world = world(&[]);
-    let tries = "#!/bin/sh\n\"$KILLERWHALE_CLI\" check set 'true' 2>&1; echo tried; read -r line\n";
+    let tries = "#!/bin/sh\n\"$SEIREN_CLI\" check set 'true' 2>&1; echo tried; read -r line\n";
     world.tool("claude", tries);
 
     // When

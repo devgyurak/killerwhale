@@ -69,7 +69,7 @@ pub struct Workspace {
     /// Of the folder itself, which it keeps when it is moved.
     #[serde(default)]
     pub identity: Option<String>,
-    /// Only worktrees made by killerwhale are suggested for cleanup.
+    /// Only worktrees made by Seiren are suggested for cleanup.
     pub created_by_us: bool,
     pub base_ref: Option<String>,
     /// First of the ten ports reserved for this workspace.

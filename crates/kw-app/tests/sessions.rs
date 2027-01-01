@@ -362,7 +362,7 @@ fn given_window_and_daemon_that_work_in_a_folder_when_counting_then_only_program
     s.processes.run(50, 1, 50, "killerwhale-daemon daemon run", "/");
     s.processes.run(51, 50, 50, "git status --porcelain=v2", "/w/fix");
     s.processes.without_terminal(51);
-    s.processes.run(60, 1, 60, "/Applications/killerwhale.app/Contents/MacOS/killerwhale", "/");
+    s.processes.run(60, 1, 60, "/Applications/Seiren.app/Contents/MacOS/seiren", "/");
     s.processes.run(61, 60, 60, "rust-analyzer", "/w/fix");
     s.processes.run(62, 61, 60, "cargo check", "/w/fix/packages");
     s.processes.run(70, 1, 70, "node server.js", "/w/fix/packages");
@@ -576,7 +576,7 @@ fn given_shell_in_another_application_when_counting_then_it_counts_unless_it_wai
     let s = setup();
     s.processes.run(301, 1, 301, "-zsh", "/w/fix/packages");
     s.processes.run(302, 301, 301, "ssh server", "/elsewhere");
-    s.processes.run(303, 301, 301, "kw worktree rm fix", "/w/fix/packages");
+    s.processes.run(303, 301, 301, "sr worktree rm fix", "/w/fix/packages");
     foreground.iter().for_each(|group| s.processes.use_terminal(301, *group));
 
     // When

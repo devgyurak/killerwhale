@@ -5,7 +5,7 @@ In short:
 - A diff of classes, members, and relations instead of lines.
 - It says only what the source says, and names what it cannot read.
 
-A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `kw classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. "Classes" at the top of the window goes there directly.
+A diff class by class: which classes, members, and relations are new, gone, or different. <!-- sync: crates/kw-core/src/classes.rs::compare --> `sr classes` prints it, and the review of changes draws it instead of the lines when the user switches to it. "Classes" at the top of the window goes there directly.
 
 ## Languages
 
@@ -39,7 +39,7 @@ A diff class by class: which classes, members, and relations are new, gone, or d
 
 ## A process of its own
 
-- The daemon starts `kw read-classes` for each question. <!-- sync: crates/kw/src/classes.rs::ClassProcess -->
+- The daemon starts `sr read-classes` for each question. <!-- sync: crates/kw/src/classes.rs::ClassProcess -->
 - The memory is given back with its end, and a parser that crashes on some file takes no terminal with it. It runs with less priority and at most four threads, one question at a time, and is ended after 60 seconds.
 - A file that keeps a parser busy for more than three seconds is given up and named in the report. <!-- sync: crates/kw-classes/src/lib.rs::Patient -->
 - Nothing is kept between two questions.

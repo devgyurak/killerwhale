@@ -45,13 +45,13 @@ All four tools run project hooks only after you trust the project. Claude Code, 
 - The stop gate runs cargo with a temporary `HOME` and without the user's git config, but with the user's `CARGO_HOME`: cargo is the same as in any build, and its downloads are not repeated. It ends the whole process group on a timeout, when the hook itself is told to end, and when the agent that waits for it is gone. Pi tells its hooks to end when the session shuts down.
 - If a hook script exits abnormally or takes longer than its 10 seconds, Claude Code, Codex, and Grok run the tool anyway and Pi blocks it. The guard therefore answers by itself after 7 seconds, and refuses the command. It also refuses when git cannot tell it what a switch or the removal of a worktree would delete.
 - Pi's stop gate cannot cancel an answer that already ended, and continues the fix with a follow-up message. It does not run if the user cancelled or the turn ended in a model error, and cancelling while it runs ends it without a follow-up.
-- After editing hooks, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/pi-workflow.test.mjs`.
+- After editing hooks or the Pi and OpenCode extensions, run `python3 -m unittest discover -s scripts/agentic/tests` and `node --test scripts/agentic/tests/*.test.mjs`; the extension tests use a fake host and clock for the heartbeat.
 
 ### Known limits
 
 These are accepted and not findings of a review. Reopen one when there is a new way to solve it.
 
-- Claude Code and Pi do not load the hooks of the repository when they are started in a subfolder. Only the tools can change that. The instructions, pre-commit, and CI still apply, and killerwhale's own hooks do not depend on it because they are installed per user.
+- Claude Code and Pi do not load the hooks of the repository when they are started in a subfolder. Only the tools can change that. The instructions, pre-commit, and CI still apply, and Seiren's own hooks do not depend on it because they are installed per user.
 - A session on an unmerged branch is asked to repair what an earlier session committed there.
 - Any file outside `docs/`, `scripts/agent*`, and the tools' own folders counts as Rust input, because a build script or test could read it. A file inside them counts when a Rust source has its path in a string.
 - pre-commit sets changes that are not staged aside while its hooks run, so they check what is committed. Running `doc_sync.py check --staged` by hand checks links in the files on disk.

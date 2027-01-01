@@ -301,14 +301,14 @@ pub fn swap(
     let copy = bench.copy(&fork)?;
     let result = kw_core::evidence::judged(|trial| {
         let (title, files): (_, &[Changed]) = match trial {
-            Trial::Old => ("killerwhale: the old code with its own tests", &[]),
-            Trial::NewTests => ("killerwhale: the old code with the new tests, which should fail", &tests),
-            Trial::New => ("killerwhale: the new code in the same copy, which should pass", &all),
+            Trial::Old => ("Seiren: the old code with its own tests", &[]),
+            Trial::NewTests => ("Seiren: the old code with the new tests, which should fail", &tests),
+            Trial::New => ("Seiren: the new code in the same copy, which should pass", &all),
         };
         copy.take(&taken.commit, files).map_err(|e| e.to_string())?;
         // The new code can need other packages than the old one.
         if let Some(setup) = plan.setup.as_ref().filter(|_| trial != Trial::NewTests) {
-            let ending = run("killerwhale: preparing the copy", &*copy, setup).map_err(|failure| failure.message)?;
+            let ending = run("Seiren: preparing the copy", &*copy, setup).map_err(|failure| failure.message)?;
             if ending != Ending::Passed {
                 return Err("the command that prepares a copy did not succeed".to_owned());
             }

@@ -1,4 +1,4 @@
-//! `kw agent`, `kw hooks` and `kw limits`.
+//! `sr agent`, `sr hooks` and `sr limits`.
 
 use std::collections::HashMap;
 use std::io::{Read, Write as _};
@@ -89,10 +89,10 @@ pub enum AgentCommand {
         /// Send also when nothing tells what the agent is doing. If it is asking something, Enter answers that.
         #[arg(long)]
         unsure: bool,
-        /// It is a review of what the agent has changed. `kw score` counts what is changed after it.
+        /// It is a review of what the agent has changed. `sr score` counts what is changed after it.
         #[arg(long)]
         review: bool,
-        /// Wait until the agent is done with it or needs you.
+        /// Wait until the agent is done with it or needs you; background doubt is named in the result.
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600)]
@@ -125,7 +125,7 @@ pub enum AgentCommand {
 pub enum HooksCommand {
     /// Show where hooks are installed.
     Status { agent: Option<Kind> },
-    /// Let agents you start yourself report to killerwhale, too. Adds entries to the settings of the agents.
+    /// Let agents you start yourself report to Seiren, too. Adds entries to the settings of the agents.
     Install {
         /// Defaults to every installed agent.
         agent: Option<Kind>,
@@ -157,10 +157,11 @@ fn describe(agent: &Agent) -> &'static str {
     match agent.status.activity {
         Activity::Unknown => "running",
         Activity::Idle => "idle",
-        Activity::Working if agent.status.background => "in background",
+        Activity::Background => "in background",
         Activity::Working => "working",
         Activity::NeedsYou(Need::Permission) => "needs permission",
         Activity::NeedsYou(Need::Question) => "has a question",
+        Activity::Done(Outcome::Completed) if agent.status.might_have_background() => "done, background unknown",
         Activity::Done(Outcome::Completed) => "done",
         Activity::Done(Outcome::Interrupted) => "interrupted",
         Activity::Done(Outcome::Failed) => "failed",
@@ -216,8 +217,8 @@ impl Awaited {
 }
 
 const ABOUT_HOOKS: &str = "\
-killerwhale adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
-Everything else in these files stays. `kw hooks status` shows them, and `kw hooks off` leaves them off.
+Seiren adds hooks to the settings of your installed agents, so that they can tell when they need you or are done.
+Everything else in these files stays. `sr hooks status` shows them, and `sr hooks off` leaves them off.
 ";
 
 impl App {
@@ -259,7 +260,7 @@ impl App {
         }
         eprintln!(
             "warning: no agent has started in this terminal yet; a startup file of your shell may have replaced the \
-             shell. Look at it with `kw terminal attach {}`",
+             shell. Look at it with `sr terminal attach {}`",
             session.id
         );
         Ok(())
@@ -406,7 +407,7 @@ impl App {
                 left => format!("{}  was stopped by a limit that ends in {}", one.agent, ago_of(left)),
             };
             let hint =
-                "`kw limits --resume on` lets agents go on by themselves then, which uses your plan; `off` does not";
+                "`sr limits --resume on` lets agents go on by themselves then, which uses your plan; `off` does not";
             let hint = (!unasked.is_empty()).then(|| hint.to_owned());
             let lines = limits.iter().map(line).chain(untold.iter().map(why)).chain(comebacks.iter().map(comeback));
             let lines = lines.chain(unasked.iter().map(waits)).chain(hint);
@@ -415,10 +416,11 @@ impl App {
     }
 }
 
-fn leave_hooks_off(data: &Path) -> Result<()> {
-    let endpoint = Endpoint::new(data);
+fn leave_hooks_off() -> Result<()> {
+    let data = kw_ipc::DataFolder::of_user()?;
+    let endpoint = Endpoint::new(data.now());
     let mut client = match Client::connect(&endpoint, caller()) {
-        Err(ClientError::NotRunning) => daemon::start(&endpoint, &caller())?,
+        Err(ClientError::NotRunning) => daemon::start(&data, &caller())?,
         other => other?,
     };
     client.request(&Request::AnswerHooks { wanted: false })?;
@@ -438,13 +440,13 @@ pub fn hooks(command: HooksCommand, data: &Path, json: bool) -> Result<()> {
         HooksCommand::Status { agent } => (agent, None),
         HooksCommand::Install { agent } => (agent, Some(true)),
         HooksCommand::Remove { agent } => (agent, Some(false)),
-        HooksCommand::Off => return leave_hooks_off(data),
+        HooksCommand::Off => return leave_hooks_off(),
     };
     let kinds = match wanted {
         Some(Kind(kind)) => vec![kind],
         None if change == Some(true) => {
-            Programs { cli, home: data.to_path_buf(), shell: LoginShell::of_user(), theirs: Theirs::default() }
-                .installed()
+            let (data, shell) = (data.to_path_buf(), LoginShell::of_user());
+            Programs { cli, home: data.clone(), usual: data, shell, theirs: Theirs::default() }.installed()
         }
         None => Hooks::SUPPORTED.to_vec(),
     };

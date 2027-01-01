@@ -1,8 +1,9 @@
 //! Starts the application.
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::assets::Assets;
 use crate::faces::from_github;
@@ -17,15 +18,17 @@ use gpui::{App, WindowingRequest};
 use kw_agents::LoginShell;
 use kw_app::api::{Reply, Request};
 use kw_core::ui::Ui;
-use kw_ipc::Endpoint;
+use kw_ipc::DataFolder;
 
 /// The window opens after this time also when the daemon does not answer.
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
+/// How long the window waits while another `sr` moves the data folder, after its own one has given up or is done.
+const LONGEST_MOVE: Duration = Duration::from_secs(30);
 
 /// Beside us in a package and in a build folder.
-fn kw_program() -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("kw")));
-    beside.filter(|path| path.exists()).unwrap_or_else(|| "kw".into())
+fn sr_program() -> PathBuf {
+    let beside = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.join("sr")));
+    beside.filter(|path| path.exists()).unwrap_or_else(|| "sr".into())
 }
 
 /// How the window looked last. The daemon keeps that and may have to be started first, so this waits.
@@ -68,7 +71,7 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
     // Tests start without a screen, whatever the language of their computer is.
     crate::words::of_system(&if is_shown { kw_host::wanted_languages() } else { Vec::new() }, cx);
     crate::syntax::prepare();
-    cx.set_app_identity("dev.killerwhale", "killerwhale");
+    cx.set_app_identity("dev.killerwhale", "Seiren");
     shortcuts::install(cx);
     // Only for when there is no window. The window asks first whether anything would be lost.
     // Later, because nothing can be done with a window that is just being asked.
@@ -104,16 +107,29 @@ fn open(daemon: Arc<Daemon>, places: Places, is_shown: bool, cx: &mut App) {
 /// the window is being opened. The error says why it cannot start.
 pub fn run(is_shown: bool, then: impl FnOnce(&mut App) + 'static) -> Result<(), String> {
     let home = std::env::home_dir().filter(|home| home.is_absolute()).ok_or(t!("there is no home folder"))?;
-    // The same as `kw`, or the two would use different daemons.
-    let own = std::env::var_os("KILLERWHALE_HOME").filter(|own| !own.is_empty());
-    let own = own.and_then(|own| std::path::absolute(own).ok());
-    let endpoint = Endpoint::new(own.unwrap_or_else(|| home.join(".killerwhale")));
-    let _only_window = match endpoint.lock_window() {
-        Ok(Some(lock)) => lock,
-        Ok(None) => return Err(t!("its window is open already").to_owned()),
-        Err(error) => return Err(t!("cannot use {home}: {error}", home = endpoint.home().display(), error = error)),
+    // The same as `sr`, or the two would use different daemons.
+    let data = DataFolder::of_user()?;
+    if data.is_due() || data.has_left_worktrees() {
+        // `sr` moves it before our lock is on it. When that fails the old one is used, and it is tried again next time.
+        let _ = Command::new(sr_program()).args(["daemon", "settle"]).stdin(Stdio::null()).status();
+    }
+    if data.is_foreign() {
+        let error = t!("another program uses this folder");
+        return Err(t!("cannot use {home}: {error}", home = data.now().display(), error = error));
+    }
+    let until = Instant::now() + LONGEST_MOVE;
+    let wait = || {
+        std::thread::sleep(Duration::from_millis(20));
+        Instant::now() < until
     };
-    let daemon = Arc::new(Daemon::new(endpoint, kw_program()));
+    let (endpoint, _only_window) = match data.lock_window(wait) {
+        Ok(Some(locked)) => locked,
+        Ok(None) => return Err(t!("its window is open already").to_owned()),
+        Err(error) => return Err(t!("cannot use {home}: {error}", home = data.now().display(), error = error)),
+    };
+    // Without it only an older version, used later, could take the place of this folder.
+    let _ = data.claim();
+    let daemon = Arc::new(Daemon::new(endpoint, sr_program()));
     let places = Places::of_user(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
     let application = gpui_platform::application().with_assets(Assets);
     let application = if is_shown { application } else { application.with_windowing(WindowingRequest::Headless) };

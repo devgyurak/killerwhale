@@ -5,6 +5,7 @@ mod checkpoint;
 mod converted;
 mod github;
 mod ignored;
+mod moved;
 mod program;
 mod rehearsal;
 mod run;

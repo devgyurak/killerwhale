@@ -55,10 +55,43 @@ fn given_monorepo_when_working_from_a_subfolder_then_terminal_belongs_to_its_wor
     let terminal = world.id("app/packages/web", &["terminal", "create", "--", "sh", "-c", "pwd; env; read x"]);
 
     // Then
+    world.until_shown(&terminal, &format!("SEIREN_WORKSPACE_PATH={}", world.path("app").display()));
+    // Scripts of users know it by this name.
     world.until_shown(&terminal, &format!("KILLERWHALE_WORKSPACE_PATH={}", world.path("app").display()));
     let screen = world.kw("", &["terminal", "read", &terminal]);
     assert!(screen.starts_with(world.path("app/packages/web").to_str().unwrap()), "{screen}");
     assert!(world.kw("app/packages", &["worktree", "current"]).contains(world.path("app").to_str().unwrap()));
+}
+
+#[test]
+fn given_terminal_of_an_older_daemon_when_asking_from_it_then_it_is_known_by_the_old_name() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app", &["terminal", "create", "--", "sleep", "60"]);
+    let mut command = world.command(&world.path("app"), &["run", "create", "ship it", "--json"]);
+
+    // When
+    let out = command.env("KILLERWHALE_SESSION", &terminal).output().unwrap();
+
+    // Then
+    let told = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && told.contains(&terminal), "{told}");
+}
+
+#[test]
+fn given_two_names_for_two_folders_when_running_a_command_then_it_does_nothing() {
+    // Given
+    let world = World::new();
+    let mut command = world.command(&world.path("app"), &["project", "add"]);
+
+    // When
+    let out = command.env("KILLERWHALE_HOME", world.path("other")).output().unwrap();
+
+    // Then
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && why.contains("set only one of them"), "{why}");
+    assert!(!world.path("other").exists() && !world.path("kw").exists());
 }
 
 /// What a window hears, until this is so.
@@ -368,6 +401,32 @@ fn given_ended_terminal_when_attaching_then_its_last_screen_and_the_end_are_show
 }
 
 #[test]
+fn given_link_with_the_old_name_when_working_with_it_then_everything_goes_on_under_the_new_one() {
+    // Given
+    let world = World::new();
+    std::fs::create_dir(world.path("old")).unwrap();
+    let old = world.path("old/kw");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sr"), &old).unwrap();
+    std::fs::create_dir(world.path(".codex")).unwrap();
+    std::fs::write(world.path(".codex/hooks.json"), "{}").unwrap();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&old);
+        isolated(&mut command, &world.path(""));
+        command.args(args).output().unwrap()
+    };
+
+    // When
+    let started = run(&["daemon", "start"]);
+    let added = run(&["hooks", "install", "codex"]);
+
+    // Then
+    assert!(started.status.success() && added.status.success(), "{started:?} {added:?}");
+    assert!(world.kw("", &["daemon", "status"]).starts_with("running"));
+    let hooks = std::fs::read_to_string(world.path(".codex/hooks.json")).unwrap();
+    assert!(hooks.contains("/sr") && !hooks.contains("old/kw"), "{hooks}");
+}
+
+#[test]
 fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_daemon_goes_on() {
     // Given
     let world = World::new();
@@ -380,7 +439,7 @@ fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_d
     socket.read_to_end(&mut answer).unwrap();
 
     // Then
-    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":1"#));
+    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":2"#));
     assert!(world.kw("", &["daemon", "status"]).starts_with("running"));
 }
 
@@ -466,6 +525,31 @@ fn given_daemon_of_another_version_when_stopping_then_it_is_asked_in_its_own_ver
 }
 
 #[test]
+fn given_daemon_of_the_older_protocol_when_connecting_then_it_is_greeted_in_its_own_protocol() {
+    // Given
+    let world = World::new();
+    let endpoint = Endpoint::new(world.path("kw"));
+    let lock = endpoint.lock().unwrap().unwrap();
+    let listener = endpoint.listen(&lock).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        send(&mut socket, br#"{"protocol":1,"version":"0.1.2"}"#);
+        let heard = receive(&mut socket);
+        drop(lock);
+        // A daemon does not hang up after the greeting.
+        (heard, socket)
+    });
+
+    // When
+    let client = Client::connect(&endpoint, Caller { session: None, cwd: None }).unwrap();
+
+    // Then
+    let (hello, _socket) = daemon.join().unwrap();
+    assert!(hello.contains(r#""protocol":1"#), "{hello}");
+    assert_eq!(client.daemon_version, "0.1.2");
+}
+
+#[test]
 fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_told_and_not_what_it_knows() {
     // Given
     let world = World::new();
@@ -487,7 +571,7 @@ fn given_older_daemon_that_does_not_know_a_request_when_asking_then_its_age_is_t
 
     // Then
     daemon.join().unwrap();
-    assert!(refused.contains("started by another version") && refused.contains("kw daemon restart"), "{refused}");
+    assert!(refused.contains("started by another version") && refused.contains("sr daemon restart"), "{refused}");
     assert!(refused.contains("refresh_limits") && !refused.contains("ping"), "{refused}");
 }
 
@@ -523,7 +607,7 @@ fn given_file_left_open_by_the_caller_when_the_daemon_starts_then_it_does_not_ke
     // When
     let mut shell = Command::new("sh");
     isolated(&mut shell, &world.path(""));
-    let script = format!("exec 7>'{}'; '{}' daemon start", pipe.display(), env!("CARGO_BIN_EXE_kw"));
+    let script = format!("exec 7>'{}'; '{}' daemon start", pipe.display(), env!("CARGO_BIN_EXE_sr"));
     assert!(shell.args(["-c", &script]).status().unwrap().success());
 
     // Then
@@ -538,7 +622,7 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     world.kw("", &["daemon", "start"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     receive(&mut socket);
-    send(&mut socket, br#"{"protocol":1,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
 
     // When
     send(&mut socket, br#"{"do":"no_such_thing"}"#);
@@ -578,7 +662,7 @@ fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_
 
 /// An agent that reports like the real one: it takes a prompt, works, and is done.
 const AGENT: &str = r#"#!/bin/sh
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell SessionStart
 echo "agent in $(pwd) with $*"
 while read -r line; do
@@ -700,7 +784,7 @@ fn given_agent_in_a_new_worktree_found_while_git_fails_when_git_works_again_then
     assert_eq!(Some(workspace.as_str()), world.kw(place, &["worktree", "current"]).split_whitespace().next());
 }
 
-/// Nothing has told killerwhale about the worktree, so finding the agent also has to find the worktree.
+/// Nothing has told Seiren about the worktree, so finding the agent also has to find the worktree.
 #[test]
 fn given_worktree_made_with_git_when_an_agent_is_started_in_its_subfolder_from_an_open_terminal_then_it_belongs_there()
 {
@@ -912,8 +996,9 @@ fn given_claude_without_hooks_that_was_cut_off_when_restarting_its_terminal_then
     let world = World::new();
     world.tool(
         "claude",
-        "#!/bin/sh\necho \"started with $*\"\nmkdir -p ~/.claude/sessions ~/.claude/projects/app\n\
-         echo '{}' > ~/.claude/projects/app/talk-7.jsonl\n\
+        "#!/bin/sh\ncase \"$*\" in *--no-session-persistence*) exit;; esac\n\
+         echo \"started with $*\"\nproject=~/.claude/projects/$(pwd -P | tr -c 'A-Za-z0-9\\n' -)\n\
+         mkdir -p ~/.claude/sessions \"$project\"\necho '{}' > \"$project/talk-7.jsonl\"\n\
          echo \"{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"talk-7\\\"}\" > ~/.claude/sessions/$$.json\nread -r line\n",
     );
     let terminal = world.id("app/packages/web", &["terminal", "create"]);
@@ -1023,8 +1108,8 @@ fn given_agent_and_shell_when_the_daemon_ends_in_an_orderly_way_then_both_were_c
     // When
     let mut ends = Command::new("sh");
     isolated(&mut ends, &world.path(""));
-    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_kw")).env("PID", pid.to_string());
-    let has_ended = ends.env("KILLERWHALE_HOME", world.path("kw")).status().unwrap().success();
+    ends.args(["-c", end]).env("KW", env!("CARGO_BIN_EXE_sr")).env("PID", pid.to_string());
+    let has_ended = ends.env("SEIREN_HOME", world.path("kw")).status().unwrap().success();
     world.until("the daemon has ended", || Endpoint::new(world.path("kw")).lock().unwrap().is_some());
     let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     world.kw("", &["terminal", "restart", &terminal]);
@@ -1786,7 +1871,7 @@ fn given_new_worktree_in_the_place_of_a_moved_one_when_asking_for_it_from_a_subf
     assert_eq!(meant["path"].as_str(), world.path("app/trees/one").canonicalize().unwrap().to_str());
 }
 
-/// kw has not looked since then, so it knows the name and the path for the one that was moved.
+/// sr has not looked since then, so it knows the name and the path for the one that was moved.
 #[rstest]
 #[case::by_path("app/trees/one")]
 #[case::by_name("one")]
@@ -1929,8 +2014,8 @@ fn given_checkout_hook_that_starts_a_terminal_when_creating_a_worktree_then_both
     let world = World::new();
     let project = world.id("app", &["project", "add", "."]);
     let hook = world.path("app/.git/hooks/post-checkout");
-    let (program, home) = (env!("CARGO_BIN_EXE_kw"), world.path("kw"));
-    let start = format!("KILLERWHALE_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
+    let (program, home) = (env!("CARGO_BIN_EXE_sr"), world.path("kw"));
+    let start = format!("SEIREN_HOME='{}' '{program}' terminal create -- sleep 60", home.display());
     write_program(&hook, &format!("#!/bin/sh\ncd packages/web && {start}\n"));
 
     // When
@@ -2086,7 +2171,7 @@ fn given_terminal_in_a_worktree_when_it_removes_that_one_itself_then_nothing_end
     let world = World::new();
     world.kw("app", &["project", "add"]);
     world.kw("app", &["worktree", "create", "fix"]);
-    let script = format!("'{}' worktree rm fix --lose running; read x", env!("CARGO_BIN_EXE_kw"));
+    let script = format!("'{}' worktree rm fix --lose running; read x", env!("CARGO_BIN_EXE_sr"));
 
     // When
     let terminal = world.id("kw/worktrees/app/fix", &["terminal", "create", "--", "sh", "-c", &script]);
@@ -2191,7 +2276,7 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "read x"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    send(&mut socket, br#"{"protocol":1,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
     send(&mut socket, format!(r#"{{"do":"attach","session":"{id}","size":null}}"#).as_bytes());
 
     // When
@@ -2249,15 +2334,20 @@ fn given_agent_that_has_just_ended_by_itself_when_the_daemon_ends_then_it_was_no
     assert_eq!(state["agents"].as_array().unwrap().iter().filter(|agent| agent["cut_off"] == true).count(), 0);
 }
 
-#[test]
-fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one() {
+#[rstest]
+#[case::now("SEIREN_AWAKE_WITH")]
+#[case::before_0_2_0("KILLERWHALE_AWAKE_WITH")]
+fn given_another_program_that_keeps_the_computer_awake_when_a_command_starts_the_daemon_then_it_runs_that_one(
+    #[case] name: &str,
+) {
     // Given
     let world = World::new();
     world.tool("awake", "#!/bin/sh\necho held > \"$HOME/held\"\nexec cat\n");
     let mut command = world.command(&world.path("app"), &["awake", "always"]);
+    command.env_remove("SEIREN_AWAKE_WITH").env(name, world.path("tools/awake"));
 
     // When
-    let is_done = command.env("KILLERWHALE_AWAKE_WITH", world.path("tools/awake")).status().unwrap().success();
+    let is_done = command.status().unwrap().success();
 
     // Then
     assert!(is_done);

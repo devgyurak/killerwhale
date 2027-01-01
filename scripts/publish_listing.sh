@@ -25,6 +25,8 @@ else
 fi
 umask 022
 cp -R "$made/." .
+# Homebrew takes a cask that is there under its old name for another one.
+if [ -e cask_renames.json ]; then rm -f Casks/killerwhale.rb; fi
 git add --all
 if git diff --cached --quiet; then
 	echo "There is nothing new in it."

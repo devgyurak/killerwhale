@@ -1,5 +1,5 @@
 //! Our entries in the user's own agent configuration. The daemon adds them by itself, and the user decides about them with
-//! `kw hooks` or in the window.
+//! `sr hooks` or in the window.
 //! Everything else in those files stays as it is.
 
 use std::ffi::OsString;
@@ -27,7 +27,7 @@ const NOTED: &str = "installed";
 const REFUSED: &str = "removed";
 /// The user has installed them themselves, so only they take them out.
 const CHOSEN: &str = "chosen";
-/// Where the path of `kw` goes in our extensions.
+/// Where the path of `sr` goes in our extensions.
 const CLI: &str = "\"@CLI@\"";
 /// Copilot's own form of a file with hooks, without any.
 const COPILOT_EMPTY: &[u8] = b"{\n  \"version\": 1,\n  \"hooks\": {}\n}\n";
@@ -95,7 +95,7 @@ pub(crate) const EVENTS: &[(&[AgentKind], &str, Option<&str>)] = &[
 pub enum HookError {
     #[error("{0} is not in the expected form, so it was not changed: {1}")]
     Unreadable(PathBuf, String),
-    #[error("{0} was not written by killerwhale, so it was not changed")]
+    #[error("{0} was not written by Seiren, so it was not changed")]
     Foreign(PathBuf),
     #[error("{0} was changed by another program just now; try again")]
     Changed(PathBuf),
@@ -113,7 +113,7 @@ pub struct Hooks {
     pub copilot: PathBuf,
     pub pi: PathBuf,
     pub opencode: PathBuf,
-    /// The `kw` program the hooks run.
+    /// The `sr` program the hooks run.
     pub cli: PathBuf,
     /// Copies of what was there before a change.
     pub backups: PathBuf,
@@ -127,14 +127,14 @@ pub(crate) fn is_ours(command: &str) -> bool {
     command.starts_with(MARKER)
 }
 
-/// Does nothing when killerwhale was moved or removed. `exec` makes the agent the parent of `kw`.
+/// Does nothing when Seiren was moved or removed. `exec` makes the agent the parent of `sr`.
 pub(crate) fn hook_command(kind: AgentKind, cli: &Path) -> String {
     let cli = shell_quoted(cli);
     format!("{MARKER} if [ -x {cli} ]; then exec {cli} hook {}; fi; cat >/dev/null", kind.id())
 }
 
 /// Copilot does not say in every event which one it is. It wants an answer to each, and takes a failure for a refusal, so
-/// `kw` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
+/// `sr` does not get to decide about either. Its parent is the shell then, and it is told who is above that.
 fn copilot_command(cli: &Path, event: &str) -> String {
     let cli = shell_quoted(cli);
     let run = format!("[ -x {cli} ] && {cli} hook copilot {event} $PPID >/dev/null 2>&1");
@@ -215,7 +215,7 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// A short name for a path, the same in every version of killerwhale (FNV-1a).
+/// A short name for a path, the same in every version of Seiren (FNV-1a).
 fn short_name(path: &Path) -> String {
     let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
     format!("{:016x}", path.as_os_str().as_bytes().iter().fold(0xcbf2_9ce4_8422_2325, step))
@@ -267,7 +267,7 @@ fn without_ours(settings: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// The `kw` that our entries run. Every one of them asks whether it is there, and a script of ours has it as a text.
+/// The `sr` that our entries run. Every one of them asks whether it is there, and a script of ours has it as a text.
 fn named_program(kind: AgentKind, own: &Value) -> Option<PathBuf> {
     if let Some(script) = own.as_str() {
         let source = if kind == AgentKind::Pi { PI } else { OPENCODE };
@@ -374,7 +374,7 @@ impl Hooks {
         AgentKind::Opencode,
     ];
 
-    /// For the folders the user has set, or the usual ones. `data` is the folder of killerwhale.
+    /// For the folders the user has set, or the usual ones. `data` is the folder of Seiren.
     pub fn of(variable: impl Fn(&str) -> Option<OsString>, home: &Path, cli: &Path, data: &Path) -> Self {
         let own = |name: &str, usual: PathBuf| {
             variable(name).filter(|folder| !folder.is_empty()).map_or(usual, PathBuf::from)
@@ -620,7 +620,7 @@ impl Hooks {
     }
 
     /// The same for entries whose note is gone, such as after the data folder was deleted: they are as we write them now,
-    /// except for the place of `kw`.
+    /// except for the place of `sr`.
     fn is_as_written(&self, kind: AgentKind, own: &Value) -> Result<bool, HookError> {
         let Some(cli) = named_program(kind, own) else { return Ok(false) };
         let there = Self { cli, ..self.clone() };

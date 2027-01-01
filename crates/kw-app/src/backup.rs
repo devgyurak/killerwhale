@@ -131,9 +131,7 @@ impl From<PlaceError> for Failure {
 fn unopened(why: Unsealed) -> Failure {
     match why {
         Unsealed::Closed => Failure::new(FailureKind::Conflict, CLOSED),
-        Unsealed::Newer => {
-            Failure::new(FailureKind::Conflict, "a newer killerwhale has made this backup; update first")
-        }
+        Unsealed::Newer => Failure::new(FailureKind::Conflict, "a newer Seiren has made this backup; update first"),
         Unsealed::Foreign => PlaceError::Foreign.into(),
         Unsealed::Costly => {
             Failure::new(FailureKind::Conflict, "it would take too long to try the password on this backup")
@@ -422,7 +420,7 @@ impl Backups {
     fn fetched(&self, repository: &str) -> Result<Vec<SealedVersion>, Failure> {
         let versions = self.ports.place.fetch(repository)?;
         if versions.is_empty() {
-            return Err(Failure::new(FailureKind::NotFound, "this repository has no backups of killerwhale"));
+            return Err(Failure::new(FailureKind::NotFound, "this repository has no backups of Seiren"));
         }
         Ok(versions)
     }

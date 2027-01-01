@@ -102,7 +102,9 @@ fn may_be_asking(agent: &Agent) -> bool {
         Source::Program | Source::Process => true,
         // Hooks are silent during a long tool call. A question would have ended the spinner, and they would have told.
         Source::Title
-            if agent.status.hooked && agent.status.activity == Activity::Working && title_shows_rest(agent.kind) =>
+            if agent.status.hooked
+                && matches!(agent.status.activity, Activity::Working | Activity::Background)
+                && title_shows_rest(agent.kind) =>
         {
             false
         }
@@ -138,10 +140,12 @@ fn ready(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agen
 /// Same, before anything is typed.
 fn free(sessions: &Arc<Sessions>, id: &AgentId, manner: Manner) -> Result<(Agent, TerminalInput), Failure> {
     let (agent, input) = ready(sessions, id, manner)?;
-    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Background | Activity::Done(_));
     let is_wrong = match manner {
         Manner::Resting | Manner::Seen => !rests,
-        Manner::Working => agent.status.activity != Activity::Working || !agent.kind.keeps_prompts(),
+        Manner::Working => {
+            agent.status.activity != Activity::Working || agent.status.is_turn_over() || !agent.kind.keeps_prompts()
+        }
         Manner::Careful | Manner::Unsure => false,
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
@@ -214,7 +218,8 @@ impl Prompts {
                 return Err(conflict("the terminal was restarted"));
             }
             // Enter would begin a turn that nobody has asked for.
-            if manner == Manner::Working && agent.status.activity != Activity::Working {
+            if manner == Manner::Working && (agent.status.activity != Activity::Working || agent.status.is_turn_over())
+            {
                 return Err(conflict("the agent has finished meanwhile"));
             }
             match input.submit_untouched(id, untouched, |line| !has_news(shown) && is_ours(line)) {

@@ -58,7 +58,7 @@ fn answers(desk: &Desk, shelf: Option<Shelf>) {
             Some(Err(Failure::new(FailureKind::Conflict, "the password does not open the backups there")))
         }
         Request::ListBackups { .. } => {
-            let none = || Failure::new(FailureKind::NotFound, "this repository has no backups of killerwhale");
+            let none = || Failure::new(FailureKind::NotFound, "this repository has no backups of Seiren");
             Some(shelf.clone().map(|shelf| Reply::Shelf(Box::new(shelf))).ok_or_else(none))
         }
         Request::BackUpSettings(ask) => {

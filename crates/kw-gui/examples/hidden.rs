@@ -1,6 +1,6 @@
 //! Starts the application as a user would, but shows nothing on the screen, and quits after some seconds.
 //!
-//! `KILLERWHALE_HOME=<temporary folder> cargo run -p kw-gui --example hidden`
+//! `SEIREN_HOME=<temporary folder> cargo run -p kw-gui --example hidden`
 
 #![allow(clippy::print_stdout, reason = "a tool for developers")]
 

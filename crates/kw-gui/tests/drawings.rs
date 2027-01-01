@@ -18,7 +18,7 @@ fn small(content: &str) -> String {
 }
 
 fn size_of(text: &str) -> Option<(u32, u32)> {
-    draw(text.as_bytes(), Path::new(env!("CARGO_BIN_EXE_killerwhale"))).map(|image| image.dimensions())
+    draw(text.as_bytes(), Path::new(env!("CARGO_BIN_EXE_seiren"))).map(|image| image.dimensions())
 }
 
 #[rstest]
@@ -49,7 +49,7 @@ fn given_drawing_when_drawing_it_then_the_pixels_are_what_the_graphics_card_want
     let red = small(r##"<rect width="90" height="20" fill="#fa0a14"/>"##);
 
     // When
-    let image = draw(red.as_bytes(), Path::new(env!("CARGO_BIN_EXE_killerwhale"))).unwrap();
+    let image = draw(red.as_bytes(), Path::new(env!("CARGO_BIN_EXE_seiren"))).unwrap();
 
     // Then
     assert_eq!(image.get_pixel(50, 20).0, [20, 10, 250, 255]);
@@ -71,7 +71,7 @@ fn given_picture_in_a_drawing_when_drawing_it_then_only_what_is_in_the_drawing_i
     let drawing = small(&format!(r#"<image width="90" height="20" href="{address}"/>"#));
 
     // When
-    let image = draw(drawing.as_bytes(), Path::new(env!("CARGO_BIN_EXE_killerwhale"))).unwrap();
+    let image = draw(drawing.as_bytes(), Path::new(env!("CARGO_BIN_EXE_seiren"))).unwrap();
 
     // Then
     assert_eq!(image.get_pixel(50, 20).0, expected);
@@ -93,7 +93,7 @@ fn given_pixels_of_a_drawing_when_making_a_picture_then_each_of_them_stays() {
 }
 
 fn diagram(source: &str, is_dark: bool) -> Result<image::RgbaImage, String> {
-    draw_diagram(source, is_dark, Path::new(env!("CARGO_BIN_EXE_killerwhale")))
+    draw_diagram(source, is_dark, Path::new(env!("CARGO_BIN_EXE_seiren")))
 }
 
 #[rstest]

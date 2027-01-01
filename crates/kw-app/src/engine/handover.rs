@@ -75,9 +75,13 @@ impl Engine {
         let mut losses = Vec::new();
         match agent.status.activity {
             Activity::Working => losses.push(format!("{name} works, and its turn would be cut off")),
+            Activity::Background => losses.push(format!("{name} has work in the background, which would be cut off")),
             Activity::NeedsYou(_) => losses.push(format!("{name} asks something, which would be lost")),
             Activity::Unknown => losses.push(format!("nobody can tell whether {name} is at work")),
             Activity::Idle | Activity::Done(_) => {
+                if agent.status.might_have_background() {
+                    losses.push(format!("{name} may still have work in the background, which would be cut off"));
+                }
                 let unready = self.prompts.check(&self.sessions, id, Manner::Resting).err();
                 losses.extend(unready.map(|failure| failure.message));
             }
@@ -102,7 +106,7 @@ impl Engine {
             let conversation = agent.conversation.clone();
             let conversation = conversation
                 .ok_or_else(|| Failure::new(FailureKind::Conflict, "it has not told which conversation it has"))?;
-            (more, Some(conversation))
+            (more, Some(self.programs.resuming(kind, &conversation, &agent.cwd)))
         } else {
             (Some(self.brief_of(agent, more.as_deref())?), None)
         };

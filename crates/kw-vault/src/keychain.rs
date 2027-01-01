@@ -1,6 +1,6 @@
 //! The key of automatic backups. It is never in a file of ours.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -31,7 +31,7 @@ fn written(keys: &[Key]) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 fn wrong() -> String {
-    "what the keychain has is no key of killerwhale".to_owned()
+    "what the keychain has is no key of Seiren".to_owned()
 }
 
 fn read(bytes: &[u8]) -> Result<Vec<Key>, String> {
@@ -51,38 +51,79 @@ fn read_one(all: &Written) -> Result<Key, String> {
 enum Which {
     None,
     Usual,
-    File(std::path::PathBuf),
+    File(PathBuf),
 }
 
 pub struct SystemKeychain {
     which: Which,
-    /// One entry for each data folder.
-    account: String,
+    home: PathBuf,
+    before: Before,
+}
+
+/// Where a folder was until it was moved. It is asked every time: a folder that somebody makes in the old place later has a
+/// key of its own.
+type Before = fn(&Path) -> Option<PathBuf>;
+
+fn account(home: &Path) -> String {
+    home.to_string_lossy().into_owned()
 }
 
 impl SystemKeychain {
     /// `instead`: the file of another keychain, or `none`.
-    pub fn new(home: &Path, instead: Option<&str>) -> Self {
+    pub fn new(home: &Path, before: Before, instead: Option<&str>) -> Self {
         let which = match instead {
             None => Which::Usual,
             Some(path) if cfg!(target_os = "macos") && path.starts_with('/') => Which::File(path.into()),
             Some(_) => Which::None,
         };
-        Self { which, account: home.to_string_lossy().into_owned() }
+        Self { which, home: home.into(), before }
+    }
+
+    /// One entry for each data folder.
+    fn account(&self) -> String {
+        account(&self.home)
+    }
+
+    /// That of the same folder before it was moved. Its key counts until another one is kept.
+    fn older(&self) -> Option<String> {
+        (self.before)(&self.home).map(|home| account(&home))
     }
 }
 
 impl Keychain for SystemKeychain {
     fn keep(&self, keys: &[Key]) -> Result<(), String> {
-        system::keep(&self.which, &self.account, &written(keys)?)
+        system::keep(&self.which, &self.account(), &written(keys)?)?;
+        // The new one is found first, so one that stays does no harm.
+        let _ = self.older().map(|older| system::forget(&self.which, &older));
+        Ok(())
     }
 
     fn keys(&self) -> Result<Vec<Key>, String> {
-        system::key(&self.which, &self.account)?.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes))
+        let of =
+            |account: &str| system::key(&self.which, account)?.map_or_else(|| Ok(Vec::new()), |bytes| read(&bytes));
+        let own = of(&self.account());
+        let Some(older) = self.older() else { return own };
+        // Both, because the first can be left from a folder of this name that is gone. Whoever asks tries them in turn.
+        either(own, of(&older))
     }
 
     fn forget(&self) -> Result<(), String> {
-        system::forget(&self.which, &self.account)
+        // The older one first: when the other one is gone it would count again.
+        let all = self.older().into_iter().chain([self.account()]);
+        all.into_iter().try_for_each(|account| system::forget(&self.which, &account))
+    }
+}
+
+/// All of both. One that cannot be read does not hide the keys of the other, but is not taken for empty either.
+fn either(own: Result<Vec<Key>, String>, older: Result<Vec<Key>, String>) -> Result<Vec<Key>, String> {
+    match (own, older) {
+        (Ok(mut all), Ok(older)) => {
+            let more: Vec<_> = older.into_iter().filter(|key| !all.contains(key)).collect();
+            all.extend(more);
+            Ok(all)
+        }
+        (Ok(keys), Err(_)) | (Err(_), Ok(keys)) if !keys.is_empty() => Ok(keys),
+        (Err(why), _) | (_, Err(why)) => Err(why),
     }
 }
 
@@ -218,5 +259,30 @@ mod system {
             return Ok(());
         }
         with(which, |keychain| keychain.search_items(attributes(account))?.iter().try_for_each(|item| item.delete()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_one_account_that_cannot_be_read_when_asking_for_the_keys_then_only_those_of_the_other_one_make_up_for_it()
+    {
+        // Given
+        let recipe = kw_core::backup::Recipe { memory_kib: 8, passes: 1, lanes: 1, salt: [7; 16] };
+        let key = Key { recipe, bytes: [1; 32] };
+        let locked = || Err("locked".to_owned());
+
+        // When
+        let all = [
+            either(locked(), Ok(vec![key.clone()])),
+            either(Ok(vec![key.clone()]), locked()),
+            either(locked(), Ok(vec![])),
+            either(Ok(vec![]), locked()),
+        ];
+
+        // Then
+        assert_eq!(all, [Ok(vec![key.clone()]), Ok(vec![key]), locked(), locked()]);
     }
 }

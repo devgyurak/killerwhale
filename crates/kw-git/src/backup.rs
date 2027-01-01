@@ -17,15 +17,15 @@ const FILE: &str = "settings.sealed";
 /// In each of our repositories. Without it a folder is somebody else's, and nothing in there is touched.
 const OURS: &str = "made-by-killerwhale";
 /// Not about settings: a message can be read by everybody who sees the repository. CI of the usual kinds leaves it alone.
-const MESSAGE: &str = "Back up the settings of killerwhale [skip ci]\n";
-const README: &str = "# Settings of killerwhale\n\nThis branch belongs to [killerwhale](https://killerwhale.devgyurak.com). `settings.sealed` has the settings of its user, \
-encrypted with a password that is not in here.\n\nTo bring them back: \"Restore\" on the screen with the settings, or `kw settings restore`.\n";
+const MESSAGE: &str = "Back up the settings of Seiren [skip ci]\n";
+const README: &str = "# Settings of Seiren\n\nThis branch belongs to [Seiren](https://seiren.dev). `settings.sealed` has the settings of its user, \
+encrypted with a password that is not in here.\n\nTo bring them back: \"Restore\" on the screen with the settings, or `sr settings restore`.\n";
 /// Neither a name nor an address of the user.
 const AUTHOR: [(&str, &str); 4] = [
-    ("GIT_AUTHOR_NAME", "killerwhale"),
-    ("GIT_AUTHOR_EMAIL", "backup@killerwhale.invalid"),
-    ("GIT_COMMITTER_NAME", "killerwhale"),
-    ("GIT_COMMITTER_EMAIL", "backup@killerwhale.invalid"),
+    ("GIT_AUTHOR_NAME", "Seiren"),
+    ("GIT_AUTHOR_EMAIL", "backup@seiren.invalid"),
+    ("GIT_COMMITTER_NAME", "Seiren"),
+    ("GIT_COMMITTER_EMAIL", "backup@seiren.invalid"),
 ];
 /// What the user has set for their own repositories must not run or sign anything here.
 const PLAIN: [&str; 12] = [
@@ -115,7 +115,7 @@ fn claim(folder: &Path) -> std::io::Result<()> {
     }
     let is_link = std::fs::symlink_metadata(folder)?.is_symlink();
     if is_link || std::fs::read_dir(folder)?.next().is_some() {
-        let why = format!("{} is not from killerwhale, so it is left alone; move it away", folder.display());
+        let why = format!("{} is not from Seiren, so it is left alone; move it away", folder.display());
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, why));
     }
     std::fs::File::create_new(folder.join(OURS))?.sync_all()?;

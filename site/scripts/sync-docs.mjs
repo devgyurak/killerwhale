@@ -8,7 +8,7 @@ import { publish } from "./film-files.mjs";
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(SITE, "..");
-const GITHUB = "https://github.com/devgyurak/killerwhale";
+const GITHUB = "https://github.com/devgyurak/seiren";
 const CONTENT = path.join(SITE, "src/content/docs/docs");
 const PICTURES = path.join(SITE, "public/repo");
 
@@ -88,6 +88,5 @@ for (const [file, name] of Object.entries(FILES)) {
 
 await rm(PICTURES, { recursive: true, force: true });
 await publish(path.join(REPO, "assets/readme"), path.join(PICTURES, "shots"));
-await cp(path.join(REPO, "assets/logo/svg"), path.join(PICTURES, "logo"), { recursive: true });
 await cp(path.join(REPO, "assets/logo/web"), path.join(PICTURES, "web"), { recursive: true });
 console.log(`synced ${Object.keys(SECTIONS).length + Object.keys(FILES).length} pages and the pictures`);

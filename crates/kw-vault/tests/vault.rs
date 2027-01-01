@@ -126,7 +126,8 @@ fn given_file_we_cannot_read_when_looking_for_the_recipe_then_it_says_why(
 #[rstest]
 #[case::nothing("", true)]
 #[case::well_known("Password123!", true)]
-#[case::our_name("killerwhale", true)]
+#[case::our_name("seiren", true)]
+#[case::our_old_name("killerwhale", true)]
 #[case::row_of_keys("qwertyuiop", true)]
 #[case::words("blue otter plays chess", false)]
 #[case::random("k3$Vq9!xTz2#", false)]
@@ -164,7 +165,7 @@ fn some_key(byte: u8) -> Key {
 fn given_no_keychain_when_keeping_a_key_then_it_is_refused() {
     // Given
     let folder = tempfile::tempdir().unwrap();
-    let keychain = SystemKeychain::new(folder.path(), Some("none"));
+    let keychain = SystemKeychain::new(folder.path(), |_| None, Some("none"));
 
     // When
     let kept = keychain.keep(&[some_key(1)]);
@@ -183,7 +184,7 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("test.keychain");
     let _open = CreateOptions::new().password("test").create(&file).unwrap();
-    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), file.to_str());
+    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), |_| None, file.to_str());
     let (one, other) = (of("one"), of("other"));
 
     // When
@@ -196,6 +197,37 @@ fn given_keychain_when_keeping_keys_of_two_data_folders_then_each_has_its_own_an
     // Then
     assert_eq!(kept, (Ok(vec![some_key(2), some_key(1)]), Ok(vec![some_key(3)])));
     assert_eq!((one.keys(), other.keys()), (Ok(vec![]), Ok(vec![some_key(3)])));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn given_key_of_the_old_data_folder_when_that_was_moved_then_it_is_found_until_another_one_takes_its_place() {
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    // Given
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("test.keychain");
+    let _open = CreateOptions::new().password("test").create(&file).unwrap();
+    let of = |home: &str| SystemKeychain::new(&folder.path().join(home), |_| None, file.to_str());
+    let old = of(".killerwhale");
+    let before = |home: &std::path::Path| Some(home.with_file_name(".killerwhale"));
+    let new = SystemKeychain::new(&folder.path().join(".seiren"), before, file.to_str());
+    old.keep(&[some_key(1)]).unwrap();
+
+    // When
+    let after_the_move = new.keys();
+    of(".seiren").keep(&[some_key(3)]).unwrap();
+    let with_one_left_there = new.keys();
+    new.keep(&[some_key(2)]).unwrap();
+    let after_a_change = (old.keys(), new.keys());
+    old.keep(&[some_key(1)]).unwrap();
+    new.forget().unwrap();
+
+    // Then
+    assert_eq!(after_the_move, Ok(vec![some_key(1)]));
+    assert_eq!(with_one_left_there, Ok(vec![some_key(3), some_key(1)]));
+    assert_eq!(after_a_change, (Ok(vec![]), Ok(vec![some_key(2)])));
+    assert_eq!((old.keys(), new.keys()), (Ok(vec![]), Ok(vec![])));
 }
 
 #[test]

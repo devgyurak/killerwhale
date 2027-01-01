@@ -37,11 +37,11 @@ pub fn isolated(command: &mut Command, home: &Path) {
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", home)
         .env("SHELL", "/bin/sh")
-        .env("KILLERWHALE_HOME", home.join("kw"))
+        .env("SEIREN_HOME", home.join("kw"))
         // The computer of whoever runs the tests may fall asleep.
-        .env("KILLERWHALE_AWAKE_WITH", "cat")
+        .env("SEIREN_AWAKE_WITH", "cat")
         // Nor may anything of them be in the keychain of that person.
-        .env("KILLERWHALE_KEYCHAIN", "none")
+        .env("SEIREN_KEYCHAIN", "none")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null");
 }
@@ -52,7 +52,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let mut guard = Command::new("/bin/sh");
         isolated(&mut guard, dir.path());
-        guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_kw")]).current_dir(dir.path()).process_group(0);
+        guard.args(["-c", GUARD, env!("CARGO_BIN_EXE_sr")]).current_dir(dir.path()).process_group(0);
         let guard = guard.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let world = Self { dir, guard };
         // The daemon asks agents that run for their limits, and whoever runs the tests may have some.
@@ -88,7 +88,7 @@ impl World {
     }
 
     pub fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kw"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
         isolated(&mut command, &self.path(""));
         command.current_dir(dir).args(args);
         command
@@ -101,13 +101,13 @@ impl World {
     /// Standard output of a command that must succeed.
     pub fn kw(&self, dir: &str, args: &[&str]) -> String {
         let out = self.run(dir, args);
-        assert!(out.status.success(), "kw {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "sr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     pub fn refusal(&self, dir: &str, args: &[&str]) -> String {
         let out = self.run(dir, args);
-        assert!(!out.status.success(), "kw {args:?} succeeded");
+        assert!(!out.status.success(), "sr {args:?} succeeded");
         String::from_utf8(out.stderr).unwrap()
     }
 

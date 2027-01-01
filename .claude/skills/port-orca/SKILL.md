@@ -1,6 +1,6 @@
 ---
 name: port-orca
-description: Procedure for porting a feature of Orca (stablyai/orca, TypeScript) to killerwhale's Rust. Extract the behavior spec from the original at the pinned commit, set the scope, and confirm equivalence with the original tests. Use for "Orca 의 X 를 옮겨줘" (port Orca's X), "Orca 는 이걸 어떻게 해?" (how does Orca do this?), updating porting status, and moving the pinned commit.
+description: Procedure for porting a feature of Orca (stablyai/orca, TypeScript) to Seiren's Rust. Extract the behavior spec from the original at the pinned commit, set the scope, and confirm equivalence with the original tests. Use for "Orca 의 X 를 옮겨줘" (port Orca's X), "Orca 는 이걸 어떻게 해?" (how does Orca do this?), updating porting status, and moving the pinned commit.
 ---
 
 # Porting an Orca feature

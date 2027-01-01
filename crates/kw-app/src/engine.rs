@@ -429,7 +429,7 @@ impl Engine {
         found.max_by_key(|w| (w.present, w.path.as_path().components().count()))
     }
 
-    /// Same, but also right for a worktree that was created outside killerwhale since the last look. Agents do that. When
+    /// Same, but also right for a worktree that was created outside Seiren since the last look. Agents do that. When
     /// git fails, the last known one has to do.
     fn current_owner_of(&self, dir: &Path) -> Result<Option<Workspace>, Failure> {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
@@ -500,13 +500,13 @@ impl Engine {
         self.owner_of(dir)
     }
 
-    /// Nobody can end programs outside killerwhale without knowing which ones they are.
+    /// Nobody can end programs outside Seiren without knowing which ones they are.
     fn with_outsiders(&self, workspace: &WorkspaceId, failure: Failure) -> Failure {
         if !failure.blockers.contains(&Blocker::OutsidePrograms) {
             return failure;
         }
         let pids = self.workspace(workspace).map(|w| self.sessions.outsiders(&w)).unwrap_or_default();
-        let message = "programs outside killerwhale run in this worktree, end them first";
+        let message = "programs outside Seiren run in this worktree, end them first";
         Failure { message: format!("{}; {message} (pid {})", failure.message, listed(&pids)), ..failure }
     }
 
@@ -557,6 +557,27 @@ impl Engine {
         )
     }
 
+    /// Where something starts that somebody asks for.
+    fn folder_for(
+        &self,
+        caller: &Caller,
+        dir: Option<PathBuf>,
+        workspace: Option<&Workspace>,
+    ) -> Result<PathBuf, Failure> {
+        match (dir, workspace) {
+            (Some(dir), _) if dir.is_absolute() => Ok(dir),
+            (Some(dir), _) => {
+                caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
+                    Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
+                })
+            }
+            (None, Some(workspace)) => Ok(self.start_dir(workspace)),
+            (None, None) => {
+                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))
+            }
+        }
+    }
+
     /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
     fn create_session(
         &self,
@@ -566,16 +587,7 @@ impl Engine {
         id: Option<SessionId>,
     ) -> Result<Session, Failure> {
         let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
-        let dir = match (new.dir, &given) {
-            (Some(dir), _) if dir.is_absolute() => dir,
-            (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
-                Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
-            })?,
-            (None, Some(workspace)) => self.start_dir(workspace),
-            (None, None) => {
-                caller.cwd.clone().ok_or_else(|| Failure::new(FailureKind::Invalid, "no folder or workspace given"))?
-            }
-        };
+        let dir = self.folder_for(caller, new.dir, given.as_ref())?;
         let dir = self.real(&dir)?;
         // The folder decides, so a terminal is never listed under a workspace it is not in.
         let workspace = self.current_owner_of(&dir)?;
@@ -600,7 +612,7 @@ impl Engine {
     /// Command that starts an agent again. It continues its conversation, unless it never told which one it had.
     fn again(&self, agent: &Agent) -> Option<Vec<String>> {
         let options = LaunchOptions {
-            resume: agent.conversation.clone(),
+            resume: agent.conversation.as_ref().map(|talk| self.programs.resuming(agent.kind, talk, &agent.cwd)),
             extra: self.programs.reporting(agent.kind),
             ..LaunchOptions::default()
         };
@@ -613,12 +625,16 @@ impl Engine {
         if let Some(left) = left {
             return Err(still_runs(left));
         }
-        let options = LaunchOptions {
-            prompt: new.prompt,
-            model: new.model,
-            resume: new.resume,
-            extra: self.programs.reporting(new.kind),
+        let resume = match new.resume {
+            Some(talk) => {
+                let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
+                let dir = self.folder_for(caller, new.dir.clone(), given.as_ref())?;
+                Some(self.programs.resuming(new.kind, &talk, &dir))
+            }
+            None => None,
         };
+        let options =
+            LaunchOptions { prompt: new.prompt, model: new.model, resume, extra: self.programs.reporting(new.kind) };
         let command = new.kind.launch(&options);
         let command = command
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
@@ -1051,7 +1067,7 @@ impl Engine {
                             return Err(Failure::new(FailureKind::Conflict, message));
                         }
                         unclear = self.sessions.end_all_in(&target, END_TIMEOUT).map_err(|pids| {
-                            let message = "nothing was removed: programs outside killerwhale, or terminals that do not end, \
+                            let message = "nothing was removed: programs outside Seiren, or terminals that do not end, \
                                            still run in this worktree";
                             Failure::new(FailureKind::Conflict, format!("{message} (pid {})", listed(&pids)))
                         })?;
@@ -1281,7 +1297,7 @@ impl Engine {
             }
             Request::UseRun { run } => {
                 let session = caller.session.as_ref().ok_or_else(|| {
-                    Failure::new(FailureKind::Invalid, "only a terminal of killerwhale can coordinate a run")
+                    Failure::new(FailureKind::Invalid, "only a terminal of Seiren can coordinate a run")
                 })?;
                 self.teams.change(|board, _| board.use_run(&run, session))?;
                 Reply::Run(self.teams.board().run(&run)?.clone())

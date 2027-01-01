@@ -17,7 +17,7 @@ impl Default for SystemPower {
         } else {
             // Older versions of logind ignore a lock on sleep that the same user holds, but not one on idleness.
             let what = "--what=idle:sleep:handle-lid-switch";
-            &["systemd-inhibit", what, "--who=killerwhale", "--why=Agents are working", "--mode=block", "cat"]
+            &["systemd-inhibit", what, "--who=Seiren", "--why=Agents are working", "--mode=block", "cat"]
         };
         Self::new(command)
     }

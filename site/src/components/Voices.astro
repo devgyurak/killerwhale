@@ -1,0 +1,9 @@
+---
+// Lines of voices, drawn by src/scripts/voices.ts. They only accompany what the text says, so nobody has to see them.
+const { form, high = 220 } = Astro.props as { form: "gather" | "echo" | "split" | "harmony" | "leave" | "one"; high?: number };
+---
+<canvas class="voices" data-voices={form} style={`--high: ${high}px`} aria-hidden="true"></canvas>
+<style>
+  .voices { display: block; width: 100%; height: var(--high); color: var(--voice); pointer-events: none; }
+  @media (max-width: 860px) { .voices { height: calc(var(--high) * 0.68); } }
+</style>

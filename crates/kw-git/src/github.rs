@@ -1,4 +1,4 @@
-//! Pull requests on GitHub, through the user's own `gh`. It has their account, so killerwhale never sees a token.
+//! Pull requests on GitHub, through the user's own `gh`. It has their account, so Seiren never sees a token.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;

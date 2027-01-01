@@ -21,10 +21,18 @@ import tempfile
 from email.utils import formatdate
 from pathlib import Path
 
-SITE = "https://killerwhale.devgyurak.com"
+SITE = "https://seiren.dev"
 COMPUTERS = ("amd64", "arm64")
 KEY = "PACKAGES_KEY"
-NAME = re.compile(r"killerwhale-(?P<version>[0-9][0-9A-Za-z.-]*)-linux-(x86_64|aarch64)\.(deb|rpm)")
+# With the old name comes the package that leads to the new one: scripts/package.py.
+NAME = re.compile(r"(?P<package>seiren|killerwhale)-(?P<version>[0-9][0-9A-Za-z.-]*)-linux-(x86_64|aarch64)\.(deb|rpm)")
+
+KINDS = sorted(
+    f"{package} {computer} {end}"
+    for package in ("seiren", "killerwhale")
+    for end in ("deb", "rpm")
+    for computer in ("x86_64", "aarch64")
+)
 
 
 def told(*command: str | Path) -> str:
@@ -40,7 +48,7 @@ class Signer:
         self.gpg += ["--passphrase", ""]
         self.home = home
         if key is None:
-            told(*self.gpg, "--quick-generate-key", "killerwhale, only to try", "rsa4096", "sign", "2d")
+            told(*self.gpg, "--quick-generate-key", "Seiren, only to try", "rsa4096", "sign", "2d")
         else:
             subprocess.run([*self.gpg, "--import"], input=key, check=True, text=True)
         # A key and its subkeys each have a line with their number. The first one is that of the key.
@@ -73,7 +81,7 @@ def for_apt(packages: list[Path], place: str, out: Path, signer: Signer) -> None
         about = told("dpkg-deb", "--field", package).strip()
         [computer] = re.findall(r"^Architecture: (\S+)$", about, re.MULTILINE)
         more = {"Filename": f"{place}/{package.name}", "Size": len(data), "SHA256": sha256(data)}
-        lists[computer] += about + "".join(f"\n{name}: {value}" for name, value in more.items()) + "\n"
+        lists[computer] += about + "".join(f"\n{name}: {value}" for name, value in more.items()) + "\n\n"
     if not all(lists.values()):
         sys.exit("A .deb for one kind of computer is missing.")
     suite = out / "dists/stable"
@@ -85,6 +93,7 @@ def for_apt(packages: list[Path], place: str, out: Path, signer: Signer) -> None
             (folder / name).write_bytes(data)
             sums.append(f" {sha256(data)} {len(data)} main/binary-{computer}/{name}")
     fields = {
+        # Nobody sees these. apt refuses every update when a list it knows changes them, so they stay as before 0.2.0.
         "Origin": "killerwhale",
         "Label": "killerwhale",
         "Suite": "stable",
@@ -101,7 +110,7 @@ def for_apt(packages: list[Path], place: str, out: Path, signer: Signer) -> None
     # The key stands in the file itself, where it counts for this repository only.
     key = "\n".join(f" {line or '.'}" for line in signer.public().strip().splitlines())
     source = f"Types: deb\nURIs: {SITE}/apt\nSuites: stable\nComponents: main\nSigned-By:\n{key}\n"
-    (out / "killerwhale.sources").write_text(source)
+    (out / "seiren.sources").write_text(source)
 
 
 def for_dnf(packages: list[Path], place: str, out: Path, signer: Signer) -> None:
@@ -118,7 +127,7 @@ def for_dnf(packages: list[Path], place: str, out: Path, signer: Signer) -> None
     signer.sign(about, about.with_name("repomd.xml.asc"), "--armor", "--detach-sign")
     about.with_name("repomd.xml.key").write_text(signer.public())
     fields = {
-        "name": "killerwhale",
+        "name": "Seiren",
         "baseurl": f"{SITE}/rpm",
         "enabled": 1,
         # Without it zypper never looks for a new version by itself.
@@ -128,7 +137,7 @@ def for_dnf(packages: list[Path], place: str, out: Path, signer: Signer) -> None
         "gpgkey": f"{SITE}/rpm/repodata/repomd.xml.key",
     }
     lines = "".join(f"{name}={value}\n" for name, value in fields.items())
-    (out / "killerwhale.repo").write_text(f"[killerwhale]\n{lines}")
+    (out / "seiren.repo").write_text(f"[seiren]\n{lines}")
 
 
 def main() -> int:
@@ -141,9 +150,14 @@ def main() -> int:
     if key == "":
         parser.error(f"{KEY} is missing. See docs/releasing.md.")
     packages = sorted(file for file in options.packages.rglob("*") if file.suffix in (".deb", ".rpm"))
-    versions = {found["version"] if (found := NAME.fullmatch(file.name)) else None for file in packages}
-    if len(versions) != 1 or None in versions or len(packages) != 4:
-        parser.error("There have to be a .deb and a .rpm of one version for both kinds of computers, and no others.")
+    found = [NAME.fullmatch(file.name) for file in packages]
+    versions = {one["version"] if one else None for one in found}
+    kinds = sorted(f"{one['package']} {one[3]} {one[4]}" for one in found if one)
+    if len(versions) != 1 or None in versions or kinds != KINDS:
+        parser.error(
+            "There have to be a .deb and a .rpm of one version for both kinds of computers, each also under the old name, "
+            "and no others."
+        )
     options.out.mkdir(parents=True)
     signed, lists = options.out / "packages", options.out / "lists"
     signed.mkdir()

@@ -18,9 +18,9 @@ const WEB: &str = "app/packages/web";
 const AGENT: &str = r#"#!/bin/sh
 # The daemon asks it for its limits, too.
 case "$*" in *--settings*) ;; *) exit 1 ;; esac
-tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"p","error":"rate_limit"}' "$1" "$$" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-%s","prompt":"p","error":"rate_limit"}' "$1" "$$" | "$SEIREN_CLI" hook claude >/dev/null; }
 tell UserPromptSubmit
-printf '{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":%s}}}' "$(($(date +%s) + 8))" | "$KILLERWHALE_CLI" statusline >/dev/null
+printf '{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":%s}}}' "$(($(date +%s) + 8))" | "$SEIREN_CLI" statusline >/dev/null
 tell StopFailure
 if [ -e asks ]; then echo '1. Stop and wait for limit to reset'; fi
 echo ready
@@ -66,10 +66,10 @@ fn given_agents_that_a_limit_has_stopped_when_it_is_over_then_only_the_one_that_
 
     // Then
     world.until("the time has come", || comebacks(&world).iter().any(|one| one["trouble"] != Value::Null));
-    world.until_shown(&free, "heard [killerwhale] The usage limit has been reset.");
+    world.until_shown(&free, "heard [Seiren] The usage limit has been reset.");
     assert!(!early.contains("heard") && listed.contains("  goes on in "), "{early}\n{listed}");
     let text = world.kw("", &["terminal", "read", &asking]);
-    assert!(!text.contains("[killerwhale]"), "{text}");
+    assert!(!text.contains("[Seiren]"), "{text}");
     assert!(world.kw("", &["limits"]).contains("should go on, but it asks something in its terminal"));
 }
 
@@ -124,7 +124,7 @@ fn given_agent_when_it_tells_agents_to_go_on_then_it_is_refused() {
     let world = World::new();
     let asks = r#"#!/bin/sh
 echo ready
-"$KILLERWHALE_CLI" limits --resume on 2>&1
+"$SEIREN_CLI" limits --resume on 2>&1
 echo finished
 read -r line
 "#;

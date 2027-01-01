@@ -1,7 +1,7 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -88,6 +88,25 @@ pub struct Store {
     pub(crate) attendance: Attendance,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
+    /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
+    pub(crate) version_check: Option<(Millis, crate::versions::Check)>,
+    /// A question to GitHub is underway, automatic or asked by hand.
+    pub(crate) version_asking: bool,
+    /// The question underway was asked by hand, or the user asked to see its answer.
+    pub(crate) version_manual: bool,
+    /// The user asked for a check before the stored look was loaded; it starts as soon as it is there.
+    pub(crate) version_pending: bool,
+    /// A check failed and waits for its backoff before the next automatic one.
+    pub(crate) version_retrying: bool,
+    /// How long the next retry waits, and when it is due.
+    pub(crate) version_pause: Duration,
+    pub(crate) version_retry_at: Option<Instant>,
+    /// Whether the automatic loop has still to evaluate its question at a start.
+    pub(crate) version_start: bool,
+    /// Which press of the check button is waiting for the stored look.
+    pub(crate) version_wait: u64,
+    /// The task that redraws the limit countdown, replaced by a newer one.
+    pub(crate) version_refresh: Option<Task<()>>,
     _release: Subscription,
     _following: Task<()>,
 }
@@ -139,6 +158,7 @@ pub fn state_of(agent: &Agent) -> NodeState {
         _ if !agent.is_alive() => NodeState::Stopped,
         Activity::Unknown => NodeState::Unknown,
         Activity::Working => NodeState::Working,
+        Activity::Background => NodeState::Background,
         Activity::NeedsYou(_) => NodeState::NeedsYou,
         Activity::Done(Outcome::Failed) => NodeState::Failed,
         // What the user has seen is not news any more.
@@ -203,6 +223,16 @@ impl Store {
             told: Told::default(),
             attendance: Attendance::default(),
             put_off: None,
+            version_check: None,
+            version_asking: false,
+            version_manual: false,
+            version_pending: false,
+            version_retrying: false,
+            version_pause: crate::versions::LOOK,
+            version_retry_at: None,
+            version_start: true,
+            version_wait: 0,
+            version_refresh: None,
             _release: cx.on_release(|store, _| {
                 store.save_now();
             }),
@@ -212,6 +242,11 @@ impl Store {
 
     pub fn backend(&self) -> &Shared {
         &self.backend
+    }
+
+    /// Where the daemon keeps its files.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        self.backend.home()
     }
 
     pub fn is_ready(&self) -> bool {
@@ -281,8 +316,29 @@ impl Store {
     fn loaded(&mut self, reply: Result<Reply, Failure>, cx: &mut Context<Self>) -> bool {
         match reply {
             Ok(Reply::Ui(ui)) => {
-                self.ui = *ui;
+                let mut ui = *ui;
+                let before = ui.versions.clone();
+                if let Some(saved) = self
+                    .home()
+                    .and_then(|home| crate::versions::read_limit(&home))
+                    .and_then(|saved| crate::versions::plausible_limit(saved, now()))
+                    && saved > ui.versions.limited_until
+                {
+                    ui.versions.limited_until = saved;
+                }
+                let changed = ui.versions != before;
+                self.ui = ui;
                 self.is_ready = true;
+                if changed {
+                    self.save(cx);
+                }
+                if matches!(self.version_check.as_ref(), Some((_, crate::versions::Check::Daemon))) {
+                    self.version_check = None;
+                }
+                if std::mem::take(&mut self.version_pending) {
+                    let releases = cx.try_global::<crate::versions::Releases>().cloned();
+                    self.check_versions_now(releases, cx);
+                }
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
                 self.attendance.resume(self.ui.last_input, now());

@@ -1,10 +1,12 @@
 //! Finds and reads what agents have written down about a conversation. Where it lies and what is in it was taken from Orca,
 //! `src/main/ai-vault` and `src/main/native-chat`. Only read, never changed.
 
-use std::ffi::OsString;
+use std::cmp::Reverse;
+use std::ffi::{OsStr, OsString};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use kw_core::agent::AgentKind;
 use kw_core::transcript::{Reader, Record};
@@ -77,6 +79,11 @@ impl Folders<'_> {
         self.own("CLAUDE_CONFIG_DIR", ".claude")
     }
 
+    fn held_by_claude(&self, id: &str) -> Vec<PathBuf> {
+        let line = format!("{id}.jsonl");
+        entries(&self.claude().join("projects")).map(|one| one.join(&line)).filter(|path| path.is_file()).collect()
+    }
+
     /// The conversation itself, and then what its subagents have written for themselves.
     fn files(&self, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         let line = format!("{id}.jsonl");
@@ -86,11 +93,14 @@ impl Folders<'_> {
         let agent = Path::new("agent-transcripts");
         let found = match kind {
             AgentKind::Claude => {
-                let projects = self.claude().join("projects");
-                let main = in_each(projects, line.into());
-                let own = main.iter().map(|main| main.with_extension("").join("subagents"));
-                let own: Vec<_> = own.flat_map(|folder| lines_below(&folder, 3)).collect();
-                return main.into_iter().chain(own).collect();
+                // One that goes on in another folder is written there from then on, with all that was said before. What
+                // its subagents have written until then stays where it was.
+                let all = self.held_by_claude(id);
+                let beside = |main: &PathBuf| lines_below(&main.with_extension("").join("subagents"), 3);
+                let mut own: Vec<_> = all.iter().flat_map(beside).collect();
+                own.sort_by_key(|path| (path.file_name().map(OsStr::to_owned), Reverse(changed_at(path))));
+                own.dedup_by(|one, other| one.file_name() == other.file_name());
+                return newest(all).into_iter().chain(own).collect();
             }
             AgentKind::Codex => {
                 let folder = self.own("CODEX_HOME", ".codex");
@@ -231,6 +241,32 @@ fn all_files(folders: &Folders<'_>, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         return vec![own.to_path_buf()];
     }
     if is_name(id) { folders.files(kind, id) } else { Vec::new() }
+}
+
+/// What Claude Code has to be told to go on with a conversation in `dir`: its id when the only file of it is where Claude
+/// Code looks from there, and otherwise the newest file, because the id then finds nothing, an older state, or two. None
+/// when there is no such conversation.
+pub(crate) fn resumed(folders: &Folders<'_>, id: &str, dir: &Path) -> Option<OsString> {
+    if !is_name(id) {
+        return None;
+    }
+    let letter = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
+    // It takes the real folder. A long name gets another end, and is then told by its file, which works as well.
+    let own: String = dir.canonicalize().ok()?.to_string_lossy().chars().map(letter).collect();
+    let own = folders.claude().join("projects").join(own).join(format!("{id}.jsonl"));
+    let all = folders.held_by_claude(id);
+    if all == [own] {
+        return Some(id.into());
+    }
+    newest(all).map(PathBuf::into_os_string)
+}
+
+fn newest(files: Vec<PathBuf>) -> Option<PathBuf> {
+    files.into_iter().max_by_key(|path| changed_at(path))
+}
+
+fn changed_at(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|meta| meta.modified()).ok()
 }
 
 /// Changes when something is written. None when nothing is there.

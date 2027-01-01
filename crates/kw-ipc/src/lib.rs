@@ -6,6 +6,7 @@
 
 mod client;
 mod endpoint;
+mod folder;
 mod frame;
 mod server;
 
@@ -13,7 +14,8 @@ use kw_app::api::{Caller, Failure, Reply, StreamEvent};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError, Input, StateStream, TerminalMessage, TerminalStream, WatchCloser, WatchStream};
-pub use endpoint::{Endpoint, Lock};
+pub use endpoint::{AllLocks, Endpoint, InUse, Lock};
+pub use folder::DataFolder;
 pub use server::serve;
 
 #[derive(Debug, Serialize, Deserialize)]

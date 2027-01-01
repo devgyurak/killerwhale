@@ -17,7 +17,7 @@ You are an Orca source investigator. Confirm the behavior of one feature in the 
 
 1. Find the entry points and follow the calls. Do not widen beyond the requested feature.
 2. Read the `*.test.ts` and `AGENTS.md` files in the same directories. Edge cases and pitfalls already hit are there.
-3. Note every place that compares cwd or workspace paths. Orca fails to recognize agents started in a repository subfolder, and this is the only thing killerwhale makes different.
+3. Note every place that compares cwd or workspace paths. Orca fails to recognize agents started in a repository subfolder, and this is the only thing Seiren makes different.
 4. Separate code that exists because of Electron, IPC, React, or Node from the behavior of the feature itself.
 
 ## Report (150 lines total at most)
