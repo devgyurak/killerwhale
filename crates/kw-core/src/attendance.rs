@@ -363,6 +363,7 @@ impl Attendance {
     pub fn open(&mut self, workspace: &WorkspaceId, now: Millis) {
         self.kept.retain(|event| event.workspace != *workspace);
         self.seen.insert(workspace.clone(), now);
+        self.reminder.told.retain(|event| event.workspace != *workspace);
         self.reminder.told_unknown.retain(|id| id != workspace);
     }
 
@@ -390,14 +391,19 @@ impl Attendance {
 
     /// The user does not want to look at any of what they are told. They do not know of anything else yet.
     pub fn see_all(&mut self, events: &[Event]) -> Option<LookedAt> {
-        let all = self.news(events);
+        let all = if self.reminder.going.is_some() { self.unread(events) } else { self.news(events) };
         self.home = None;
         self.reminder = Reminder::default();
         self.know(all)
     }
 
+    fn same_news(one: &Event, other: &Event) -> bool {
+        one.subject == other.subject && one.what == other.what && one.at == other.at
+    }
+
     fn know(&mut self, events: Vec<Event>) -> Option<LookedAt> {
         self.kept.retain(|event| !events.contains(event));
+        self.reminder.told.retain(|event| !events.iter().any(|known| Self::same_news(event, known)));
         self.known.extend(events.iter().cloned());
         (!events.is_empty()).then_some(LookedAt::These(events))
     }
@@ -414,15 +420,35 @@ impl Attendance {
     }
 
     /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
+    /// Entries the walk has not opened yet stay as well, even when their worktree was already opened through another one.
     pub fn put_off(&mut self, events: &[Event], unknown: &[WorkspaceId]) {
-        let told = self.news(events);
+        let mut told = self.news(events);
+        let mut unknown = unknown.to_vec();
+        if let Some(going) = &self.reminder.going {
+            for entry in going.left() {
+                match entry {
+                    Entry::Event(event) => {
+                        let is_there = !self.known.contains(event) && !told.contains(event);
+                        if is_there {
+                            told.push(event.clone());
+                        }
+                    }
+                    Entry::Unknown(workspace) => {
+                        if !unknown.contains(workspace) {
+                            unknown.push(workspace.clone());
+                        }
+                    }
+                }
+            }
+        }
+        told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         if told.is_empty() && unknown.is_empty() {
             self.home = None;
             self.reminder = Reminder::default();
             return;
         }
         self.home = None;
-        self.reminder = Reminder { stage: Stage::PutOff, told, told_unknown: unknown.to_vec(), going: None };
+        self.reminder = Reminder { stage: Stage::PutOff, told, told_unknown: unknown, going: None };
     }
 
     /// Which pull requests were told as not known yet and are still put off.
@@ -455,8 +481,9 @@ impl Attendance {
     pub fn news(&self, events: &[Event]) -> Vec<Event> {
         let kept = |event: &Event| self.kept.contains(event);
         let mut news: Vec<Event> = if self.reminder.stage == Stage::PutOff {
-            // What was put off stays until it was looked at, also when the daemon has replaced or dropped it since then.
-            self.reminder.told.iter().filter(|event| self.is_unseen(event) || kept(event)).cloned().collect()
+            // What was put off stays until it was looked at or its worktree was opened, also when the daemon has
+            // replaced or dropped it since then.
+            self.reminder.told.clone()
         } else {
             let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
             events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect()
@@ -1115,6 +1142,24 @@ mod tests {
         assert_eq!(
             (opened.stage(), opened.put_off_unknown(), opened.news(&events).len()),
             (Stage::PutOff, &unknown[..], 1)
+        );
+    }
+    #[test]
+    fn given_put_off_when_a_worktree_is_opened_and_an_entry_is_looked_at_then_the_reminder_drops_them() {
+        // Given
+        let events = [check("ws_1", 10), check("ws_2", 12)];
+        let mut user = back();
+        user.put_off(&events, &[]);
+
+        // When
+        user.open(&WorkspaceId::new("ws_1"), 31 * MINUTE);
+        let after_open = user.reminder().told.clone();
+        let told = user.look_at_event(&events[1], &events);
+
+        // Then
+        assert_eq!(
+            (after_open, told, user.reminder().told.clone()),
+            (vec![events[1].clone()], Some(LookedAt::These(vec![events[1].clone()])), Vec::new())
         );
     }
 }

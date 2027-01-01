@@ -351,11 +351,14 @@ impl Shell {
             let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == *id);
             if stage == Stage::PutOff { is_there } else { is_there && outcomes.trouble_with(id).is_some() }
         });
-        let events = if store.attendance.going().is_some() {
+        let events: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)
         } else {
             store.unseen_news()
-        };
+        }
+        .into_iter()
+        .filter(|event| store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
+        .collect();
         let mut rows: Vec<_> = events.into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
         rows.sort_by_key(NewsGroup::of_row);
         rows
@@ -367,7 +370,8 @@ impl Shell {
         if let Some(going) = store.attendance.going() {
             for entry in going.left() {
                 let row = Row::from_entry(entry);
-                if !rows.iter().any(|own| own.id() == row.id()) {
+                let is_there = store.state.workspaces.iter().any(|own| own.id == *row.workspace());
+                if is_there && !rows.iter().any(|own| own.id() == row.id()) {
                     rows.push(row);
                 }
             }
@@ -645,13 +649,26 @@ impl Shell {
     }
 
     /// Whether this entry still has something to open. An agent that is gone is over even while its event is still
-    /// in the daemon's list, and an unknown pull request can be opened whenever its worktree is still there.
+    /// in the daemon's list, a check from a put-off snapshot must still match the current evidence, and an unknown pull
+    /// request can be opened whenever its worktree is still there.
     fn entry_live(&self, entry: &Entry, cx: &App) -> bool {
         let store = self.store.read(cx);
-        if let Entry::Event(Event { subject: Subject::Agent(id), .. }) = entry
-            && !store.state.agents.iter().any(|agent| agent.id == *id)
-        {
-            return false;
+        if let Entry::Event(event) = entry {
+            let is_there = store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace);
+            if !is_there {
+                return false;
+            }
+            if let Subject::Agent(id) = &event.subject {
+                let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id) else {
+                    return false;
+                };
+                if agent.workspace.is_none() && !self.has_terminal(id, cx) {
+                    return false;
+                }
+            }
+            if matches!(event.subject, Subject::Check) && !store.state.news.events.contains(event) {
+                return self.entry_is_live(entry, cx);
+            }
         }
         self.rows_now(cx).iter().any(|row| row.entry() == *entry) || self.entry_is_live(entry, cx)
     }
@@ -780,7 +797,7 @@ impl Shell {
 
     fn open_after_agent(
         &mut self,
-        workspace: &WorkspaceId,
+        workspace: Option<&WorkspaceId>,
         id: &AgentId,
         event: &Event,
         scope: Option<Scope>,
@@ -801,13 +818,15 @@ impl Shell {
         };
         // Acknowledge only the exact entry and only when its destination opens, without opening the whole worktree's news.
         let opened = match scope {
-            Some(_) if !is_there(workspace, cx) => false,
-            Some(scope) => {
-                self.store.update(cx, |store, cx| store.select_quiet(workspace, cx));
-                self.is_sidebar_over = false;
-                self.review(scope, None, window, cx);
-                true
-            }
+            Some(scope) => match workspace.filter(|own| is_there(own, cx)) {
+                Some(workspace) => {
+                    self.store.update(cx, |store, cx| store.select_quiet(workspace, cx));
+                    self.is_sidebar_over = false;
+                    self.review(scope, None, window, cx);
+                    true
+                }
+                None => false,
+            },
             None => match session_workspace.filter(|own| self.has_terminal(id, cx) && is_there(own, cx)) {
                 Some(own) => {
                     let Some(session) = agent.as_ref().and_then(|agent| agent.session.clone()) else { return false };
@@ -816,13 +835,15 @@ impl Shell {
                     self.open_tab(Content::Terminal(session), window, cx);
                     true
                 }
-                None if is_there(workspace, cx) => {
-                    self.store.update(cx, |store, cx| store.select_quiet(workspace, cx));
-                    self.is_sidebar_over = false;
-                    self.focus_tab(window, cx);
-                    true
-                }
-                None => false,
+                None => match workspace.filter(|own| is_there(own, cx)) {
+                    Some(workspace) => {
+                        self.store.update(cx, |store, cx| store.select_quiet(workspace, cx));
+                        self.is_sidebar_over = false;
+                        self.focus_tab(window, cx);
+                        true
+                    }
+                    None => false,
+                },
             },
         };
         if !opened {
@@ -840,29 +861,27 @@ impl Shell {
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Row::Event(event) = row else { return false };
         let Subject::Agent(id) = &event.subject else { return false };
-        let (workspace, is_folder, has_agent) = {
+        let (workspace, is_folder) = {
             let state = &self.store.read(cx).state;
             let agent = state.agents.iter().find(|agent| agent.id == *id);
-            let workspace = agent.and_then(|agent| agent.workspace.clone()).unwrap_or_else(|| event.workspace.clone());
-            let is_folder = state
-                .workspaces
-                .iter()
-                .find(|own| own.id == workspace)
+            let workspace = agent.and_then(|agent| agent.workspace.clone());
+            let is_folder = workspace
+                .as_ref()
+                .and_then(|workspace| state.workspaces.iter().find(|own| own.id == *workspace))
                 .and_then(|own| state.projects.iter().find(|project| project.id == own.project))
                 .is_some_and(|project| project.kind == ProjectKind::Folder);
-            (workspace, is_folder, agent.is_some())
+            (workspace, is_folder)
         };
         let id = id.clone();
         let event = event.clone();
         let entry = row.entry();
         let token = self.news_travel;
         let view = self.store.read(cx).view_turn;
-        if !has_agent {
-            return self.open_after_agent(&workspace, &id, &event, None, window, cx);
-        }
-        if is_folder {
-            return self.open_after_agent(&workspace, &id, &event, None, window, cx);
-        }
+        let workspace = match workspace {
+            Some(workspace) if !is_folder => workspace,
+            Some(workspace) => return self.open_after_agent(Some(&workspace), &id, &event, None, window, cx),
+            None => return self.open_after_agent(None, &id, &event, None, window, cx),
+        };
         let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let reply = reply.await;
@@ -880,10 +899,14 @@ impl Shell {
                 {
                     return;
                 }
-                let still_there =
-                    shell.store.read(cx).state.agents.iter().find(|agent| agent.id == id).is_some_and(|agent| {
-                        agent.workspace.clone().unwrap_or_else(|| event.workspace.clone()) == workspace
-                    });
+                let still_there = shell
+                    .store
+                    .read(cx)
+                    .state
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == id)
+                    .is_some_and(|agent| agent.workspace.as_ref() == Some(&workspace));
                 if !still_there {
                     return;
                 }
@@ -897,7 +920,7 @@ impl Shell {
                 }) else {
                     return;
                 };
-                if !shell.open_after_agent(&workspace, &id, &event, scope, window, cx) {
+                if !shell.open_after_agent(Some(&workspace), &id, &event, scope, window, cx) {
                     return;
                 }
                 shell.store.update(cx, |store, cx| {
