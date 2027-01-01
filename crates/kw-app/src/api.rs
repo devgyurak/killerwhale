@@ -581,6 +581,14 @@ pub enum Request {
     StartAgent(NewAgent),
     /// Starts an agent with notes from a review, waiting until the harness appears before the notes count as given.
     StartAgentWithNotes(NewAgent),
+    /// Starts an agent for notes and returns its terminal before the notes are delivered.
+    StartAgentForNotes(NewAgent),
+    /// Delivers notes to a new agent's verified terminal.
+    DeliverStartNotes {
+        session: SessionId,
+        kind: AgentKind,
+        text: String,
+    },
     /// Types a prompt into the terminal of an agent and submits it.
     PromptAgent {
         agent: AgentId,
@@ -1050,15 +1058,30 @@ pub struct Failure {
     /// The refusal may clear up while an agent finishes starting.
     #[serde(skip)]
     pub retryable: bool,
+    /// The agent is alive but has not reported its activity yet, so waiting can last until it does.
+    #[serde(skip)]
+    pub waiting_for_activity: bool,
 }
 
 impl Failure {
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), blockers: Vec::new(), session: None, retryable: false }
+        Self {
+            kind,
+            message: message.into(),
+            blockers: Vec::new(),
+            session: None,
+            retryable: false,
+            waiting_for_activity: false,
+        }
     }
 
     pub fn retryable(mut self) -> Self {
         self.retryable = true;
+        self
+    }
+
+    pub fn waiting_for_activity(mut self) -> Self {
+        self.waiting_for_activity = true;
         self
     }
 }

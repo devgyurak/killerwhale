@@ -817,7 +817,6 @@ impl Store {
         self.sync_note_ids();
     }
 
-    /// Is there a commit message or a remark that the daemon does not have as it is now?
     /// Keeps or releases one review of a workspace while it holds a draft waiting for verification.
     pub fn hold_review(&mut self, workspace: &WorkspaceId, token: u64, held: bool) {
         let mut emptied = false;
@@ -838,6 +837,7 @@ impl Store {
         }
     }
 
+    /// Is there a commit message or a remark that the daemon does not have as it is now?
     pub fn has_unkept_remarks(&self) -> bool {
         !self.is_kept() && !(self.ui.messages.is_empty() && self.ui.notes.is_empty())
     }

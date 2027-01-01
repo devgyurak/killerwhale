@@ -164,8 +164,8 @@ pub struct Review {
     capped_in_flight: bool,
     /// The loaded working-tree text the open draft's lines belong to, kept across section changes for remapping.
     draft_base: Option<(PathBuf, Text)>,
-    /// The open note waits on a staged row whose last check was not clean, so saving it marks it unverified.
-    hold_unverified: bool,
+    /// The open note waits on this staged row whose last check was not clean, so saving it marks it unverified.
+    hold_unverified: Option<PathBuf>,
     /// Identifies this review when counting held drafts per workspace in the store.
     hold_token: u64,
     /// Releases the workspace hold if the review goes away.
@@ -339,6 +339,10 @@ impl Review {
         let notes = cx.new(|cx| Notes::new(workspace.clone(), store.clone(), focus.clone(), cx));
         let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
             NotesSignal::Resized => {
+                let draft_path = review.notes.read(cx).draft_span().map(|(path, ..)| path);
+                if review.hold_unverified.as_ref().is_some_and(|held| draft_path.as_ref() != Some(held)) {
+                    review.hold_unverified = None;
+                }
                 review.list.remeasure();
                 review.reveal_draft(cx);
                 review.sync_held_draft(cx);
@@ -382,7 +386,7 @@ impl Review {
             capped_generation: 0,
             capped_in_flight: false,
             draft_base: None,
-            hold_unverified: false,
+            hold_unverified: None,
             hold_token: NEXT_HOLD_TOKEN.fetch_add(1, Ordering::Relaxed),
             _released: cx.on_release(|review, cx| {
                 let (store, workspace, token) = (review.store.clone(), review.workspace.clone(), review.hold_token);
@@ -1633,7 +1637,6 @@ impl Review {
         self.notes.read(cx).has_held_draft(cx)
     }
 
-    /// Is a file still on its way?
     /// Where a line of the new version is in the window, inside its number, for a test that points at it.
     pub fn line_place(&self, path: &Path, line: u32) -> Option<(f32, f32)> {
         self.line_place_in(path, line, None)
@@ -1677,6 +1680,7 @@ impl Review {
         self.notes.read(cx).draft_text(cx)
     }
 
+    /// Is a file still on its way?
     pub fn is_loading(&self) -> bool {
         !self.is_listed
             || self.sheet.sections().iter().any(|section| matches!(section.load, Load::Waiting | Load::Loading))
@@ -2088,12 +2092,12 @@ impl Review {
     fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
         let Some((path, first, last)) = self.notes.read(cx).draft_span() else {
             self.draft_base = None;
-            self.hold_unverified = false;
+            self.hold_unverified = None;
             return;
         };
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
         if pending {
-            self.hold_unverified = true;
+            self.hold_unverified = Some(path.clone());
             self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
             self.sync_held_draft(cx);
             return;
@@ -2106,16 +2110,16 @@ impl Review {
         }
         let available = self.commentable_lines(&path);
         if !available.contains_range(first, last) {
-            let unverified = self.hold_unverified;
+            let unverified = self.hold_unverified.as_ref() == Some(&path);
             self.draft_base = None;
             self.notes.update(cx, |notes, cx| notes.keep_draft_as(unverified, cx));
-            self.hold_unverified = false;
+            self.hold_unverified = None;
             self.sync_held_draft(cx);
             self.list.remeasure();
             self.refocus_home = true;
             return;
         }
-        self.hold_unverified = false;
+        self.hold_unverified = None;
         self.notes.update(cx, |notes, cx| notes.hold_draft(false, cx));
         self.sync_held_draft(cx);
         self.notes.update(cx, |notes, cx| notes.set_draft_available((*available).clone(), cx));
@@ -2213,11 +2217,11 @@ impl Review {
                     if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
                         && takes
                     {
-                        let unverified = review.hold_unverified;
+                        let unverified = review.hold_unverified.as_ref() == Some(&path);
                         review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, unverified, cx));
                         review.draft_base = Some((path.clone(), new));
                         if review.notes.read(cx).draft_span().is_none() {
-                            review.hold_unverified = false;
+                            review.hold_unverified = None;
                         }
                     }
                     review.reconcile_draft(cx);
@@ -2418,9 +2422,9 @@ impl Review {
                     return row;
                 }
                 let available = self.commentable_lines(&path);
-                let below = self
-                    .notes
-                    .update(cx, |notes, cx| notes.below(&path, after + 1, window, available, !takes && !known, cx));
+                let below = self.notes.update(cx, |notes, cx| {
+                    notes.below(&path, after + 1, window, available, !takes && !known, !takes, cx)
+                });
                 if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }

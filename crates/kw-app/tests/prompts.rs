@@ -607,6 +607,24 @@ fn given_agent_without_readable_start_time_when_prompting_on_a_free_line_then_th
 }
 
 #[test]
+fn given_recorded_start_time_missing_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.hide_started(AGENT);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("cannot tell where it works yet"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
 fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_then_it_is_typed() {
     // Given
     let s = setup("claude", Some("SessionStart"));
@@ -886,6 +904,8 @@ fn given_partial_paste_when_sending_review_note_then_it_says_text_may_have_arriv
 #[case::raw(b"\x03")]
 #[case::kitty(b"\x1b[99;5u")]
 #[case::kitty_plain(b"\x1b[99;5:1u")]
+#[case::enter(b"\r")]
+#[case::ctrl_u(b"\x15")]
 fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent(#[case] interrupt: &[u8]) {
     // Given
     let s = setup("claude", Some("SessionStart"));

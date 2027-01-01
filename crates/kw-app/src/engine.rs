@@ -261,7 +261,7 @@ impl From<WorkspaceError> for Failure {
         };
         let message = e.to_string();
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
-        Self { kind, message, blockers, session: None, retryable: false }
+        Self { kind, message, blockers, session: None, retryable: false, waiting_for_activity: false }
     }
 }
 
@@ -735,6 +735,23 @@ impl Engine {
         id: Option<SessionId>,
         notes: bool,
     ) -> Result<Session, Failure> {
+        let kind = new.kind;
+        let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
+        let session = self.prepare_agent(caller, new, id, notes)?;
+        if let Some(text) = notes_text {
+            self.deliver_start_notes(&session, kind, &text)?;
+        }
+        Ok(session)
+    }
+
+    /// Checks and starts the terminal for an agent. Notes are delivered separately once the live harness is verified.
+    fn prepare_agent(
+        &self,
+        caller: &Caller,
+        new: NewAgent,
+        id: Option<SessionId>,
+        notes: bool,
+    ) -> Result<Session, Failure> {
         // Two would work on the same files and in the same conversation.
         let left = new.resume.as_ref().and_then(|talk| self.sessions.agents().outlived_with(new.kind, talk));
         if let Some(left) = left {
@@ -777,7 +794,6 @@ impl Engine {
                 return Err(Failure::new(FailureKind::Unavailable, message));
             }
         }
-        let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
         let options = LaunchOptions {
             // Notes are delivered only after the live harness is verified in its worktree, through the guarded path.
             prompt: if notes { None } else { new.prompt },
@@ -790,94 +806,98 @@ impl Engine {
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
-        let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
+        self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
+    }
+
+    /// Waits for the started agent's harness in its worktree and delivers the notes through the guarded review path.
+    fn deliver_start_notes(&self, session: &Session, kind: AgentKind, text: &str) -> Result<(), Failure> {
+        if text.trim().is_empty() {
+            return Err(Failure::new(FailureKind::Invalid, "there are no notes to send"));
+        }
         let with_session = |failure: Failure| Failure { session: Some(Box::new(session.clone())), ..failure };
-        if notes {
-            let expected = session.workspace.clone();
-            let until = Instant::now() + Duration::from_secs(10);
-            loop {
-                self.find_agents();
-                let verified = self.sessions.agents().verified();
-                let agents = self.sessions.agents().all();
-                let in_session = |agent: &Agent| {
-                    agent.is_alive()
-                        && agent.session.as_ref() == Some(&session.id)
-                        && agent.started_at >= session.started_at
-                };
-                if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
-                    if agent.workspace.is_none() && Instant::now() < until {
-                        std::thread::sleep(Duration::from_millis(200));
-                        continue;
-                    }
-                    if agent.workspace != expected {
-                        return Err(with_session(Failure::new(
-                            FailureKind::Conflict,
-                            format!("{} started in another worktree, so the notes were kept", kind.label()),
-                        )));
-                    }
-                    let Some(text) = notes_text.as_deref() else { return Ok(session) };
-                    let Some(workspace) = expected.as_ref() else {
-                        return Err(with_session(Failure::new(
-                            FailureKind::Conflict,
-                            format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
-                        )));
-                    };
-                    let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
-                    match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
-                        Ok(()) => return Ok(session),
-                        Err(unsent) if !unsent.is_typed() && unsent.failure.retryable && Instant::now() < until => {
-                            std::thread::sleep(Duration::from_millis(100));
-                            continue;
-                        }
-                        Err(unsent) => return Err(with_session(unsent.into())),
-                    }
+        let expected = session.workspace.clone();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.find_agents();
+            let verified = self.sessions.agents().verified();
+            let agents = self.sessions.agents().all();
+            let in_session = |agent: &Agent| {
+                agent.is_alive()
+                    && agent.session.as_ref() == Some(&session.id)
+                    && agent.started_at >= session.started_at
+            };
+            if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
+                if agent.workspace.is_none() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
                 }
-                if agents.iter().any(in_session) {
+                if agent.workspace != expected {
                     return Err(with_session(Failure::new(
                         FailureKind::Conflict,
-                        format!("{} started as another agent, so the notes were kept", kind.label()),
+                        format!("{} started in another worktree, so the notes were kept", kind.label()),
                     )));
                 }
-                let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
-                if !running {
+                let Some(workspace) = expected.as_ref() else {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Conflict,
+                        format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
+                    )));
+                };
+                let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
+                match self.prompts.send_review(&self.sessions, &agent.id, text, Some(place), false) {
+                    Ok(()) => return Ok(()),
+                    Err(unsent)
+                        if !unsent.is_typed()
+                            && unsent.failure.retryable
+                            && (unsent.failure.waiting_for_activity || Instant::now() < until) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(unsent) => return Err(with_session(unsent.into())),
+                }
+            }
+            if agents.iter().any(in_session) {
+                return Err(with_session(Failure::new(
+                    FailureKind::Conflict,
+                    format!("{} started as another agent, so the notes were kept", kind.label()),
+                )));
+            }
+            let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
+            if !running {
+                return Err(with_session(Failure::new(
+                    FailureKind::Unavailable,
+                    format!("{} did not start in its terminal, so the notes were kept", kind.label()),
+                )));
+            }
+            if Instant::now() >= until {
+                if !verified {
                     return Err(with_session(Failure::new(
                         FailureKind::Unavailable,
-                        format!("{} did not start in its terminal, so the notes were kept", kind.label()),
+                        format!("could not verify whether {} started; the notes and terminal were kept", kind.label()),
                     )));
                 }
-                if Instant::now() >= until {
-                    if !verified {
+                match self.sessions.close_terminal_untouched(&session.id) {
+                    Ok(()) => {
+                        return Err(Failure::new(
+                            FailureKind::Unavailable,
+                            format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
+                        ));
+                    }
+                    Err(_) => {
                         return Err(with_session(Failure::new(
                             FailureKind::Unavailable,
                             format!(
-                                "could not verify whether {} started; the notes and terminal were kept",
+                                "{} did not appear in its terminal and the terminal was used; the notes and \
+                                 terminal were kept",
                                 kind.label()
                             ),
                         )));
                     }
-                    match self.sessions.close_terminal_untouched(&session.id) {
-                        Ok(()) => {
-                            return Err(Failure::new(
-                                FailureKind::Unavailable,
-                                format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
-                            ));
-                        }
-                        Err(_) => {
-                            return Err(with_session(Failure::new(
-                                FailureKind::Unavailable,
-                                format!(
-                                    "{} did not appear in its terminal and the terminal was used; the notes and \
-                                     terminal were kept",
-                                    kind.label()
-                                ),
-                            )));
-                        }
-                    }
                 }
-                std::thread::sleep(Duration::from_millis(200));
             }
+            std::thread::sleep(Duration::from_millis(200));
         }
-        Ok(session)
     }
 
     fn check_task(&self, caller: &Caller, task: &TaskId) -> Result<(), Failure> {
@@ -1486,6 +1506,12 @@ impl Engine {
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None, false)?),
             Request::StartAgentWithNotes(new) => Reply::Session(self.start_agent(caller, new, None, true)?),
+            Request::StartAgentForNotes(new) => Reply::Session(self.prepare_agent(caller, new, None, true)?),
+            Request::DeliverStartNotes { session, kind, text } => {
+                let found = self.sessions.get(&session)?;
+                self.deliver_start_notes(&found, kind, &text)?;
+                Reply::Done
+            }
             Request::PromptAgent { agent, text, unsure, is_review } => {
                 if is_review {
                     return Err(Failure::new(

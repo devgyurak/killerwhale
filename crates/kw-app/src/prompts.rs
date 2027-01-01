@@ -138,7 +138,8 @@ fn ready(
         Activity::NeedsYou(_) => return Err(conflict("is waiting for an answer in its terminal")),
         _ if !matches!(manner, Manner::Unsure | Manner::ReviewUnsure) && may_be_asking(&agent) => {
             return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal")
-                .retryable());
+                .retryable()
+                .waiting_for_activity());
         }
         _ => {}
     }

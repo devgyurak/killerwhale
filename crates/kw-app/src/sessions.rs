@@ -632,6 +632,18 @@ impl Sessions {
         bytes: &[u8],
         only_if: Option<KeyCheck<'_>>,
     ) -> Result<bool, TerminalError> {
+        // Ownership is checked without the sessions lock; the guard below rechecks the process and folder under it.
+        if let Some(guard) = only_if.as_ref() {
+            match (&guard.target.worktree, guard.verified_cwd) {
+                (Some(worktree), Some(path)) => {
+                    if !worktree.owner.still_owner(&worktree.workspace, path) {
+                        return Ok(false);
+                    }
+                }
+                (Some(_), None) => return Ok(false),
+                (None, _) => {}
+            }
+        }
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
         let front = terminal.foreground();
         let target = self.agents.id_at(id, front);
@@ -659,7 +671,8 @@ impl Sessions {
         match &only_if {
             None => terminal.write(bytes)?,
             Some(guard) => {
-                let Some(delivery) = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd, false) else {
+                let Some(delivery) = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd, false, false)
+                else {
                     return Ok(false);
                 };
                 for key in bytes {
@@ -669,13 +682,8 @@ impl Sessions {
                 }
             }
         }
-        if only_if.is_none() && is_ctrl_c(bytes) {
-            live.unknown = false;
-        }
-        if only_if.is_none() && live.pasting {
-            live.typed_during.extend_from_slice(bytes);
-            live.paste_cancelled |= is_ctrl_c(bytes);
-        }
+        let clears_line =
+            only_if.is_none() && (is_ctrl_c(bytes) || bytes.iter().any(|byte| matches!(byte, b'\r' | 0x15)));
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
@@ -684,6 +692,14 @@ impl Sessions {
         }
         if was_empty && is_answer {
             draft.forget_text();
+        }
+        let is_cleared = clears_line && draft.is_empty();
+        if is_cleared {
+            live.unknown = false;
+        }
+        if only_if.is_none() && live.pasting {
+            live.typed_during.extend_from_slice(bytes);
+            live.paste_cancelled |= is_cleared;
         }
         if draft == Draft::default() {
             table.drafts.remove(id);
@@ -734,7 +750,7 @@ impl Sessions {
             let now_front = terminal.foreground();
             let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
             let draft = table.drafts.get(id).cloned().unwrap_or_default();
-            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste) else {
+            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste, true) else {
                 return Ok(Paste::Rejected);
             };
             let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
@@ -817,6 +833,7 @@ impl Sessions {
         target: &Target<'_>,
         verified_cwd: Option<&Path>,
         needs_paste: bool,
+        check_owner: bool,
     ) -> Option<Arc<dyn Delivery>> {
         let agent = self.agents.get(target.agent).ok()?;
         let harness = if target.worktree.is_some() { Some(self.agents.live_process(&agent)?) } else { None };
@@ -827,6 +844,7 @@ impl Sessions {
             front: target.front,
             harness,
             worktree: target.worktree.clone().map(|worktree| (worktree, verified_cwd.map(Path::to_path_buf))),
+            check_owner,
             checks_asking: target.checks_asking,
             needs_paste,
         }))
@@ -1361,6 +1379,8 @@ struct BoundDelivery {
     harness: Option<(u32, Option<u64>)>,
     /// No check, or the worktree rule with the verified folder path (None when it could not be verified).
     worktree: Option<(WorktreeCheck, Option<PathBuf>)>,
+    /// Whether the cached ownership is checked here as well; the guard of Enter resolves it before the sessions lock.
+    check_owner: bool,
     checks_asking: bool,
     needs_paste: bool,
 }
@@ -1386,7 +1406,8 @@ impl Delivery for BoundDelivery {
         }
         match &self.worktree {
             Some((worktree, Some(path))) => {
-                agents.live_cwd(&agent).as_ref() == Some(path) && worktree.owner.still_owner(&worktree.workspace, path)
+                agents.live_cwd(&agent).as_ref() == Some(path)
+                    && (!self.check_owner || worktree.owner.still_owner(&worktree.workspace, path))
             }
             Some(_) => false,
             None => true,

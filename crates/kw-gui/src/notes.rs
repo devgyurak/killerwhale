@@ -965,6 +965,10 @@ impl Notes {
     }
 
     /// What stands below a line.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "path, line, window, available lines, visibility, locked actions and context"
+    )]
     pub fn below(
         &self,
         path: &Path,
@@ -972,6 +976,7 @@ impl Notes {
         window: &Window,
         available: Rc<Commentable>,
         only_draft: bool,
+        actions_locked: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let palette = Palette::get(cx);
@@ -1001,17 +1006,20 @@ impl Notes {
             });
             let foot = div().flex().items_center().gap(dp(6.0)).text_size(theme::SMALL).text_color(palette.faint);
             let state = if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state };
-            let foot = foot.child(div().flex_1().min_w_0().truncate().child(state)).when(!is_sending, |foot| {
-                foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit)).child(
-                    Self::text_button(format!("note-remove-{at}"), t!("Remove"), palette).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.store.update(cx, |store, cx| {
-                                store.remove_note(&view.workspace, id, cx);
-                            });
-                        },
-                    )),
-                )
-            });
+            let foot = foot.child(div().flex_1().min_w_0().truncate().child(state)).when(
+                !is_sending && !actions_locked,
+                |foot| {
+                    foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit)).child(
+                        Self::text_button(format!("note-remove-{at}"), t!("Remove"), palette).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.store.update(cx, |store, cx| {
+                                    store.remove_note(&view.workspace, id, cx);
+                                });
+                            },
+                        )),
+                    )
+                },
+            );
             let hovered = self.hovered.as_ref().is_some_and(|(own, ..)| *own == id);
             let (hover_path, hover_first, hover_last) = (note.path.clone(), note.first, note.last);
             let card = div()

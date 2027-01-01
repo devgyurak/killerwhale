@@ -370,7 +370,6 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
-    /// May only the window go? The application that stays has what was typed, and gives it to the next window.
     /// Makes notes of what is open in ordinary reviews and both sides of a conflict comparison.
     pub(crate) fn keep_review_drafts(&mut self, cx: &mut Context<Self>) {
         for open in &self.reviews {
@@ -383,6 +382,7 @@ impl Shell {
         }
     }
 
+    /// May only the window go? The application that stays has what was typed, and gives it to the next window.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if household::stays(cx) {
             self.keep_review_drafts(cx);

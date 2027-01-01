@@ -64,9 +64,12 @@ impl Files for SystemFiles {
 
     fn identity(&self, path: &Path) -> Option<String> {
         let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_dir)?;
-        // Numbers of deleted folders are given out again, but not with the same time.
-        let made = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(format!("{}:{}", meta.ino(), made.as_nanos()))
+        // Numbers of deleted folders are given out again, but not with the same time. A file system without creation
+        // times still tells the device and number apart from another folder.
+        Some(match meta.created().ok().and_then(|made| made.duration_since(UNIX_EPOCH).ok()) {
+            Some(made) => format!("{}:{}", meta.ino(), made.as_nanos()),
+            None => format!("{}:{}", meta.dev(), meta.ino()),
+        })
     }
 
     fn canonicalize_lossy(&self, path: &Path) -> Result<CanonicalPath> {

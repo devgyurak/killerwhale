@@ -12,7 +12,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
-use kw_app::api::{NewAgent, NewSession, Reply, Request};
+use kw_app::api::{Failure, FailureKind, NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
 use kw_core::awake::AwakeMode;
@@ -1482,7 +1482,131 @@ impl Shell {
         let notes: Vec<Note> = held.notes().cloned().collect();
         let request = Self::new_agent(&briefing, &notes);
         let held = (!held.is_empty()).then_some(held);
-        self.open_new(request, None, Some(briefing), held, window, cx);
+        match (request, held) {
+            (Request::StartAgentWithNotes(new), Some(held)) => {
+                let text = new.prompt.clone().unwrap_or_default();
+                self.start_notes_flow(new, text, Some(briefing), held, window, cx);
+            }
+            (request, held) => self.open_new(request, None, Some(briefing), held, window, cx),
+        }
+    }
+
+    /// Starts an agent for notes, shows its terminal at once, and delivers the notes to that terminal.
+    fn start_notes_flow(
+        &mut self,
+        new: NewAgent,
+        text: String,
+        briefing: Option<Briefing>,
+        held: HeldNotes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (window, shell) = (window.window_handle(), cx.weak_entity());
+        let unsent = briefing.filter(|briefing| !briefing.prompt.is_empty());
+        let owner = shell.clone();
+        let kind = new.kind;
+        self.store.update(cx, |store, cx| {
+            let saved = store.saved_ack(cx);
+            let done_held = held.clone();
+            let fail_held = held;
+            let kept_prompt =
+                unsent.as_ref().map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
+            let otherwise = move |cx: &mut Context<Store>| {
+                let Some(unsent) = unsent else { return };
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        owner.update(cx, |shell, cx| shell.offer_again(unsent, window, cx))
+                    });
+                });
+            };
+            cx.spawn(async move |store, cx| {
+                let mut again = Some(otherwise);
+                let reply = match saved.await {
+                    Ok(()) => {
+                        let Ok(task) =
+                            store.update(cx, |store, cx| store.request(Request::StartAgentForNotes(new), cx))
+                        else {
+                            return;
+                        };
+                        task.await
+                    }
+                    Err(failure) => Err(failure),
+                };
+                let first = match reply {
+                    Ok(Reply::Session(session)) => session,
+                    Ok(_) => {
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            cx.emit(Trouble(Failure::new(FailureKind::Invalid, "the daemon gave another answer")));
+                            if let Some(again) = again.take() {
+                                again(cx);
+                            }
+                        });
+                        return;
+                    }
+                    Err(failure) => {
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            cx.emit(Trouble(failure));
+                            if let Some(again) = again.take() {
+                                again(cx);
+                            }
+                        });
+                        return;
+                    }
+                };
+                let session_id = first.id.clone();
+                let focus = shell.clone();
+                let _ = store.update(cx, |store, cx| {
+                    let shown = reveal_session(store, first, None, cx);
+                    if shown {
+                        cx.defer(move |cx| {
+                            let _ = window
+                                .update(cx, |_, window, cx| focus.update(cx, |shell, cx| shell.focus_tab(window, cx)));
+                        });
+                    }
+                });
+                let deliver = store.update(cx, |store, cx| {
+                    store.request(Request::DeliverStartNotes { session: session_id.clone(), kind, text }, cx)
+                });
+                let Ok(deliver) = deliver else { return };
+                match deliver.await {
+                    Ok(_) => {
+                        let _ = store.update(cx, |store, cx| store.finish_notes(&done_held, true, cx));
+                    }
+                    Err(mut failure) => {
+                        let kept_session = failure.session.take();
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            if kept_session.is_none() {
+                                store.change_layout(
+                                    |layout| {
+                                        if let Some(tab) = layout.find(&Content::Terminal(session_id.clone())) {
+                                            layout.close(tab);
+                                        }
+                                    },
+                                    cx,
+                                );
+                                store.state.sessions.retain(|session| session.id != session_id);
+                            }
+                            cx.emit(Trouble(failure));
+                            if kept_session.is_some() {
+                                if let Some((kind, workspace, prompt)) = kept_prompt {
+                                    let _ = window.update(cx, |_, _, cx| {
+                                        let _ = shell.update(cx, |shell, _| {
+                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                        });
+                                    });
+                                }
+                            } else if let Some(again) = again.take() {
+                                again(cx);
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        });
     }
 
     /// The user has gone on to something else, and stays there.

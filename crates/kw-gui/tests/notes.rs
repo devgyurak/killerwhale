@@ -129,11 +129,11 @@ fn saves_note(request: &Request, text: &str) -> bool {
 }
 
 fn launches_note(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn starts_agent(request: &Request) -> bool {
-    matches!(request, Request::StartAgentWithNotes(_))
+    matches!(request, Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_))
 }
 
 fn asks_installed_in(request: &Request) -> bool {
@@ -150,7 +150,9 @@ fn sends_note(request: &Request) -> bool {
 
 fn first_launch_prompt(requests: &[Request]) -> Option<String> {
     requests.iter().find_map(|request| match request {
-        Request::StartAgent(new) | Request::StartAgentWithNotes(new) => new.prompt.clone(),
+        Request::StartAgent(new) | Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) => {
+            new.prompt.clone()
+        }
         _ => None,
     })
 }
@@ -162,10 +164,11 @@ fn agent_start_answers(
 ) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => {
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
             gate.lock().unwrap().recv().unwrap();
             Some(Ok(Reply::Session(new.clone())))
         }
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
 }
@@ -178,7 +181,10 @@ fn sending_and_starting_answers(
     match request {
         Request::PromptAgent { .. } | Request::ReviewAgent { .. } => held_prompt_answer(request, gate),
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
+            Some(Ok(Reply::Session(new.clone())))
+        }
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
 }
@@ -203,7 +209,10 @@ fn refuses_saving_note(request: &Request, text: &str) -> Option<Result<Reply, Fa
 fn starting_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
+            Some(Ok(Reply::Session(new.clone())))
+        }
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         other => standard_answers(other),
     }
 }
@@ -405,7 +414,7 @@ fn emptying_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + S
 }
 
 fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
-    matches!(request, Request::StartAgentWithNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
+    matches!(request, Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
 }
 
 const GAP: &str = "docs/gap.md";
@@ -1475,7 +1484,8 @@ fn start_folder_answers(request: &Request, asked: &WorkspaceId, new: &Session) -
             Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
         }
         Request::InstalledAgents => Some(Ok(Reply::Installed(Vec::new()))),
-        Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
 }
@@ -1485,7 +1495,8 @@ fn failed_after_start_answers(request: &Request, new: &Session) -> Option<Result
         Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
             Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
         }
-        Request::StartAgentWithNotes(_) => Some(Err(Failure {
+        Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => Some(Err(Failure {
             session: Some(Box::new(new.clone())),
             ..Failure::new(FailureKind::Conflict, "the notes were kept")
         })),
@@ -1523,7 +1534,7 @@ fn start_notes_prompts(desk: &Desk) -> Vec<String> {
     requests
         .iter()
         .filter_map(|request| match request {
-            Request::StartAgentWithNotes(new) => new.prompt.clone(),
+            Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) => new.prompt.clone(),
             _ => None,
         })
         .collect()
@@ -1561,6 +1572,70 @@ fn given_start_notes_failure_when_starting_again_then_the_typed_task_is_still_th
     // Then
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert!(prompts.iter().all(|prompt| prompt.contains("Do it")), "{prompts:?}");
+}
+
+fn held_delivery_answers(
+    request: &Request,
+    gate: &Mutex<std::sync::mpsc::Receiver<()>>,
+    new: &Session,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => {
+            gate.lock().unwrap().recv().unwrap();
+            Some(Ok(Reply::Done))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn given_started_agent_when_notes_are_not_delivered_yet_then_its_terminal_is_already_shown() {
+    // Given
+    let (gate, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    let mut desk = changed_with(
+        selected("ws_2"),
+        several(),
+        versions,
+        Arc::new(move |request| held_delivery_answers(request, &blocked, &new)),
+    );
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Once");
+    collect(&mut desk);
+    desk.settle();
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
+    desk.asked("the installed agents", |request| {
+        matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+    });
+    desk.settle();
+
+    // When
+    desk.press("enter", "enter");
+    desk.asked("the launch", |request| matches!(request, Request::StartAgentForNotes(_)));
+    desk.asked("the delivery", |request| matches!(request, Request::DeliverStartNotes { .. }));
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the new terminal tab", |cx| {
+        store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| {
+                layout
+                    .tabs()
+                    .any(|tab| tab.content == kw_core::layout::Content::Terminal(kw_core::id::SessionId::new("se_9")))
+            })
+        })
+    });
+    let still_running = desk.daemon.open_requests.load(Ordering::SeqCst) > 0;
+    gate.send(()).unwrap();
+    desk.settle();
+
+    // Then
+    assert!(still_running);
+    assert!(notes(&desk).is_empty());
 }
 
 #[test]

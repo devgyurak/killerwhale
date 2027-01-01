@@ -473,13 +473,16 @@ fn given_note_when_starting_an_agent_for_it_then_it_is_told_and_the_note_is_gone
 fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
+            Some(Ok(Reply::Session(new.clone())))
+        }
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
 }
 
 fn starts(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn says(request: &Request, wanted: &str) -> bool {
