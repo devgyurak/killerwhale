@@ -209,7 +209,7 @@ const PHP: &str = r#"
 const KOTLIN: &str = r#"
 (class_declaration (type_identifier) @name) @decl
 (object_declaration (type_identifier) @name) @decl
-(companion_object (type_identifier) @name) @decl
+(companion_object) @decl
 (function_declaration (simple_identifier) @name) @decl
 (property_declaration (variable_declaration (simple_identifier) @field)) @decl
 (class_parameter (binding_pattern_kind) (simple_identifier) @field) @decl
@@ -932,6 +932,23 @@ fn collect(
                 _ => {}
             }
         }
+        let mut forced_name = None;
+        if language == Language::Kotlin
+            && name_capture.is_none()
+            && let Some(decl_node) = decl.filter(|decl| decl.kind() == "companion_object")
+        {
+            let mut cursor = decl_node.walk();
+            let name_node = decl_node.children(&mut cursor).find(|child| child.kind() == "type_identifier");
+            match name_node {
+                Some(name_node) => name_capture = Some((name_node, false)),
+                None => {
+                    name_capture = Some((decl_node, false));
+                    let mut companion = String::from("companion");
+                    companion.replace_range(..1, "C");
+                    forced_name = Some(companion);
+                }
+            }
+        }
         if let Some((assignment, is_field)) = python {
             let mut current = Some(assignment);
             while let Some(decl) = current {
@@ -985,6 +1002,12 @@ fn collect(
         {
             continue;
         }
+        if language == Language::Rust
+            && matches!(decl.kind(), "const_item" | "static_item")
+            && ancestor(decl, &["function_item", "block"]).is_some()
+        {
+            continue;
+        }
         if language == Language::Cpp
             && decl.kind() == "declaration"
             && !matches!(decl.parent().map(|parent| parent.kind()), Some("translation_unit" | "declaration_list"))
@@ -996,7 +1019,7 @@ fn collect(
             (Language::Swift, "property_declaration") => swift_member_property(decl),
             _ => is_field,
         };
-        let name = text_of(rope, node.byte_range());
+        let name = forced_name.unwrap_or_else(|| text_of(rope, node.byte_range()));
         record_found(
             language,
             decl,
@@ -1642,7 +1665,10 @@ fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) 
         return decl.start_byte()..php_namespace_end(decl, rope_len);
     }
     if language == Language::Python && decl.kind() == "assignment" {
-        return node.byte_range();
+        let many = decl.child_by_field_name("left").is_some_and(|left| python_targets(left).len() > 1);
+        let chained = decl.child_by_field_name("right").is_some_and(|right| right.kind() == "assignment")
+            || decl.parent().is_some_and(|parent| parent.kind() == "assignment");
+        return if many || chained { node.byte_range() } else { decl.byte_range() };
     }
     if matches!(language, Language::TypeScript | Language::Tsx | Language::JavaScript)
         && decl.kind() == "variable_declarator"
@@ -1668,10 +1694,16 @@ fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) 
     }
     if language == Language::Cpp && decl.kind() == "function_declarator" {
         let holder = owner(language, decl);
-        if matches!(holder.kind(), "function_definition" | "template_declaration") {
+        if holder.kind() == "function_definition" {
             return holder.byte_range();
         }
-        return decl.byte_range();
+        let mut cursor = holder.walk();
+        let many = holder
+            .children_by_field_name("declarator", &mut cursor)
+            .filter(|child| child.kind().contains("function_declarator"))
+            .count()
+            > 1;
+        return if many { decl.byte_range() } else { holder.byte_range() };
     }
     if language == Language::Go && matches!(decl.kind(), "field_declaration" | "var_spec" | "const_spec") {
         let mut cursor = decl.walk();
@@ -2031,7 +2063,7 @@ mod tests {
         let outline = outline_of("deep.js", &code);
 
         // Then
-        assert!(outline.symbols.len() >= 500);
+        assert_eq!((outline.symbols.len(), outline.omitted), (500, 300));
     }
 
     fn replacement(code: &str, old: &str, new: &str) -> (Vec<Edit>, Rope) {
@@ -2198,12 +2230,15 @@ mod tests {
         let (edits, text) = insertion(&code, code.len(), "// new\n");
 
         // When
-        let began = Instant::now();
+        let kept = text.clone();
         reader.changed(edits, text);
-        let spent = began.elapsed();
+        let stored = reader.feed.state.lock().unwrap();
+        let shared =
+            kept.chunks().next().map(|part| part.as_ptr()) == stored.text.chunks().next().map(|part| part.as_ptr());
+        drop(stored);
 
         // Then
-        assert!(spent < Duration::from_millis(100), "editing took {spent:?}");
+        assert!(shared);
     }
 
     #[test]
@@ -2888,6 +2923,10 @@ mod tests {
         let java_outline = outline_of("Box.java", java);
         let csharp = "class Box { int left, right; int count = 3; }\n";
         let csharp_outline = outline_of("Box.cs", csharp);
+        let cpp_proto = "class W { void draw(); int x; };\nvoid foo();\n";
+        let cpp_proto_outline = outline_of("w.hpp", cpp_proto);
+        let python = "class Repo:\n    name = load()\nMAX = compute()\n";
+        let python_outline = outline_of("repo.py", python);
 
         // When / Then
         assert_eq!(breadcrumb_names(&cpp_outline, cpp.find("count").unwrap()), ["W", "count"]);
@@ -2901,5 +2940,39 @@ mod tests {
         assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("left").unwrap()), ["Box", "left"]);
         assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("right").unwrap()), ["Box", "right"]);
         assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("3").unwrap()), ["Box", "count"]);
+        assert_eq!(breadcrumb_names(&cpp_proto_outline, cpp_proto.find("void").unwrap()), ["W", "draw"]);
+        assert_eq!(breadcrumb_names(&cpp_proto_outline, cpp_proto.rfind("void").unwrap()), ["foo"]);
+        assert_eq!(breadcrumb_names(&python_outline, python.find("load").unwrap()), ["Repo", "name"]);
+        assert_eq!(breadcrumb_names(&python_outline, python.find("compute").unwrap()), ["MAX"]);
+    }
+
+    #[test]
+    fn given_rust_local_constants_and_statics_when_reading_then_only_top_level_and_associated_ones_are_listed() {
+        // Given
+        let code = "const TOP: i32 = 1;\nstatic GLOBAL: i32 = 2;\nfn f() { const LOCAL: i32 = 1; static LOCAL2: i32 = 2; }\nstruct S;\nimpl S { const ASSOC: i32 = 3; }\n";
+
+        // When
+        let outline = outline_of("lib.rs", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["TOP:Constant", "GLOBAL:Constant", "f:Function", "S:Struct", "impl S:Module", " ASSOC:Constant",]
+        );
+    }
+
+    #[test]
+    fn given_kotlin_named_and_unnamed_companion_objects_when_reading_then_both_are_listed() {
+        // Given
+        let code = "class Foo {\n    companion object {\n        fun create() {}\n    }\n}\nclass Bar {\n    companion object Factory {\n        fun make() {}\n    }\n}\n";
+
+        // When
+        let outline = outline_of("Companions.kt", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["Foo:Class", " Companion:Class", "  create:Method", "Bar:Class", " Factory:Class", "  make:Method",]
+        );
     }
 }

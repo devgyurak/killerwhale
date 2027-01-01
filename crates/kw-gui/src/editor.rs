@@ -215,6 +215,8 @@ pub struct FileView {
     /// The cursor the preview has followed.
     followed: usize,
     outline: OutlineState,
+    /// The view itself is replacing the text, so a waiting outline jump is kept.
+    replacing: bool,
     _events: [Subscription; 3],
 }
 
@@ -313,6 +315,7 @@ impl FileView {
             wanted: None,
             followed: 0,
             outline: OutlineState::default(),
+            replacing: false,
             _events: [news, advice, end],
         };
         if let Some(draft) = draft {
@@ -419,8 +422,10 @@ impl FileView {
 
     fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some((_, text)) = event.edits().last() else { return };
-        // The user has begun writing somewhere else; a jump that waited for this text is no longer wanted.
-        self.outline.pending = None;
+        if !self.replacing {
+            // The user has begun writing somewhere else; a jump that waited for this text is no longer wanted.
+            self.outline.pending = None;
+        }
         let Some(reader) = &self.outline.reader else { return };
         let edits: Vec<Edit> = event.edits().iter().map(|(edit, _)| Edit::from_input(edit)).collect();
         self.outline.version = self.outline.version.saturating_add(1);
@@ -735,7 +740,9 @@ impl FileView {
             open.shows_lossy = open.buffer.is_lossy;
             // The editor takes no text while it is only for reading, not even ours.
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
+            self.replacing = true;
             replace(&open.editor, &text, window, cx);
+            self.replacing = false;
             open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
             self.refresh_preview(cx);
             self.consult(cx);
@@ -1075,7 +1082,9 @@ impl FileView {
                 (Shown::Text(open), Ok(Ok(edits))) => {
                     let editor = open.editor.clone();
                     if *editor.read(cx).text() == text && !edits.is_empty() {
+                        view.replacing = true;
                         replace(&editor, &formatted(&text, edits), window, cx);
+                        view.replacing = false;
                         view.edited(cx);
                     }
                 }

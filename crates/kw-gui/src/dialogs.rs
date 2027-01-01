@@ -408,15 +408,19 @@ fn outline_remark(
     found_empty: bool,
     has_query: bool,
 ) -> Option<&'static str> {
-    match (status, outline) {
-        (OutlineStatus::Unsupported, _) => Some(t!("This language has no outline.")),
-        (OutlineStatus::Pending, None) => Some(t!("Looking for declarations\u{2026}")),
-        (OutlineStatus::Timeout, _) => Some(t!("The outline took too long to read, so it is not shown.")),
-        (OutlineStatus::Unavailable, _) => Some(t!("The outline of this file cannot be read.")),
-        (_, Some(outline)) if outline.symbols.is_empty() => Some(t!("No declarations in this file")),
-        (_, Some(_)) if found_empty && has_query => Some(t!("No matching declarations")),
-        (_, Some(_)) if found_empty => Some(t!("No declarations in this file")),
-        _ => None,
+    match status {
+        OutlineStatus::Unsupported => Some(t!("This language has no outline.")),
+        OutlineStatus::Pending if outline.is_none_or(|outline| outline.symbols.is_empty()) => {
+            Some(t!("Looking for declarations\u{2026}"))
+        }
+        OutlineStatus::Timeout => Some(t!("The outline took too long to read, so it is not shown.")),
+        OutlineStatus::Unavailable => Some(t!("The outline of this file cannot be read.")),
+        _ => match outline {
+            Some(outline) if outline.symbols.is_empty() => Some(t!("No declarations in this file")),
+            Some(_) if found_empty && has_query => Some(t!("No matching declarations")),
+            Some(_) if found_empty => Some(t!("No declarations in this file")),
+            _ => None,
+        },
     }
 }
 
@@ -424,7 +428,7 @@ fn outline_choice(
     outline: &Outline,
     found: &[usize],
     previous: Option<&Identity>,
-    had_outline: bool,
+    had_choices: bool,
 ) -> (Option<usize>, Option<Identity>) {
     if let Some(identity) = previous {
         let Some(index) = outline.find_after_change(identity) else {
@@ -435,7 +439,7 @@ fn outline_choice(
         };
         return (Some(at), outline.identity(index));
     }
-    if !had_outline && let Some(&index) = found.first() {
+    if !had_choices && let Some(&index) = found.first() {
         return (Some(0), outline.identity(index));
     }
     (None, None)
@@ -814,7 +818,7 @@ impl Shell {
                 return;
             }
             let previous = dialog.choice.clone();
-            let had_outline = dialog.outline.is_some();
+            let had_choices = !dialog.found.is_empty();
             let mut changed = dialog.status != status;
             dialog.status = status;
             if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
@@ -838,7 +842,7 @@ impl Shell {
                 let (at, choice) = dialog
                     .outline
                     .as_deref()
-                    .map(|outline| outline_choice(outline, &dialog.found, previous.as_ref(), had_outline))
+                    .map(|outline| outline_choice(outline, &dialog.found, previous.as_ref(), had_choices))
                     .unwrap_or((None, None));
                 dialog.at = at;
                 dialog.choice = choice;
@@ -2051,6 +2055,7 @@ mod tests {
 
         // When
         let pending = outline_remark(OutlineStatus::Pending, None, true, false);
+        let pending_empty = outline_remark(OutlineStatus::Pending, Some(&empty), true, false);
         let timeout = outline_remark(OutlineStatus::Timeout, Some(&empty), true, false);
         let unavailable = outline_remark(OutlineStatus::Unavailable, Some(&empty), true, false);
         let no_declarations = outline_remark(OutlineStatus::Ready, Some(&empty), true, false);
@@ -2058,6 +2063,7 @@ mod tests {
 
         // Then
         assert_eq!(pending, Some("Looking for declarations\u{2026}"));
+        assert_eq!(pending_empty, Some("Looking for declarations\u{2026}"));
         assert_eq!(timeout, Some("The outline took too long to read, so it is not shown."));
         assert_eq!(unavailable, Some("The outline of this file cannot be read."));
         assert_eq!(no_declarations, Some("No declarations in this file"));
