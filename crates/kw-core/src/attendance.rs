@@ -211,7 +211,7 @@ impl Going {
     }
 
     /// Entries that were opened or left behind as over, not merely skipped for this walk.
-    pub fn opened(&self) -> impl Iterator<Item = &Entry> {
+    pub fn handled(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .iter()
             .enumerate()
@@ -476,13 +476,9 @@ impl Attendance {
                     return;
                 }
                 if going.is_finished() {
-                    self.carry(saved.told, saved.told_unknown);
-                    self.ensure_home(now);
-                    if is_front {
-                        self.presence.arrived(now);
-                    }
-                    let done: Vec<Event> = going
-                        .opened()
+                    let handled: Vec<Entry> = going.handled().cloned().collect();
+                    let done: Vec<Event> = handled
+                        .iter()
                         .filter_map(|entry| match entry {
                             Entry::Event(event) => Some(
                                 events
@@ -499,15 +495,46 @@ impl Attendance {
                             self.known.push(event);
                         }
                     }
+                    let is_handled = |event: &Event| {
+                        handled.iter().any(|entry| match entry {
+                            Entry::Event(own) => {
+                                own.same_result(event)
+                                    || matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
+                                        && own.subject == event.subject
+                                        && own.at >= event.at
+                            }
+                            Entry::Unknown(_) => false,
+                        })
+                    };
+                    let told = saved.told.into_iter().filter(|event| !is_handled(event)).collect();
+                    let unknown: Vec<WorkspaceId> = handled
+                        .iter()
+                        .filter_map(|entry| match entry {
+                            Entry::Unknown(workspace) => Some(workspace.clone()),
+                            Entry::Event(_) => None,
+                        })
+                        .collect();
+                    let told_unknown = saved.told_unknown.into_iter().filter(|id| !unknown.contains(id)).collect();
+                    self.carry(told, told_unknown);
+                    self.ensure_home(now);
+                    if is_front {
+                        self.presence.arrived(now);
+                    }
                     return;
                 }
                 let in_snapshot = |event: &Event| {
                     going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own.same_result(event)))
                 };
+                let superseded = |event: &Event| {
+                    matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
+                        && going.entries().iter().any(|entry| {
+                            matches!(entry, Entry::Event(own) if own.subject == event.subject && own.at >= event.at)
+                        })
+                };
                 let carried: Vec<_> = saved
                     .told
                     .into_iter()
-                    .filter(|event| !Self::has_same(&self.known, event) && !in_snapshot(event))
+                    .filter(|event| !Self::has_same(&self.known, event) && !in_snapshot(event) && !superseded(event))
                     .map(Entry::Event)
                     .collect();
                 let carried_unknown: Vec<_> = saved
@@ -522,7 +549,7 @@ impl Attendance {
                 going.extend(carried_unknown);
                 going.extend_late(extra);
                 let done: Vec<Event> = going
-                    .opened()
+                    .handled()
                     .filter_map(|entry| match entry {
                         Entry::Event(event) => Some(
                             events
@@ -912,12 +939,24 @@ impl Attendance {
 
     /// Adds events that are shown in an active walk to its saved steps before the daemon can replace them.
     pub fn keep_walk(&mut self, events: &[Event]) -> bool {
-        if self.reminder.going.is_none() {
+        let Some(before) = self.reminder.going.as_ref().map(|going| going.entries().to_vec()) else {
             return false;
-        }
+        };
         let extra: Vec<Entry> = self.unread(events).into_iter().map(Entry::Event).collect();
-        let Some(going) = &mut self.reminder.going else { return false };
-        going.extend_late(extra)
+        let changed = self.reminder.going.as_mut().is_some_and(|going| going.extend_late(extra));
+        if changed {
+            let after = self.reminder.going.as_ref().map(|going| going.entries()).unwrap_or(&[]);
+            let removed: Vec<Event> = before
+                .iter()
+                .filter(|old| !after.iter().any(|new| new.same(old)))
+                .filter_map(|entry| match entry {
+                    Entry::Event(event) => Some(event.clone()),
+                    Entry::Unknown(_) => None,
+                })
+                .collect();
+            self.reminder.told.retain(|own| !removed.iter().any(|old| Self::is_same(own, old)));
+        }
+        changed
     }
 
     /// Adds an unknown pull request that the walk has just shown to its saved steps.
@@ -931,18 +970,28 @@ impl Attendance {
         true
     }
 
-    /// GitHub has answered about a worktree. Tells whether an unknown step of the walk was done.
+    /// GitHub has answered about a worktree. Tells whether a walk step or saved unknown entry changed.
     pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) -> bool {
         if let Some(home) = &mut self.home {
             home.heard.entry(workspace.clone()).or_insert(now);
         }
-        let Some(going) = &mut self.reminder.going else { return false };
+        let mut changed = false;
         let entry = Entry::Unknown(workspace.clone());
-        if !going.left().any(|own| own.same(&entry)) {
-            return false;
+        if let Some(going) = &mut self.reminder.going
+            && going.left().any(|own| own.same(&entry))
+        {
+            going.went_to(&entry);
+            changed = true;
         }
-        going.went_to(&entry);
-        true
+        if self.reminder.stage != Stage::PutOff {
+            let before = self.reminder.told_unknown.len();
+            self.reminder.told_unknown.retain(|id| id != workspace);
+            if self.reminder.told_unknown.len() != before {
+                changed = true;
+                self.settle_put_off();
+            }
+        }
+        changed
     }
 
     /// The daemon may not have heard what was told last.
@@ -2344,5 +2393,72 @@ mod tests {
 
         // Then
         assert_eq!(opened.news(std::slice::from_ref(&old)), [old]);
+    }
+    #[test]
+    fn given_finished_walk_with_replaced_agent_event_when_restored_then_old_told_does_not_return() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+        user.begin_going(vec![Entry::Event(old.clone())]);
+        user.keep_walk(std::slice::from_ref(&newer));
+        user.look_at_event(&newer, std::slice::from_ref(&newer));
+        let saved = user.reminder().clone();
+
+        // When
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.news(&[])), (Stage::Card, Vec::new()));
+    }
+
+    #[test]
+    fn given_finished_walk_with_answered_unknown_pull_when_restored_then_it_does_not_return() {
+        // Given
+        let pull = WorkspaceId::new("ws_2");
+        let mut user = back();
+        user.put_off(&[], std::slice::from_ref(&pull));
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+        user.begin_going(vec![Entry::Unknown(pull.clone())]);
+        assert!(user.hear(&pull, 41 * MINUTE));
+        let saved = user.reminder().clone();
+
+        // When
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        assert_eq!((opened.stage(), opened.put_off_unknown()), (Stage::Card, &[][..]));
+    }
+
+    #[test]
+    fn given_unfinished_walk_with_superseded_told_when_restored_then_only_newer_step_stays() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let saved = Reminder {
+            stage: Stage::Line,
+            told: vec![old],
+            going: Some(Going::new(vec![Entry::Event(newer.clone())])),
+            ..Reminder::default()
+        };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, std::slice::from_ref(&newer), 31 * MINUTE);
+
+        // Then
+        assert_eq!(opened.going().unwrap().entries(), [Entry::Event(newer)]);
     }
 }
