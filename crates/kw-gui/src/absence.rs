@@ -675,7 +675,11 @@ impl Shell {
         }
         let rows = self.rows_now(cx);
         if going.is_over() {
+            let over = going.current().cloned().map(|entry| self.live_entry(&entry, cx));
             self.store.update(cx, |store, cx| {
+                if let Some(Entry::Event(event)) = &over {
+                    store.attendance.note_over(event);
+                }
                 if let Some(going) = store.attendance.going_mut() {
                     going.advance();
                 }

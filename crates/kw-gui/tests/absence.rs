@@ -2600,9 +2600,16 @@ fn given_saved_completion_from_removed_worktree_when_terminal_remains_then_it_op
     desk.settle();
 
     // When
+    let line = words(&desk);
+    desk.does(ShowNews);
+    let rows = listed(&desk);
+    desk.press("escape", "escape");
+    desk.settle();
     next(&mut desk);
 
     // Then
+    assert_eq!(line.as_deref(), Some("1 of 1 · Claude Code is done · checkout"));
+    assert_eq!(rows, [("Claude Code is done".to_owned(), "shop / checkout".to_owned())]);
     assert_eq!(desk.selected(), "ws_3");
     assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_3"))));
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));

@@ -417,6 +417,15 @@ impl Attendance {
                         self.known.push(event);
                     }
                 }
+                if going.is_over()
+                    && let Some(Entry::Event(event)) = going.current()
+                {
+                    let event =
+                        events.iter().find(|live| Self::is_same(live, event)).cloned().unwrap_or_else(|| event.clone());
+                    if !Self::has_same(&self.known, &event) {
+                        self.known.push(event);
+                    }
+                }
                 self.reminder.stage = Stage::Line;
                 self.reminder.going = Some(going);
                 self.reminder.told = Vec::new();
@@ -1850,5 +1859,24 @@ mod tests {
 
         // Then
         assert_eq!((first, second, user.going().map(|going| going.left().count())), (true, false, Some(1)));
+    }
+    #[test]
+    fn given_saved_walk_with_an_over_entry_when_restored_then_it_is_handled() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut going = Going::new(vec![Entry::Event(event.clone())]);
+        going.mark_over();
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+
+        // When
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&event), 31 * MINUTE);
+        let unread = opened.unread(std::slice::from_ref(&event));
+        opened.put_off(std::slice::from_ref(&event), &[]);
+
+        // Then
+        assert_eq!((unread, opened.stage()), (Vec::new(), Stage::Idle));
     }
 }
