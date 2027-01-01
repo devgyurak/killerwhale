@@ -501,6 +501,15 @@ impl FileView {
             cx.notify();
             return;
         }
+        let unique_before =
+            self.outline_snapshot().is_none_or(|(_, _, outline)| outline.find_after_change(&identity).is_some());
+        if !unique_before {
+            self.outline.pending = None;
+            cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
         if self.outline.language.is_none() {
             window.focus(&self.focus_handle(cx), cx);
             cx.notify();
@@ -1637,7 +1646,7 @@ impl FileView {
             return Some(row(cx).into_any_element());
         };
         let offset = match &self.shown {
-            Shown::Text(open) => open.editor.read(cx).selected_range().start,
+            Shown::Text(open) => open.editor.read(cx).cursor(),
             _ => 0,
         };
         let from = self.outline_snapshot().map(|(generation, version, _)| (generation, version));

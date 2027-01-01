@@ -909,14 +909,22 @@ impl Shell {
             let row = div().px(dp(14.0)).py(dp(6.0)).text_size(theme::SMALL).text_color(palette.dim);
             row.child(tn!(count, "{count} more declaration is not shown", "{count} more declarations are not shown"))
         });
+        let workspace = dialog.workspace.clone();
+        let path = dialog.path.clone();
+        let from = (dialog.snapshot_generation, dialog.snapshot_version);
         let list = dialog.outline.clone().filter(|_| !dialog.found.is_empty()).map(|outline| {
             let shell = cx.entity();
             let found: Arc<[usize]> = dialog.found.clone().into();
             let chosen = dialog.at;
             let count = found.len().min(14);
+            let (workspace, path) = (workspace.clone(), path.clone());
             let list = uniform_list("outline", found.len(), move |range, _, cx| {
                 shell.update(cx, |shell, cx| {
-                    range.map(|at| shell.outline_row(&outline, &found, at, chosen, has_query, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|at| {
+                            shell.outline_row(&outline, &found, at, chosen, has_query, &workspace, &path, from, cx)
+                        })
+                        .collect::<Vec<_>>()
                 })
             });
             list.track_scroll(&dialog.scroll).h(dp(ENTRY * count as f32))
@@ -932,6 +940,7 @@ impl Shell {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one rendered row carries the dialog and its declaration")]
     fn outline_row(
         &self,
         outline: &Outline,
@@ -939,11 +948,16 @@ impl Shell {
         at: usize,
         chosen: Option<usize>,
         has_query: bool,
+        workspace: &WorkspaceId,
+        file: &Path,
+        from: (u64, u64),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::get(cx);
         let Some(&index) = found.get(at) else { return div().into_any_element() };
         let Some(symbol) = outline.symbols.get(index) else { return div().into_any_element() };
+        let Some(identity) = outline.identity(index) else { return div().into_any_element() };
+        let (workspace, file) = (workspace.clone(), file.to_path_buf());
         let depth = u16::try_from(symbol.depth.min(10)).unwrap_or(10);
         let indent = f32::from(depth) * 12.0;
         let path = outline
@@ -985,12 +999,27 @@ impl Shell {
                     .child(if has_query { path } else { String::new() }),
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
-                if let Some(Modal::Outline(dialog)) = &mut shell.modal {
-                    dialog.choose_row(Some(at));
-                }
-                shell.accept(window, cx);
+                shell.accept_outline(workspace.clone(), file.clone(), identity.clone(), from, window, cx);
             }));
         row.into_any_element()
+    }
+
+    fn accept_outline(
+        &mut self,
+        workspace: WorkspaceId,
+        path: PathBuf,
+        identity: Identity,
+        from: (u64, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = None;
+        let Some(view) = self.view_ready(&workspace, &path, cx).cloned() else {
+            self.focus_tab(window, cx);
+            return;
+        };
+        view.update(cx, |view, cx| view.go_to_outline_identity_from(identity, Some(from), window, cx));
+        cx.notify();
     }
 
     /// Enter, or the button that does it.
@@ -1130,13 +1159,7 @@ impl Shell {
                 let Some(identity) = outline.identity(index) else { return };
                 let (workspace, path) = (dialog.workspace.clone(), dialog.path.clone());
                 let from = (dialog.snapshot_generation, dialog.snapshot_version);
-                self.modal = None;
-                let Some(view) = self.view_ready(&workspace, &path, cx).cloned() else {
-                    self.focus_tab(window, cx);
-                    return;
-                };
-                view.update(cx, |view, cx| view.go_to_outline_identity_from(identity, Some(from), window, cx));
-                cx.notify();
+                self.accept_outline(workspace, path, identity, from, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Look { .. }) => self.dismiss(window, cx),

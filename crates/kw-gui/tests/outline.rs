@@ -945,3 +945,67 @@ fn given_identical_declarations_on_one_line_when_text_before_them_changes_then_t
     assert_eq!(trouble(&shop.desk).as_deref(), Some("That declaration is not there any more"));
     assert_eq!(cursor(&shop.desk, &view), (0, 0));
 }
+
+fn ruby_twins_before_and_after() -> (String, String) {
+    let mut before = String::from("class C\n  def run()\n  end\nend\nclass C\n  def run()\n  end\nend\n");
+    let mut after = String::from("class C\n  def run()\n  end\nend\n");
+    for at in 0..60_000 {
+        let filler = format!("class F{at}\nend\n");
+        before.push_str(&filler);
+        after.push_str(&filler);
+    }
+    (before, after)
+}
+
+#[test]
+fn given_second_of_two_identical_methods_deleted_when_accepted_while_reading_then_the_first_is_not_chosen() {
+    // Given
+    let (before, after) = ruby_twins_before_and_after();
+    let mut shop = Shop::new(&[("src/lib.rb", &before)]);
+    let view = shop.open("src/lib.rb", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.desk.press("down", "down");
+    shop.disk.lock().unwrap().insert(PathBuf::from("src/lib.rb"), after);
+    let shell = shop.desk.shell();
+    shop.desk.cx.update(|cx| shell.update(cx, |shell, cx| shell.look_at_files(cx)));
+    wait_for(&mut shop.desk.cx, "the pending outline", |cx| {
+        view.read_with(cx, |view, _| view.outline_status() == OutlineStatus::Pending)
+    });
+
+    // When
+    shop.desk.press("enter", "enter");
+    wait_for(&mut shop.desk.cx, "the new outline", |cx| {
+        view.read_with(cx, |view, _| view.outline_status() == OutlineStatus::Ready)
+    });
+    shop.desk.settle();
+
+    // Then
+    assert_eq!(trouble(&shop.desk).as_deref(), Some("That declaration is not there any more"));
+    assert_eq!(cursor(&shop.desk, &view), (0, 0));
+}
+
+#[test]
+fn given_selection_ending_inside_the_second_method_when_showing_the_crumb_then_it_uses_the_caret_method() {
+    // Given
+    let mut shop = Shop::new(&[("src/Login.java", CODE)]);
+    let view = shop.open("src/Login.java", Some(Goal { line: 3, part: Some((9, 9)) }));
+    shop.wait_ready(&view);
+    let expected = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-crumb-caret-expected");
+    let expected_row = crumb_text_row(&expected);
+    let expected_span = crumb_text_span(&expected, expected_row);
+    let start = CODE.find("redirect").unwrap() + 2;
+    let end = CODE.find("save").unwrap() + 2;
+    let editor = view.read_with(&shop.desk.cx, |view, _| view.editor().unwrap().clone());
+
+    // When
+    shop.desk.cx.update(|cx| editor.update(cx, |editor, cx| editor.set_selected_range(start..end, cx)));
+    shop.desk.cx.run_until_parked();
+    let selected = shot(&mut shop.desk.cx, shop.desk.window.into(), "outline-crumb-selection");
+
+    // Then
+    let selected_row = crumb_text_row(&selected);
+    let selected_span = crumb_text_span(&selected, selected_row);
+    assert_eq!(selected_span, expected_span);
+}

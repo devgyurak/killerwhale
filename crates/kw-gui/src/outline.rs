@@ -1133,12 +1133,13 @@ fn collect(
                             name,
                             is_field,
                             rope,
+                            limit,
                             &mut seen,
                             &mut found,
                             &mut primary_count,
                             &mut field_count,
                             &mut omitted,
-                        );
+                        )?;
                     }
                 }
                 current = decl.child_by_field_name("right").filter(|right| right.kind() == "assignment");
@@ -1214,12 +1215,13 @@ fn collect(
             name,
             is_field,
             rope,
+            limit,
             &mut seen,
             &mut found,
             &mut primary_count,
             &mut field_count,
             &mut omitted,
-        );
+        )?;
     }
     drop(matches);
     if let Some(why) = limit.reason() {
@@ -1254,23 +1256,24 @@ fn record_found(
     mut name: String,
     is_field: bool,
     rope: &Rope,
+    limit: &Limit<'_>,
     seen: &mut HashSet<(usize, usize)>,
     found: &mut Vec<Found>,
     primary_count: &mut usize,
     field_count: &mut usize,
     omitted: &mut usize,
-) {
+) -> Result<(), Stuck> {
     let range = node.byte_range();
     if !seen.insert((range.start, range.end)) {
-        return;
+        return Ok(());
     }
     let full = if is_field { *field_count >= core_outline::MOST } else { *primary_count >= core_outline::MOST };
     if full {
         *omitted += 1;
-        return;
+        return Ok(());
     }
     if name.is_empty() {
-        return;
+        return Ok(());
     }
     if decl.kind() == "destructor_declaration" && !name.starts_with('~') {
         name = format!("~{name}");
@@ -1296,9 +1299,9 @@ fn record_found(
         shown.push_str(&name);
         name = shown;
     }
-    let (kind, is_field) = classify(language, decl, is_field, rope);
+    let (kind, is_field) = classify(language, decl, is_field, rope, &name);
     let span = span_of(language, decl, node, rope.len());
-    let signature = signature_of(rope, decl);
+    let signature = signature_of(language, rope, decl, limit)?;
     let position = rope.offset_to_position(node.start_byte());
     let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
     if is_field {
@@ -1317,6 +1320,7 @@ fn record_found(
         at: node.start_byte(),
         is_field,
     });
+    Ok(())
 }
 
 fn text_of(rope: &Rope, range: Range<usize>) -> String {
@@ -1369,7 +1373,7 @@ fn inside_body(node: Node<'_>) -> bool {
     false
 }
 
-fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope) -> (Kind, bool) {
+fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope, name: &str) -> (Kind, bool) {
     if is_field {
         let kind = match language {
             Language::Kotlin if decl.kind() == "enum_entry" => Kind::Constant,
@@ -1381,7 +1385,7 @@ fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope) -> 
     }
     let kind = match language {
         Language::TypeScript | Language::Tsx | Language::JavaScript => classify_script(decl, rope),
-        Language::Python => classify_python(decl, rope),
+        Language::Python => classify_python(decl, name),
         Language::Go => classify_go(decl),
         Language::Rust => classify_rust(decl),
         Language::Java => classify_java(decl),
@@ -1497,25 +1501,30 @@ fn heading_end(decl: Node<'_>) -> usize {
 
 /// A fingerprint of the declaration's heading with whitespace between tokens made one, without its body or
 /// initializer. Whitespace inside string, character, and other literal tokens stays part of the fingerprint.
-fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
-    let start = decl.start_byte();
-    let end = if decl.kind() == "variable_declarator" {
-        decl.child_by_field_name("value")
-            .filter(|value| {
-                let kind = value.kind();
-                kind.contains("function") || kind.contains("arrow") || kind.contains("class")
-            })
-            .map(heading_end)
-            .unwrap_or_else(|| heading_end(decl))
-    } else {
-        heading_end(decl)
-    }
-    .min(rope.len());
+fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'_>) -> Result<String, Stuck> {
+    let (root, start, end) =
+        if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
+            let holder = owner(language, decl);
+            (holder, holder.start_byte(), decl.end_byte().min(rope.len()))
+        } else if decl.kind() == "variable_declarator" {
+            let end = decl
+                .child_by_field_name("value")
+                .filter(|value| {
+                    let kind = value.kind();
+                    kind.contains("function") || kind.contains("arrow") || kind.contains("class")
+                })
+                .map(heading_end)
+                .unwrap_or_else(|| heading_end(decl))
+                .min(rope.len());
+            (decl, decl.start_byte(), end)
+        } else {
+            (decl, decl.start_byte(), heading_end(decl).min(rope.len()))
+        };
     if start >= end {
-        return String::new();
+        return Ok(String::new());
     }
     let mut literals = Vec::new();
-    literal_ranges(decl, start, end, &mut literals);
+    literal_ranges(root, start, end, limit, &mut literals)?;
     let mut signer = Signer::new();
     let mut cursor = start;
     for range in literals {
@@ -1534,24 +1543,45 @@ fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
     for letter in rope.slice(cursor..end).chars() {
         signer.ordinary(letter);
     }
-    format!("{:016x}", signer.hash)
+    if let Some(why) = limit.reason() {
+        return Err(why);
+    }
+    Ok(format!("{:016x}", signer.hash))
 }
 
-fn literal_ranges(node: Node<'_>, start: usize, end: usize, out: &mut Vec<Range<usize>>) {
-    if node.end_byte() <= start || node.start_byte() >= end {
-        return;
+fn literal_ranges(
+    node: Node<'_>,
+    start: usize,
+    end: usize,
+    limit: &Limit<'_>,
+    out: &mut Vec<Range<usize>>,
+) -> Result<(), Stuck> {
+    let mut stack = vec![node];
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        if visited & 0x3ff == 0
+            && let Some(why) = limit.reason()
+        {
+            return Err(why);
+        }
+        visited = visited.wrapping_add(1);
+        if node.end_byte() <= start || node.start_byte() >= end {
+            continue;
+        }
+        let kind = node.kind();
+        let is_literal =
+            kind.contains("string") || kind.contains("char") || kind.contains("regex") || kind.contains("heredoc");
+        if is_literal {
+            out.push(node.start_byte().max(start)..node.end_byte().min(end));
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
     }
-    let kind = node.kind();
-    let is_literal =
-        kind.contains("string") || kind.contains("char") || kind.contains("regex") || kind.contains("heredoc");
-    if is_literal {
-        out.push(node.start_byte().max(start)..node.end_byte().min(end));
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        literal_ranges(child, start, end, out);
-    }
+    Ok(())
 }
 
 struct Signer {
@@ -1607,7 +1637,7 @@ fn is_overload_signature(decl: Node<'_>) -> bool {
     decl.kind() == "function_signature" && ancestor(decl, &["ambient_declaration"]).is_none()
 }
 
-fn classify_python(decl: Node<'_>, rope: &Rope) -> Kind {
+fn classify_python(decl: Node<'_>, name: &str) -> Kind {
     match decl.kind() {
         "class_definition" => Kind::Class,
         "function_definition" => {
@@ -1635,7 +1665,6 @@ fn classify_python(decl: Node<'_>, rope: &Rope) -> Kind {
             if in_class {
                 Kind::Property
             } else {
-                let name = decl.child_by_field_name("left").map(|left| node_text(rope, left)).unwrap_or_default();
                 let is_constant =
                     name.chars().any(char::is_alphabetic) && !name.chars().any(|letter| letter.is_lowercase());
                 if is_constant { Kind::Constant } else { Kind::Variable }
@@ -3445,5 +3474,65 @@ mod tests {
             names(&outline),
             ["A:Constant", "B:Constant", "C:Constant", "D:Constant", "E:Variable", "S:Struct", " x:Property",]
         );
+    }
+
+    #[test]
+    fn given_deep_expression_inside_signature_when_reading_then_it_does_not_overflow() {
+        // Given
+        let expression = "1 + ".repeat(100_000) + "1";
+        let code = format!("fn run(x: [u8; {expression}]) {{}}\n");
+
+        // When
+        let outline = outline_of("deep_signature.rs", &code);
+
+        // Then
+        assert_eq!(names(&outline), ["run:Function"]);
+    }
+
+    #[test]
+    fn given_cpp_constrained_function_when_requires_clause_changes_then_identity_is_not_kept() {
+        // Given
+        let before = outline_of("constraint.hpp", "template<class T> requires Integral<T> void run(T x) {}\n");
+        let wanted = before.identity(0).unwrap();
+        let after = outline_of("constraint.hpp", "template<class T> requires Floating<T> void run(T x) {}\n");
+        let moved = outline_of("constraint.hpp", "\ntemplate<class T> requires Integral<T> void run(T x) {}\n");
+
+        // When
+        let changed = after.find_after_change(&wanted);
+        let shifted = moved.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(names(&before), ["run:Function"]);
+        assert_eq!(changed, None);
+        assert_eq!(shifted, Some(0));
+    }
+
+    #[test]
+    fn given_python_mixed_case_tuple_assignment_when_reading_then_each_target_has_its_own_kind() {
+        // Given
+        let code = "MAX, name = 1, 2\n";
+
+        // When
+        let outline = outline_of("values.py", code);
+
+        // Then
+        assert_eq!(names(&outline), ["MAX:Constant", "name:Variable"]);
+    }
+
+    #[test]
+    fn given_cpp_constraint_with_string_literal_when_its_spacing_changes_then_identity_is_not_kept() {
+        // Given
+        let before =
+            outline_of("constraint.hpp", "template<class T> requires (sizeof(\"a  b\") == 4) void run(T x) {}\n");
+        let wanted = before.identity(0).unwrap();
+        let after =
+            outline_of("constraint.hpp", "template<class T> requires (sizeof(\"a b\") == 4) void run(T x) {}\n");
+
+        // When
+        let kept = after.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(names(&before), ["run:Function"]);
+        assert_eq!(kept, None);
     }
 }
