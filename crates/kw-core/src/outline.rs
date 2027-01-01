@@ -1,5 +1,6 @@
 //! The declarations of one file, nested as they are written, and ways to find one of them.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -97,6 +98,8 @@ pub struct Outline {
     pub omitted: usize,
     /// Some of the text could not be parsed, so something may be missing here.
     pub has_errors: bool,
+    /// Places of declarations whose identical twin was left out by the row limit.
+    pub hidden_twins: Vec<usize>,
 }
 
 /// Enough declarations to look through, and fields fill whatever the others leave.
@@ -212,7 +215,7 @@ impl Outline {
                 && symbol.signature == wanted.signature
                 && self.path_of(at) == wanted.path
             {
-                if found.is_some() {
+                if found.is_some() || self.hidden_twins.contains(&at) {
                     return None;
                 }
                 found = Some(at);
@@ -275,6 +278,15 @@ pub struct Found {
     pub is_field: bool,
 }
 
+/// What a declaration left out by the row limit would have been, for telling twins apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Hidden {
+    pub kind: Kind,
+    pub name: String,
+    pub signature: String,
+    pub path: Vec<(Kind, String)>,
+}
+
 /// Builds the nested outline from declarations that are in no special order. Keeps every declaration that is not a
 /// field first, so that many fields cannot push functions out.
 pub fn build(found: Vec<Found>, has_errors: bool) -> Outline {
@@ -283,17 +295,65 @@ pub fn build(found: Vec<Found>, has_errors: bool) -> Outline {
 
 /// Builds the outline when the parser already left some declarations out. `omitted` is how many, in addition to those
 /// cut here.
-pub fn build_counted(mut found: Vec<Found>, already_omitted: usize, has_errors: bool) -> Outline {
+pub fn build_counted(found: Vec<Found>, already_omitted: usize, has_errors: bool) -> Outline {
+    build_counted_with_hidden(found, Vec::new(), already_omitted, has_errors)
+}
+
+/// Builds the outline with the declarations left out by the row limit, so their visible twins stay ambiguous.
+pub fn build_counted_with_hidden(
+    mut found: Vec<Found>,
+    hidden: Vec<Hidden>,
+    already_omitted: usize,
+    has_errors: bool,
+) -> Outline {
     found.sort_by_key(|item| (item.span.start, item.span.end, item.at));
     let total = found.len();
     let (mut primary, mut fields): (Vec<_>, Vec<_>) = found.into_iter().partition(|item| !item.is_field);
     primary.truncate(MOST);
     let room = MOST - primary.len();
-    fields.truncate(room);
+    let dropped_fields = if fields.len() > room { fields.split_off(room) } else { Vec::new() };
     let omitted = already_omitted + total - primary.len() - fields.len();
     primary.extend(fields);
     primary.sort_by_key(|item| (item.span.start, item.span.end, item.at));
-    nested(primary, omitted, has_errors)
+    let mut outline = nested(primary, omitted, has_errors);
+    let mut hidden: HashSet<Hidden> = hidden.into_iter().collect();
+    for item in dropped_fields {
+        hidden.insert(Hidden {
+            kind: item.kind,
+            name: item.name,
+            signature: item.signature,
+            path: path_for_span(&outline.symbols, &item.span),
+        });
+    }
+    if !hidden.is_empty() {
+        outline.hidden_twins = outline
+            .symbols
+            .iter()
+            .enumerate()
+            .filter_map(|(at, symbol)| {
+                let key = Hidden {
+                    kind: symbol.kind,
+                    name: symbol.name.clone(),
+                    signature: symbol.signature.clone(),
+                    path: outline.path_of(at),
+                };
+                hidden.contains(&key).then_some(at)
+            })
+            .collect();
+    }
+    outline
+}
+
+fn path_for_span(symbols: &[Symbol], span: &Range<usize>) -> Vec<(Kind, String)> {
+    symbols
+        .iter()
+        .filter(|symbol| {
+            symbol.span.start <= span.start
+                && span.end <= symbol.span.end
+                && (symbol.span.start < span.start || span.end < symbol.span.end)
+        })
+        .map(|symbol| (symbol.kind, symbol.name.clone()))
+        .collect()
 }
 
 fn nested(kept: Vec<Found>, omitted: usize, has_errors: bool) -> Outline {
@@ -333,7 +393,7 @@ fn nested(kept: Vec<Found>, omitted: usize, has_errors: bool) -> Outline {
         });
         open.push((at, index));
     }
-    Outline { symbols, omitted, has_errors }
+    Outline { symbols, omitted, has_errors, hidden_twins: Vec::new() }
 }
 
 #[cfg(test)]
@@ -367,6 +427,7 @@ mod tests {
             ],
             omitted: 0,
             has_errors: false,
+            hidden_twins: Vec::new(),
         }
     }
 

@@ -946,10 +946,10 @@ fn given_identical_declarations_on_one_line_when_text_before_them_changes_then_t
     assert_eq!(cursor(&shop.desk, &view), (0, 0));
 }
 
-fn ruby_twins_before_and_after() -> (String, String) {
+fn ruby_twins_before_and_after(fillers: usize) -> (String, String) {
     let mut before = String::from("class C\n  def run()\n  end\nend\nclass C\n  def run()\n  end\nend\n");
     let mut after = String::from("class C\n  def run()\n  end\nend\n");
-    for at in 0..60_000 {
+    for at in 0..fillers {
         let filler = format!("class F{at}\nend\n");
         before.push_str(&filler);
         after.push_str(&filler);
@@ -960,7 +960,7 @@ fn ruby_twins_before_and_after() -> (String, String) {
 #[test]
 fn given_second_of_two_identical_methods_deleted_when_accepted_while_reading_then_the_first_is_not_chosen() {
     // Given
-    let (before, after) = ruby_twins_before_and_after();
+    let (before, after) = ruby_twins_before_and_after(60_000);
     let mut shop = Shop::new(&[("src/lib.rb", &before)]);
     let view = shop.open("src/lib.rb", None);
     shop.wait_ready(&view);

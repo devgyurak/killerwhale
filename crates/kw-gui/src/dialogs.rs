@@ -957,6 +957,7 @@ impl Shell {
         let Some(&index) = found.get(at) else { return div().into_any_element() };
         let Some(symbol) = outline.symbols.get(index) else { return div().into_any_element() };
         let Some(identity) = outline.identity(index) else { return div().into_any_element() };
+        let source_unique = outline.find_after_change(&identity).is_some();
         let (workspace, file) = (workspace.clone(), file.to_path_buf());
         let depth = u16::try_from(symbol.depth.min(10)).unwrap_or(10);
         let indent = f32::from(depth) * 12.0;
@@ -999,17 +1000,27 @@ impl Shell {
                     .child(if has_query { path } else { String::new() }),
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.accept_outline(workspace.clone(), file.clone(), identity.clone(), from, window, cx);
+                shell.accept_outline(
+                    workspace.clone(),
+                    file.clone(),
+                    identity.clone(),
+                    from,
+                    source_unique,
+                    window,
+                    cx,
+                );
             }));
         row.into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the chosen row carries its file, identity, source, and uniqueness")]
     fn accept_outline(
         &mut self,
         workspace: WorkspaceId,
         path: PathBuf,
         identity: Identity,
         from: (u64, u64),
+        source_unique: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1018,7 +1029,9 @@ impl Shell {
             self.focus_tab(window, cx);
             return;
         };
-        view.update(cx, |view, cx| view.go_to_outline_identity_from(identity, Some(from), window, cx));
+        view.update(cx, |view, cx| {
+            view.go_to_outline_identity_from(identity, Some(from), source_unique, window, cx);
+        });
         cx.notify();
     }
 
@@ -1159,7 +1172,8 @@ impl Shell {
                 let Some(identity) = outline.identity(index) else { return };
                 let (workspace, path) = (dialog.workspace.clone(), dialog.path.clone());
                 let from = (dialog.snapshot_generation, dialog.snapshot_version);
-                self.accept_outline(workspace, path, identity, from, window, cx);
+                let source_unique = outline.find_after_change(&identity).is_some();
+                self.accept_outline(workspace, path, identity, from, source_unique, window, cx);
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),
             Some(Modal::Look { .. }) => self.dismiss(window, cx),

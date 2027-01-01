@@ -3,7 +3,7 @@
 //! The editor keeps its own syntax tree inside the library and does not hand it out. This module reads the text again
 //! with a parser of its own, on another thread, using the guarded grammars of [`crate::syntax`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -212,9 +212,9 @@ const RUBY: &str = r#"
 (method name: [(identifier) (operator) (setter)] @name) @decl
 (singleton_method name: [(identifier) (operator) (setter)] @name) @decl
 (class name: (constant) @name) @decl
-(class name: (scope_resolution name: (constant) @name)) @decl
+(class name: (scope_resolution) @name) @decl
 (module name: (constant) @name) @decl
-(module name: (scope_resolution name: (constant) @name)) @decl
+(module name: (scope_resolution) @name) @decl
 (assignment left: (constant) @name) @decl
 "#;
 
@@ -734,8 +734,8 @@ fn parse_cpp(
 }
 
 fn extract(language: Language, query: &Query, tree: &Tree, text: &Rope, limit: &Limit<'_>) -> Result<Outline, Stuck> {
-    let (found, omitted) = collect(language, query, tree.root_node(), text, limit)?;
-    Ok(core_outline::build_counted(found, omitted, tree.root_node().has_error()))
+    let (found, hidden, omitted) = collect(language, query, tree.root_node(), text, limit)?;
+    Ok(core_outline::build_counted_with_hidden(found, hidden, omitted, tree.root_node().has_error()))
 }
 
 fn copy_bytes(rope: &Rope, range: Range<usize>, out: &mut Vec<u8>) {
@@ -1069,13 +1069,44 @@ fn is_ordinary_declarator(root: Node<'_>, blank: &MacroBlank) -> bool {
     false
 }
 
+type Scope = (Kind, String, Vec<(Kind, String)>);
+
+#[derive(Default)]
+struct Retained {
+    names: HashSet<String>,
+    needed: HashMap<Scope, HashSet<String>>,
+}
+
+impl Retained {
+    fn add(&mut self, item: &Found, path: Vec<(Kind, String)>) {
+        self.names.insert(item.name.clone());
+        self.needed.entry((item.kind, item.name.clone(), path)).or_default().insert(item.signature.clone());
+    }
+}
+
+struct Active {
+    span: Range<usize>,
+    kind: Kind,
+    name: String,
+}
+
+fn active_contains(outer: &Active, span: &Range<usize>) -> bool {
+    outer.span.start <= span.start
+        && span.end <= outer.span.end
+        && (outer.span.start < span.start || span.end < outer.span.end)
+}
+
+fn path_of(active: &[Active]) -> Vec<(Kind, String)> {
+    active.iter().map(|item| (item.kind, item.name.clone())).collect()
+}
+
 fn collect(
     language: Language,
     query: &Query,
     root: Node<'_>,
     rope: &Rope,
     limit: &Limit<'_>,
-) -> Result<(Vec<Found>, usize), Stuck> {
+) -> Result<(Vec<Found>, Vec<core_outline::Hidden>, usize), Stuck> {
     let mut cursor = QueryCursor::new();
     let mut over = |_: &tree_sitter::QueryCursorState| {
         if limit.reason().is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
@@ -1084,6 +1115,9 @@ fn collect(
     let names = query.capture_names();
     let mut seen = HashSet::new();
     let mut found = Vec::new();
+    let mut hidden = HashSet::new();
+    let mut retained = Retained::default();
+    let mut active: Vec<Active> = Vec::new();
     let (mut primary_count, mut field_count, mut omitted) = (0usize, 0usize, 0usize);
     let mut matches = cursor.matches_with_options(query, root, |_: Node| std::iter::empty::<&[u8]>(), options);
     while let Some(matched) = matches.next() {
@@ -1124,7 +1158,9 @@ fn collect(
                     return Err(why);
                 }
                 if let Some(left) = decl.child_by_field_name("left") {
-                    for target in python_targets(left) {
+                    let targets = python_targets(left, limit)?;
+                    let many = targets.len() > 1;
+                    for target in targets {
                         let name = text_of(rope, target.byte_range());
                         record_found(
                             Language::Python,
@@ -1134,6 +1170,10 @@ fn collect(
                             is_field,
                             rope,
                             limit,
+                            many,
+                            &mut retained,
+                            &mut hidden,
+                            &mut active,
                             &mut seen,
                             &mut found,
                             &mut primary_count,
@@ -1216,6 +1256,10 @@ fn collect(
             is_field,
             rope,
             limit,
+            false,
+            &mut retained,
+            &mut hidden,
+            &mut active,
             &mut seen,
             &mut found,
             &mut primary_count,
@@ -1227,13 +1271,20 @@ fn collect(
     if let Some(why) = limit.reason() {
         return Err(why);
     }
-    Ok((found, omitted))
+    Ok((found, hidden.into_iter().collect(), omitted))
 }
 
-fn python_targets(left: Node<'_>) -> Vec<Node<'_>> {
+fn python_targets<'tree>(left: Node<'tree>, limit: &Limit<'_>) -> Result<Vec<Node<'tree>>, Stuck> {
     let mut targets = Vec::new();
     let mut stack = vec![left];
+    let mut visited = 0usize;
     while let Some(node) = stack.pop() {
+        if visited & 0x3ff == 0
+            && let Some(why) = limit.reason()
+        {
+            return Err(why);
+        }
+        visited = visited.wrapping_add(1);
         match node.kind() {
             "identifier" => targets.push(node),
             "attribute" | "subscript" => {}
@@ -1245,7 +1296,7 @@ fn python_targets(left: Node<'_>) -> Vec<Node<'_>> {
             }
         }
     }
-    targets
+    Ok(targets)
 }
 
 #[expect(clippy::too_many_arguments, reason = "the shared list state of one outline reading")]
@@ -1257,6 +1308,10 @@ fn record_found(
     is_field: bool,
     rope: &Rope,
     limit: &Limit<'_>,
+    many_python_targets: bool,
+    retained: &mut Retained,
+    hidden: &mut HashSet<core_outline::Hidden>,
+    active: &mut Vec<Active>,
     seen: &mut HashSet<(usize, usize)>,
     found: &mut Vec<Found>,
     primary_count: &mut usize,
@@ -1265,11 +1320,6 @@ fn record_found(
 ) -> Result<(), Stuck> {
     let range = node.byte_range();
     if !seen.insert((range.start, range.end)) {
-        return Ok(());
-    }
-    let full = if is_field { *field_count >= core_outline::MOST } else { *primary_count >= core_outline::MOST };
-    if full {
-        *omitted += 1;
         return Ok(());
     }
     if name.is_empty() {
@@ -1300,7 +1350,31 @@ fn record_found(
         name = shown;
     }
     let (kind, is_field) = classify(language, decl, is_field, rope, &name);
-    let span = span_of(language, decl, node, rope.len());
+    let span = span_of(language, decl, node, rope.len(), many_python_targets);
+    while active.last().is_some_and(|outer| !active_contains(outer, &span)) {
+        active.pop();
+    }
+    let full = if is_field { *field_count >= core_outline::MOST } else { *primary_count >= core_outline::MOST };
+    if full {
+        *omitted += 1;
+        if retained.names.contains(&name) {
+            let path = path_of(active);
+            let scope = (kind, name.clone(), path);
+            let signature = match retained.needed.get_mut(&scope) {
+                Some(signatures) if !signatures.is_empty() => {
+                    let signature = signature_of(language, rope, decl, limit)?;
+                    signatures.remove(&signature).then_some(signature)
+                }
+                _ => None,
+            };
+            if let Some(signature) = signature {
+                hidden.insert(core_outline::Hidden { kind, name: name.clone(), signature, path: scope.2 });
+            }
+        }
+        active.push(Active { span, kind, name });
+        return Ok(());
+    }
+    let path = path_of(active);
     let signature = signature_of(language, rope, decl, limit)?;
     let position = rope.offset_to_position(node.start_byte());
     let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
@@ -1309,17 +1383,20 @@ fn record_found(
     } else {
         *primary_count += 1;
     }
-    found.push(Found {
+    let item = Found {
         name,
         signature,
         kind,
         line: position.line.saturating_add(1),
         letter: position.character,
         letters,
-        span,
+        span: span.clone(),
         at: node.start_byte(),
         is_field,
-    });
+    };
+    retained.add(&item, path);
+    active.push(Active { span, kind, name: item.name.clone() });
+    found.push(item);
     Ok(())
 }
 
@@ -1953,16 +2030,21 @@ fn php_namespace_end(decl: Node<'_>, rope_len: usize) -> usize {
     rope_len
 }
 
-fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) -> Range<usize> {
+fn span_of(
+    language: Language,
+    decl: Node<'_>,
+    node: Node<'_>,
+    rope_len: usize,
+    many_python_targets: bool,
+) -> Range<usize> {
     if language == Language::Php && decl.kind() == "namespace_definition" && decl.child_by_field_name("body").is_none()
     {
         return decl.start_byte()..php_namespace_end(decl, rope_len);
     }
     if language == Language::Python && decl.kind() == "assignment" {
-        let many = decl.child_by_field_name("left").is_some_and(|left| python_targets(left).len() > 1);
         let chained = decl.child_by_field_name("right").is_some_and(|right| right.kind() == "assignment")
             || decl.parent().is_some_and(|parent| parent.kind() == "assignment");
-        return if many || chained { node.byte_range() } else { decl.byte_range() };
+        return if many_python_targets || chained { node.byte_range() } else { decl.byte_range() };
     }
     if matches!(language, Language::TypeScript | Language::Tsx | Language::JavaScript)
         && decl.kind() == "variable_declarator"
@@ -3534,5 +3616,87 @@ mod tests {
         // Then
         assert_eq!(names(&before), ["run:Function"]);
         assert_eq!(kept, None);
+    }
+
+    #[test]
+    fn given_ruby_qualified_classes_when_finding_after_change_then_each_method_keeps_its_scope() {
+        // Given
+        let before = "class A::Worker\n  def run\n  end\nend\nclass B::Worker\n  def run\n  end\nend\n";
+        let outline = outline_of("workers.rb", before);
+        let after = outline_of("workers.rb", &format!("# note\n{before}"));
+
+        // When
+        let found: Vec<_> = (0..outline.symbols.len())
+            .filter(|&at| outline.symbols[at].name == "run")
+            .map(|at| after.find_after_change(&outline.identity(at).unwrap()))
+            .collect();
+
+        // Then
+        assert_eq!(names(&outline), ["A::Worker:Class", " run:Method", "B::Worker:Class", " run:Method"]);
+        assert_eq!(found, [Some(1), Some(3)]);
+    }
+
+    fn ruby_with_hidden_twin() -> String {
+        let mut code = String::from("class C\n  def run()\n  end\nend\n");
+        for at in 0..498 {
+            code.push_str(&format!("class F{at}\nend\n"));
+        }
+        code.push_str("class C\n  def run()\n  end\nend\n");
+        code
+    }
+
+    #[test]
+    fn given_visible_declaration_with_twin_beyond_limit_when_finding_after_change_then_none() {
+        // Given
+        let code = ruby_with_hidden_twin();
+
+        // When
+        let outline = outline_of("many.rb", &code);
+        let run = outline.symbols.iter().position(|symbol| symbol.name == "run").unwrap();
+        let wanted = outline.identity(run).unwrap();
+        let found = outline.find_after_change(&wanted);
+
+        // Then
+        assert_eq!(outline.symbols.len(), 500);
+        assert_eq!(outline.omitted, 2);
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn given_cancelled_wide_python_targets_when_scanning_then_it_stops_as_cancelled() {
+        // Given
+        let code = format!("{} = 1\n", vec!["name"; 1_000].join(", "));
+        let (grammar, _) = compile(Language::Python).unwrap();
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(&code, None).unwrap();
+        let statement = tree.root_node().named_child(0).unwrap();
+        let assignment = statement.named_child(0).unwrap();
+        let left = assignment.child_by_field_name("left").unwrap();
+        let cancel = AtomicBool::new(true);
+        let limit =
+            Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &|| cancel.load(Ordering::Relaxed) };
+
+        // When
+        let targets = python_targets(left, &limit);
+
+        // Then
+        assert!(matches!(targets, Err(Stuck::Cancelled)));
+    }
+
+    #[test]
+    fn given_hidden_run_in_dropped_unique_class_when_finding_visible_run_after_change_then_it_stays() {
+        // Given
+        let fillers: String = (0..499).map(|at| format!("def fill{at}\nend\n")).collect();
+        let code = format!("def run\nend\n{fillers}class D\n  def run\n  end\nend\n");
+
+        // When
+        let outline = outline_of("unique.rb", &code);
+        let run = outline.symbols.iter().position(|symbol| symbol.name == "run").unwrap();
+        let found = outline.find_after_change(&outline.identity(run).unwrap());
+
+        // Then
+        assert_eq!((outline.symbols.len(), outline.omitted), (500, 2));
+        assert_eq!(found, Some(run));
     }
 }

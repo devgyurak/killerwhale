@@ -472,7 +472,9 @@ impl FileView {
 
     /// Goes to the declaration with this identity, or waits until the text that changed meanwhile has been read.
     pub fn go_to_outline_identity(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_outline_identity_from(identity, None, window, cx);
+        let source_unique =
+            self.outline_snapshot().is_some_and(|(_, _, outline)| outline.find_after_change(&identity).is_some());
+        self.go_to_outline_identity_from(identity, None, source_unique, window, cx);
     }
 
     /// Goes to a declaration captured from the outline of `from`, or from an older outline when it is not given.
@@ -480,6 +482,7 @@ impl FileView {
         &mut self,
         identity: Identity,
         from: Option<(u64, u64)>,
+        source_unique: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -487,7 +490,7 @@ impl FileView {
         self.compared = None;
         let unchanged =
             from.is_some() && from == self.outline_snapshot().map(|(generation, version, _)| (generation, version));
-        let goal = if unchanged { self.outline_goal(&identity) } else { self.outline_goal_after_change(&identity) };
+        let goal = outline_goal_for(self.outline(), &identity, unchanged, source_unique);
         if let Some(goal) = goal {
             self.outline.pending = None;
             self.select(goal, cx);
@@ -501,9 +504,7 @@ impl FileView {
             cx.notify();
             return;
         }
-        let unique_before =
-            self.outline_snapshot().is_none_or(|(_, _, outline)| outline.find_after_change(&identity).is_some());
-        if !unique_before {
+        if !source_unique {
             self.outline.pending = None;
             cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
             window.focus(&self.focus_handle(cx), cx);
@@ -526,11 +527,6 @@ impl FileView {
         }
         window.focus(&self.focus_handle(cx), cx);
         cx.notify();
-    }
-
-    fn outline_goal(&self, identity: &Identity) -> Option<Goal> {
-        let outline = self.outline()?;
-        goal_in(outline, identity, false)
     }
 
     fn outline_goal_after_change(&self, identity: &Identity) -> Option<Goal> {
@@ -1667,8 +1663,9 @@ impl FileView {
                 .text_color(if position == last { palette.text } else { palette.dim })
                 .child(symbol.name.clone());
             if let Some(identity) = identity {
+                let source_unique = outline.find_after_change(&identity).is_some();
                 segment = segment.on_click(cx.listener(move |view, _, window, cx| {
-                    view.go_to_outline_identity_from(identity.clone(), from, window, cx);
+                    view.go_to_outline_identity_from(identity.clone(), from, source_unique, window, cx);
                 }));
             }
             row = row.child(segment);
@@ -1794,6 +1791,22 @@ impl Render for FileView {
             .child(div().flex_1().min_h_0().child(content))
             .children(advice)
             .children(footer)
+    }
+}
+
+fn outline_goal_for(
+    outline: Option<&Outline>,
+    identity: &Identity,
+    unchanged: bool,
+    source_unique: bool,
+) -> Option<Goal> {
+    let outline = outline?;
+    if unchanged {
+        goal_in(outline, identity, false)
+    } else if source_unique {
+        goal_in(outline, identity, true)
+    } else {
+        None
     }
 }
 
@@ -1945,5 +1958,36 @@ mod tests {
         assert!(after_own);
         assert!(pending.is_none());
         assert_eq!(replacing, 0);
+    }
+
+    #[test]
+    fn given_stale_choice_without_source_uniqueness_when_new_outline_has_one_match_then_no_goal() {
+        // Given
+        let outline = Outline {
+            symbols: [kw_core::outline::Symbol {
+                name: "run".to_owned(),
+                signature: "same".to_owned(),
+                kind: kw_core::outline::Kind::Function,
+                line: 2,
+                letter: 0,
+                letters: 3,
+                span: 10..20,
+                at: 10,
+                depth: 0,
+                parent: None,
+            }]
+            .into_iter()
+            .collect(),
+            ..Outline::default()
+        };
+        let identity = outline.identity(0).unwrap();
+
+        // When
+        let stale = outline_goal_for(Some(&outline), &identity, false, false);
+        let unique = outline_goal_for(Some(&outline), &identity, false, true);
+
+        // Then
+        assert!(stale.is_none());
+        assert!(unique.is_some());
     }
 }
