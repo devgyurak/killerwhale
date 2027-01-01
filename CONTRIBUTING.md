@@ -18,7 +18,7 @@ If you have already written a fix, describe it in the issue. You may keep a fork
 
 | Branch | What it is | How something gets there |
 | --- | --- | --- |
-| `release/v<version>` | A version that is being worked on, such as `release/v0.1.3` | A pull request of the maintainer |
+| `release/v<version>` | A version that is being worked on, such as `release/v0.2.0` | A pull request of the maintainer |
 | `develop` | The last version that was finished | A pull request from `release/v<version>` |
 | `main` | What was released | A pull request from `develop`, for a release |
 
