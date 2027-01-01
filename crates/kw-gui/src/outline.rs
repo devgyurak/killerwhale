@@ -920,7 +920,7 @@ fn record_found(
         name = shown;
     }
     let (kind, is_field) = classify(language, decl, is_field, rope);
-    let span = span_of(language, decl, node);
+    let span = span_of(language, decl, node, rope.len());
     let signature = signature_of(rope, decl);
     let position = rope.offset_to_position(node.start_byte());
     let letters = u32::try_from(name.chars().count()).unwrap_or(u32::MAX);
@@ -1078,6 +1078,7 @@ fn is_body_node(kind: &str) -> bool {
                 | "body_statement"
                 | "accessor_list"
                 | "computed_property"
+                | "interface_type"
         )
 }
 
@@ -1113,7 +1114,18 @@ fn heading_end(decl: Node<'_>) -> usize {
 fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
     const MOST: usize = 512;
     let start = decl.start_byte();
-    let end = heading_end(decl).min(rope.len());
+    let end = if decl.kind() == "variable_declarator" {
+        decl.child_by_field_name("value")
+            .filter(|value| {
+                let kind = value.kind();
+                kind.contains("function") || kind.contains("arrow") || kind.contains("class")
+            })
+            .map(heading_end)
+            .unwrap_or_else(|| heading_end(decl))
+    } else {
+        heading_end(decl)
+    }
+    .min(rope.len());
     if start >= end {
         return String::new();
     }
@@ -1417,7 +1429,22 @@ fn under_declaration<'tree>(mut node: Node<'tree>, decl: Node<'tree>) -> Node<'t
     node
 }
 
-fn span_of(language: Language, decl: Node<'_>, node: Node<'_>) -> Range<usize> {
+fn php_namespace_end(decl: Node<'_>, rope_len: usize) -> usize {
+    let mut sibling = decl.next_named_sibling();
+    while let Some(node) = sibling {
+        if node.kind() == "namespace_definition" {
+            return node.start_byte();
+        }
+        sibling = node.next_named_sibling();
+    }
+    rope_len
+}
+
+fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) -> Range<usize> {
+    if language == Language::Php && decl.kind() == "namespace_definition" && decl.child_by_field_name("body").is_none()
+    {
+        return decl.start_byte()..php_namespace_end(decl, rope_len);
+    }
     if language == Language::Python && decl.kind() == "assignment" {
         return node.byte_range();
     }
@@ -1649,7 +1676,7 @@ mod tests {
         // Then
         assert_eq!(
             names(&outline),
-            ["App\\Shop:Module", "Repo:Class", " $name:Property", " LIMIT:Constant", " find:Method"]
+            ["App\\Shop:Module", " Repo:Class", "  $name:Property", "  LIMIT:Constant", "  find:Method",]
         );
     }
 
@@ -1844,6 +1871,27 @@ mod tests {
         }
     }
 
+    fn wait_for_done(answers: &async_channel::Receiver<Answer>, version: u64) -> Vec<Answer> {
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        loop {
+            match answers.try_recv() {
+                Ok(answer) => {
+                    let done = matches!(&answer, Answer::Done { version: got, .. } if *got >= version);
+                    seen.push(answer);
+                    if done {
+                        return seen;
+                    }
+                }
+                Err(async_channel::TryRecvError::Empty) => {
+                    assert!(Instant::now() < until, "no done answer for version {version}");
+                    std::thread::yield_now();
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("no done answer for version {version}: closed"),
+            }
+        }
+    }
+
     #[test]
     fn given_reader_when_a_name_is_replaced_then_the_new_outline_arrives() {
         // Given
@@ -1884,7 +1932,7 @@ mod tests {
     #[test]
     fn given_large_text_being_read_when_the_text_changes_then_the_old_read_stops_and_only_the_latest_arrives() {
         // Given
-        let code = "fn f() {}\n".repeat(80_000);
+        let code = "fn f() {}\n".repeat(150_000);
         let reader =
             Arc::new(OutlineReader::start_within(Language::Rust, Rope::from(code.clone()), Duration::from_secs(10)));
         let answers = reader.answers();
@@ -1893,10 +1941,11 @@ mod tests {
         // When
         let (edits, text) = insertion(&code, code.len(), "// new\n");
         reader.changed(edits, text);
-        let answer = wait_for_version(&answers, 1);
+        let answered = wait_for_done(&answers, 1);
 
         // Then
-        assert_eq!(version_of(&answer), 1);
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        assert!(matches!(answered[0], Answer::Done { version: 1, .. }));
     }
 
     #[test]
@@ -2457,6 +2506,12 @@ mod tests {
             ("limits.hpp", "#define MAX 10\n", "#define MAX 20\n", "MAX"),
             ("Config.kt", "val MAX = 10\n", "val MAX = 20\n", "MAX"),
             ("Config.swift", "let MAX = 10\n", "let MAX = 20\n", "MAX"),
+            (
+                "config.go",
+                "type Reader interface {\n\tRead() error\n}\n",
+                "type Reader interface {\n\tRead() error\n\tClose() error\n}\n",
+                "Reader",
+            ),
         ];
 
         // When
@@ -2468,6 +2523,33 @@ mod tests {
             .collect();
 
         // Then
-        assert_eq!(kept, [true, true, true, true, true, true, true, true, true]);
+        assert_eq!(kept, [true, true, true, true, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn given_typescript_function_binding_when_parameter_types_change_then_identity_is_not_kept() {
+        // Given
+        let before = outline_of("app.ts", "const run = (x: number) => x;\n");
+        let after = outline_of("app.ts", "const run = (x: string) => x;\n");
+
+        // When
+        let kept = keeps_identity(&before, &after, "run");
+
+        // Then
+        assert!(!kept);
+    }
+
+    #[test]
+    fn given_php_semicolon_namespaces_when_the_first_declaration_is_gone_then_identity_stays_in_its_namespace() {
+        // Given
+        let before = outline_of("a.php", "<?php\nnamespace A;\nfunction run() {}\nnamespace B;\nfunction run() {}\n");
+        let after = outline_of("a.php", "<?php\nnamespace A;\nnamespace B;\nfunction run() {}\n");
+
+        // When
+        let kept = keeps_identity(&before, &after, "run");
+
+        // Then
+        assert_eq!(names(&before), ["A:Module", " run:Function", "B:Module", " run:Function"]);
+        assert!(!kept);
     }
 }
