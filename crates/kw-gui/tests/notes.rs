@@ -19,7 +19,7 @@ use kw_core::git::ChangeKind;
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::notes::Note;
 use kw_core::session::Session;
-use kw_core::source_control::{Area, ChangedFile, Content, LineCount, Versions, WorkingTree};
+use kw_core::source_control::{Area, ChangedFile, Comparison, Content, LineCount, Versions, WorkingTree};
 use kw_core::ui::{Side, Ui};
 use kw_gui::review::Review;
 use kw_gui::shell::{ReviewChanges, StartWithNotes};
@@ -310,6 +310,37 @@ fn place_staged_when_ready(desk: &mut Desk, path: &str, line: u32) -> (f32, f32)
         found.is_some()
     });
     found.unwrap()
+}
+
+fn staged_then_unstaged_answers(
+    changed: Arc<AtomicBool>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 0, 0);
+    let listed = WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged],
+        ..WorkingTree::default()
+    };
+    move |request| match request {
+        Request::Look { look: Look::Versions { path, comparison, .. }, .. } => {
+            if path != Path::new(CAPPED) {
+                return Some(Ok(Reply::Versions(Box::new(versions(path)))));
+            }
+            let lines: String = (1..=10).map(|line| format!("line {line}\n")).collect();
+            let after = if *comparison == Comparison::Unstaged && changed.load(Ordering::SeqCst) {
+                format!("inserted one\ninserted two\n{lines}")
+            } else {
+                lines
+            };
+            Some(Ok(Reply::Versions(Box::new(Versions {
+                before: Content::Text("old\n".to_owned()),
+                after: Content::Text(after),
+            }))))
+        }
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(listed.clone())))),
+        _ => None,
+    }
 }
 
 fn wait_for_exact_entries(desk: &mut Desk) {
@@ -2265,4 +2296,40 @@ fn given_failed_recheck_with_open_note_on_staged_row_when_polled_then_it_stays_o
     assert!(view.read_with(&desk.cx, |review, cx| review.has_held_draft(cx)));
     assert!(desk.tabs().iter().any(|tab| tab == "review"));
     assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_draft_on_staged_row_when_an_unstaged_edit_appears_above_then_the_draft_follows_its_line() {
+    // Given
+    let changed = Arc::new(AtomicBool::new(false));
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 0, 0);
+    let mut desk = desk_with(
+        Ui { side: Some(Side::Changes), ..selected("ws_2") },
+        busy(),
+        staged_then_unstaged_answers(changed.clone()),
+    );
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    review(&mut desk);
+    let eight = place_when_ready(&mut desk, CAPPED, 8);
+    click_at(&mut desk, eight, false);
+    desk.write("Keep");
+    let view = shown(&mut desk);
+    let newer = Arc::new(WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged, file(CAPPED, Area::Changes, ChangeKind::Modified, 2, 0)],
+        ..WorkingTree::default()
+    });
+    changed.store(true, Ordering::SeqCst);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&newer, cx));
+    let _ = place_when_ready(&mut desk, CAPPED, 10);
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into() }]);
 }

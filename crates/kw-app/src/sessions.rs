@@ -18,8 +18,8 @@ use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Delivery, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store,
-    StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Delivered, Delivery, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens,
+    Store, StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
 };
 
 const SESSION: &str = "session";
@@ -626,7 +626,9 @@ impl Sessions {
         match &only_if {
             None => terminal.write(bytes)?,
             Some(guard) => {
-                let delivery = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd);
+                let Some(delivery) = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd, false) else {
+                    return Ok(false);
+                };
                 for key in bytes {
                     if !terminal.press_guarded(*key, delivery.clone())? {
                         return Ok(false);
@@ -659,7 +661,9 @@ impl Sessions {
         self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
     }
 
-    /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked.
+    /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked. The
+    /// delivery guard is checked by the terminal writer before writing, and the sessions lock is released while waiting
+    /// for its result.
     pub(crate) fn paste_untouched(
         self: &Arc<Self>,
         id: &SessionId,
@@ -670,18 +674,39 @@ impl Sessions {
         bytes: &[u8],
     ) -> Result<bool, TerminalError> {
         let interrupt = self.agents.id_at(id, terminal.foreground());
+        let receipt = {
+            let table = self.table();
+            let now_front = terminal.foreground();
+            let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
+            let draft = table.drafts.get(id).cloned().unwrap_or_default();
+            let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                return Err(TerminalError::Ended);
+            };
+            if !bound || live.typed != typed || !draft.is_empty() {
+                return Ok(false);
+            }
+            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste) else {
+                return Ok(false);
+            };
+            terminal.write_guarded(bytes, delivery)?
+        };
+        let Some(outcome) = receipt.wait(std::time::Duration::from_secs(10)) else {
+            return Err(TerminalError::InputFull);
+        };
+        match outcome {
+            Ok(Delivered::All) => {}
+            Ok(Delivered::Rejected | Delivered::Partial) => return Ok(false),
+            Err(e) => return Err(e),
+        }
         let mut table = self.table();
-        let now_front = terminal.foreground();
-        let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
+        if !draft.is_empty() {
+            return Ok(false);
+        }
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if !bound || live.typed != typed || !draft.is_empty() {
-            return Ok(false);
-        }
-        let delivery = self.delivery(terminal.clone(), target, verified_cwd);
-        if !terminal.write_guarded(bytes, delivery)? {
+        if live.typed != typed {
             return Ok(false);
         }
         live.typed += 1;
@@ -705,15 +730,20 @@ impl Sessions {
         terminal: Arc<dyn Terminal>,
         target: &Target<'_>,
         verified_cwd: Option<&Path>,
-    ) -> Arc<dyn Delivery> {
-        Arc::new(BoundDelivery {
+        needs_paste: bool,
+    ) -> Option<Arc<dyn Delivery>> {
+        let agent = self.agents.get(target.agent).ok()?;
+        let harness = self.agents.live_process(&agent)?;
+        Some(Arc::new(BoundDelivery {
             sessions: self.clone(),
             terminal,
             agent: target.agent.clone(),
             front: target.front,
+            harness,
             worktree: target.worktree.map(|_| verified_cwd.map(Path::to_path_buf)),
             checks_asking: target.checks_asking,
-        })
+            needs_paste,
+        }))
     }
 
     /// The terminal as it runs now. It stays that one when somebody starts the session again.
@@ -782,20 +812,24 @@ impl Sessions {
         self.forget(id)
     }
 
-    /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup.
+    /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup. The input
+    /// guard is held through the final check and termination so typing started meanwhile is not cut off.
     pub fn close_terminal_untouched(&self, id: &SessionId) -> Result<(), Failure> {
-        let live = {
+        let terminal = {
             let table = self.table();
-            table.live.get(id).map(|live| {
-                let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
-                (live.terminal.clone(), typed)
-            })
+            let Some(live) = table.live.get(id) else {
+                drop(table);
+                return self.close_terminal(id, false);
+            };
+            let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
+            let terminal = live.terminal.clone();
+            if typed || !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
+                return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+            }
+            terminal.terminate();
+            terminal
         };
-        let Some((terminal, typed)) = live else { return self.close_terminal(id, false) };
-        if typed || !terminal.leader().is_some_and(|leader| self.is_idle(leader)) {
-            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
-        }
-        terminal.terminate();
+        let _ = terminal;
         self.await_end(id);
         self.forget(id)
     }
@@ -842,7 +876,13 @@ impl Sessions {
         let is_alone = |running: Vec<Process>| {
             running.iter().all(|process| match process.pid == leader {
                 true => is_shell(&process.arguments),
-                false => processes.session_of(process.pid) != Some(leader),
+                false => match processes.session_of(process.pid) {
+                    Some(other) => other != leader,
+                    // A program without a terminal cannot be in ours; one that has a terminal but whose session is
+                    // unknown might be, unless it has already gone since the list was taken, and then it keeps the
+                    // terminal from being idle.
+                    None => !process.interactive || processes.started(process.pid).is_none(),
+                },
             })
         };
         waits && processes.list().is_ok_and(is_alone)
@@ -1153,6 +1193,8 @@ pub struct Target<'a> {
     pub worktree: Option<WorktreeCheck<'a>>,
     /// Refuse an agent that may be asking something, as `ready` did.
     pub checks_asking: bool,
+    /// The paste needs bracketed paste mode, checked again by the queued writer.
+    pub needs_paste: bool,
 }
 
 struct KeyCheck<'a> {
@@ -1190,9 +1232,12 @@ struct BoundDelivery {
     terminal: Arc<dyn Terminal>,
     agent: AgentId,
     front: u32,
+    /// The harness process and start time the write belongs to.
+    harness: (u32, Option<u64>),
     /// Outer None: no worktree check; inner None: worktree needed but not verified.
     worktree: Option<Option<PathBuf>>,
     checks_asking: bool,
+    needs_paste: bool,
 }
 
 impl Delivery for BoundDelivery {
@@ -1203,6 +1248,12 @@ impl Delivery for BoundDelivery {
             return false;
         }
         if self.checks_asking && may_be_asking(&agent) {
+            return false;
+        }
+        if self.needs_paste && !self.terminal.bracketed_paste().unwrap_or(false) {
+            return false;
+        }
+        if agents.live_process(&agent) != Some(self.harness) {
             return false;
         }
         if self.terminal.foreground() != Some(self.front) || !agents.is_in_front(&agent, Some(self.front)) {

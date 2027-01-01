@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -17,7 +18,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_app::api::{Failure, Look, Reply, Request};
-use kw_core::diff::{Pair, Row, Whitespace, side_by_side};
+use kw_core::diff::{Pair, Row, Text, Whitespace, side_by_side};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
 use kw_core::notes::Commentable;
@@ -44,6 +45,7 @@ const HEADING: f32 = 30.0;
 const TEXT: f32 = 12.5;
 /// Files that are compared at once.
 const MOST_AT_ONCE: usize = 3;
+static NEXT_HOLD_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Items that are drawn beyond what is visible.
 const BEYOND: f32 = 300.0;
 /// Room for what stands before a line: its number, its sign, and some air.
@@ -158,6 +160,10 @@ pub struct Review {
     capped_generation: u64,
     /// An exact-entry lookup is on its way.
     capped_in_flight: bool,
+    /// The loaded working-tree text the open draft's lines belong to, kept across section changes for remapping.
+    draft_base: Option<(PathBuf, Text)>,
+    /// Identifies this review when counting held drafts per workspace in the store.
+    hold_token: u64,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -368,6 +374,8 @@ impl Review {
             capped_pending: HashSet::new(),
             capped_generation: 0,
             capped_in_flight: false,
+            draft_base: None,
+            hold_token: NEXT_HOLD_TOKEN.fetch_add(1, Ordering::Relaxed),
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -727,6 +735,9 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
+        if let Some((path, _)) = self.notes.read(cx).draft_end() {
+            self.capture_draft_base(&path);
+        }
         self.reset_capped();
         // A jump that leads out of the comparison goes on waiting, and so does the reason why nothing opens.
         let leads_out = self.awaited.as_ref().is_some_and(|(path, ..)| !self.is_allowed(path));
@@ -1987,10 +1998,12 @@ impl Review {
         self.list.remeasure();
     }
 
-    /// The row below which a note about this line is drawn.
-    fn note_item(&self, path: &Path, line: u32) -> Option<usize> {
-        let section = (0..self.sheet.sections().len())
-            .find(|section| self.takes_notes(*section) && self.sheet.sections()[*section].file.path == path)?;
+    /// The row below which a note about this line is drawn, also for a held draft on a pending staged row.
+    fn note_item(&self, path: &Path, line: u32, cx: &App) -> Option<usize> {
+        let held = self.notes.read(cx).has_held_draft_at(path, line, cx);
+        let section = (0..self.sheet.sections().len()).find(|section| {
+            (self.takes_notes(*section) || held) && self.sheet.sections()[*section].file.path == path
+        })?;
         let key = (self.sheet.sections()[section].file.area, path.to_path_buf());
         self.sheet.at_line(&key, line, false)
     }
@@ -1998,35 +2011,80 @@ impl Review {
     /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
     fn reveal_draft(&mut self, cx: &App) {
         let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
-        if let Some(at) = self.note_item(&path, line) {
+        if let Some(at) = self.note_item(&path, line, cx) {
             self.list.scroll_to_reveal_item(at);
         }
+    }
+
+    /// The loaded working-tree text of a section that takes notes for `path`.
+    fn loaded_note_text(&self, path: &Path) -> Option<Text> {
+        (0..self.sheet.sections().len()).find_map(|section| {
+            let own = &self.sheet.sections()[section];
+            if own.file.path != path || !self.takes_notes(section) {
+                return None;
+            }
+            match &own.load {
+                Load::Ready(body) => Some(body.after.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    fn capture_draft_base(&mut self, path: &Path) {
+        if let Some(text) = self.loaded_note_text(path) {
+            self.draft_base = Some((path.to_path_buf(), text));
+        }
+    }
+
+    /// Is a note-taking section for `path` being loaded again, so the draft's current lines may still remap to the new
+    /// text? On-demand or failed sections do not hold it.
+    fn awaiting_note_body(&self, path: &Path) -> bool {
+        (0..self.sheet.sections().len()).any(|section| {
+            let own = &self.sheet.sections()[section];
+            own.file.path == path
+                && self.takes_notes(section)
+                && (own.is_stale
+                    || matches!(own.load, Load::Waiting | Load::Loading)
+                    || self.loading.contains(&(own.file.area, own.file.path.clone())))
+        })
     }
 
     /// Tells the store whether this review holds a draft that must keep its workspace and tab.
     fn sync_held_draft(&mut self, cx: &mut Context<Self>) {
         let held = self.notes.read(cx).has_held_draft(cx);
-        let workspace = self.workspace.clone();
-        self.store.update(cx, |store, _| store.hold_review(&workspace, held));
+        let (workspace, token) = (self.workspace.clone(), self.hold_token);
+        self.store.update(cx, |store, _| store.hold_review(&workspace, token, held));
     }
 
     /// Keeps an open note hosted on its line, or saves its text as a note when its row or line is gone.
     fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
-        let Some((path, first, last)) = self.notes.read(cx).draft_span() else { return };
+        let Some((path, first, last)) = self.notes.read(cx).draft_span() else {
+            self.draft_base = None;
+            return;
+        };
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
-        self.notes.update(cx, |notes, cx| notes.hold_draft(pending, cx));
-        self.sync_held_draft(cx);
         if pending {
+            self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
+            self.sync_held_draft(cx);
             return;
         }
+        if self.awaiting_note_body(&path) && self.draft_base.as_ref().is_some_and(|(own, _)| *own == path) {
+            self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
+            self.sync_held_draft(cx);
+            return;
+        }
+        self.notes.update(cx, |notes, cx| notes.hold_draft(false, cx));
+        self.sync_held_draft(cx);
         let available = self.commentable_lines(&path);
         if !available.contains_range(first, last) {
+            self.draft_base = None;
             self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
             self.list.remeasure();
             self.refocus_home = true;
             return;
         }
         self.notes.update(cx, |notes, cx| notes.set_draft_available((*available).clone(), cx));
+        self.capture_draft_base(&path);
     }
 
     /// Whether the shelf asks which agent gets the notes, for tests.
@@ -2037,7 +2095,7 @@ impl Review {
     /// Whether the open note's row and card fit in the list, for tests.
     pub fn note_end_visible(&self, cx: &App) -> bool {
         let Some((path, line)) = self.notes.read(cx).draft_end() else { return false };
-        let Some(at) = self.note_item(&path, line) else { return false };
+        let Some(at) = self.note_item(&path, line, cx) else { return false };
         let viewport = self.list.viewport_bounds();
         self.list.bounds_for_item(at).is_some_and(|bounds| {
             bounds.top() >= viewport.top() - px(1.0) && bounds.bottom() <= viewport.bottom() + px(1.0)
@@ -2100,9 +2158,14 @@ impl Review {
                         _ => None,
                     };
                     review.splice(|sheet| sheet.change(section, |section| section.load = loaded));
-                    if let (Some(old), Some(new)) = (old_after, new_after) {
-                        let path = key.1.clone();
+                    let takes = review.takes_notes(section);
+                    let path = key.1.clone();
+                    let base = review.draft_base.as_ref().filter(|(own, _)| *own == path).map(|(_, text)| text.clone());
+                    if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
+                        && takes
+                    {
                         review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, cx));
+                        review.draft_base = Some((path.clone(), new));
                     }
                     review.reconcile_draft(cx);
                     review.show_wanted();
@@ -2290,16 +2353,18 @@ impl Review {
                 let is_current = self.cursor == Some(at);
                 let row = self.line(at, section, &body.clone(), line, is_current, window, cx);
                 let Some(after) = line.after() else { return row };
-                let held = self.notes.read(cx).has_held_draft(cx);
-                if !self.takes_notes(section) && !held {
+                let path = self.sheet.sections()[section].file.path.clone();
+                let takes = self.takes_notes(section);
+                let held_here = self.notes.read(cx).has_held_draft_at(&path, after + 1, cx);
+                if !takes && !held_here {
                     return row;
                 }
-                let path = self.sheet.sections()[section].file.path.clone();
                 if !self.notes.read(cx).has_below(&path, after + 1) {
                     return row;
                 }
                 let available = self.commentable_lines(&path);
-                let below = self.notes.update(cx, |notes, cx| notes.below(&path, after + 1, window, available, cx));
+                let below =
+                    self.notes.update(cx, |notes, cx| notes.below(&path, after + 1, window, available, !takes, cx));
                 if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }

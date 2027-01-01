@@ -1195,7 +1195,7 @@ fn given_foreground_changed_before_paste_when_pasting_a_review_note_then_nothing
     let typed = input.typing_count();
     s.terminals.front.store(LEADER, Ordering::SeqCst);
 
-    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false };
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false, needs_paste: false };
 
     // When
     let pasted = input.paste_untouched(&target, typed, b"review").unwrap();
@@ -1213,7 +1213,7 @@ fn given_foreground_changed_before_submit_when_submitting_a_review_note_then_no_
     let input = s.sessions.input(&session).unwrap();
     let front = input.foreground().unwrap();
     let untouched = input.typing_count() + 1;
-    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false };
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false, needs_paste: false };
     assert!(input.paste_untouched(&target, untouched - 1, b"review").unwrap());
     s.terminals.front.store(LEADER, Ordering::SeqCst);
     let before = s.terminals.typed.lock().unwrap().clone();

@@ -94,6 +94,7 @@ fn target<'a>(id: &'a AgentId, front: u32, place: Option<Where<'a>>, manner: Man
         front,
         worktree: place,
         checks_asking: !matches!(manner, Manner::Unsure | Manner::ReviewUnsure),
+        needs_paste: matches!(manner, Manner::Review | Manner::ReviewUnsure),
     }
 }
 

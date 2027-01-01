@@ -1078,9 +1078,10 @@ fn given_notes_for_agent_that_is_only_found_in_the_start_folder_when_starting_it
     std::fs::create_dir_all(&only).unwrap();
     let script = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-notes","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
-printf '\033[?2004h'
 printf '%s' "$*" > "$HOME/args"
 tell SessionStart
+sleep 0.2
+printf '\033[?2004h'
 echo "agent in $(pwd)"
 text=""
 started=0

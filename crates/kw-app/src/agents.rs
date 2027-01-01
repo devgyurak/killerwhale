@@ -2557,29 +2557,43 @@ impl Agents {
         }
     }
 
-    /// Current folder of the agent's live process, or None when its process or folder cannot be read.
-    pub fn live_cwd(&self, agent: &Agent) -> Option<PathBuf> {
+    /// Live process of the agent and its start time, or None when the recorded process or its child cannot be verified.
+    pub fn live_process(&self, agent: &Agent) -> Option<(u32, Option<u64>)> {
         let processes = self.ports.processes.as_ref();
-        let pid = {
+        let (root, root_since, body) = {
             let table = self.table();
             let known = table.records.get(&agent.id)?;
             if !known.is_alive() {
                 return None;
             }
             let root = known.pid?;
-            if known.pid_since.is_some_and(|since| processes.started(root) != Some(since)) {
-                return None;
-            }
-            let body = table.itself.get(&root).filter(|body| body.is_there(processes));
-            match body {
-                Some(body) if body.started.is_some_and(|since| processes.started(body.pid) != Some(since)) => {
+            (root, known.pid_since, table.itself.get(&root).copied())
+        };
+        if root_since.is_some_and(|since| processes.started(root) != Some(since)) {
+            return None;
+        }
+        match body {
+            Some(body) => {
+                if !body.is_there(processes) {
                     return None;
                 }
-                Some(body) => body.pid,
-                None => root,
+                let started = processes.started(body.pid)?;
+                if body.started.is_some_and(|since| since != started) {
+                    return None;
+                }
+                Some((body.pid, Some(started)))
             }
-        };
-        processes.cwd(pid)
+            None => {
+                let started = processes.started(root)?;
+                Some((root, Some(started)))
+            }
+        }
+    }
+
+    /// Current folder of the agent's live process, or None when its process or folder cannot be read.
+    pub fn live_cwd(&self, agent: &Agent) -> Option<PathBuf> {
+        let (pid, _) = self.live_process(agent)?;
+        self.ports.processes.cwd(pid)
     }
 
     /// Is this agent in front in a terminal whose foreground group is `front`? Not when it was suspended or has started

@@ -27,7 +27,8 @@ impl Unsaved for Window {
     fn count_in(&self, workspace: &WorkspaceId) -> u32 {
         let ui = self.ui.lock().unwrap_or_else(PoisonError::into_inner);
         let drafts = ui.files.get(workspace).map_or(0, |files| files.drafts.len());
-        u32::try_from(drafts).unwrap_or(u32::MAX)
+        let notes = ui.notes.get(workspace).map_or(0, Vec::len);
+        u32::try_from(drafts.saturating_add(notes)).unwrap_or(u32::MAX)
     }
 }
 

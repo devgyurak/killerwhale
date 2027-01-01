@@ -16,11 +16,12 @@ use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kw_app::ports::{
-    Attachment, Delivery, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Delivered, Delivery, DeliveryReceipt, NoticeSink, Terminal, TerminalError, TerminalEvent,
+    TerminalNotice, TerminalSpec, Terminals,
 };
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
@@ -74,14 +75,43 @@ enum Request {
     Attach(SyncSender<Result<Attachment, TerminalError>>),
     Text(SyncSender<Result<String, TerminalError>>),
     Snapshot(SyncSender<Result<Vec<u8>, TerminalError>>),
-    BracketedPaste(SyncSender<Result<bool, TerminalError>>),
     ChildExited(Option<i32>),
     OutputEnded,
+}
+
+struct Waiting {
+    outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
+    ready: Condvar,
+}
+
+impl Waiting {
+    fn new() -> Self {
+        Self { outcome: Mutex::new(None), ready: Condvar::new() }
+    }
+
+    fn set(&self, outcome: Result<Delivered, TerminalError>) {
+        let mut slot = lock(&self.outcome);
+        *slot = Some(outcome);
+        self.ready.notify_all();
+    }
+}
+
+impl DeliveryReceipt for Waiting {
+    fn wait(&self, timeout: std::time::Duration) -> Option<Result<Delivered, TerminalError>> {
+        let slot = lock(&self.outcome);
+        let (slot, _) = self
+            .ready
+            .wait_timeout_while(slot, timeout, |outcome| outcome.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        slot.clone()
+    }
 }
 
 struct Queued {
     bytes: Vec<u8>,
     delivery: Option<Arc<dyn Delivery>>,
+    reply: Option<Arc<Waiting>>,
+    deadline: Option<Instant>,
 }
 
 struct Input {
@@ -91,14 +121,20 @@ struct Input {
 }
 
 impl Input {
-    fn push(&self, bytes: Vec<u8>, delivery: Option<Arc<dyn Delivery>>) -> Result<(), TerminalError> {
+    fn push(
+        &self,
+        bytes: Vec<u8>,
+        delivery: Option<Arc<dyn Delivery>>,
+        reply: Option<Arc<Waiting>>,
+        deadline: Option<Instant>,
+    ) -> Result<(), TerminalError> {
         let size = bytes.len();
         if self.pending.fetch_add(size, Ordering::AcqRel) + size > MAX_PENDING_INPUT {
             self.pending.fetch_sub(size, Ordering::AcqRel);
             return Err(TerminalError::InputFull);
         }
         let queue = lock(&self.queue);
-        let sent = queue.as_ref().and_then(|queue| queue.send(Queued { bytes, delivery }).ok());
+        let sent = queue.as_ref().and_then(|queue| queue.send(Queued { bytes, delivery, reply, deadline }).ok());
         if sent.is_none() {
             self.pending.fetch_sub(size, Ordering::AcqRel);
         }
@@ -114,6 +150,8 @@ struct Shared {
     /// The last one somebody asked for.
     size: Mutex<GridSize>,
     input: Input,
+    /// Whether the program has bracketed paste (DEC mode 2004) enabled.
+    bracketed_paste: AtomicBool,
     /// Present until the program is reaped. A pid may only be signalled while this is held.
     child: Mutex<Option<Pid>>,
     ended: AtomicBool,
@@ -164,6 +202,7 @@ impl Shared {
             waiting: Arc::default(),
             size: Mutex::new(size),
             input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
+            bracketed_paste: AtomicBool::new(false),
             child: Mutex::new(child),
             ended: AtomicBool::new(false),
             output: AtomicU64::new(0),
@@ -291,25 +330,71 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
     shared.has_reader.store(false, Ordering::SeqCst);
 }
 
+fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, until: Instant) -> bool {
+    loop {
+        let now = Instant::now();
+        if now >= until {
+            return false;
+        }
+        let left = until - now;
+        let timeout =
+            Timespec { tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX), tv_nsec: left.subsec_nanos().into() };
+        let mut fds = [PollFd::new(&shared.master, interest), PollFd::new(woken, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return false,
+            Ok(_) if !fds[1].revents().is_empty() => return false,
+            Ok(_) => return true,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
     while let Ok(queued) = queue.recv() {
+        let total = queued.bytes.len();
         let mut rest = queued.bytes.as_slice();
+        let mut outcome = Ok(Delivered::All);
         while !rest.is_empty() {
             if queued.delivery.as_ref().is_some_and(|delivery| !delivery.allowed()) {
+                outcome = Ok(if rest.len() == total { Delivered::Rejected } else { Delivered::Partial });
                 break;
             }
             match rustix::io::write(&shared.master, rest) {
                 Ok(size) => rest = &rest[size..],
                 Err(rustix::io::Errno::AGAIN) => {
-                    if !wait_ready(shared, woken, PollFlags::OUT) {
-                        return;
+                    let ready = match queued.deadline {
+                        Some(until) => wait_ready_before(shared, woken, PollFlags::OUT, until),
+                        None => wait_ready(shared, woken, PollFlags::OUT),
+                    };
+                    if !ready {
+                        outcome = if rest.len() == total && queued.deadline.is_some() {
+                            Err(TerminalError::InputFull)
+                        } else if rest.len() == total {
+                            Err(TerminalError::Ended)
+                        } else {
+                            Ok(Delivered::Partial)
+                        };
+                        break;
                     }
                 }
                 Err(rustix::io::Errno::INTR) => {}
-                Err(_) => return,
+                Err(_) => {
+                    outcome = if rest.len() == total { Err(TerminalError::Ended) } else { Ok(Delivered::Partial) };
+                    break;
+                }
             }
         }
-        shared.input.pending.fetch_sub(queued.bytes.len(), Ordering::AcqRel);
+        shared.input.pending.fetch_sub(total, Ordering::AcqRel);
+        if let Some(reply) = queued.reply {
+            let failed = outcome.is_err();
+            reply.set(outcome.clone());
+            if failed {
+                return;
+            }
+        } else if outcome.is_err() {
+            return;
+        }
     }
 }
 
@@ -362,9 +447,10 @@ impl ScreenLoop {
 
     fn output(&mut self, bytes: &[u8], foreground: Option<u32>, after: Option<u32>, stable: bool, at: Millis) {
         let (replies, notices) = self.screen.feed(bytes);
+        self.shared.bracketed_paste.store(self.screen.bracketed_paste().unwrap_or(false), Ordering::Release);
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
-            let _ = self.shared.input.push(replies, None);
+            let _ = self.shared.input.push(replies, None, None, None);
         }
         self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
@@ -402,6 +488,7 @@ impl ScreenLoop {
     }
 
     fn run(mut self, requests: &Receiver<Request>) {
+        self.shared.bracketed_paste.store(self.screen.bracketed_paste().unwrap_or(false), Ordering::Release);
         let mut exited: Option<(Option<i32>, Instant)> = None;
         let mut drained = false;
         // What the program can have printed before its end and nobody has read yet: the queue, and what the kernel holds.
@@ -424,7 +511,6 @@ impl ScreenLoop {
                 Request::Attach(reply) => drop(reply.send(self.attach())),
                 Request::Text(reply) => drop(reply.send(self.screen.text())),
                 Request::Snapshot(reply) => drop(reply.send(self.screen.snapshot())),
-                Request::BracketedPaste(reply) => drop(reply.send(self.screen.bracketed_paste())),
                 Request::ChildExited(code) => exited = Some((code, Instant::now() + DRAIN)),
                 Request::OutputEnded => drained = true,
             }
@@ -454,15 +540,21 @@ impl Terminal for PtyTerminal {
         if self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        self.0.input.push(bytes.to_vec(), None)
+        self.0.input.push(bytes.to_vec(), None, None, None)
     }
 
-    fn write_guarded(&self, bytes: &[u8], delivery: Arc<dyn Delivery>) -> Result<bool, TerminalError> {
+    fn write_guarded(
+        &self,
+        bytes: &[u8],
+        delivery: Arc<dyn Delivery>,
+    ) -> Result<Arc<dyn DeliveryReceipt>, TerminalError> {
         if self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        self.0.input.push(bytes.to_vec(), Some(delivery))?;
-        Ok(true)
+        let waiting = Arc::new(Waiting::new());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        self.0.input.push(bytes.to_vec(), Some(delivery), Some(waiting.clone()), Some(deadline))?;
+        Ok(waiting)
     }
 
     fn press(&self, key: u8) -> Result<(), TerminalError> {
@@ -495,7 +587,7 @@ impl Terminal for PtyTerminal {
     }
 
     fn bracketed_paste(&self) -> Result<bool, TerminalError> {
-        self.0.ask(Request::BracketedPaste)
+        Ok(self.0.bracketed_paste.load(Ordering::Acquire))
     }
 
     fn output_count(&self) -> u64 {

@@ -712,7 +712,8 @@ impl Engine {
                                 && unsent.failure.kind == FailureKind::Conflict
                                 && (unsent.failure.message.contains("has not told what it is doing")
                                     || unsent.failure.message.contains("cannot tell where it works yet")
-                                    || unsent.failure.message.contains("belongs to no verifiable worktree now"))
+                                    || unsent.failure.message.contains("belongs to no verifiable worktree now")
+                                    || unsent.failure.message.contains("does not take bracketed paste"))
                                 && Instant::now() < until =>
                         {
                             std::thread::sleep(Duration::from_millis(100));

@@ -668,16 +668,48 @@ pub trait Delivery: Send + Sync {
     fn allowed(&self) -> bool;
 }
 
+/// What became of a guarded write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivered {
+    All,
+    /// The guard refused it before any byte was written.
+    Rejected,
+    /// Some bytes were written before the guard refused, the queue timed out, or writing failed.
+    Partial,
+}
+
+/// The eventual outcome of a guarded write.
+pub trait DeliveryReceipt: Send + Sync {
+    /// None when no outcome arrived before the timeout.
+    fn wait(&self, timeout: Duration) -> Option<Result<Delivered, TerminalError>>;
+}
+
+struct Settled(Result<Delivered, TerminalError>);
+
+impl DeliveryReceipt for Settled {
+    fn wait(&self, _: Duration) -> Option<Result<Delivered, TerminalError>> {
+        Some(match &self.0 {
+            Ok(delivered) => Ok(*delivered),
+            Err(e) => Err(e.clone()),
+        })
+    }
+}
+
 pub trait Terminal: Send + Sync {
     fn attach(&self) -> Result<Attachment, TerminalError>;
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError>;
-    /// Writes bytes that may only reach the terminal if the delivery guard still allows it right before writing.
-    fn write_guarded(&self, bytes: &[u8], delivery: Arc<dyn Delivery>) -> Result<bool, TerminalError> {
+    /// Writes bytes that may only reach the terminal while the delivery guard allows it. The returned receipt reports
+    /// whether the whole paste, none of it, or only part of it was written.
+    fn write_guarded(
+        &self,
+        bytes: &[u8],
+        delivery: Arc<dyn Delivery>,
+    ) -> Result<Arc<dyn DeliveryReceipt>, TerminalError> {
         if !delivery.allowed() {
-            return Ok(false);
+            return Ok(Arc::new(Settled(Ok(Delivered::Rejected))));
         }
-        self.write(bytes)?;
-        Ok(true)
+        let outcome = self.write(bytes).map(|()| Delivered::All);
+        Ok(Arc::new(Settled(outcome)))
     }
     /// Gives the program a key before this returns, or fails with `InputFull` while it has not taken what came before. What
     /// `write` takes may wait, and cannot be taken back when the user says no meanwhile. A short text that the system holds

@@ -328,6 +328,12 @@ impl Notes {
         self.draft_held && self.draft.as_ref().is_some_and(|draft| !draft.text(cx).trim().is_empty())
     }
 
+    /// Is the held note hosted below this path and line?
+    pub fn has_held_draft_at(&self, path: &Path, line: u32, cx: &App) -> bool {
+        self.has_held_draft(cx)
+            && self.draft.as_ref().is_some_and(|draft| draft.lines.path == path && *draft.lines.range().end() == line)
+    }
+
     /// Starts a selection or extends the open field with Shift.
     pub fn pick(
         &mut self,
@@ -951,18 +957,22 @@ impl Notes {
         line: u32,
         window: &Window,
         available: Rc<Commentable>,
+        only_draft: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let palette = Palette::get(cx);
         let row =
             |card: AnyElement| div().w_full().pl(dp(56.0)).pr(dp(12.0)).py(dp(3.0)).child(card).into_any_element();
         let replaced = self.draft.as_ref().and_then(|draft| draft.replaces.as_ref().map(|(id, _)| *id));
-        let shown: Vec<usize> = self
-            .ending
-            .get(path)
-            .and_then(|by_line| by_line.get(&line))
-            .map(|found| found.iter().copied().filter(|at| Some(self.known_ids[*at]) != replaced).collect())
-            .unwrap_or_default();
+        let shown: Vec<usize> = if only_draft {
+            Vec::new()
+        } else {
+            self.ending
+                .get(path)
+                .and_then(|by_line| by_line.get(&line))
+                .map(|found| found.iter().copied().filter(|at| Some(self.known_ids[*at]) != replaced).collect())
+                .unwrap_or_default()
+        };
         let mut cards: Vec<AnyElement> = Vec::new();
         for at in shown {
             let note = &self.known[at];

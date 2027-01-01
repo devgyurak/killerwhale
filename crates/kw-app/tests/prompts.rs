@@ -707,7 +707,13 @@ fn given_process_moved_before_paste_when_pasting_a_review_note_then_nothing_is_t
     let input = s.sessions.input(&session).unwrap();
     let workspace = WorkspaceId::new("ws_app");
     let front = input.foreground().unwrap();
-    let target = Target { agent: &s.agent, front, worktree: in_worktree(&workspace, &app_owner), checks_asking: true };
+    let target = Target {
+        agent: &s.agent,
+        front,
+        worktree: in_worktree(&workspace, &app_owner),
+        checks_asking: true,
+        needs_paste: false,
+    };
     s.processes.move_to(AGENT, "/w/other/packages");
 
     // When
@@ -726,7 +732,13 @@ fn given_agent_that_may_be_asking_before_paste_when_pasting_a_review_note_then_n
     let input = s.sessions.input(&session).unwrap();
     let workspace = WorkspaceId::new("ws_app");
     let front = input.foreground().unwrap();
-    let target = Target { agent: &s.agent, front, worktree: in_worktree(&workspace, &app_owner), checks_asking: true };
+    let target = Target {
+        agent: &s.agent,
+        front,
+        worktree: in_worktree(&workspace, &app_owner),
+        checks_asking: true,
+        needs_paste: false,
+    };
 
     // When
     let pasted = input.paste_untouched(&target, input.typing_count(), b"review").unwrap();
