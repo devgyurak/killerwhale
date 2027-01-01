@@ -77,9 +77,6 @@ pub struct NewAgent {
     pub resume: Option<String>,
     pub name: Option<String>,
     pub size: Option<GridSize>,
-    /// The prompt carries notes from a review, which must stay if the agent cannot start.
-    #[serde(default)]
-    pub notes: bool,
 }
 
 /// What the user has agreed to lose.
@@ -582,6 +579,8 @@ pub enum Request {
     },
     /// Starts an agent in a new terminal.
     StartAgent(NewAgent),
+    /// Starts an agent with notes from a review, waiting until the harness appears before the notes count as given.
+    StartAgentWithNotes(NewAgent),
     /// Types a prompt into the terminal of an agent and submits it.
     PromptAgent {
         agent: AgentId,
@@ -592,7 +591,15 @@ pub enum Request {
         /// It has remarks of the user about what the agent has changed.
         #[serde(default)]
         is_review: bool,
-        /// The worktree a review note belongs to; the agent must still be there when the note is typed.
+    },
+    /// Types a review note only into an agent on an empty line in its worktree, and refuses older daemons that do not know it.
+    ReviewAgent {
+        agent: AgentId,
+        text: String,
+        /// Also when the agent has not told what it is doing.
+        #[serde(default)]
+        unsure: bool,
+        /// The worktree the note belongs to; the agent must still be there when the note is typed.
         #[serde(default)]
         workspace: Option<WorkspaceId>,
     },

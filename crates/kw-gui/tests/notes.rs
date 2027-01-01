@@ -112,7 +112,7 @@ fn held_prompt_answer(
     blocked: &Mutex<std::sync::mpsc::Receiver<()>>,
 ) -> Option<Result<Reply, Failure>> {
     match request {
-        Request::PromptAgent { .. } => {
+        Request::PromptAgent { .. } | Request::ReviewAgent { .. } => {
             blocked.lock().unwrap().recv().unwrap();
             Some(Ok(Reply::Done))
         }
@@ -129,12 +129,20 @@ fn saves_note(request: &Request, text: &str) -> bool {
 }
 
 fn launches_note(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
+}
+
+fn starts_agent(request: &Request) -> bool {
+    matches!(request, Request::StartAgent(_) | Request::StartAgentWithNotes(_))
+}
+
+fn sends_note(request: &Request) -> bool {
+    matches!(request, Request::PromptAgent { .. } | Request::ReviewAgent { .. })
 }
 
 fn first_launch_prompt(requests: &[Request]) -> Option<String> {
     requests.iter().find_map(|request| match request {
-        Request::StartAgent(new) => new.prompt.clone(),
+        Request::StartAgent(new) | Request::StartAgentWithNotes(new) => new.prompt.clone(),
         _ => None,
     })
 }
@@ -146,7 +154,7 @@ fn agent_start_answers(
 ) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) => {
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => {
             gate.lock().unwrap().recv().unwrap();
             Some(Ok(Reply::Session(new.clone())))
         }
@@ -160,9 +168,9 @@ fn sending_and_starting_answers(
     new: &Session,
 ) -> Option<Result<Reply, Failure>> {
     match request {
-        Request::PromptAgent { .. } => held_prompt_answer(request, gate),
+        Request::PromptAgent { .. } | Request::ReviewAgent { .. } => held_prompt_answer(request, gate),
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         _ => None,
     }
 }
@@ -187,7 +195,7 @@ fn refuses_saving_note(request: &Request, text: &str) -> Option<Result<Reply, Fa
 fn starting_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         other => standard_answers(other),
     }
 }
@@ -208,6 +216,69 @@ fn wait_for_versions(desk: &mut Desk, checking: Entity<Review>, path: &'static s
         daemon.count(|request| asked_versions_of(request, path)) > before
             && !checking.read_with(cx, |review, _| review.is_loading())
     });
+}
+
+const CAPPED: &str = "z.rs";
+
+fn capped_versions(path: &Path) -> Versions {
+    if path == Path::new(CAPPED) {
+        Versions {
+            before: Content::Text("old\none\ntwo\n".to_owned()),
+            after: Content::Text("one\ntwo\nthree\n".to_owned()),
+        }
+    } else {
+        versions(path)
+    }
+}
+
+fn capped_staged(hidden: bool) -> Desk {
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 1, 0);
+    let listed = WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![staged.clone()],
+        left_out: 5,
+        ..WorkingTree::default()
+    };
+    let mut files = vec![staged];
+    if hidden {
+        files.push(file(CAPPED, Area::Changes, ChangeKind::Modified, 1, 0));
+    }
+    let exact = WorkingTree { files, ..WorkingTree::default() };
+    let mut desk =
+        desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy(), move |request| match request {
+            Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(listed.clone())))),
+            Request::Look { look: Look::Versions { path, .. }, .. } => {
+                Some(Ok(Reply::Versions(Box::new(capped_versions(path)))))
+            }
+            Request::Look { look: Look::ChangesAtMany { .. }, .. } => {
+                Some(Ok(Reply::WorkingTree(Box::new(exact.clone()))))
+            }
+            _ => None,
+        });
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    desk.settle();
+    desk
+}
+
+fn place_staged_when_ready(desk: &mut Desk, path: &str, line: u32) -> (f32, f32) {
+    let view = shown(desk);
+    let mut found = None;
+    wait_for(&mut desk.cx, "the staged line", |cx| {
+        found = view.read_with(cx, |review, _| review.line_place_in(Path::new(path), line, Some(Area::Staged)));
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+fn wait_for_exact_entries(desk: &mut Desk) {
+    desk.asked("the exact entries", |request| {
+        matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })
+    });
+    desk.settle();
+    desk.cx.run_until_parked();
 }
 
 const GAP_REFRESH: &str = "docs/gap-refresh.txt";
@@ -247,7 +318,7 @@ fn emptying_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + S
 }
 
 fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
-    matches!(request, Request::StartAgent(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
+    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
 }
 
 const GAP: &str = "docs/gap.md";
@@ -434,8 +505,8 @@ fn prompts(desk: &Desk) -> Vec<(String, String)> {
     requests
         .iter()
         .filter_map(|request| match request {
-            Request::PromptAgent { agent, text, unsure, is_review, workspace } => {
-                assert!(!unsure && *is_review);
+            Request::ReviewAgent { agent, text, unsure, workspace } => {
+                assert!(!unsure);
                 assert_eq!(workspace.as_ref(), Some(&WorkspaceId::new("ws_2")));
                 Some((agent.to_string(), text.clone()))
             }
@@ -676,10 +747,7 @@ fn given_agent_that_refuses_when_sending_the_field_then_the_note_stays_and_the_r
         selected("ws_2"),
         several(),
         versions,
-        Arc::new(move |request| {
-            matches!(request, Request::PromptAgent { .. })
-                .then(|| Err(Failure::new(FailureKind::Conflict, reason.clone())))
-        }),
+        Arc::new(move |request| sends_note(request).then(|| Err(Failure::new(FailureKind::Conflict, reason.clone())))),
     );
     review(&mut desk);
     open_note(&mut desk);
@@ -692,7 +760,7 @@ fn given_agent_that_refuses_when_sending_the_field_then_the_note_stays_and_the_r
 
     // Then
     assert_eq!(notes(&desk), [note(3, 3, "Keep me")]);
-    assert_eq!(desk.daemon.count(|request| matches!(request, Request::PromptAgent { .. })), 1);
+    assert_eq!(desk.daemon.count(sends_note), 1);
     let said =
         desk.store.read_with(&desk.cx, |store, _| store.note_error(&WorkspaceId::new("ws_2")).map(str::to_owned));
     assert!(said.as_deref().is_some_and(|said| said.contains(&expected)), "{said:?}");
@@ -742,7 +810,7 @@ fn given_note_on_its_way_when_another_view_sends_it_then_only_one_prompt_goes_ou
     let second = desk
         .store
         .update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], kw_core::id::AgentId::new("ag_1"), cx));
-    desk.asked("the one prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.asked("the one prompt", sends_note);
     desk.settle();
     gate.send(()).unwrap();
     wait_for(&mut desk.cx, "the note to go", |cx| {
@@ -1249,7 +1317,7 @@ fn given_note_on_its_way_when_edited_then_the_edit_stays_after_the_send_succeeds
     // When
     let sent =
         desk.store.update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], AgentId::new("ag_1"), cx));
-    desk.asked("the original prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.asked("the original prompt", sends_note);
     desk.press("enter", "enter");
     desk.cx.run_until_parked();
     let edited = notes(&desk);
@@ -1288,7 +1356,7 @@ fn given_note_when_starting_a_new_agent_then_the_note_is_held_by_its_identity() 
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
-    desk.asked("the launch", |request| matches!(request, Request::StartAgent(_)));
+    desk.asked("the launch", starts_agent);
     let workspace = WorkspaceId::new("ws_2");
     let id = desk.store.read_with(&desk.cx, |store, _| store.note_ids(&workspace)[0]);
     let again =
@@ -1337,12 +1405,12 @@ fn given_note_on_its_way_when_starting_another_agent_then_the_note_is_not_told_t
     // When
     let sent =
         desk.store.update(&mut desk.cx, |store, cx| store.send_notes(&workspace, &[id], AgentId::new("ag_1"), cx));
-    desk.asked("the first prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.asked("the first prompt", sends_note);
     desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
-    desk.asked("the launch", |request| matches!(request, Request::StartAgent(_)));
+    desk.asked("the launch", starts_agent);
     let launched = {
         let requests = desk.daemon.requests.lock().unwrap();
         first_launch_prompt(&requests)
@@ -1379,7 +1447,7 @@ fn given_new_note_when_enter_is_pressed_then_it_is_saved_before_the_agent_is_ask
     desk.asked("the saved note", |request| saves_note(request, "Saved first"));
     let asked_early = !prompts(&desk).is_empty();
     gate.send(()).unwrap();
-    desk.asked("the prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.asked("the prompt", sends_note);
 
     // Then
     assert!(!asked_early);
@@ -1457,7 +1525,7 @@ fn given_agent_that_cannot_take_text_now_when_tabbing_then_start_is_offered() {
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
-    desk.asked("the agent start", |request| matches!(request, Request::StartAgent(_)));
+    desk.asked("the agent start", starts_agent);
 
     // Then
     let requests = desk.daemon.requests.lock().unwrap();
@@ -1517,7 +1585,7 @@ fn given_another_worktree_selected_when_starting_an_agent_from_a_workspace_notes
     desk.asked("the installed agents", |request| matches!(request, Request::InstalledAgents));
     desk.settle();
     desk.press("enter", "enter");
-    desk.asked("the agent start", |request| matches!(request, Request::StartAgent(_)));
+    desk.asked("the agent start", starts_agent);
 
     // Then
     let requests = desk.daemon.requests.lock().unwrap();
@@ -1719,7 +1787,7 @@ fn given_agent_chooser_open_when_the_chosen_agent_leaves_then_enter_sends_to_the
     left["agents"] = json!([second]);
     desk.learns(left);
     desk.press("enter", "enter");
-    desk.asked("the prompt", |request| matches!(request, Request::PromptAgent { .. }));
+    desk.asked("the prompt", sends_note);
 
     // Then
     assert_eq!(prompts(&desk), [("ag_4".to_owned(), text_of(&note(3, 3, "Choose")))]);
@@ -1853,4 +1921,81 @@ fn given_shelf_chooser_open_when_only_a_blocked_agent_remains_then_it_closes_for
     assert!(opened);
     assert!(closed);
     assert!(!view.read_with(&desk.cx, |review, cx| review.shelf_chooser_open(cx)));
+}
+
+#[test]
+fn given_agent_outside_the_worktree_when_enter_is_pressed_then_the_note_is_collected() {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["workspace"] = Value::Null;
+    let mut desk = with_value(value);
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("No home");
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert!(prompts(&desk).is_empty());
+    assert_eq!(notes(&desk), [note(3, 3, "No home")]);
+}
+
+#[test]
+fn given_collected_note_when_editing_only_its_lines_then_the_new_range_is_saved() {
+    // Given
+    let (mut desk, _) = (changed(selected("ws_2"), several()), ());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Fix");
+    collect(&mut desk);
+    desk.settle();
+    let line = place_when_ready(&mut desk, PATH, 3);
+    click_at(&mut desk, (line.0 + 475.0, line.1 + 50.0), false);
+    let four = place_when_ready(&mut desk, PATH, 4);
+
+    // When
+    click_at(&mut desk, four, true);
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(3, 4, "Fix")]);
+    assert!(prompts(&desk).is_empty());
+}
+
+#[test]
+fn given_capped_list_when_unstaged_entry_is_hidden_then_staged_line_takes_no_note() {
+    // Given
+    let mut desk = capped_staged(true);
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+
+    // When
+    click_at(&mut desk, one, false);
+    let draft = shown(&mut desk).read_with(&desk.cx, |review, cx| review.note_draft_text(cx));
+
+    // Then
+    assert_eq!(draft, None);
+    assert!(notes(&desk).is_empty());
+}
+
+#[test]
+fn given_capped_list_when_only_staged_entry_exists_then_staged_line_takes_a_note() {
+    // Given
+    let mut desk = capped_staged(false);
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_when_ready(&mut desk, CAPPED, 1);
+
+    // When
+    click_at(&mut desk, one, false);
+    desk.write("Staged note");
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Staged note".into() }]);
 }

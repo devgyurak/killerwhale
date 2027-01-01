@@ -584,7 +584,7 @@ fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_the
 
     // When
     let sent = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace))
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
         .map_err(|e| Failure::from(e).message);
 
     // Then
@@ -602,7 +602,7 @@ fn given_text_on_the_agents_line_when_sending_a_review_note_then_neither_text_is
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace))
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
@@ -619,11 +619,31 @@ fn given_agent_moved_to_another_worktree_when_sending_a_review_note_then_nothing
 
     // When
     let refused = Prompts::default()
-        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&other))
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&other), false)
         .map_err(|e| Failure::from(e).message)
         .unwrap_err();
 
     // Then
     assert!(refused.contains("another worktree"), "{refused}");
     assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_unknown_agent_when_sending_an_unsure_review_note_then_it_is_typed_on_an_empty_line() {
+    // Given
+    let s = setup("claude", None);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", Some(&workspace), true)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(refused.contains("has not told what it is doing"), "{refused}");
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
 }

@@ -148,6 +148,10 @@ pub struct Review {
     drag_serial: u64,
     /// Lines that can take notes, by file, while the sheet stays as it is.
     commentable: HashMap<PathBuf, Rc<Commentable>>,
+    /// Staged paths whose hidden unstaged entry was looked up exactly.
+    capped_checked: HashSet<PathBuf>,
+    /// Staged paths known to have an unstaged entry outside the capped list.
+    capped_newer: HashSet<PathBuf>,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
     /// The line under the mouse, whose number shows the button for a new note.
@@ -352,6 +356,8 @@ impl Review {
             drag: None,
             drag_serial: 0,
             commentable: HashMap::new(),
+            capped_checked: HashSet::new(),
+            capped_newer: HashSet::new(),
             refocus_home: false,
             hover_line: None,
             is_listed: false,
@@ -471,6 +477,10 @@ impl Review {
             return;
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
+        if !is_first {
+            self.capped_checked.clear();
+            self.capped_newer.clear();
+        }
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             match &self.classes {
@@ -806,7 +816,58 @@ impl Review {
             }
         }
         self.reconcile_draft(cx);
+        self.verify_capped_staged(cx);
         cx.notify();
+    }
+
+    /// Asks once for the exact entries of staged rows when the capped list may hide a newer unstaged one.
+    fn verify_capped_staged(&mut self, cx: &mut Context<Self>) {
+        if !self.tree.as_ref().is_some_and(|tree| tree.left_out > 0) {
+            return;
+        }
+        let sections = self.sheet.sections();
+        let paths: Vec<PathBuf> = sections
+            .iter()
+            .filter(|section| {
+                section.file.area == Area::Staged
+                    && !sections
+                        .iter()
+                        .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
+            })
+            .map(|section| section.file.path.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter(|path| !self.capped_checked.contains(path))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let look = Look::ChangesAtMany { paths: paths.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let Ok(reply) = reply.recv().await else { return };
+            let _ = review.update(cx, |review, cx| {
+                let Ok(Reply::WorkingTree(tree)) = reply else { return };
+                let newer: HashSet<PathBuf> =
+                    tree.files.into_iter().filter(|file| file.area == Area::Changes).map(|file| file.path).collect();
+                let mut changed = false;
+                for path in paths {
+                    changed |= review.capped_checked.insert(path.clone());
+                    if newer.contains(&path) {
+                        changed |= review.capped_newer.insert(path);
+                    } else {
+                        changed |= review.capped_newer.remove(&path);
+                    }
+                }
+                if changed {
+                    review.commentable.clear();
+                    review.reconcile_draft(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
@@ -870,6 +931,7 @@ impl Review {
         self.keep_place(|sheet| {
             sheet.update(files);
         });
+        self.reconcile_draft(cx);
         if let Some(goal) = self.goal.take() {
             self.place_file(goal, cx);
         }
@@ -1049,6 +1111,7 @@ impl Review {
                 review.keep_place(|sheet| {
                     sheet.update(files);
                 });
+                review.reconcile_draft(cx);
                 for key in changed_keys {
                     if let Some(section) = review.sheet.find(&key)
                         && !matches!(
@@ -1455,7 +1518,15 @@ impl Review {
     /// Notes are about the files as they are now, so an older version of one takes none.
     fn takes_notes(&self, section: usize) -> bool {
         let file = &self.sheet.sections()[section].file;
-        let has_newer = self.sheet.find(&(Area::Changes, file.path.clone())).is_some();
+        let listed = self.sheet.find(&(Area::Changes, file.path.clone())).is_some();
+        let has_newer = listed || self.capped_newer.contains(&file.path);
+        if file.area == Area::Staged
+            && !has_newer
+            && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+            && !self.capped_checked.contains(&file.path)
+        {
+            return false;
+        }
         takes_notes_for(&self.scope, file.area, has_newer)
     }
 

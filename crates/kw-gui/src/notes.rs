@@ -115,7 +115,12 @@ struct Draft {
 
 impl Draft {
     fn is_dirty(&self, cx: &App) -> bool {
-        self.input.read(cx).value().trim() != self.initial.trim()
+        let text = self.input.read(cx).value().trim() != self.initial.trim();
+        let lines = self.replaces.as_ref().is_some_and(|(_, note)| {
+            let (first, last) = self.lines.ordered();
+            note.path != self.lines.path || note.first != first || note.last != last
+        });
+        text || lines
     }
 
     fn text(&self, cx: &App) -> String {
@@ -258,7 +263,7 @@ impl Notes {
         self.store
             .read(cx)
             .agents_in(&self.workspace)
-            .filter(|agent| agent.session.is_some())
+            .filter(|agent| agent.session.is_some() && agent.workspace.as_ref() == Some(&self.workspace))
             .map(|agent| {
                 let task = agent.task.as_deref().unwrap_or_default();
                 let short: String = task.chars().take(TASK).collect();

@@ -647,6 +647,43 @@ impl Sessions {
         self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
     }
 
+    /// Pastes bytes only while the input line is still empty and nobody typed since `typed`, under the same lock.
+    pub(crate) fn paste_untouched(
+        &self,
+        id: &SessionId,
+        terminal: &Arc<dyn Terminal>,
+        agent: &AgentId,
+        typed: u64,
+        bytes: &[u8],
+    ) -> Result<bool, TerminalError> {
+        let front = terminal.foreground();
+        let target = self.agents.id_at(id, front);
+        let is_answer = self.agents.get(agent).is_ok_and(|agent| agent.is_asking());
+        let mut table = self.table();
+        let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
+        let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+            return Err(TerminalError::Ended);
+        };
+        if is_answer || live.typed != typed || !draft.is_empty() {
+            return Ok(false);
+        }
+        terminal.write(bytes)?;
+        live.typed += 1;
+        draft.type_in(bytes);
+        if draft == Draft::default() {
+            table.drafts.remove(id);
+        } else {
+            table.drafts.insert(id.clone(), draft);
+        }
+        drop(table);
+        if is_interrupt(bytes)
+            && let Some(target) = target.as_ref()
+        {
+            self.agents.interrupt_agent(target, is_ctrl_c(bytes));
+        }
+        Ok(true)
+    }
+
     /// The terminal as it runs now. It stays that one when somebody starts the session again.
     pub(crate) fn running_terminal(&self, id: &SessionId) -> Option<Arc<dyn Terminal>> {
         self.live(id).ok()
@@ -1061,6 +1098,11 @@ impl TerminalInput {
     /// All of it, or nothing when the program has not read what it got before and there is no room for it.
     pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
         self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
+    }
+
+    /// Puts a prompt on the line only while it is still empty and nobody typed since `typed`.
+    pub fn paste_untouched(&self, agent: &AgentId, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
+        self.sessions.paste_untouched(&self.id, &self.terminal, agent, typed, bytes).map_err(terminal_failure)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.

@@ -608,14 +608,20 @@ impl Engine {
         agent.kind.launch(&options).map(|command| self.programs.in_shell(&command))
     }
 
-    fn start_agent(&self, caller: &Caller, new: NewAgent, id: Option<SessionId>) -> Result<Session, Failure> {
+    fn start_agent(
+        &self,
+        caller: &Caller,
+        new: NewAgent,
+        id: Option<SessionId>,
+        notes: bool,
+    ) -> Result<Session, Failure> {
         // Two would work on the same files and in the same conversation.
         let left = new.resume.as_ref().and_then(|talk| self.sessions.agents().outlived_with(new.kind, talk));
         if let Some(left) = left {
             return Err(still_runs(left));
         }
         let kind = new.kind;
-        if new.notes && !self.programs.installed().contains(&kind) {
+        if notes && !self.programs.installed().contains(&kind) {
             return Err(Failure::new(
                 FailureKind::Unavailable,
                 format!("{} is not installed, or cannot be found in the shell", kind.label()),
@@ -633,24 +639,53 @@ impl Engine {
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
         let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
-        if new.notes {
-            // The notes were given as the launch prompt. They stay until the harness itself appears in the terminal.
+        if notes {
+            // The notes were given as the launch prompt. They stay until the requested harness is live in its worktree.
+            let expected = session.workspace.clone();
             let until = Instant::now() + Duration::from_secs(10);
             loop {
                 self.find_agents();
-                let there =
-                    self.sessions.agents().all().into_iter().any(|agent| {
-                        agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at
-                    });
-                if there {
+                let verified = self.sessions.agents().verified();
+                let agents = self.sessions.agents().all();
+                let in_session = |agent: &Agent| {
+                    agent.is_alive()
+                        && agent.session.as_ref() == Some(&session.id)
+                        && agent.started_at >= session.started_at
+                };
+                if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
+                    if agent.workspace != expected {
+                        return Err(Failure::new(
+                            FailureKind::Conflict,
+                            format!("{} started in another worktree, so the notes were kept", kind.label()),
+                        ));
+                    }
                     break;
                 }
+                if agents.iter().any(in_session) {
+                    return Err(Failure::new(
+                        FailureKind::Conflict,
+                        format!("{} started as another agent, so the notes were kept", kind.label()),
+                    ));
+                }
                 let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
-                if !running || Instant::now() >= until {
+                if !running {
                     let _ = self.sessions.close_terminal(&session.id, true);
                     return Err(Failure::new(
                         FailureKind::Unavailable,
                         format!("{} did not start in its terminal, so the notes were kept", kind.label()),
+                    ));
+                }
+                if Instant::now() >= until {
+                    if !verified {
+                        return Err(Failure::new(
+                            FailureKind::Unavailable,
+                            format!("could not verify whether {} started; the notes were kept", kind.label()),
+                        ));
+                    }
+                    let _ = self.sessions.close_terminal(&session.id, true);
+                    return Err(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -759,9 +794,8 @@ impl Engine {
             resume: None,
             name: Some(self.teams.board().task(&self.teams.worker(id)?.task)?.title.clone()),
             size: None,
-            notes: false,
         };
-        let opened = self.start_agent(caller, new, Some(session))?;
+        let opened = self.start_agent(caller, new, Some(session), false)?;
         let wanted = self.teams.change(|board, now| Ok(board.opened(id, opened.workspace, now.time)));
         if !matches!(wanted, Ok(true)) {
             // It was stopped or given up before it had a terminal, so nobody else ends this one. An error means that it
@@ -1264,14 +1298,20 @@ impl Engine {
                 self.sessions.resize(&session, size)?;
                 Reply::Done
             }
-            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
-            Request::PromptAgent { agent, text, unsure, is_review, workspace } => {
+            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None, false)?),
+            Request::StartAgentWithNotes(new) => Reply::Session(self.start_agent(caller, new, None, true)?),
+            Request::PromptAgent { agent, text, unsure, is_review } => {
                 if is_review {
-                    self.prompts.send_review(&self.sessions, &agent, &text, workspace.as_ref())?;
+                    self.prompts.send_review(&self.sessions, &agent, &text, None, unsure)?;
                     self.note_review(&agent);
                 } else {
                     self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
                 }
+                Reply::Done
+            }
+            Request::ReviewAgent { agent, text, unsure, workspace } => {
+                self.prompts.send_review(&self.sessions, &agent, &text, workspace.as_ref(), unsure)?;
+                self.note_review(&agent);
                 Reply::Done
             }
             Request::SeeAgent { agent } => {

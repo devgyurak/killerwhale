@@ -413,6 +413,10 @@ fn given_note_being_written_when_quitting_without_a_daemon_then_it_asks_and_keep
     assert_eq!(notes(&desk), [note(1, 1, "Half a")]);
 }
 
+fn sends_note(request: &Request) -> bool {
+    matches!(request, Request::PromptAgent { .. } | Request::ReviewAgent { .. })
+}
+
 fn stores(request: &Request, note: &Note) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.notes.values().any(|notes| notes.contains(note)))
 }
@@ -428,7 +432,7 @@ fn given_note_when_sending_it_then_it_stays_until_the_agent_has_it(
     // Given
     let mut desk = noted("Say why");
     desk.answers(move |request| {
-        let is_prompt = matches!(request, Request::PromptAgent { .. });
+        let is_prompt = sends_note(request);
         is_prompt.then(|| result.map(|()| Reply::Done).map_err(|why| Failure::new(FailureKind::Conflict, why)))
     });
 
@@ -469,15 +473,15 @@ fn given_note_when_starting_an_agent_for_it_then_it_is_told_and_the_note_is_gone
 fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgent(_) | Request::StartAgentWithNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         _ => None,
     }
 }
 
 fn starts(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgent(new) | Request::StartAgentWithNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn says(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::PromptAgent { agent, text, unsure: false, is_review: true, .. } if agent.as_str() == "ag_1" && text == wanted)
+    matches!(request, Request::ReviewAgent { agent, text, unsure: false, workspace: Some(workspace), .. } if agent.as_str() == "ag_1" && workspace.as_str() == "ws_2" && text == wanted)
 }

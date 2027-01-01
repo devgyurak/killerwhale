@@ -2645,6 +2645,11 @@ impl Agents {
         left()
     }
 
+    /// Whether the last process look could read the processes.
+    pub fn verified(&self) -> bool {
+        !self.table().unverified
+    }
+
     /// Living agents of a workspace, wherever they are now.
     pub fn living_in(&self, workspace: &WorkspaceId) -> Known<Vec<Agent>> {
         let table = self.table();

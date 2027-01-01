@@ -74,12 +74,14 @@ pub enum Manner {
     Working,
     /// A review note: like `Careful`, and on an input line where nothing is written.
     Review,
+    /// A review note when the user explicitly says the agent may be asking something, still on an empty line.
+    ReviewUnsure,
 }
 
 impl Manner {
     /// Must the input line be empty? Nobody asked for the prompt, so it must not get into what the user writes.
     fn needs_free_line(self) -> bool {
-        matches!(self, Self::Resting | Self::Seen | Self::Working | Self::Review)
+        matches!(self, Self::Resting | Self::Seen | Self::Working | Self::Review | Self::ReviewUnsure)
     }
 }
 
@@ -116,7 +118,7 @@ fn ready(
     match agent.status.activity {
         // Enter would answer the question, and may allow something nobody has read.
         Activity::NeedsYou(_) => return Err(conflict("is waiting for an answer in its terminal")),
-        _ if manner != Manner::Unsure && may_be_asking(&agent) => {
+        _ if !matches!(manner, Manner::Unsure | Manner::ReviewUnsure) && may_be_asking(&agent) => {
             return Err(conflict("has not told what it is doing, so it may be asking something; look at its terminal"));
         }
         _ => {}
@@ -143,7 +145,7 @@ fn free(
         Manner::Working => {
             agent.status.activity != Activity::Working || agent.status.is_turn_over() || !agent.kind.keeps_prompts()
         }
-        Manner::Careful | Manner::Unsure | Manner::Review => false,
+        Manner::Careful | Manner::Unsure | Manner::Review | Manner::ReviewUnsure => false,
     };
     if is_wrong || manner.needs_free_line() && sessions.has_draft(input.session()) {
         let state = if manner == Manner::Working { "does not work" } else { "is busy" };
@@ -182,8 +184,10 @@ impl Prompts {
         id: &AgentId,
         text: &str,
         workspace: Option<&WorkspaceId>,
+        unsure: bool,
     ) -> Result<(), Unsent> {
-        self.send_while_where(sessions, id, text, Manner::Review, workspace, || Some(()))
+        let manner = if unsure { Manner::ReviewUnsure } else { Manner::Review };
+        self.send_while_where(sessions, id, text, manner, workspace, || Some(()))
     }
 
     /// The same for one that the user may not want any more while it waits for its turn or is typed. What `wanted` gives
@@ -219,7 +223,17 @@ impl Prompts {
         let (_, input) = free(sessions, id, manner, workspace).map_err(not_typed)?;
         let untouched = input.typing_count() + 1;
         // A queue that is full means that the program does not read, so there is no waiting for it.
-        input.write_whole(&bytes).map_err(not_typed)?;
+        if manner.needs_free_line() {
+            let pasted = input.paste_untouched(id, untouched - 1, &bytes).map_err(not_typed)?;
+            if !pasted {
+                return Err(not_typed(Failure::new(
+                    FailureKind::Conflict,
+                    format!("agent {id} is busy, or somebody is typing there"),
+                )));
+            }
+        } else {
+            input.write_whole(&bytes).map_err(not_typed)?;
+        }
         // Not while the program takes it in: a "no" has to be heard meanwhile.
         drop(permit);
         sessions.wait(PASTE_PAUSE);

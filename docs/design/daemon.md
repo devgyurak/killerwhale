@@ -81,7 +81,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - Ending a terminal sends a hangup to every process group of its session, which includes jobs in the background such as a server an agent started, and kills what remains after 3 seconds, including jobs that were started while the session was ending.
 - When the system does not list the programs, it is asked again, for up to 30 seconds. <!-- sync: crates/kw-term/src/lib.rs::LONGEST_UNKNOWN -->
 - Programs that left the session (`setsid`) and jobs in the background of a shell that ended by itself are not touched. They count as running in their folder.
-- What a client types goes only to the run of the terminal it is attached to; bare Escape and Ctrl-C are told apart so Ctrl-C settles an idle background wait while Escape only closes what is open.
+- What a client types goes only to the run of the terminal it is attached to; bare Escape and Ctrl-C are told apart so Ctrl-C settles an idle background wait while Escape only closes what is open. A review note is pasted under the same lock that checks its input line is still empty and nobody typed meanwhile, so it is never joined with a half-written prompt.
 - After a restart the new program does not get it.
 - `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`).
 - The terminal around it would answer them a second time.

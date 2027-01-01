@@ -829,14 +829,38 @@ fn given_notes_for_agent_that_is_not_installed_when_starting_it_then_it_is_refus
         resume: None,
         name: None,
         size: None,
-        notes: true,
     };
 
     // When
-    let refused = world.client().request(&Request::StartAgent(new)).unwrap_err().to_string();
+    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
 
     // Then
     assert!(refused.contains("not installed"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal_ends_and_notes_are_kept() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("did not appear"), "{refused}");
     let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
     assert!(state["sessions"].as_array().unwrap().is_empty());
 }

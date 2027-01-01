@@ -1410,7 +1410,7 @@ impl Shell {
         let said = (!notes.is_empty()).then(|| describe(notes));
         let own = Some(briefing.prompt.clone()).filter(|text| !text.is_empty());
         let prompt = Some(own.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
-        Request::StartAgent(NewAgent {
+        let new = NewAgent {
             kind: briefing.kind,
             dir: None,
             workspace: Some(briefing.workspace.clone()),
@@ -1419,8 +1419,8 @@ impl Shell {
             resume: None,
             name: None,
             size: None,
-            notes: !notes.is_empty(),
-        })
+        };
+        if notes.is_empty() { Request::StartAgent(new) } else { Request::StartAgentWithNotes(new) }
     }
 
     pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {

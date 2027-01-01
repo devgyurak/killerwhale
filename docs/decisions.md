@@ -18,7 +18,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Ending a terminal | Everything of its session ends, servers in the background included. They would keep ports and the folder otherwise |
 | Environment of terminals | Clean, as after a login, and not that of whoever started the daemon. Otherwise a terminal would depend on where the first `kw` ran |
 | Staying awake | On while agents work, and off in Orca until the user turns it on. Work that stands still because the computer slept is the worse surprise. An agent silent for more than two hours stops keeping the computer awake even if its state still says that it works or may still have background work, unless its unchanged title still shows work |
-| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol number stays the same as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one; it became 2 when waiting for background work became a state of its own. Going back to an older version is not supported: 0.1.2 and older cannot read an agent stored while it waited for background work and drop that record |
+| Older formats | What 0.1.0 and later versions have stored is read by every newer one, archives and settings included; what was stored before 0.1.0 is not. The protocol number stays the same as long as only requests and optional fields are added, and what an older daemon does not know yet asks for its restart. It gets another number when an older side would misunderstand a newer one; it became 2 when waiting for background work became a state of its own. Going back to an older version is not supported: 0.1.2 and older cannot read an agent stored while it waited for background work and drop that record. Review notes and agents started with notes use their own requests, so a daemon that predates their safeguards refuses them instead of ignoring them |
 
 ## Workspaces
 
@@ -115,7 +115,7 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | An editor opened on a saved note | It remembers the version it began with. Closing it unchanged writes nothing, and a changed text whose note was saved meanwhile becomes a separate note, so no edit is lost |
 | An open note when its file changes | Its lines follow the one refresh between common first and last lines, as Orca remaps a draft; when no line is left, the file leaves the list, or its line is no longer shown, its text becomes a note |
 | A review note sent to an agent | Only when the agent is still in the note's worktree and its input line holds no text, so a note never joins a half-written prompt and a moved agent gets nothing |
-| Starting an unavailable agent | With notes, refused before a terminal starts when not installed, and after starting the daemon waits up to ten seconds for the agent before the terminal counts as started; if it does not appear the terminal ends and the notes stay |
+| Starting an unavailable agent | With notes, refused before a terminal starts when not installed; after starting, the daemon waits up to ten seconds for a live harness of the requested kind in the expected worktree. Another worktree, another agent, or an unverifiable process look keeps the notes and the terminal; only a verified absence ends the terminal and keeps the notes |
 
 ## Window
 
