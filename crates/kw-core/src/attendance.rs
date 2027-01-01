@@ -290,7 +290,7 @@ impl Attendance {
 
     /// The return is shown as the line above the terminals from now on.
     pub fn show_line(&mut self) {
-        if self.reminder.stage == Stage::Card {
+        if matches!(self.reminder.stage, Stage::Card | Stage::PutOff) {
             self.reminder.stage = Stage::Line;
         }
     }
@@ -301,11 +301,15 @@ impl Attendance {
         self.reminder.going = Some(Going::new(entries));
     }
 
-    /// Remembers that an entry was opened from somewhere else.
+    /// Remembers that an entry was opened from somewhere else. Entries that came in meanwhile join the walk first, so
+    /// that acknowledging a worktree cannot drop them before they were told.
     pub fn opened_entry(&mut self, entries: Vec<Entry>, entry: &Entry) {
         self.show_line();
         match &mut self.reminder.going {
-            Some(going) => going.went_to(entry),
+            Some(going) => {
+                going.extend(entries);
+                going.went_to(entry);
+            }
             None => {
                 let mut going = Going::new(entries);
                 going.went_to(entry);
@@ -369,15 +373,19 @@ impl Attendance {
     }
 
     /// The user has opened one exact entry. A newer event of the same subject stays unseen, and the event counts even
-    /// when the same completion moved to another worktree with its agent.
+    /// when the same completion moved to another worktree with its agent or is no longer in the daemon's live list.
     pub fn look_at_event(&mut self, event: &Event, events: &[Event]) -> Option<LookedAt> {
-        let is_it = |own: &&Event| {
+        let is_it = |own: &Event| {
             own.subject == event.subject
                 && own.what == event.what
                 && own.at == event.at
                 && (self.is_unseen(own) || self.kept.contains(own))
         };
-        self.know(events.iter().filter(is_it).cloned().collect())
+        let mut found: Vec<Event> = events.iter().filter(|own| is_it(own)).cloned().collect();
+        if !found.iter().any(is_it) && (self.is_unseen(event) || self.kept.contains(event)) {
+            found.push(event.clone());
+        }
+        self.know(found)
     }
 
     /// The user does not want to look at any of what they are told. They do not know of anything else yet.
@@ -445,12 +453,14 @@ impl Attendance {
 
     /// What the user has not looked at, and without a return all of that. What needs them comes first, and then the newest.
     pub fn news(&self, events: &[Event]) -> Vec<Event> {
-        let is_told = |event: &Event| match self.reminder.stage {
-            Stage::PutOff => self.reminder.told.contains(event),
-            _ => self.home.as_ref().is_none_or(|home| home.is_about(event)),
+        let kept = |event: &Event| self.kept.contains(event);
+        let mut news: Vec<Event> = if self.reminder.stage == Stage::PutOff {
+            // What was put off stays until it was looked at, also when the daemon has replaced or dropped it since then.
+            self.reminder.told.iter().filter(|event| self.is_unseen(event) || kept(event)).cloned().collect()
+        } else {
+            let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
+            events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect()
         };
-        let is_new = |event: &Event| (self.is_unseen(event) && is_told(event)) || self.kept.contains(event);
-        let mut news: Vec<_> = events.iter().filter(|event| is_new(event)).cloned().collect();
         news.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         news
     }
@@ -1052,6 +1062,24 @@ mod tests {
 
         // Then
         assert_eq!((going.len(), going.entries().last()), (3, Some(&extra)));
+    }
+
+    #[test]
+    fn given_put_off_event_replaced_by_the_daemon_when_looking_at_the_old_one_then_it_stays_known() {
+        // Given
+        let old = check("ws_1", 10);
+        let new = check("ws_2", 12);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+
+        // When
+        let told = user.look_at_event(&old, std::slice::from_ref(&new));
+
+        // Then
+        assert_eq!(
+            (told, user.news(&[new]), user.put_off_unknown().len()),
+            (Some(LookedAt::These(vec![old])), Vec::new(), 0)
+        );
     }
 
     #[test]

@@ -618,11 +618,13 @@ impl Shell {
         }
         let Some(entry) = going.current().cloned() else { return };
         let current = rows.iter().find(|row| row.entry() == entry).cloned();
-        let is_live = current.is_some() || self.entry_is_live(&entry, cx);
-        if !is_live {
+        if !self.entry_live(&entry, cx) {
             self.store.update(cx, |store, cx| {
                 if let Some(going) = store.attendance.going_mut() {
                     going.mark_over();
+                }
+                if let Entry::Event(event) = &entry {
+                    store.look_at_event(event, cx);
                 }
                 store.save(cx);
             });
@@ -642,13 +644,22 @@ impl Shell {
         }
     }
 
+    /// Whether this entry still has something to open. An agent that is gone is over even while its event is still
+    /// in the daemon's list, and an unknown pull request can be opened whenever its worktree is still there.
+    fn entry_live(&self, entry: &Entry, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        if let Entry::Event(Event { subject: Subject::Agent(id), .. }) = entry
+            && !store.state.agents.iter().any(|agent| agent.id == *id)
+        {
+            return false;
+        }
+        self.rows_now(cx).iter().any(|row| row.entry() == *entry) || self.entry_is_live(entry, cx)
+    }
+
     fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
         let store = self.store.read(cx);
         match entry {
-            Entry::Unknown(workspace) => {
-                store.state.workspaces.iter().any(|own| own.id == *workspace)
-                    && self.outcomes.read(cx).trouble_with(workspace).is_some()
-            }
+            Entry::Unknown(workspace) => store.state.workspaces.iter().any(|own| own.id == *workspace),
             Entry::Event(event) => match &event.subject {
                 Subject::Agent(id) => store
                     .state
@@ -686,13 +697,31 @@ impl Shell {
 
     fn open_from_list(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.news_rows(cx);
+        let entry = row.entry();
+        if !self.entry_live(&entry, cx) {
+            self.dismiss(window, cx);
+            let entries: Vec<_> = rows.iter().map(Row::entry).collect();
+            self.store.update(cx, |store, cx| {
+                store.attendance.opened_entry(entries, &entry);
+                if let Row::Event(event) = &row {
+                    store.look_at_event(event, cx);
+                }
+                store.save(cx);
+            });
+            self.trouble = Some(t!("That entry is no longer there").into());
+            cx.notify();
+            return;
+        }
         self.dismiss(window, cx);
         let entries: Vec<_> = rows.iter().map(Row::entry).collect();
-        let entry = row.entry();
         let is_finish = matches!(self.action_of(&row), NewsAction::Finish);
         self.store.update(cx, |store, cx| {
             if is_finish {
-                if store.attendance.going().is_none() || store.attendance.going().is_some_and(Going::is_finished) {
+                if store.attendance.going().is_some_and(|going| !going.is_finished()) {
+                    if let Some(going) = store.attendance.going_mut() {
+                        going.extend(entries);
+                    }
+                } else {
                     store.attendance.begin_going(entries);
                 }
             } else {
@@ -811,35 +840,28 @@ impl Shell {
     fn finish_agent(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Row::Event(event) = row else { return false };
         let Subject::Agent(id) = &event.subject else { return false };
-        let (workspace, is_folder) = {
+        let (workspace, is_folder, has_agent) = {
             let state = &self.store.read(cx).state;
-            let Some(agent) = state.agents.iter().find(|agent| agent.id == *id) else { return false };
-            let workspace = agent.workspace.clone().unwrap_or_else(|| event.workspace.clone());
+            let agent = state.agents.iter().find(|agent| agent.id == *id);
+            let workspace = agent.and_then(|agent| agent.workspace.clone()).unwrap_or_else(|| event.workspace.clone());
             let is_folder = state
                 .workspaces
                 .iter()
                 .find(|own| own.id == workspace)
                 .and_then(|own| state.projects.iter().find(|project| project.id == own.project))
                 .is_some_and(|project| project.kind == ProjectKind::Folder);
-            (workspace, is_folder)
+            (workspace, is_folder, agent.is_some())
         };
         let id = id.clone();
         let event = event.clone();
         let entry = row.entry();
         let token = self.news_travel;
         let view = self.store.read(cx).view_turn;
+        if !has_agent {
+            return self.open_after_agent(&workspace, &id, &event, None, window, cx);
+        }
         if is_folder {
-            let opened = self.open_after_agent(&workspace, &id, &event, None, window, cx);
-            if opened {
-                self.store.update(cx, |store, cx| {
-                    if let Some(going) = store.attendance.going_mut() {
-                        going.went_to(&entry);
-                    }
-                    store.save(cx);
-                });
-                cx.notify();
-            }
-            return opened;
+            return self.open_after_agent(&workspace, &id, &event, None, window, cx);
         }
         let reply = self.store.read(cx).request(Request::Look { workspace: workspace.clone(), look: Look::Digest }, cx);
         cx.spawn_in(window, async move |shell, cx| {

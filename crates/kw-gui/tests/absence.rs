@@ -10,7 +10,7 @@ use gpui::MouseButton;
 
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::absence::{LookedAt, Sign};
-use kw_core::attendance::Stage;
+use kw_core::attendance::{Entry, Going, Reminder, Stage};
 use kw_core::id::WorkspaceId;
 use kw_core::layout::Content;
 use kw_core::project::Millis;
@@ -1401,6 +1401,219 @@ fn given_finished_agent_when_the_digest_fails_then_the_entry_stays_unopened() {
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
     assert_eq!(desk.selected(), "ws_2");
     assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_two_finished_agents_in_folder_projects_when_going_through_then_both_open() {
+    // Given
+    let mut value = busy();
+    value["projects"][1]["kind"] = json!("folder");
+    let mut second = value["workspaces"][3].clone();
+    second["id"] = json!("ws_5");
+    second["path"] = json!("/code/notes-journal");
+    second["name"] = json!("journal");
+    second["branch"] = json!("journal");
+    value["workspaces"].as_array_mut().unwrap().push(second);
+    let mut session = value["sessions"][3].clone();
+    session["id"] = json!("se_5");
+    session["workspace"] = json!("ws_5");
+    session["start_dir"] = json!("/code/notes-journal");
+    session["cwd"] = json!("/code/notes-journal");
+    value["sessions"].as_array_mut().unwrap().push(session);
+    let mut agent = value["agents"][2].clone();
+    agent["id"] = json!("ag_5");
+    agent["session"] = json!("se_5");
+    agent["workspace"] = json!("ws_5");
+    value["agents"].as_array_mut().unwrap().push(agent);
+    value["news"] = json!({"events": [
+        event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10),
+        event("ws_5", json!({"agent": "ag_5"}), json!({"done": "claude"}), 15),
+    ]});
+    let mut desk = desk_with(left(42), value, refuses_digests);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let first = (desk.selected(), shown(&desk), words(&desk));
+    next(&mut desk);
+    let second = (desk.selected(), shown(&desk), words(&desk));
+
+    // Then
+    assert_eq!(
+        first,
+        (
+            "ws_4".to_owned(),
+            Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))),
+            Some("2 of 2 · Claude Code is done · journal".to_owned())
+        )
+    );
+    assert_eq!(
+        second,
+        (
+            "ws_5".to_owned(),
+            Some(Content::Terminal(kw_core::id::SessionId::new("se_5"))),
+            Some("You have looked at everything".to_owned())
+        )
+    );
+}
+
+#[test]
+fn given_finished_agent_whose_agent_is_gone_when_going_through_then_it_is_over_and_left_behind() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    value["agents"].as_array_mut().unwrap().pop();
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_finished_agent_whose_agent_is_gone_when_opened_from_list_then_it_is_told_to_be_gone() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    value["agents"].as_array_mut().unwrap().pop();
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert_eq!(desk.selected(), "ws_2");
+    assert!(!has_review(&desk));
+}
+
+#[test]
+fn given_late_news_during_a_walk_when_one_is_opened_from_list_then_the_other_stays_in_the_walk() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+        event("ws_1", json!("check"), json!("check_passed"), 8),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("2 of 2 · The check has passed · main"));
+
+    // When
+    let at = now();
+    let events = value["news"]["events"].as_array_mut().unwrap();
+    events.push(event_at("ws_2", json!("check"), json!("check_failed"), at));
+    events.push(event_at("ws_2", json!({"pull": 1}), json!({"pull": "opened"}), at));
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+    desk.press("enter", "enter");
+    desk.settle();
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("4 of 4 · Pull request opened: #1 · fix-login"));
+}
+
+#[test]
+fn given_news_put_off_when_opening_one_from_the_list_then_the_walk_line_takes_over() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(3)));
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Line);
+    assert_eq!(unlooked(&desk), None);
+    assert_eq!(words(&desk).as_deref(), Some("2 of 3 · The check has failed · fix-login"));
+}
+
+#[test]
+fn given_news_put_off_when_the_daemon_replaces_its_event_then_it_stays_in_the_list() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!("check"), json!("check_failed"), 10)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+
+    // When
+    value["news"] = json!({"events": [event("ws_4", json!("check"), json!("check_passed"), 5)]});
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "notes / main".to_owned())]);
+}
+
+#[test]
+fn given_saved_walk_with_an_unknown_pull_when_next_then_its_review_opens() {
+    // Given
+    let mut ui = left(42);
+    ui.reminder = Reminder {
+        stage: Stage::Line,
+        going: Some(Going::new(vec![Entry::Unknown(WorkspaceId::new("ws_3"))])),
+        ..Reminder::default()
+    };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // When
+    next(&mut desk);
+
+    // Then
+    assert_eq!(desk.selected(), "ws_3");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Since(None))));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_over_snapshot_entry_in_a_saved_walk_when_opened_from_list_then_it_is_told_to_be_gone() {
+    // Given
+    let at = now() - MINUTE;
+    let mut ui = left(42);
+    ui.reminder = Reminder {
+        stage: Stage::Line,
+        going: Some(Going::new(vec![Entry::Event(
+            serde_json::from_value(event_at("ws_2", json!("check"), json!("check_failed"), at)).unwrap(),
+        )])),
+        ..Reminder::default()
+    };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
 }
 
 #[test]
