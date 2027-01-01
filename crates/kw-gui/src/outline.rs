@@ -171,6 +171,8 @@ const CPP: &str = r#"
 (declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name)))) @decl
 (declaration declarator: (init_declarator declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name))))) @decl
 (type_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (type_identifier) @name)))) @decl
+(type_definition declarator: (function_declarator declarator: (type_identifier) @name)) @decl
+(operator_cast) @decl
 (function_declarator declarator: (operator_name) @name) @decl
 (function_declarator declarator: (qualified_identifier name: (operator_name) @name)) @decl
 (type_definition declarator: (type_identifier) @name) @decl
@@ -551,8 +553,8 @@ fn work(
         };
         #[cfg(test)]
         parsing.store(false, Ordering::Relaxed);
-        let tree = match tree {
-            Ok(tree) => tree,
+        let parsed = match tree {
+            Ok(parsed) => parsed,
             Err(why) => {
                 if why != Stuck::Cancelled && latest.load(Ordering::Relaxed) == target {
                     let _ = sender.try_send(Answer::Stopped { version: target, why });
@@ -560,9 +562,10 @@ fn work(
                 continue;
             }
         };
-        // The tree describes the text at this version. Keep it for the next edit even when a newer one already
-        // arrived, so the next reading stays incremental.
-        base = Some((target, tree));
+        // The unmasked tree describes the text at this version. Keep it for the next edit even when a newer one
+        // already arrived, so the next reading stays incremental.
+        let Parsed { base: base_tree, read: read_tree } = parsed;
+        base = Some((target, base_tree));
         {
             let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.edits.retain(|(revision, _)| *revision > target);
@@ -570,7 +573,8 @@ fn work(
         if closed.load(Ordering::Relaxed) || latest.load(Ordering::Relaxed) != target {
             continue;
         }
-        let Some((_, tree)) = base.as_ref() else { continue };
+        let Some((_, base_tree)) = base.as_ref() else { continue };
+        let tree = read_tree.as_ref().unwrap_or(base_tree);
         match extract(language, &query, tree, &text, &limit) {
             Ok(outline) => {
                 if latest.load(Ordering::Relaxed) == target {
@@ -596,8 +600,20 @@ pub fn read(language: Language, text: &Rope, longest: Duration, cancel: &AtomicB
     let (grammar, query) = compile(language)?;
     let mut parser = Parser::new();
     parser.set_language(&grammar).map_err(|_| Stuck::Unavailable)?;
-    let tree = parse_tree(&mut parser, language, text, None, &limit)?;
-    extract(language, &query, &tree, text, &limit)
+    let parsed = parse_tree(&mut parser, language, text, None, &limit)?;
+    extract(language, &query, parsed.read(), text, &limit)
+}
+
+/// The tree to keep for incremental edits and the tree to read when a macro-masked second parse was used.
+struct Parsed {
+    base: Tree,
+    read: Option<Tree>,
+}
+
+impl Parsed {
+    fn read(&self) -> &Tree {
+        self.read.as_ref().unwrap_or(&self.base)
+    }
 }
 
 fn parse_tree(
@@ -606,7 +622,7 @@ fn parse_tree(
     text: &Rope,
     old_tree: Option<&Tree>,
     limit: &Limit<'_>,
-) -> Result<Tree, Stuck> {
+) -> Result<Parsed, Stuck> {
     if language == Language::Cpp {
         let blanks = match macro_blanks(text, limit) {
             Ok(blanks) => blanks,
@@ -637,9 +653,10 @@ fn parse_tree(
                     || is_named_type_definition(original.root_node(), blank))
             }
         });
-        let needs_masks = original.root_node().has_error() || blanks.iter().any(|blank| blank.in_head);
+        let original_has_error = original.root_node().has_error();
+        let needs_masks = original_has_error || blanks.iter().any(|blank| blank.in_head);
         if !needs_masks || blanks.is_empty() {
-            return Ok(original);
+            return Ok(Parsed { base: original, read: None });
         }
         let masked = parse_cpp(parser, text, None, &blanks, limit);
         if let Some(why) = limit.reason() {
@@ -647,9 +664,11 @@ fn parse_tree(
             return Err(why);
         }
         return match masked {
-            Some(masked) if original.root_node().has_error() || !masked.root_node().has_error() => Ok(masked),
-            Some(_) => Ok(original),
-            None if !original.root_node().has_error() => Ok(original),
+            Some(masked) if original_has_error || !masked.root_node().has_error() => {
+                Ok(Parsed { base: original, read: Some(masked) })
+            }
+            Some(_) => Ok(Parsed { base: original, read: None }),
+            None if !original_has_error => Ok(Parsed { base: original, read: None }),
             None => {
                 parser.reset();
                 Err(Stuck::Unavailable)
@@ -674,7 +693,7 @@ fn parse_tree(
         return Err(why);
     }
     match tree {
-        Some(tree) => Ok(tree),
+        Some(tree) => Ok(Parsed { base: tree, read: None }),
         None => {
             parser.reset();
             Err(Stuck::Unavailable)
@@ -782,6 +801,59 @@ fn next_significant(rope: &Rope, from: usize) -> Option<char> {
     }
 }
 
+fn skip_cpp_literal<I>(chars: &mut std::iter::Peekable<I>, quote: char, raw: bool)
+where
+    I: Iterator<Item = (usize, char)>,
+{
+    if raw {
+        let mut delimiter = Vec::new();
+        loop {
+            match chars.next() {
+                Some((_, '(')) => break,
+                Some((_, letter))
+                    if delimiter.len() < 16 && !letter.is_whitespace() && letter != '\\' && letter != ')' =>
+                {
+                    delimiter.push(letter);
+                }
+                _ => return,
+            }
+        }
+        let mut stage = 0usize;
+        for (_, letter) in chars.by_ref() {
+            if stage == 0 {
+                if letter == ')' {
+                    stage = 1;
+                }
+            } else if stage <= delimiter.len() {
+                if delimiter.get(stage - 1) == Some(&letter) {
+                    stage += 1;
+                } else if letter == ')' {
+                    stage = 1;
+                } else {
+                    stage = 0;
+                }
+            } else if letter == '"' {
+                break;
+            } else if letter == ')' {
+                stage = 1;
+            } else {
+                stage = 0;
+            }
+        }
+    } else {
+        let mut escaped = false;
+        for (_, letter) in chars.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if letter == '\\' {
+                escaped = true;
+            } else if letter == quote {
+                break;
+            }
+        }
+    }
+}
+
 /// The C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
 fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck> {
     struct Word {
@@ -877,6 +949,42 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                 }
             }
             gap_clean = true;
+            continue;
+        }
+        let after_digit =
+            current.as_ref().is_some_and(|(_, _, text, _, _)| text.starts_with(|first: char| first.is_ascii_digit()));
+        if letter == '\'' && after_digit {
+            // A C++14 digit separator, not the start of a character literal.
+            continue;
+        }
+        if letter == '"' || letter == '\'' {
+            let raw = letter == '"'
+                && current
+                    .as_ref()
+                    .is_some_and(|(_, _, text, _, _)| matches!(text.as_str(), "R" | "LR" | "uR" | "UR" | "u8R"));
+            if let Some((start, _, text, gap_before, was_directive)) = current.take()
+                && !matches!(text.as_str(), "L" | "u" | "U" | "u8" | "R" | "LR" | "uR" | "UR" | "u8R")
+            {
+                finish(
+                    Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
+                    &mut recent,
+                    &mut blanks,
+                );
+            }
+            skip_cpp_literal(&mut chars, letter, raw);
+            recent.push(Word {
+                start: at,
+                end: at,
+                text: String::from("\"\""),
+                gap_before: false,
+                in_directive: false,
+                enum_class: false,
+            });
+            if recent.len() > 2 {
+                recent.remove(0);
+            }
+            line_started = true;
+            gap_clean = false;
             continue;
         }
         if is_word(letter) {
@@ -1038,6 +1146,19 @@ fn collect(
             continue;
         }
         let Some(decl) = decl else { continue };
+        if language == Language::Cpp && name_capture.is_none() && decl.kind() == "operator_cast" {
+            let Some(ty) = decl.child_by_field_name("type") else { continue };
+            let ty = text_of(rope, ty.byte_range());
+            let ty = ty.trim();
+            if ty.is_empty() {
+                continue;
+            }
+            let mut name = String::from("operator");
+            name.push(' ');
+            name.push_str(ty);
+            forced_name = Some(name);
+            name_capture = Some((decl, false));
+        }
         let Some((node, is_field)) = name_capture else { continue };
         if language == Language::TypeScript || language == Language::Tsx || language == Language::JavaScript {
             if decl.kind() == "variable_declarator" && !include_js_variable(decl) {
@@ -1065,6 +1186,12 @@ fn collect(
         if language == Language::Rust
             && matches!(decl.kind(), "const_item" | "static_item")
             && ancestor(decl, &["function_item", "block"]).is_some()
+        {
+            continue;
+        }
+        if language == Language::Cpp
+            && decl.kind() == "function_declarator"
+            && ancestor(decl, &["parameter_declaration"]).is_some()
         {
             continue;
         }
@@ -1368,7 +1495,8 @@ fn heading_end(decl: Node<'_>) -> usize {
     cut.max(decl.start_byte())
 }
 
-/// A fingerprint of the declaration's heading with whitespace made one, without its body or initializer.
+/// A fingerprint of the declaration's heading with whitespace between tokens made one, without its body or
+/// initializer. Whitespace inside string, character, and other literal tokens stays part of the fingerprint.
 fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
     let start = decl.start_byte();
     let end = if decl.kind() == "variable_declarator" {
@@ -1386,29 +1514,93 @@ fn signature_of(rope: &Rope, decl: Node<'_>) -> String {
     if start >= end {
         return String::new();
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut any = false;
-    let mut had_space = false;
-    for letter in rope.slice(start..end).chars() {
-        if letter.is_whitespace() {
-            if any {
-                had_space = true;
-            }
+    let mut literals = Vec::new();
+    literal_ranges(decl, start, end, &mut literals);
+    let mut signer = Signer::new();
+    let mut cursor = start;
+    for range in literals {
+        if range.end <= cursor {
             continue;
         }
-        if had_space {
-            hash ^= u64::from(b' ');
-            hash = hash.wrapping_mul(0x100_0000_01b3);
-            had_space = false;
+        let from = range.start.max(cursor);
+        for letter in rope.slice(cursor..from).chars() {
+            signer.ordinary(letter);
         }
+        for letter in rope.slice(from..range.end).chars() {
+            signer.exact(letter);
+        }
+        cursor = range.end;
+    }
+    for letter in rope.slice(cursor..end).chars() {
+        signer.ordinary(letter);
+    }
+    format!("{:016x}", signer.hash)
+}
+
+fn literal_ranges(node: Node<'_>, start: usize, end: usize, out: &mut Vec<Range<usize>>) {
+    if node.end_byte() <= start || node.start_byte() >= end {
+        return;
+    }
+    let kind = node.kind();
+    let is_literal =
+        kind.contains("string") || kind.contains("char") || kind.contains("regex") || kind.contains("heredoc");
+    if is_literal {
+        out.push(node.start_byte().max(start)..node.end_byte().min(end));
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        literal_ranges(child, start, end, out);
+    }
+}
+
+struct Signer {
+    hash: u64,
+    any: bool,
+    space: bool,
+}
+
+impl Signer {
+    fn new() -> Self {
+        Self { hash: 0xcbf2_9ce4_8422_2325, any: false, space: false }
+    }
+
+    fn pending_space(&mut self) {
+        if self.space {
+            self.hash ^= u64::from(b' ');
+            self.hash = self.hash.wrapping_mul(0x100_0000_01b3);
+            self.space = false;
+        }
+    }
+
+    fn byte(&mut self, byte: u8) {
+        self.hash ^= u64::from(byte);
+        self.hash = self.hash.wrapping_mul(0x100_0000_01b3);
+    }
+
+    fn ordinary(&mut self, letter: char) {
+        if letter.is_whitespace() {
+            if self.any {
+                self.space = true;
+            }
+            return;
+        }
+        self.pending_space();
         let mut bytes = [0u8; 4];
         for byte in letter.encode_utf8(&mut bytes).as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100_0000_01b3);
+            self.byte(*byte);
         }
-        any = true;
+        self.any = true;
     }
-    format!("{hash:016x}")
+
+    fn exact(&mut self, letter: char) {
+        self.pending_space();
+        let mut bytes = [0u8; 4];
+        for byte in letter.encode_utf8(&mut bytes).as_bytes() {
+            self.byte(*byte);
+        }
+        self.any = true;
+    }
 }
 
 fn is_overload_signature(decl: Node<'_>) -> bool {
@@ -1524,7 +1716,7 @@ fn cpp_is_constant(decl: Node<'_>, rope: &Rope) -> bool {
 
 fn classify_cpp(decl: Node<'_>, rope: &Rope) -> Kind {
     match decl.kind() {
-        "function_declarator" => {
+        "function_declarator" | "operator_cast" => {
             const WRAPPERS: &[&str] = &[
                 "declaration",
                 "field_declaration",
@@ -1687,7 +1879,7 @@ fn classify_swift(decl: Node<'_>, rope: &Rope) -> Kind {
         "property_declaration" | "protocol_property_declaration" => {
             if inside_body(decl) {
                 Kind::Property
-            } else if node_text(rope, decl).trim_start().starts_with("let") {
+            } else if swift_is_let(decl, rope) {
                 Kind::Constant
             } else {
                 Kind::Variable
@@ -1696,6 +1888,19 @@ fn classify_swift(decl: Node<'_>, rope: &Rope) -> Kind {
         "typealias_declaration" => Kind::Type,
         _ => Kind::Variable,
     }
+}
+
+fn swift_is_let(decl: Node<'_>, rope: &Rope) -> bool {
+    let pattern = {
+        let mut cursor = decl.walk();
+        decl.named_children(&mut cursor).find(|child| child.kind() == "value_binding_pattern")
+    };
+    let Some(pattern) = pattern else { return false };
+    let is_let = {
+        let mut cursor = pattern.walk();
+        pattern.children(&mut cursor).any(|child| child.kind() == "let")
+    };
+    is_let || node_text(rope, pattern).trim_start().starts_with("let")
 }
 
 fn under_declaration<'tree>(mut node: Node<'tree>, decl: Node<'tree>) -> Node<'tree> {
@@ -1819,7 +2024,7 @@ fn field_span(language: Language, decl: Node<'_>) -> Option<Range<usize>> {
 }
 
 fn owner(language: Language, decl: Node<'_>) -> Node<'_> {
-    if language == Language::Cpp && decl.kind() == "function_declarator" {
+    if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
         let mut current = decl;
         while let Some(parent) = current.parent() {
             if matches!(parent.kind(), "function_definition" | "field_declaration" | "declaration") {
@@ -2629,8 +2834,8 @@ mod tests {
         let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &never };
 
         // When
-        let tree = parse_tree(&mut parser, language, &fresh, None, &limit).unwrap();
-        let outline = extract(language, &query, &tree, &fresh, &limit).unwrap();
+        let parsed = parse_tree(&mut parser, language, &fresh, None, &limit).unwrap();
+        let outline = extract(language, &query, parsed.read(), &fresh, &limit).unwrap();
 
         // Then
         assert!(matches!(aborted, Err(Stuck::Cancelled)));
@@ -3118,5 +3323,127 @@ mod tests {
         expected.push(vec!["API:Enum".to_owned()]);
         expected.push(vec!["Status:Enum".to_owned()]);
         assert_eq!(outlines.iter().map(names).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn given_cpp_function_type_parameters_when_reading_then_they_are_not_declarations() {
+        // Given
+        let code = "void f(void cb(int));\nclass A {\n  void draw(void cb(int));\n};\nint (*fp)(int);\n";
+
+        // When
+        let outline = outline_of("params.hpp", code);
+
+        // Then
+        assert_eq!(names(&outline), ["f:Function", "A:Class", " draw:Method", "fp:Variable"]);
+        assert_eq!(breadcrumb_names(&outline, code.find("cb").unwrap()), ["f"]);
+        assert_eq!(breadcrumb_names(&outline, code.rfind("cb").unwrap()), ["A", "draw"]);
+    }
+
+    #[test]
+    fn given_cpp_comment_markers_inside_literals_when_reading_then_macros_after_them_are_still_blanked() {
+        // Given
+        let cases = [
+            (
+                "const char* glob = \"**/*.rs\";\nclass MY_EXPORT Order { int x; };\n",
+                vec!["glob:Constant", "Order:Class", " x:Property"],
+            ),
+            (
+                "const char* url = \"http://example\";\nclass MY_EXPORT Order { int x; };\n",
+                vec!["url:Constant", "Order:Class", " x:Property"],
+            ),
+            (
+                "char slash = '/'; const char* s = \"/*\";\nclass MY_EXPORT Order { int x; };\n",
+                vec!["slash:Variable", "s:Constant", "Order:Class", " x:Property"],
+            ),
+            (
+                "const char* raw = R\"(/* //)\";\nclass MY_EXPORT Order { int x; };\n",
+                vec!["raw:Constant", "Order:Class", " x:Property"],
+            ),
+        ];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|(code, _)| outline_of("strings.hpp", code)).collect();
+
+        // Then
+        assert_eq!(
+            outlines.iter().map(names).collect::<Vec<_>>(),
+            cases.iter().map(|(_, expected)| expected.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn given_cpp_function_type_typedef_and_conversion_operators_when_reading_then_both_are_listed() {
+        // Given
+        let code = "typedef int Fn(int);\ntypedef int (*Fp)(int);\nclass A {\n  operator int() const;\n  operator bool() const { return true; }\n};\n";
+
+        // When
+        let outline = outline_of("ops.hpp", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["Fn:Type", "Fp:Type", "A:Class", " operator int:Method", " operator bool:Method",]
+        );
+    }
+
+    #[test]
+    fn given_cpp_masked_read_when_editing_then_the_unmasked_tree_stays_the_base() {
+        // Given
+        let language = Language::Cpp;
+        let (grammar, _) = compile(language).unwrap();
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let never = || false;
+        let limit = Limit { deadline: Instant::now() + Duration::from_secs(10), cancel: &never };
+        let text = Rope::from("class API Foo { int x; };\n");
+
+        // When
+        let parsed = parse_tree(&mut parser, language, &text, None, &limit).unwrap();
+        let mut fresh_parser = Parser::new();
+        fresh_parser.set_language(&grammar).unwrap();
+        let unmasked = parse_cpp(&mut fresh_parser, &text, None, &[], &limit).unwrap();
+
+        // Then
+        assert!(parsed.read.is_some());
+        assert_eq!(parsed.base.root_node().to_sexp(), unmasked.root_node().to_sexp());
+        assert_ne!(parsed.base.root_node().to_sexp(), parsed.read().root_node().to_sexp());
+    }
+
+    #[test]
+    fn given_script_overloads_with_different_string_literal_spacing_when_text_changes_then_each_signature_stays() {
+        // Given
+        let before =
+            outline_of("lib.ts", "declare function run(x: \"a b\"): void;\ndeclare function run(x: \"a  b\"): void;\n");
+        let first = before.identity(0).unwrap();
+        let second = before.identity(1).unwrap();
+        let after = outline_of(
+            "lib.ts",
+            "\ndeclare function run(x: \"a b\"): void;\ndeclare function run(x: \"a  b\"): void;\n",
+        );
+
+        // When
+        let found = (after.find_after_change(&first), after.find_after_change(&second));
+        let spaced = outline_of("lib.ts", "declare  function\nrun(x: number): void;\n");
+        let tight = outline_of("lib.ts", "declare function run(x: number): void;\n");
+
+        // Then
+        assert_ne!(before.symbols[0].signature, before.symbols[1].signature);
+        assert_eq!(found, (Some(0), Some(1)));
+        assert_eq!(spaced.symbols[0].signature, tight.symbols[0].signature);
+    }
+
+    #[test]
+    fn given_swift_top_level_bindings_with_modifiers_when_reading_then_let_is_a_constant() {
+        // Given
+        let code = "let A = 1\nprivate let B = 2\n@MainActor let C = 3\npublic static let D = 4\nprivate var E = 5\nstruct S {\n  private let x = 1\n}\n";
+
+        // When
+        let outline = outline_of("Config.swift", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["A:Constant", "B:Constant", "C:Constant", "D:Constant", "E:Variable", "S:Struct", " x:Property",]
+        );
     }
 }

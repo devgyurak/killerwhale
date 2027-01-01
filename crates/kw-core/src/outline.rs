@@ -166,7 +166,9 @@ impl Outline {
     }
 
     /// The declaration that [`Identity`] meant, also after the text changed around it. When several declarations
-    /// still look alike, the nearest line is taken; an equal choice is not a match.
+    /// still look alike, the nearest line is taken; an equal choice is not a match. The exact name byte tells
+    /// identical declarations apart only in the outline the identity came from; use [`Self::find_after_change`] when
+    /// the text may have changed.
     pub fn find(&self, wanted: &Identity) -> Option<usize> {
         let mut matches = Vec::new();
         let mut exact = None;

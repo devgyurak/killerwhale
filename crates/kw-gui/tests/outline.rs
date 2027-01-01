@@ -839,3 +839,109 @@ fn given_an_identical_declaration_inserted_when_the_outline_refreshes_then_the_c
     assert!(is_asking(&shop.desk));
     assert_eq!(cursor(&shop.desk, &view), (0, 0));
 }
+
+#[test]
+fn given_two_identical_reopened_ruby_methods_when_one_is_deleted_then_the_choice_is_cleared() {
+    // Given
+    let before = "class C\n  def run()\n  end\nend\nclass C\n  def run()\n  end\nend\n";
+    let after = "class C\n  def run()\n  end\nend\n";
+    let mut shop = Shop::new(&[("src/lib.rb", before)]);
+    let view = shop.open("src/lib.rb", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.others_write("src/lib.rb", after);
+    wait_for(&mut shop.desk.cx, "the shorter outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline()
+                .is_some_and(|outline| outline.symbols.iter().filter(|symbol| symbol.name == "run").count() == 1)
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.press("enter", "enter");
+    let still_asking = is_asking(&shop.desk);
+    let unmoved = cursor(&shop.desk, &view);
+    shop.desk.press("down", "down");
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert_eq!((still_asking, unmoved), (true, (0, 0)));
+    assert_eq!((is_asking(&shop.desk), cursor(&shop.desk, &view)), (false, (1, 6)));
+}
+
+#[test]
+fn given_chosen_declaration_lost_when_a_new_one_arrives_later_then_the_list_waits_for_a_choice() {
+    // Given
+    let before = "class A {\n  void run() {}\n}\n";
+    let empty = "class A {}\n";
+    let after = "class A {\n  void run(int x) {}\n}\n";
+    let mut shop = Shop::new(&[("src/A.java", before)]);
+    let view = shop.open("src/A.java", None);
+    shop.wait_ready(&view);
+    open_outline(&mut shop.desk);
+    shop.desk.write("run");
+    shop.others_write("src/A.java", empty);
+    wait_for(&mut shop.desk.cx, "the empty outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().is_some_and(|outline| outline.symbols.iter().all(|symbol| symbol.name != "run"))
+        })
+    });
+    shop.desk.settle();
+    shop.others_write("src/A.java", after);
+    wait_for(&mut shop.desk.cx, "the new declaration", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().is_some_and(|outline| outline.symbols.iter().any(|symbol| symbol.name == "run"))
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    shop.desk.press("enter", "enter");
+    let still_asking = is_asking(&shop.desk);
+    let unmoved = cursor(&shop.desk, &view);
+    shop.desk.press("down", "down");
+    shop.desk.press("enter", "enter");
+
+    // Then
+    assert_eq!((still_asking, unmoved), (true, (0, 0)));
+    assert_eq!((is_asking(&shop.desk), cursor(&shop.desk, &view)), (false, (1, 7)));
+}
+
+#[test]
+fn given_identical_declarations_on_one_line_when_text_before_them_changes_then_the_old_byte_does_not_pick_another() {
+    // Given
+    let before = "fn run() {} fn run() {}\n";
+    let after = "/*12345678*/fn run() {} fn run() {}\n";
+    let mut shop = Shop::new(&[("src/lib.rs", before)]);
+    let view = shop.open("src/lib.rs", None);
+    shop.wait_ready(&view);
+    let wanted = view.read_with(&shop.desk.cx, |view, _| {
+        let outline = view.outline().unwrap();
+        let at = outline.symbols.iter().position(|symbol| symbol.name == "run" && symbol.at == 15).unwrap();
+        outline.identity(at).unwrap()
+    });
+    shop.others_write("src/lib.rs", after);
+    wait_for(&mut shop.desk.cx, "the shifted outline", |cx| {
+        view.read_with(cx, |view, _| {
+            view.outline().is_some_and(|outline| outline.symbols.first().is_some_and(|symbol| symbol.at == 15))
+        })
+    });
+    shop.desk.settle();
+
+    // When
+    let target = view.clone();
+    let window = shop.desk.window.into();
+    shop.desk
+        .cx
+        .update_window(window, move |_, window, cx| {
+            target.update(cx, |view, cx| view.go_to_outline_identity(wanted, window, cx));
+        })
+        .unwrap();
+    shop.desk.settle();
+
+    // Then
+    assert_eq!(trouble(&shop.desk).as_deref(), Some("That declaration is not there any more"));
+    assert_eq!(cursor(&shop.desk, &view), (0, 0));
+}

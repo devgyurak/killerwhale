@@ -197,6 +197,8 @@ pub(crate) struct OutlineDialog {
     at: Option<usize>,
     /// The declaration last chosen, kept even while a temporary timeout has no outline to resolve it in.
     choice: Option<Identity>,
+    /// A chosen declaration was lost, so a later refresh waits for a new choice instead of choosing the first row.
+    lost_choice: bool,
     scroll: UniformListScrollHandle,
     _watch: Subscription,
 }
@@ -208,6 +210,7 @@ impl OutlineDialog {
             .and_then(|(at, outline)| self.found.get(at).and_then(|&index| outline.identity(index)));
         self.at = at;
         self.choice = choice;
+        self.lost_choice = false;
     }
 }
 
@@ -819,6 +822,10 @@ impl Shell {
             }
             let previous = dialog.choice.clone();
             let had_choices = !dialog.found.is_empty();
+            let previous_was_unique = match (&previous, dialog.outline.as_deref()) {
+                (Some(identity), Some(outline)) => outline.find_after_change(identity).is_some(),
+                _ => true,
+            };
             let mut changed = dialog.status != status;
             dialog.status = status;
             if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
@@ -839,11 +846,18 @@ impl Shell {
                 dialog.outline = Some(outline);
                 let query = dialog.query.input.read(cx).value();
                 dialog.found = dialog.outline.as_ref().map(|outline| outline.search(&query)).unwrap_or_default();
-                let (at, choice) = dialog
-                    .outline
-                    .as_deref()
-                    .map(|outline| outline_choice(outline, &dialog.found, previous.as_ref(), had_choices))
-                    .unwrap_or((None, None));
+                let (at, choice) = if dialog.lost_choice || !previous_was_unique {
+                    (None, None)
+                } else {
+                    dialog
+                        .outline
+                        .as_deref()
+                        .map(|outline| outline_choice(outline, &dialog.found, previous.as_ref(), had_choices))
+                        .unwrap_or((None, None))
+                };
+                if previous.is_some() && choice.is_none() {
+                    dialog.lost_choice = true;
+                }
                 dialog.at = at;
                 dialog.choice = choice;
                 dialog.scroll.scroll_to_item(dialog.at.unwrap_or(0), ScrollStrategy::Top);
@@ -864,6 +878,7 @@ impl Shell {
             found,
             at,
             choice: None,
+            lost_choice: false,
             scroll: UniformListScrollHandle::new(),
             _watch: watch,
         };
@@ -1114,12 +1129,13 @@ impl Shell {
                 let Some(&index) = dialog.found.get(at) else { return };
                 let Some(identity) = outline.identity(index) else { return };
                 let (workspace, path) = (dialog.workspace.clone(), dialog.path.clone());
+                let from = (dialog.snapshot_generation, dialog.snapshot_version);
                 self.modal = None;
                 let Some(view) = self.view_ready(&workspace, &path, cx).cloned() else {
                     self.focus_tab(window, cx);
                     return;
                 };
-                view.update(cx, |view, cx| view.go_to_outline_identity(identity, window, cx));
+                view.update(cx, |view, cx| view.go_to_outline_identity_from(identity, Some(from), window, cx));
                 cx.notify();
             }
             Some(Modal::Decision(_)) => self.accept_decision(window, cx),

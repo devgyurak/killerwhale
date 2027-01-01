@@ -380,11 +380,14 @@ impl FileView {
     }
 
     pub fn outline_status(&self) -> OutlineStatus {
+        if self.is_loading() {
+            return outline_status_while_loading(&self.path);
+        }
         self.outline.status
     }
 
     pub fn outline_language(&self) -> Option<Language> {
-        self.outline.language
+        if self.is_loading() { Language::of(&self.path) } else { self.outline.language }
     }
 
     fn forget_outline(&mut self) {
@@ -469,8 +472,23 @@ impl FileView {
 
     /// Goes to the declaration with this identity, or waits until the text that changed meanwhile has been read.
     pub fn go_to_outline_identity(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_outline_identity_from(identity, None, window, cx);
+    }
+
+    /// Goes to a declaration captured from the outline of `from`, or from an older outline when it is not given.
+    pub(crate) fn go_to_outline_identity_from(
+        &mut self,
+        identity: Identity,
+        from: Option<(u64, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_source(cx);
-        if let Some(goal) = self.outline_goal(&identity) {
+        self.compared = None;
+        let unchanged =
+            from.is_some() && from == self.outline_snapshot().map(|(generation, version, _)| (generation, version));
+        let goal = if unchanged { self.outline_goal(&identity) } else { self.outline_goal_after_change(&identity) };
+        if let Some(goal) = goal {
             self.outline.pending = None;
             self.select(goal, cx);
             window.focus(&self.focus_handle(cx), cx);
@@ -1622,6 +1640,7 @@ impl FileView {
             Shown::Text(open) => open.editor.read(cx).selected_range().start,
             _ => 0,
         };
+        let from = self.outline_snapshot().map(|(generation, version, _)| (generation, version));
         let chain = outline.breadcrumb(offset);
         let reversed = chain.iter().enumerate().rev();
         let mut row = row(cx).flex_row_reverse().gap(dp(4.0));
@@ -1640,7 +1659,7 @@ impl FileView {
                 .child(symbol.name.clone());
             if let Some(identity) = identity {
                 segment = segment.on_click(cx.listener(move |view, _, window, cx| {
-                    view.go_to_outline_identity(identity.clone(), window, cx);
+                    view.go_to_outline_identity_from(identity.clone(), from, window, cx);
                 }));
             }
             row = row.child(segment);
@@ -1650,6 +1669,10 @@ impl FileView {
         }
         Some(row.into_any_element())
     }
+}
+
+fn outline_status_while_loading(path: &Path) -> OutlineStatus {
+    if Language::of(path).is_some() { OutlineStatus::Pending } else { OutlineStatus::Unsupported }
 }
 
 /// Takes one of the view's own replacements, which keep a waiting outline jump; a user's edit lets the jump go.
@@ -1876,6 +1899,18 @@ mod tests {
         // Then
         assert!(after_change.is_none());
         assert!(current.is_some());
+    }
+
+    #[test]
+    fn given_supported_and_unsupported_paths_when_loading_then_the_outline_status_is_pending_or_unsupported() {
+        // Given
+        let (supported, unsupported) = (Path::new("src/lib.rs"), Path::new("notes.md"));
+
+        // When
+        let statuses = (outline_status_while_loading(supported), outline_status_while_loading(unsupported));
+
+        // Then
+        assert_eq!(statuses, (OutlineStatus::Pending, OutlineStatus::Unsupported));
     }
 
     #[test]
