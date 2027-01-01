@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kw_app::api::Caller;
-use kw_core::moving::{OLD_DATA, rebased, renamed};
+use kw_core::moving::renamed;
 use kw_git::SystemGit;
 use kw_ipc::{AllLocks, Client, ClientError, DataFolder, Endpoint, InUse};
 use kw_store::SqliteStore;
@@ -56,13 +56,9 @@ fn worktrees(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(trees.into_iter().flatten().filter(|tree| may_have_link(tree)).collect())
 }
 
-/// Where a path leads that was in the old folder. The home itself may be reached through a link: `named` is the new place for
-/// a path that was written so, and `real` for one without links.
-fn now(data: &DataFolder, real: &Path, named: &Path) -> impl Fn(&Path) -> Option<PathBuf> {
-    let real_old = real.with_file_name(OLD_DATA);
-    move |path| {
-        rebased(path, &real_old, real).or_else(|| renamed(path, &data.old_place(), named, |own| data.was_in(own)))
-    }
+/// Where a path leads that was in the old folder. `real` has no links in it, as all paths that we store and compare.
+fn now(data: &DataFolder, real: &Path) -> impl Fn(&Path) -> Option<PathBuf> {
+    move |path| renamed(path, real, |own| data.was_in(own))
 }
 
 /// Everything after the new name. Can be done again.
@@ -73,7 +69,7 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     let real = new.canonicalize()?;
     if new.join("state.db").try_exists()? {
         let store = SqliteStore::open(&new.join("state.db"))?;
-        store.relocate(&now(data, &real, &new))?;
+        store.relocate(&now(data, &real))?;
     }
     // From here on it is moved. Git finds the worktrees through the link until it knows their new place.
     data.leave_worktrees()?;
@@ -83,8 +79,7 @@ fn finish(data: &DataFolder) -> Result<(), Box<dyn Error>> {
 /// Tells git where the worktrees are now. Can be done again, also while a daemon runs.
 fn follow(data: &DataFolder) -> Result<(), Box<dyn Error>> {
     let real = data.new_place().canonicalize()?;
-    // Git gets the real place, which is there also when the link to the home has gone.
-    let now = now(data, &real, &real);
+    let now = now(data, &real);
     let git = SystemGit::default();
     let mut failed = Vec::new();
     for tree in worktrees(&real)? {

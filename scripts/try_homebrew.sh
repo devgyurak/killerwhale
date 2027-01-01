@@ -87,12 +87,15 @@ more=$(find "$data" -mindepth 1 -maxdepth 1 ! -name worktrees ! -name daemon.soc
 [ -z "$more" ] || fail "there is still more: $more"
 
 say "Leave the folder of another program alone"
+mkdir -p "$HOME/.seiren"
 [ -e "$HOME/.killerwhale" ] || ln -s .seiren "$HOME/.killerwhale"
 echo theirs > "$HOME/.seiren/state.db"
 brew install --cask "$cask"
 brew uninstall --cask --zap "$cask"
 [ "$(cat "$HOME/.seiren/state.db")" = theirs ] || fail "it was taken away"
 rm "$HOME/.seiren/state.db"
+# The last version under the old name takes no link for its folder.
+[ ! -L "$HOME/.killerwhale" ] || rm "$HOME/.killerwhale"
 
 say "Update from the last version under the old name"
 tapped=$(brew --repository "$tap")

@@ -19,10 +19,9 @@ pub fn rebased(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 /// The same for a folder that somebody may have written in another way, which only the disk knows: `is_old` tells whether a
-/// folder as deep as `old` is that one.
-pub fn renamed(path: &Path, old: &Path, new: &Path, is_old: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let own: PathBuf = path.components().take(old.components().count()).collect();
-    if own == old || is_old(&own) { rebased(path, &own, new) } else { None }
+/// folder is that one.
+pub fn renamed(path: &Path, new: &Path, is_old: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    path.ancestors().find(|own| is_old(own)).and_then(|own| rebased(path, own, new))
 }
 
 /// Fields of stored documents that have a whole path. Everything else may be what somebody has written, and stays.
@@ -138,9 +137,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::as_we_call_it("/h/.old/w/src", Some("/h/.new/w/src"))]
+    #[case::below_it("/h/.old/w/src", Some("/h/.new/w/src"))]
     #[case::the_folder_itself("/h/.old", Some("/h/.new"))]
-    #[case::in_another_way("/H/.Old/w", Some("/h/.new/w"))]
+    #[case::deeper("/links/to/h/.old/w", Some("/h/.new/w"))]
     #[case::another_folder("/x/.old/w", None)]
     #[case::longer_name("/h/.older/w", None)]
     #[case::above_it("/h", None)]
@@ -149,10 +148,10 @@ mod tests {
         #[case] expected: Option<&str>,
     ) {
         // Given
-        let (old, new) = (Path::new("/h/.old"), Path::new("/h/.new"));
+        let old = [Path::new("/h/.old"), Path::new("/links/to/h/.old")];
 
         // When
-        let now = renamed(Path::new(path), old, new, |own| own == Path::new("/H/.Old"));
+        let now = renamed(Path::new(path), Path::new("/h/.new"), |own| old.contains(&own));
 
         // Then
         assert_eq!(now.as_deref(), expected.map(Path::new));

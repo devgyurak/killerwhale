@@ -117,8 +117,8 @@ class ListingsTest(unittest.TestCase):
     def test_given_the_old_name_when_removing_everything_then_a_link_of_that_name_is_not_followed(self) -> None:
         # Given
         self.make("homebrew")
-        linked, still = self.folder / "linked", self.folder / "still"
-        for folder in (linked / ".seiren", still / ".killerwhale"):
+        linked, still, spelled = (self.folder / name for name in ("linked", "still", "Spelled"))
+        for folder in (linked / ".seiren", linked / "other", still / ".killerwhale", spelled / ".killerwhale"):
             (folder / "worktrees").mkdir(parents=True)
             (folder / "worktrees/work").write_text("")
             (folder / "state.db").write_text("")
@@ -126,11 +126,17 @@ class ListingsTest(unittest.TestCase):
 
         # When
         self.zap("linked", "rm -r")
+        (linked / ".killerwhale").unlink()
+        (linked / ".killerwhale").symlink_to("other")
+        self.zap("linked", "rm -r")
         self.zap("still", "rm -r")
+        self.zap("Spelled", "rm -r")
 
         # Then
         self.assertEqual(self.files(linked / ".seiren"), ["state.db", "worktrees/work"])
+        self.assertEqual(self.files(linked / "other"), ["state.db", "worktrees/work"])
         self.assertEqual(self.files(still / ".killerwhale"), ["worktrees/work"])
+        self.assertEqual(self.files(spelled / ".killerwhale"), ["worktrees/work"])
 
     def test_given_file_that_cannot_be_removed_when_removing_everything_then_the_folder_is_still_known_as_ours(self) -> None:
         # Given
