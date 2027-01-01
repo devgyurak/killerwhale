@@ -577,7 +577,27 @@ impl Attendance {
             && self.reminder.told_unknown.is_empty()
         {
             self.reminder.stage = Stage::Idle;
+            self.home = None;
         }
+    }
+
+    /// Drops put-off entries whose worktree is gone, then settles the put-off stage when nothing is left.
+    pub fn forget_missing_workspaces(
+        &mut self,
+        events: &[Event],
+        agents: &BTreeMap<AgentId, WorkspaceId>,
+        workspaces: &[WorkspaceId],
+    ) -> bool {
+        let is_there = |id: &WorkspaceId| workspaces.iter().any(|own| own == id);
+        let before_told = self.reminder.told.len();
+        self.reminder.told.retain(|event| is_there(&Self::resolve_event(event, events, agents).workspace));
+        let before_unknown = self.reminder.told_unknown.len();
+        self.reminder.told_unknown.retain(is_there);
+        let changed = before_told != self.reminder.told.len() || before_unknown != self.reminder.told_unknown.len();
+        if changed {
+            self.settle_put_off();
+        }
+        changed
     }
 
     /// The user has gone to this one, wherever it is shown. Gives what the daemon has to hear of.
@@ -642,6 +662,11 @@ impl Attendance {
         self.kept.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.reminder.told.retain(|event| !events.iter().any(|known| Self::is_same(event, known)));
         self.settle_put_off();
+        if let Some(going) = &mut self.reminder.going {
+            for event in &events {
+                going.went_to(&Entry::Event(event.clone()));
+            }
+        }
         self.known.extend(events.iter().cloned());
         (!events.is_empty()).then_some(LookedAt::These(events))
     }
@@ -813,9 +838,7 @@ impl Attendance {
             }
             resolved
         } else {
-            let is_told = |event: &Event| {
-                self.reminder.stage == Stage::Idle || self.home.as_ref().is_none_or(|home| home.is_about(event))
-            };
+            let is_told = |event: &Event| self.home.as_ref().is_none_or(|home| home.is_about(event));
             let mut live: Vec<Event> =
                 events.iter().filter(|event| self.is_unseen(event) && is_told(event) || kept(event)).cloned().collect();
             for event in &self.reminder.told {
@@ -2006,5 +2029,41 @@ mod tests {
 
         // When / Then
         assert_eq!((user.stage(), user.news(std::slice::from_ref(&after))), (Stage::Idle, vec![after]));
+    }
+    #[test]
+    fn given_put_off_when_its_worktree_is_gone_then_the_stage_settles_and_later_news_is_seen() {
+        // Given
+        let old = check("ws_1", 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[WorkspaceId::new("ws_2")]);
+        let after = check("ws_3", 40);
+
+        // When
+        let changed = user.forget_missing_workspaces(&[], &BTreeMap::new(), &[]);
+
+        // Then
+        assert!(changed);
+        assert_eq!(
+            (user.stage(), user.time_away(), user.news(std::slice::from_ref(&after))),
+            (Stage::Idle, None, vec![after])
+        );
+    }
+
+    #[test]
+    fn given_walk_with_agent_question_when_the_user_goes_to_that_agent_then_its_step_is_done() {
+        // Given
+        let asked = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Codex), 10);
+        let other = check("ws_2", 12);
+        let events = [asked.clone(), other.clone()];
+        let entries = events.iter().cloned().map(Entry::Event).collect();
+        let mut user = back();
+        user.begin_going(entries);
+
+        // When
+        let told = user.look_at(&Subject::Agent(AgentId::new("ag_1")), &events);
+
+        // Then
+        assert_eq!(told, Some(LookedAt::These(vec![asked])));
+        assert_eq!(user.going().and_then(Going::current), Some(&Entry::Event(other)));
     }
 }

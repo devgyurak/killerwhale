@@ -612,6 +612,7 @@ impl Shell {
     /// Later: keeps the events and the unknown pull requests that were told on return.
     pub fn put_off_news(&mut self, cx: &mut Context<Self>) {
         self.news_travel = self.news_travel.wrapping_add(1);
+        self.news_failed = None;
         let unknown: Vec<_> = self
             .news_rows(cx)
             .into_iter()
@@ -628,6 +629,7 @@ impl Shell {
     }
 
     fn start_going(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_failed = None;
         let rows = self.news_rows(cx);
         if rows.is_empty() {
             return;
@@ -644,6 +646,7 @@ impl Shell {
     pub(crate) fn next_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.news_travel = self.news_travel.wrapping_add(1);
         if self.store.read(cx).attendance.going().is_none() {
+            self.news_failed = None;
             let rows = self.news_rows(cx);
             if rows.is_empty() {
                 return;
@@ -725,8 +728,11 @@ impl Shell {
         let row = current.unwrap_or_else(|| Row::from_entry(&entry));
         let opened = self.visit_row(&row, window, cx);
         if opened {
+            self.news_failed = None;
             self.store.update(cx, |store, cx| {
-                if let Some(going) = store.attendance.going_mut() {
+                let is_current =
+                    store.attendance.going().and_then(Going::current).is_some_and(|current| current.same(&entry));
+                if is_current && let Some(going) = store.attendance.going_mut() {
                     going.advance();
                 }
                 store.save(cx);
@@ -812,6 +818,7 @@ impl Shell {
     }
 
     fn open_from_list(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_failed = None;
         let rows = self.news_rows(cx);
         let entry = row.entry();
         if !self.entry_live(&entry, cx) {
@@ -832,6 +839,9 @@ impl Shell {
             && matches!(event.subject, Subject::Check)
             && self.check_output_reused(&event.workspace, cx)
         {
+            if self.store.read(cx).attendance.going().is_some() {
+                self.news_failed = Some(entry.clone());
+            }
             self.dismiss(window, cx);
             self.trouble = Some(t!("The check is not finished yet").into());
             cx.notify();
@@ -1086,6 +1096,7 @@ impl Shell {
             return true;
         }
         if matches!(subject, Subject::Check) && self.check_output_reused(workspace, cx) {
+            self.news_failed = Some(Entry::Event(event.clone()));
             self.trouble = Some(t!("The check is not finished yet").into());
             cx.notify();
             return false;
@@ -1112,6 +1123,9 @@ impl Shell {
         let Some(card) = store.state.checks.iter().find(|card| card.workspace == *workspace) else {
             return false;
         };
+        if card.stage.is_none() {
+            return false;
+        }
         let Some(evidence) = &card.evidence else { return false };
         let Some(result_session) = &evidence.session else { return false };
         let Some(open) = store.state.sessions.iter().find(|session| session.id == *result_session) else {
@@ -1456,6 +1470,7 @@ impl Shell {
             .children(rows);
         let seen = self.button("seen", t!("Mark all as seen"), false, cx);
         let seen = seen.on_click(cx.listener(|shell, _, window, cx| {
+            shell.news_failed = None;
             shell.store.update(cx, Store::see_all_news);
             shell.dismiss(window, cx);
         }));

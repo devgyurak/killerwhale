@@ -343,7 +343,7 @@ pub struct Shell {
     pub(crate) discarding: Option<ArchiveId>,
     /// Counts how far the user moved through the return, so that late answers for an older step are ignored.
     pub(crate) news_travel: u64,
-    /// The finished-agent entry whose git question failed, so the next step leaves it behind.
+    /// The entry that could not open on this walk's last attempt, so the next step leaves it behind.
     pub(crate) news_failed: Option<Entry>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1238,6 +1238,7 @@ impl Shell {
 
     /// Goes to the terminal of an agent.
     pub(crate) fn show_agent(&mut self, id: &AgentId, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_failed = None;
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);

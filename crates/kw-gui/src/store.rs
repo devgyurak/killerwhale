@@ -1,6 +1,6 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -308,6 +308,9 @@ impl Store {
                 self.settle(view, cx);
                 crate::words::follow(self.settings.language, cx);
                 self.remember();
+                if self.is_ready && self.settle_missing_put_off() {
+                    self.save(cx);
+                }
                 if self.is_ready && self.attendance.review_put_off(&self.state.news.events) {
                     self.save(cx);
                 }
@@ -327,6 +330,27 @@ impl Store {
             }
         }
         cx.notify();
+    }
+
+    /// Drops put-off entries whose worktree the daemon no longer lists.
+    fn settle_missing_put_off(&mut self) -> bool {
+        let workspaces: Vec<_> = self.state.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+        let agents: BTreeMap<_, _> = self
+            .state
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                let workspace = agent.workspace.clone().or_else(|| {
+                    agent
+                        .session
+                        .as_ref()
+                        .and_then(|session| self.state.sessions.iter().find(|own| own.id == *session))
+                        .and_then(|session| session.workspace.clone())
+                });
+                workspace.map(|workspace| (agent.id.clone(), workspace))
+            })
+            .collect();
+        self.attendance.forget_missing_workspaces(&self.state.news.events, &agents, &workspaces)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -385,6 +409,9 @@ impl Store {
                 self.attendance.resume(self.ui.last_input, at);
                 let saved = self.ui.reminder.clone();
                 self.attendance.restore(saved, &self.state.news.events, at);
+                if self.settle_missing_put_off() {
+                    self.save(cx);
+                }
                 cx.notify();
             }
             Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),

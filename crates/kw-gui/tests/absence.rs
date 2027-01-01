@@ -2854,7 +2854,7 @@ fn given_put_off_with_every_entry_looked_at_when_new_news_comes_then_it_is_liste
     desk.learns(value);
 
     // Then
-    assert_eq!(stage(&desk), Stage::Idle);
+    assert_eq!((stage(&desk), words(&desk)), (Stage::Idle, None));
     assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / main".to_owned())]);
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
@@ -2948,4 +2948,171 @@ fn given_finished_agent_when_the_digest_keeps_failing_then_the_next_step_leaves_
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
     assert!(seen(&desk).iter().any(|one| one.contains("Codex is done")), "{:?}", seen(&desk));
     assert!(!seen(&desk).iter().any(|one| one.contains("Claude Code is done")), "{:?}", seen(&desk));
+}
+
+#[test]
+fn given_put_off_failed_check_when_only_its_terminal_was_restarted_then_it_opens() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let mut value = busy();
+    let mut session = value["sessions"][0].clone();
+    session["id"] = json!("se_5");
+    session["workspace"] = json!("ws_2");
+    value["sessions"].as_array_mut().unwrap().push(session);
+    value["news"] = json!({"events": [event_at("ws_2", json!("check"), json!("check_failed"), failed_at)]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_5", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    assert_eq!(desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned()), None);
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_5"))));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_failed_check_when_its_rerun_is_active_then_next_leaves_it_behind_on_the_next_press() {
+    // Given
+    let at = now();
+    let failed_at = at - 10 * MINUTE;
+    let passed_at = at - 9 * MINUTE;
+    let mut value = busy();
+    let mut session = value["sessions"][0].clone();
+    session["id"] = json!("se_5");
+    session["workspace"] = json!("ws_2");
+    value["sessions"].as_array_mut().unwrap().push(session);
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event_at("ws_1", json!("check"), json!("check_passed"), passed_at),
+    ]});
+    value["checks"] = json!([
+        {
+            "workspace": "ws_2", "standing": "fresh", "stage": "checking",
+            "evidence": {
+                "workspace": "ws_2", "session": "se_5", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+                "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+                "tests": [],
+            },
+        },
+        {
+            "workspace": "ws_1", "standing": "fresh", "stage": null,
+            "evidence": {
+                "workspace": "ws_1", "session": null, "command": "npm test", "mark": {"head": "h", "tree": "t"},
+                "was_disturbed": false, "ending": "passed", "began": passed_at - 1, "took": 1, "swap": null,
+                "tests": [],
+            },
+        },
+    ]);
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let first = (desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned()), words(&desk));
+    next(&mut desk);
+
+    // Then
+    assert_eq!(first.0.as_deref(), Some("The check is not finished yet"));
+    assert_eq!(first.1.as_deref(), Some("1 of 2 · The check has failed · fix-login"));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_finished_agent_when_the_digest_fails_then_later_and_a_new_walk_ask_again() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk_with(left(42), value, digest_fails);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed digest", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    let put_off = (stage(&desk), unlooked(&desk));
+    desk.answers(answers_any_digest(Digest::default()));
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the terminal", |cx| desk.store.read_with(cx, |store, _| shows_terminal(store, "se_4")));
+
+    // Then
+    assert_eq!(put_off, (Stage::PutOff, Some(1)));
+    assert_eq!(daemon.count(is_digest_of_ws4), 2);
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_put_off_when_its_worktree_is_removed_then_later_news_is_listed_again() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!("check"), json!("check_failed"), 10)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+
+    // When
+    let at = now() - 5 * MINUTE;
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    value["news"] = json!({"events": [event_at("ws_1", json!("check"), json!("check_failed"), at)]});
+    value["checks"] = json!([{
+        "workspace": "ws_1", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_1", "session": null, "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": at - 1, "took": 1, "swap": null, "tests": [],
+        },
+    }]);
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk), words(&desk)), (Stage::Idle, None, None));
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / main".to_owned())]);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_reopened_put_off_when_its_worktree_is_opened_then_later_news_has_no_old_away_line() {
+    // Given
+    let old_at = now() - 50 * MINUTE;
+    let old_json = event_at("ws_1", json!("check"), json!("check_failed"), old_at);
+    let old: kw_core::absence::Event = serde_json::from_value(old_json.clone()).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![old], ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [old_json]});
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_1"), cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::Idle, None));
+
+    // When
+    value["news"] = json!({"events": [event("ws_2", json!("check"), json!("check_failed"), 5)]});
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), words(&desk)), (Stage::Idle, None));
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
 }
