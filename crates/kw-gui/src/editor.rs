@@ -501,9 +501,12 @@ impl FileView {
 
     fn outline_goal(&self, identity: &Identity) -> Option<Goal> {
         let outline = self.outline()?;
-        let index = outline.find(identity)?;
-        let symbol = outline.symbols.get(index)?;
-        Some(Goal { line: symbol.line, part: Some((symbol.letter, symbol.letter)) })
+        goal_in(outline, identity, false)
+    }
+
+    fn outline_goal_after_change(&self, identity: &Identity) -> Option<Goal> {
+        let outline = self.outline()?;
+        goal_in(outline, identity, true)
     }
 
     fn land_pending(&mut self, cx: &mut Context<Self>) {
@@ -511,7 +514,7 @@ impl FileView {
         match self.outline.status {
             OutlineStatus::Ready => {
                 self.outline.pending = None;
-                match self.outline_goal(&identity) {
+                match self.outline_goal_after_change(&identity) {
                     Some(goal) => self.select(goal, cx),
                     None => cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into())),
                 }
@@ -1744,6 +1747,12 @@ impl Render for FileView {
     }
 }
 
+fn goal_in(outline: &Outline, identity: &Identity, after_change: bool) -> Option<Goal> {
+    let index = if after_change { outline.find_after_change(identity) } else { outline.find(identity) }?;
+    let symbol = outline.symbols.get(index)?;
+    Some(Goal { line: symbol.line, part: Some((symbol.letter, symbol.letter)) })
+}
+
 /// What the tab of a file is called.
 pub fn title(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -1817,5 +1826,37 @@ mod tests {
 
         // Then
         assert_eq!(cursor, expected);
+    }
+
+    #[test]
+    fn given_two_indistinguishable_declarations_after_change_when_planning_a_pending_jump_then_none_is_chosen() {
+        // Given
+        let outline = kw_core::outline::Outline {
+            symbols: [(1, 0), (2, 10)]
+                .into_iter()
+                .map(|(line, at)| kw_core::outline::Symbol {
+                    name: "run".to_owned(),
+                    signature: "same".to_owned(),
+                    kind: kw_core::outline::Kind::Function,
+                    line,
+                    letter: 0,
+                    letters: 3,
+                    span: at..at + 10,
+                    at,
+                    depth: 0,
+                    parent: None,
+                })
+                .collect(),
+            ..kw_core::outline::Outline::default()
+        };
+        let wanted = outline.identity(0).unwrap();
+
+        // When
+        let after_change = goal_in(&outline, &wanted, true);
+        let current = goal_in(&outline, &wanted, false);
+
+        // Then
+        assert!(after_change.is_none());
+        assert!(current.is_some());
     }
 }

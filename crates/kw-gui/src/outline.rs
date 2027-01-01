@@ -146,10 +146,14 @@ const CPP: &str = r#"
 (function_declarator declarator: (qualified_identifier name: (identifier) @name)) @decl
 (function_declarator declarator: (destructor_name) @name) @decl
 (function_declarator declarator: (qualified_identifier name: (destructor_name) @name)) @decl
-(class_specifier name: (type_identifier) @name) @decl
-(struct_specifier name: (type_identifier) @name) @decl
-(enum_specifier name: (type_identifier) @name) @decl
+(class_specifier name: (type_identifier) @name body: (_)) @decl
+(struct_specifier name: (type_identifier) @name body: (_)) @decl
+(enum_specifier name: (type_identifier) @name body: (_)) @decl
 (union_specifier name: (type_identifier) @name body: (_)) @decl
+(declaration declarator: (identifier) @name) @decl
+(declaration declarator: (init_declarator declarator: (identifier) @name)) @decl
+(declaration declarator: (pointer_declarator declarator: (identifier) @name)) @decl
+(declaration declarator: (array_declarator declarator: (identifier) @name)) @decl
 (type_definition declarator: (type_identifier) @name) @decl
 (alias_declaration name: (type_identifier) @name) @decl
 (namespace_definition name: (namespace_identifier) @name) @decl
@@ -599,6 +603,8 @@ fn parse_tree(
             parser.reset();
             return Err(Stuck::Unavailable);
         };
+        let mut blanks = blanks;
+        blanks.retain(|blank| !blank.in_head || !is_ordinary_declarator(original.root_node(), blank));
         let needs_masks = original.root_node().has_error() || blanks.iter().any(|blank| blank.in_head);
         if !needs_masks || blanks.is_empty() {
             return Ok(original);
@@ -708,7 +714,39 @@ fn next_significant(rope: &Rope, from: usize) -> Option<char> {
     if from >= rope.len() {
         return None;
     }
-    rope.slice(from..rope.len()).chars().find(|letter| !letter.is_whitespace())
+    let mut chars = rope.slice(from..rope.len()).chars().peekable();
+    loop {
+        let letter = chars.next()?;
+        if letter.is_whitespace() {
+            continue;
+        }
+        if letter == '/' {
+            match chars.peek().copied() {
+                Some('/') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    let mut before = ' ';
+                    for next in chars.by_ref() {
+                        if before == '*' && next == '/' {
+                            break;
+                        }
+                        before = next;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        return Some(letter);
+    }
 }
 
 /// The C++ macro words that stand in the way of the parser, as blank as the class diagram reads them.
@@ -750,12 +788,55 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
             recent.remove(0);
         }
     };
-    for (at, letter) in rope.char_indices() {
+    let mut chars = rope.char_indices().peekable();
+    while let Some((at, letter)) = chars.next() {
         if at >= checked {
             if let Some(why) = limit.reason() {
                 return Err(why);
             }
             checked = at.saturating_add(4096);
+        }
+        let comment = if letter == '/' {
+            match chars.peek() {
+                Some((_, '/')) => Some('/'),
+                Some((_, '*')) => Some('*'),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(kind) = comment {
+            if let Some((start, _, text, gap_before, was_directive)) = current.take() {
+                finish(
+                    Word { start, end: at, text, gap_before, in_directive: was_directive },
+                    &mut recent,
+                    &mut blanks,
+                );
+            }
+            chars.next();
+            if kind == '/' {
+                for (_, next) in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                line_started = false;
+                in_directive = false;
+            } else {
+                let mut before = ' ';
+                for (_, next) in chars.by_ref() {
+                    if next == '\n' {
+                        line_started = false;
+                        in_directive = false;
+                    }
+                    if before == '*' && next == '/' {
+                        break;
+                    }
+                    before = next;
+                }
+            }
+            gap_clean = true;
+            continue;
         }
         if is_word(letter) {
             line_started = true;
@@ -772,10 +853,10 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                 );
                 gap_clean = true;
             }
-            if letter == '\n' {
+            if letter == '\n' || letter == '\r' {
                 line_started = false;
                 in_directive = false;
-                gap_clean = false;
+                gap_clean = true;
             } else if letter != ' ' && letter != '\t' {
                 gap_clean = false;
                 if !line_started {
@@ -798,6 +879,26 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         return Err(why);
     }
     Ok(blanks)
+}
+
+fn is_ordinary_declarator(root: Node<'_>, blank: &MacroBlank) -> bool {
+    let Some(node) = root.descendant_for_byte_range(blank.range.start, blank.range.end) else {
+        return false;
+    };
+    let mut here = Some(node);
+    while let Some(node) = here {
+        if node.kind() == "declaration" && node.child_by_field_name("declarator").is_some() {
+            return true;
+        }
+        if matches!(
+            node.kind(),
+            "function_definition" | "field_declaration" | "translation_unit" | "namespace_definition"
+        ) {
+            break;
+        }
+        here = node.parent();
+    }
+    false
 }
 
 fn collect(
@@ -881,6 +982,12 @@ fn collect(
         if language == Language::Go
             && matches!(decl.kind(), "var_spec" | "const_spec")
             && ancestor(decl, &["block"]).is_some()
+        {
+            continue;
+        }
+        if language == Language::Cpp
+            && decl.kind() == "declaration"
+            && !matches!(decl.parent().map(|parent| parent.kind()), Some("translation_unit" | "declaration_list"))
         {
             continue;
         }
@@ -1068,7 +1175,7 @@ fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope) -> 
         Language::Go => classify_go(decl),
         Language::Rust => classify_rust(decl),
         Language::Java => classify_java(decl),
-        Language::Cpp => classify_cpp(decl),
+        Language::Cpp => classify_cpp(decl, rope),
         Language::CSharp => classify_csharp(decl),
         Language::Ruby => classify_ruby(decl),
         Language::Php => classify_php(decl),
@@ -1145,13 +1252,15 @@ fn is_body_node(kind: &str) -> bool {
                 | "accessor_list"
                 | "computed_property"
                 | "interface_type"
+                | "property_delegate"
+                | "willset_didset_block"
         )
 }
 
 /// Where the heading of a declaration ends, before its body.
 fn heading_end(decl: Node<'_>) -> usize {
     let mut cut = decl.end_byte();
-    for field in ["body", "value", "right", "initializer"] {
+    for field in ["body", "value", "right", "initializer", "default_value"] {
         if let Some(child) = decl.child_by_field_name(field)
             && child.start_byte() > decl.start_byte()
         {
@@ -1317,7 +1426,20 @@ fn classify_java(decl: Node<'_>) -> Kind {
     }
 }
 
-fn classify_cpp(decl: Node<'_>) -> Kind {
+fn cpp_is_constant(decl: Node<'_>, rope: &Rope) -> bool {
+    let end = decl
+        .child_by_field_name("declarator")
+        .map(|declarator| declarator.start_byte())
+        .unwrap_or_else(|| decl.start_byte());
+    if end <= decl.start_byte() {
+        return false;
+    }
+    let head = text_of(rope, decl.start_byte()..end.min(rope.len()));
+    head.split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
+        .any(|word| matches!(word, "const" | "constexpr" | "consteval" | "constinit"))
+}
+
+fn classify_cpp(decl: Node<'_>, rope: &Rope) -> Kind {
     match decl.kind() {
         "function_declarator" => {
             const WRAPPERS: &[&str] = &[
@@ -1358,6 +1480,13 @@ fn classify_cpp(decl: Node<'_>) -> Kind {
         "type_definition" | "alias_declaration" => Kind::Type,
         "preproc_def" => Kind::Constant,
         "preproc_function_def" => Kind::Function,
+        "declaration" => {
+            if cpp_is_constant(decl, rope) {
+                Kind::Constant
+            } else {
+                Kind::Variable
+            }
+        }
         _ => Kind::Variable,
     }
 }
@@ -1524,8 +1653,18 @@ fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) 
         return node.byte_range();
     }
     if language == Language::Cpp && decl.kind() == "field_declaration" {
-        // Several declarators can share one field declaration; each has its own range in the breadcrumb.
-        return under_declaration(node, decl).byte_range();
+        let mut cursor = decl.walk();
+        if decl.children_by_field_name("declarator", &mut cursor).count() > 1 {
+            return under_declaration(node, decl).byte_range();
+        }
+        return decl.byte_range();
+    }
+    if language == Language::Cpp && decl.kind() == "declaration" {
+        let mut cursor = decl.walk();
+        if decl.children_by_field_name("declarator", &mut cursor).count() > 1 {
+            return under_declaration(node, decl).byte_range();
+        }
+        return decl.byte_range();
     }
     if language == Language::Cpp && decl.kind() == "function_declarator" {
         let holder = owner(language, decl);
@@ -1534,15 +1673,51 @@ fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) 
         }
         return decl.byte_range();
     }
-    if matches!(
-        (language, decl.kind()),
-        (Language::Go, "field_declaration" | "var_spec" | "const_spec")
-            | (Language::Swift, "enum_entry" | "property_declaration" | "protocol_property_declaration")
-    ) {
-        // A declaration can bind several names; each name has its own range in the breadcrumb.
-        return node.byte_range();
+    if language == Language::Go && matches!(decl.kind(), "field_declaration" | "var_spec" | "const_spec") {
+        let mut cursor = decl.walk();
+        if decl.children_by_field_name("name", &mut cursor).count() > 1 {
+            return node.byte_range();
+        }
+        return decl.byte_range();
+    }
+    if language == Language::Swift
+        && matches!(decl.kind(), "enum_entry" | "property_declaration" | "protocol_property_declaration")
+    {
+        let mut cursor = decl.walk();
+        let many = matches!(decl.kind(), "enum_entry" | "property_declaration")
+            && decl.children_by_field_name("name", &mut cursor).count() > 1;
+        return if many { node.byte_range() } else { decl.byte_range() };
+    }
+    if matches!(language, Language::Java | Language::CSharp)
+        && decl.kind() == "variable_declarator"
+        && let Some(span) = field_span(language, decl)
+    {
+        return span;
     }
     owner(language, decl).byte_range()
+}
+
+fn field_span(language: Language, decl: Node<'_>) -> Option<Range<usize>> {
+    let parent = decl.parent()?;
+    match language {
+        Language::Java if matches!(parent.kind(), "field_declaration" | "constant_declaration") => {
+            let mut cursor = parent.walk();
+            let many =
+                parent.named_children(&mut cursor).filter(|child| child.kind() == "variable_declarator").count() > 1;
+            Some(if many { decl.byte_range() } else { parent.byte_range() })
+        }
+        Language::CSharp => {
+            let holder = if parent.kind() == "variable_declaration" { parent.parent()? } else { parent };
+            if !matches!(holder.kind(), "field_declaration" | "event_field_declaration") {
+                return None;
+            }
+            let mut cursor = parent.walk();
+            let many =
+                parent.named_children(&mut cursor).filter(|child| child.kind() == "variable_declarator").count() > 1;
+            Some(if many { decl.byte_range() } else { holder.byte_range() })
+        }
+        _ => None,
+    }
 }
 
 fn owner(language: Language, decl: Node<'_>) -> Node<'_> {
@@ -2579,6 +2754,14 @@ mod tests {
                 "type Reader interface {\n\tRead() error\n\tClose() error\n}\n",
                 "Reader",
             ),
+            ("limits.hpp", "struct C { int count{1}; };\n", "struct C { int count{2}; };\n", "count"),
+            ("Config.kt", "class B { val count by lazy { 1 } }\n", "class B { val count by lazy { 2 } }\n", "count"),
+            (
+                "Config.swift",
+                "struct B { var count: Int { didSet { print(1) } } }\n",
+                "struct B { var count: Int { didSet { print(2) } } }\n",
+                "count",
+            ),
         ];
 
         // When
@@ -2590,7 +2773,7 @@ mod tests {
             .collect();
 
         // Then
-        assert_eq!(kept, [true, true, true, true, true, true, true, true, true, true]);
+        assert_eq!(kept, [true; 13]);
     }
 
     #[test]
@@ -2623,14 +2806,17 @@ mod tests {
     #[test]
     fn given_cpp_valid_struct_variable_when_reading_then_no_phantom_struct_is_listed() {
         // Given
-        let code = "struct ITEM {};\nstruct ITEM item;\n";
+        let lower = "struct ITEM {};\nstruct ITEM item;\n";
+        let upper = "struct ITEM {};\nstruct ITEM VALUE;\n";
 
         // When
-        let outline = outline_of("item.h", code);
+        let lower_outline = outline_of("item.h", lower);
+        let upper_outline = outline_of("item.h", upper);
 
         // Then
-        assert!(!outline.has_errors);
-        assert!(!outline.symbols.iter().any(|symbol| symbol.name == "item"));
+        assert!(!lower_outline.has_errors);
+        assert_eq!(names(&lower_outline), ["ITEM:Struct", "item:Variable"]);
+        assert_eq!(names(&upper_outline), ["ITEM:Struct", "VALUE:Variable"]);
     }
 
     #[test]
@@ -2645,5 +2831,75 @@ mod tests {
 
         // Then
         assert!(!kept);
+    }
+
+    #[test]
+    fn given_cpp_elaborated_types_when_reading_then_they_are_not_listed_as_declarations() {
+        // Given
+        let code = "struct stat { int x; };\nint f(struct stat s);\nclass Foo {};\nclass Foo *make();\n";
+
+        // When
+        let outline = outline_of("types.hpp", code);
+
+        // Then
+        assert_eq!(names(&outline), ["stat:Struct", " x:Property", "f:Function", "Foo:Class", "make:Function"]);
+    }
+
+    #[test]
+    fn given_cpp_top_level_variables_and_constants_when_reading_then_they_are_listed_without_locals() {
+        // Given
+        let code = "int retries = 3;\nconstexpr int max_retries = 5;\nconst int limit = 2;\nvoid f() { int local = 1; }\nnamespace N { int count = 2; }\n";
+
+        // When
+        let outline = outline_of("limits.hpp", code);
+
+        // Then
+        assert_eq!(
+            names(&outline),
+            ["retries:Variable", "max_retries:Constant", "limit:Constant", "f:Function", "N:Module", " count:Variable",]
+        );
+    }
+
+    #[test]
+    fn given_cpp_macro_head_with_comments_or_line_breaks_when_reading_then_the_class_name_is_read() {
+        // Given
+        let cases =
+            ["class API /* note */ Foo { int x; };\n", "class\nAPI Foo { int x; };\n", "class API\nFoo { int x; };\n"];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|code| outline_of("head.hpp", code)).collect();
+
+        // Then
+        assert!(outlines.iter().all(|outline| names(outline) == ["Foo:Class", " x:Property"]));
+        let variable = outline_of("head.hpp", "struct API {}; struct API Response;\n");
+        assert_eq!(names(&variable), ["API:Struct", "Response:Variable"]);
+    }
+
+    #[test]
+    fn given_single_initialized_and_computed_declarations_when_looking_inside_them_then_the_crumb_keeps_the_name() {
+        // Given
+        let cpp = "class W { int count = compute(); };\n";
+        let cpp_outline = outline_of("w.hpp", cpp);
+        let swift = "struct Order { var full: String { let a = \"x\"; return a } }\n";
+        let swift_outline = outline_of("Order.swift", swift);
+        let go = "package p\ntype S struct {\n  Name string\n}\n";
+        let go_outline = outline_of("s.go", go);
+        let java = "class Box { int left, right; int count = 3; }\n";
+        let java_outline = outline_of("Box.java", java);
+        let csharp = "class Box { int left, right; int count = 3; }\n";
+        let csharp_outline = outline_of("Box.cs", csharp);
+
+        // When / Then
+        assert_eq!(breadcrumb_names(&cpp_outline, cpp.find("count").unwrap()), ["W", "count"]);
+        assert_eq!(breadcrumb_names(&cpp_outline, cpp.find("compute").unwrap()), ["W", "count"]);
+        assert_eq!(breadcrumb_names(&swift_outline, swift.find("full").unwrap()), ["Order", "full"]);
+        assert_eq!(breadcrumb_names(&swift_outline, swift.find("return").unwrap()), ["Order", "full"]);
+        assert_eq!(breadcrumb_names(&go_outline, go.find("string").unwrap()), ["S", "Name"]);
+        assert_eq!(breadcrumb_names(&java_outline, java.find("left").unwrap()), ["Box", "left"]);
+        assert_eq!(breadcrumb_names(&java_outline, java.find("right").unwrap()), ["Box", "right"]);
+        assert_eq!(breadcrumb_names(&java_outline, java.find("3").unwrap()), ["Box", "count"]);
+        assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("left").unwrap()), ["Box", "left"]);
+        assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("right").unwrap()), ["Box", "right"]);
+        assert_eq!(breadcrumb_names(&csharp_outline, csharp.find("3").unwrap()), ["Box", "count"]);
     }
 }
