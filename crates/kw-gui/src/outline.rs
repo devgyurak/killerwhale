@@ -56,11 +56,12 @@ const TS_JS_PATTERNS: &str = r#"
 (enum_declaration name: (identifier) @name) @decl
 (internal_module name: [(identifier) (string) (nested_identifier)] @name) @decl
 (module name: [(identifier) (string) (nested_identifier)] @name) @decl
-(method_definition name: (property_identifier) @name) @decl
-(abstract_method_signature name: (property_identifier) @name) @decl
-(public_field_definition name: (property_identifier) @field) @decl
-(property_signature name: (property_identifier) @field) @decl
-(method_signature name: (property_identifier) @name) @decl
+(function_signature name: (identifier) @name) @decl
+(method_definition name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @name) @decl
+(abstract_method_signature name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @name) @decl
+(public_field_definition name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @field) @decl
+(property_signature name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @field) @decl
+(method_signature name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @name) @decl
 (variable_declarator name: (identifier) @name) @decl
 (variable_declarator name: (object_pattern (shorthand_property_identifier_pattern) @name)) @decl
 (variable_declarator name: (object_pattern (pair_pattern value: (identifier) @name))) @decl
@@ -83,8 +84,8 @@ const JS_PATTERNS: &str = r#"
 (function_expression name: (identifier) @name) @decl
 (generator_function_declaration name: (identifier) @name) @decl
 (class_declaration name: (identifier) @name) @decl
-(method_definition name: (property_identifier) @name) @decl
-(field_definition property: (property_identifier) @field) @decl
+(method_definition name: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @name) @decl
+(field_definition property: [(property_identifier) (private_property_identifier) (computed_property_name) (string) (number)] @field) @decl
 (variable_declarator name: (identifier) @name) @decl
 (variable_declarator name: (object_pattern (shorthand_property_identifier_pattern) @name)) @decl
 (variable_declarator name: (object_pattern (pair_pattern value: (identifier) @name))) @decl
@@ -109,6 +110,7 @@ const GO: &str = r#"
 (const_spec name: (identifier) @name) @decl
 (var_spec name: (identifier) @name) @decl
 (type_spec type: (struct_type (field_declaration_list (field_declaration name: (field_identifier) @field) @decl)))
+(method_elem name: (field_identifier) @name) @decl
 "#;
 
 const RUST: &str = r#"
@@ -777,21 +779,24 @@ fn still_allowed(limit: &Limit<'_>, visited: &mut usize) -> Result<(), Stuck> {
     Ok(())
 }
 
-fn clean_gap(rope: &Rope, from: usize, to: usize) -> bool {
+fn clean_gap(rope: &Rope, from: usize, to: usize, limit: &Limit<'_>) -> Result<bool, Stuck> {
     if from > to || to > rope.len() {
-        return false;
+        return Ok(false);
     }
     let mut chars = rope.slice(from..to).chars().peekable();
+    let mut visited = 0usize;
     while let Some(letter) = chars.next() {
+        still_allowed(limit, &mut visited)?;
         if letter.is_whitespace() {
             continue;
         }
         if letter != '/' {
-            return false;
+            return Ok(false);
         }
         match chars.peek().copied() {
             Some('/') => {
                 for next in chars.by_ref() {
+                    still_allowed(limit, &mut visited)?;
                     if next == '\n' {
                         break;
                     }
@@ -801,16 +806,17 @@ fn clean_gap(rope: &Rope, from: usize, to: usize) -> bool {
                 chars.next();
                 let mut before = ' ';
                 for next in chars.by_ref() {
+                    still_allowed(limit, &mut visited)?;
                     if before == '*' && next == '/' {
                         break;
                     }
                     before = next;
                 }
             }
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    true
+    Ok(true)
 }
 
 fn next_significant(rope: &Rope, from: usize, limit: &Limit<'_>) -> Result<Option<char>, Stuck> {
@@ -945,7 +951,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                 && word_macro(&before.text)
                 && !before.in_directive
                 && middle.gap_before
-                && clean_gap(rope, before.end, middle.start)
+                && clean_gap(rope, before.end, middle.start, limit)?
             {
                 blanks.push(MacroBlank { range: before.start..before.end, in_head: false, enum_head: false });
             }
@@ -1284,7 +1290,7 @@ fn collect(
             if decl.kind() == "variable_declarator" && !include_js_variable(decl) {
                 continue;
             }
-            if decl.kind() == "function_signature" && is_overload_signature(decl) {
+            if decl.kind() == "function_signature" && is_overload_signature(decl, root, rope) {
                 continue;
             }
             if decl.kind() == "function_expression" && ancestor(decl, &["ERROR"]).is_none() {
@@ -1335,10 +1341,7 @@ fn collect(
             _ => is_field,
         };
         let mut name = forced_name.unwrap_or_else(|| text_of(rope, node.byte_range()));
-        if matches!(language, Language::TypeScript | Language::Tsx)
-            && matches!(decl.kind(), "internal_module" | "module")
-            && node.kind() == "string"
-        {
+        if matches!(language, Language::TypeScript | Language::Tsx | Language::JavaScript) && node.kind() == "string" {
             let quoted = name.as_str();
             if let (Some(first), Some(last)) = (quoted.chars().next(), quoted.chars().last())
                 && first == last
@@ -1689,11 +1692,13 @@ fn heading_end(decl: Node<'_>) -> usize {
 
 /// A fingerprint of the declaration's heading with whitespace between tokens made one, without its body or
 /// initializer. Whitespace inside string, character, and other literal tokens stays part of the fingerprint.
-fn first_field_declarator(holder: Node<'_>) -> Option<Node<'_>> {
+fn first_field_declarator<'tree>(holder: Node<'tree>, limit: &Limit<'_>) -> Result<Option<Node<'tree>>, Stuck> {
     let mut stack = vec![holder];
+    let mut visited = 0usize;
     while let Some(node) = stack.pop() {
+        still_allowed(limit, &mut visited)?;
         if matches!(node.kind(), "variable_declarator" | "property_element") {
-            return Some(node);
+            return Ok(Some(node));
         }
         let mut cursor = node.walk();
         let children: Vec<_> = node.named_children(&mut cursor).collect();
@@ -1701,7 +1706,7 @@ fn first_field_declarator(holder: Node<'_>) -> Option<Node<'_>> {
             stack.push(child);
         }
     }
-    None
+    Ok(None)
 }
 
 fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'_>) -> Result<String, Stuck> {
@@ -1716,7 +1721,7 @@ fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'
         let holder = owner(language, decl);
         segments.push((holder, holder.start_byte()..decl.end_byte().min(rope.len())));
     } else if let Some(holder) = field_holder {
-        let prefix_end = first_field_declarator(holder).map_or(holder.start_byte(), |first| first.start_byte());
+        let prefix_end = first_field_declarator(holder, limit)?.map_or(holder.start_byte(), |first| first.start_byte());
         if holder.start_byte() < prefix_end {
             segments.push((holder, holder.start_byte()..prefix_end));
         }
@@ -1857,8 +1862,27 @@ impl Signer {
     }
 }
 
-fn is_overload_signature(decl: Node<'_>) -> bool {
-    decl.kind() == "function_signature" && ancestor(decl, &["ambient_declaration"]).is_none()
+fn is_overload_signature(decl: Node<'_>, root: Node<'_>, rope: &Rope) -> bool {
+    if decl.kind() != "function_signature" || ancestor(decl, &["ambient_declaration"]).is_some() {
+        return false;
+    }
+    let Some(name) = decl.child_by_field_name("name").map(|node| text_of(rope, node.byte_range())) else {
+        return false;
+    };
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "function_declaration" | "function_expression" | "generator_function_declaration")
+            && node.child_by_field_name("name").is_some_and(|other| text_of(rope, other.byte_range()) == name)
+        {
+            return true;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    false
 }
 
 fn classify_python(decl: Node<'_>, name: &str) -> Kind {
@@ -1901,7 +1925,7 @@ fn classify_python(decl: Node<'_>, name: &str) -> Kind {
 fn classify_go(decl: Node<'_>) -> Kind {
     match decl.kind() {
         "function_declaration" => Kind::Function,
-        "method_declaration" => Kind::Method,
+        "method_declaration" | "method_elem" => Kind::Method,
         "const_spec" => Kind::Constant,
         "var_spec" => Kind::Variable,
         "type_spec" => match decl.child_by_field_name("type").map(|mut of| {
@@ -4036,5 +4060,86 @@ mod tests {
 
         // Then
         assert_eq!(kept, [Some(2), Some(2), Some(2)]);
+    }
+
+    #[test]
+    fn given_javascript_and_typescript_private_and_computed_members_when_reading_then_they_are_listed() {
+        // Given
+        let code = "class Store {\n  count = 1\n  #secret = 2\n  load() {}\n  #hide() {}\n  [computed]() {}\n}\n";
+
+        // When
+        let outlines: Vec<_> = ["store.js", "store.ts"].iter().map(|path| outline_of(path, code)).collect();
+
+        // Then
+        let expected = vec![
+            "Store:Class",
+            " count:Property",
+            " #secret:Property",
+            " load:Method",
+            " #hide:Method",
+            " [computed]:Method",
+        ];
+        assert_eq!(outlines.iter().map(names).collect::<Vec<_>>(), vec![expected.clone(), expected]);
+    }
+
+    #[test]
+    fn given_typescript_declaration_file_functions_when_reading_then_they_are_listed() {
+        // Given
+        let code = "export function foo(): void;\nfunction top(): void;\nexport namespace NS { function inner(): void; }\nexport default function def(): void;\n";
+
+        // When
+        let outline = outline_of("index.d.ts", code);
+
+        // Then
+        assert_eq!(names(&outline), ["foo:Function", "top:Function", "NS:Module", " inner:Function", "def:Function"]);
+    }
+
+    #[test]
+    fn given_typescript_overloads_with_an_implementation_when_reading_then_only_the_implementation_is_listed() {
+        // Given
+        let code = "export function run(x: string): void;\nexport function run(x: number): void;\nexport function run(x: any): void {}\n";
+
+        // When
+        let outline = outline_of("overloads.ts", code);
+
+        // Then
+        assert_eq!(names(&outline), ["run:Function"]);
+    }
+
+    #[test]
+    fn given_go_interface_method_when_reading_then_it_is_nested_under_the_interface() {
+        // Given
+        let code = "package p\ntype Reader interface { Read() error }\n";
+
+        // When
+        let outline = outline_of("reader.go", code);
+
+        // Then
+        assert_eq!(names(&outline), ["Reader:Interface", " Read:Method"]);
+    }
+
+    #[test]
+    fn given_javascript_and_typescript_string_and_number_member_names_when_reading_then_they_are_listed() {
+        // Given
+        let code = "class Store { \"quoted\"() {} 0() {} \"field\" = 1; }\ninterface Api { \"quotedMethod\"(): void; 0(): void; }\n";
+
+        // When
+        let outlines: Vec<_> = ["more.js", "more.ts", "more.tsx"].iter().map(|path| outline_of(path, code)).collect();
+
+        // Then
+        assert_eq!(names(&outlines[0]), ["Store:Class", " quoted:Method", " 0:Method", " field:Property"]);
+        assert_eq!(names(&outlines[1]), names(&outlines[2]));
+        assert_eq!(
+            names(&outlines[1]),
+            [
+                "Store:Class",
+                " quoted:Method",
+                " 0:Method",
+                " field:Property",
+                "Api:Interface",
+                " quotedMethod:Method",
+                " 0:Method",
+            ]
+        );
     }
 }

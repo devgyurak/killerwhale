@@ -824,13 +824,17 @@ impl Shell {
                 (view.path.clone(), view.workspace.clone(), view.outline_status(), view.outline_snapshot())
             };
             let Some(Modal::Outline(dialog)) = &mut shell.modal else { return };
-            if dialog.path != path || dialog.workspace != workspace {
+            if dialog.workspace != workspace {
                 return;
+            }
+            let mut changed = dialog.status != status;
+            if dialog.path != path {
+                dialog.path = path;
+                changed = true;
             }
             let previous = dialog.choice.clone();
             let had_choices = !dialog.found.is_empty();
             let previous_was_unique = previous.is_none() || dialog.choice_unique;
-            let mut changed = dialog.status != status;
             dialog.status = status;
             if matches!(status, OutlineStatus::Timeout | OutlineStatus::Unavailable) && dialog.outline.is_some() {
                 dialog.outline = None;
@@ -1172,7 +1176,12 @@ impl Shell {
                 self.open_file(path, true, goal, window, cx);
             }
             Some(Modal::Outline(dialog)) => {
-                let Some(outline) = dialog.outline.clone() else { return };
+                let Some(outline) = dialog.outline.clone() else {
+                    if dialog.status == OutlineStatus::Timeout {
+                        self.dismiss(window, cx);
+                    }
+                    return;
+                };
                 let Some(at) = dialog.at else { return };
                 let Some(&index) = dialog.found.get(at) else { return };
                 let Some(identity) = outline.identity(index) else { return };
