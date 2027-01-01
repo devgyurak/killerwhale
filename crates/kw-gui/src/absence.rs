@@ -693,6 +693,9 @@ impl Shell {
             if matches!(event.subject, Subject::Check) {
                 return self.entry_is_live(entry, cx);
             }
+            if matches!(event.subject, Subject::Decision(_)) && !store.state.news.events.contains(event) {
+                return self.entry_is_live(entry, cx);
+            }
             if matches!(event.subject, Subject::Agent(_)) && !store.state.news.events.contains(event) {
                 return self.entry_is_live(entry, cx);
             }
@@ -880,15 +883,17 @@ impl Shell {
 
     /// A finished agent without a destination is shown as over instead of being marked looked at.
     fn mark_entry_over(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        let marked = self.store.update(cx, |store, cx| {
+        let (handled, was_current) = self.store.update(cx, |store, cx| {
             if let Entry::Event(event) = entry {
                 store.attendance.note_over(event);
             }
-            let marked = store.attendance.going_mut().is_some_and(|going| going.mark_over_entry(entry));
+            let was_current =
+                store.attendance.going().and_then(Going::current).is_some_and(|current| current.same(entry));
+            let handled = store.attendance.going_mut().is_some_and(|going| going.mark_over_entry(entry));
             store.save(cx);
-            marked
+            (handled, was_current)
         });
-        if !marked {
+        if !handled || !was_current {
             self.trouble = Some(t!("That entry is no longer there").into());
         }
         cx.notify();

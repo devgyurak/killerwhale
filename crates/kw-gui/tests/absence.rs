@@ -2546,3 +2546,34 @@ fn given_walk_from_removed_worktree_when_destination_was_opened_before_move_then
     assert_eq!(desk.selected(), "ws_2");
     assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
 }
+
+#[test]
+fn given_put_off_decision_when_it_was_answered_elsewhere_then_opening_it_says_it_is_gone() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let decision = json!({
+        "id": "dec_1", "run": "run_1", "task": "task_1", "question": "Which database?",
+        "options": ["a", "b"], "answer": null, "asked_at": at, "answered_at": null,
+    });
+    let mut value = busy();
+    value["teams"] = json!({"runs": [], "tasks": [], "workers": [], "decisions": [decision], "unread": []});
+    value["news"] = json!({"events": [event_at("ws_2", json!({"decision": "dec_1"}), json!("decision"), at)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["teams"] = json!({"runs": [], "tasks": [], "workers": [], "decisions": [], "unread": []});
+    value["news"] = json!({"events": []});
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert!(!desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+}
