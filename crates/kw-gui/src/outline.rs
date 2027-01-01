@@ -161,6 +161,16 @@ const CPP: &str = r#"
 (declaration declarator: (array_declarator declarator: (identifier) @name)) @decl
 (declaration declarator: (array_declarator declarator: (array_declarator declarator: (identifier) @name))) @decl
 (declaration declarator: (reference_declarator (identifier) @name)) @decl
+(declaration declarator: (pointer_declarator declarator: (reference_declarator (identifier) @name))) @decl
+(declaration declarator: (reference_declarator (pointer_declarator declarator: (identifier) @name))) @decl
+(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: (reference_declarator (identifier) @name)))) @decl
+(declaration declarator: (init_declarator declarator: (reference_declarator (pointer_declarator declarator: (identifier) @name)))) @decl
+(declaration declarator: (init_declarator declarator: (attributed_declarator (identifier) @name))) @decl
+(declaration declarator: (attributed_declarator (identifier) @name)) @decl
+(declaration declarator: (init_declarator declarator: (structured_binding_declarator (identifier) @name))) @decl
+(declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name)))) @decl
+(declaration declarator: (init_declarator declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (identifier) @name))))) @decl
+(type_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (type_identifier) @name)))) @decl
 (function_declarator declarator: (operator_name) @name) @decl
 (function_declarator declarator: (qualified_identifier name: (operator_name) @name)) @decl
 (type_definition declarator: (type_identifier) @name) @decl
@@ -177,6 +187,7 @@ const CPP: &str = r#"
 (field_declaration declarator: (pointer_declarator declarator: (pointer_declarator declarator: (field_identifier) @field))) @decl
 (field_declaration declarator: (pointer_declarator declarator: (array_declarator declarator: (field_identifier) @field))) @decl
 (field_declaration declarator: (array_declarator declarator: (array_declarator declarator: (field_identifier) @field))) @decl
+(field_declaration declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: (field_identifier) @field)))) @decl
 "#;
 
 const CSHARP: &str = r#"
@@ -616,9 +627,15 @@ fn parse_tree(
         };
         let mut blanks = blanks;
         blanks.retain(|blank| {
-            !blank.in_head
-                || !(is_ordinary_declarator(original.root_node(), blank)
+            if !blank.in_head {
+                return true;
+            }
+            if blank.enum_head {
+                !is_named_type_definition(original.root_node(), blank)
+            } else {
+                !(is_ordinary_declarator(original.root_node(), blank)
                     || is_named_type_definition(original.root_node(), blank))
+            }
         });
         let needs_masks = original.root_node().has_error() || blanks.iter().any(|blank| blank.in_head);
         if !needs_masks || blanks.is_empty() {
@@ -723,6 +740,7 @@ fn word_macro(word: &str) -> bool {
 struct MacroBlank {
     range: Range<usize>,
     in_head: bool,
+    enum_head: bool,
 }
 
 fn next_significant(rope: &Rope, from: usize) -> Option<char> {
@@ -772,6 +790,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         text: String,
         gap_before: bool,
         in_directive: bool,
+        enum_class: bool,
     }
     let mut blanks = Vec::new();
     let mut recent: Vec<Word> = Vec::with_capacity(2);
@@ -783,10 +802,15 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
     let finish = |word: Word, recent: &mut Vec<Word>, blanks: &mut Vec<MacroBlank>| {
         if let [before, middle] = recent.as_slice() {
-            let in_head = matches!(before.text.as_str(), "class" | "struct" | "union") && middle.gap_before;
-            let head_name = word.text.starts_with(|letter: char| letter.is_ascii_uppercase())
-                || matches!(next_significant(rope, word.end), Some('{' | ':'));
+            let in_head = matches!(before.text.as_str(), "class" | "struct" | "union" | "enum") && middle.gap_before;
+            let definition_like = matches!(next_significant(rope, word.end), Some('{' | ':'));
+            let head_name = if before.text == "enum" {
+                definition_like
+            } else {
+                word.text.starts_with(|letter: char| letter.is_ascii_uppercase()) || definition_like
+            };
             let hides_head = in_head && head_name;
+            let enum_head = hides_head && (before.text == "enum" || before.enum_class);
             let is_marked = ["_EXPORT", "_API", "_DLL", "_PUBLIC"].iter().any(|end| middle.text.ends_with(end));
             let is_followed = word.text != "final";
             if !middle.in_directive
@@ -795,10 +819,12 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
                 && (hides_head || is_marked)
                 && word_macro(&middle.text)
             {
-                blanks.push(MacroBlank { range: middle.start..middle.end, in_head: hides_head });
+                blanks.push(MacroBlank { range: middle.start..middle.end, in_head: hides_head, enum_head });
             }
         }
-        recent.push(word);
+        let enum_class =
+            word.text == "class" && word.gap_before && recent.last().is_some_and(|last| last.text == "enum");
+        recent.push(Word { enum_class, ..word });
         if recent.len() > 2 {
             recent.remove(0);
         }
@@ -823,7 +849,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         if let Some(kind) = comment {
             if let Some((start, _, text, gap_before, was_directive)) = current.take() {
                 finish(
-                    Word { start, end: at, text, gap_before, in_directive: was_directive },
+                    Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
                     &mut recent,
                     &mut blanks,
                 );
@@ -862,7 +888,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         } else {
             if let Some((start, _, text, gap_before, was_directive)) = current.take() {
                 finish(
-                    Word { start, end: at, text, gap_before, in_directive: was_directive },
+                    Word { start, end: at, text, gap_before, in_directive: was_directive, enum_class: false },
                     &mut recent,
                     &mut blanks,
                 );
@@ -885,7 +911,7 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
     }
     if let Some((start, _, text, gap_before, was_directive)) = current {
         finish(
-            Word { start, end: rope.len(), text, gap_before, in_directive: was_directive },
+            Word { start, end: rope.len(), text, gap_before, in_directive: was_directive, enum_class: false },
             &mut recent,
             &mut blanks,
         );
@@ -1718,6 +1744,12 @@ fn span_of(language: Language, decl: Node<'_>, node: Node<'_>, rope_len: usize) 
             return under_declaration(node, decl).byte_range();
         }
         return decl.byte_range();
+    }
+    if language == Language::Cpp
+        && decl.kind() == "declaration"
+        && node.parent().is_some_and(|parent| parent.kind() == "structured_binding_declarator")
+    {
+        return node.byte_range();
     }
     if language == Language::Cpp && decl.kind() == "declaration" {
         let mut cursor = decl.walk();
@@ -3033,7 +3065,7 @@ mod tests {
     #[test]
     fn given_cpp_common_declarator_forms_when_reading_then_variables_aliases_macros_and_operators_are_listed() {
         // Given
-        let code = "static const char* kName = \"x\";\nint a[2] = {1, 2};\nint& r = value;\nint** pp;\ntypedef struct Node* NodeRef;\n#ifdef X\nint flags = 1;\n#endif\nextern \"C\" { int c_var = 1; }\ntemplate<class T> constexpr T value = 0;\nclass A { bool operator==(const A&) const; };\n";
+        let code = "static const char* kName = \"x\";\nint a[2] = {1, 2};\nint& r = value;\nint** pp;\ntypedef struct Node* NodeRef;\nint (*fp)(int);\nint (*fp2)(int) = 0;\ntypedef int (*Fn)(int);\nauto [left, right] = pair;\nint retries [[maybe_unused]] = 3;\nint*& ref_ptr = p;\nint&* ptr_ref = p;\n#ifdef X\nint flags = 1;\n#endif\nextern \"C\" { int c_var = 1; }\ntemplate<class T> constexpr T value = 0;\nclass A { bool operator==(const A&) const; int (A::*member_fp)(int); };\n";
 
         // When
         let outline = outline_of("forms.hpp", code);
@@ -3047,12 +3079,44 @@ mod tests {
                 "r:Variable",
                 "pp:Variable",
                 "NodeRef:Type",
+                "fp:Variable",
+                "fp2:Variable",
+                "Fn:Type",
+                "left:Variable",
+                "right:Variable",
+                "retries:Variable",
+                "ref_ptr:Variable",
+                "ptr_ref:Variable",
                 "flags:Variable",
                 "c_var:Variable",
                 "value:Constant",
                 "A:Class",
                 " operator==:Method",
+                " member_fp:Property",
             ]
         );
+    }
+
+    #[test]
+    fn given_cpp_enum_head_macros_when_reading_then_the_enum_is_read() {
+        // Given
+        let cases = [
+            "enum Color { Red };\n",
+            "enum MY_API Color { Red };\n",
+            "enum Q_DECL_EXPORT Color { Red };\n",
+            "enum API Color { Red };\n",
+            "enum class MY_API Color { Red };\n",
+            "enum API : int { Red };\n",
+            "enum class Status : int { Ready };\n",
+        ];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|code| outline_of("color.hpp", code)).collect();
+
+        // Then
+        let mut expected = vec![vec!["Color:Enum".to_owned()]; 5];
+        expected.push(vec!["API:Enum".to_owned()]);
+        expected.push(vec!["Status:Enum".to_owned()]);
+        assert_eq!(outlines.iter().map(names).collect::<Vec<_>>(), expected);
     }
 }

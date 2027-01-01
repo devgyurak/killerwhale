@@ -422,12 +422,7 @@ impl FileView {
 
     fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some((_, text)) = event.edits().last() else { return };
-        if self.replacing > 0 {
-            self.replacing -= 1;
-        } else {
-            // The user has begun writing somewhere else; a jump that waited for this text is no longer wanted.
-            self.outline.pending = None;
-        }
+        keep_pending_on_edit(&mut self.replacing, &mut self.outline.pending);
         let Some(reader) = &self.outline.reader else { return };
         let edits: Vec<Edit> = event.edits().iter().map(|(edit, _)| Edit::from_input(edit)).collect();
         self.outline.version = self.outline.version.saturating_add(1);
@@ -1657,6 +1652,15 @@ impl FileView {
     }
 }
 
+/// Takes one of the view's own replacements, which keep a waiting outline jump; a user's edit lets the jump go.
+fn keep_pending_on_edit(replacing: &mut usize, pending: &mut Option<Identity>) {
+    if *replacing > 0 {
+        *replacing -= 1;
+    } else {
+        *pending = None;
+    }
+}
+
 /// The text with these edits, whose places are all those of the old text.
 fn formatted(text: &Rope, mut edits: Vec<TextEdit>) -> String {
     // Two at the same place keep their order.
@@ -1872,5 +1876,30 @@ mod tests {
         // Then
         assert!(after_change.is_none());
         assert!(current.is_some());
+    }
+
+    #[test]
+    fn given_own_replacement_whose_edit_arrives_later_when_a_jump_waits_then_it_stays_until_the_user_types() {
+        // Given
+        let mut replacing = 0;
+        let mut pending = Some(kw_core::outline::Identity {
+            name: "run".to_owned(),
+            kind: kw_core::outline::Kind::Function,
+            signature: "same".to_owned(),
+            path: Vec::new(),
+            at: 0,
+            line: 1,
+        });
+
+        // When the replacement call has ended before its queued edit event arrives, and the user types next.
+        replacing += 1;
+        keep_pending_on_edit(&mut replacing, &mut pending);
+        let after_own = pending.is_some();
+        keep_pending_on_edit(&mut replacing, &mut pending);
+
+        // Then
+        assert!(after_own);
+        assert!(pending.is_none());
+        assert_eq!(replacing, 0);
     }
 }
