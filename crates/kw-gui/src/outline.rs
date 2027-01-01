@@ -777,6 +777,42 @@ fn still_allowed(limit: &Limit<'_>, visited: &mut usize) -> Result<(), Stuck> {
     Ok(())
 }
 
+fn clean_gap(rope: &Rope, from: usize, to: usize) -> bool {
+    if from > to || to > rope.len() {
+        return false;
+    }
+    let mut chars = rope.slice(from..to).chars().peekable();
+    while let Some(letter) = chars.next() {
+        if letter.is_whitespace() {
+            continue;
+        }
+        if letter != '/' {
+            return false;
+        }
+        match chars.peek().copied() {
+            Some('/') => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            Some('*') => {
+                chars.next();
+                let mut before = ' ';
+                for next in chars.by_ref() {
+                    if before == '*' && next == '/' {
+                        break;
+                    }
+                    before = next;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn next_significant(rope: &Rope, from: usize, limit: &Limit<'_>) -> Result<Option<char>, Stuck> {
     if from >= rope.len() {
         return Ok(None);
@@ -905,7 +941,12 @@ fn macro_blanks(rope: &Rope, limit: &Limit<'_>) -> Result<Vec<MacroBlank>, Stuck
         if let [before, middle] = recent.as_slice() {
             let before_keyword =
                 matches!(middle.text.as_str(), "class" | "struct" | "union" | "enum" | "namespace" | "template");
-            if before_keyword && word_macro(&before.text) && !before.in_directive && middle.gap_before {
+            if before_keyword
+                && word_macro(&before.text)
+                && !before.in_directive
+                && middle.gap_before
+                && clean_gap(rope, before.end, middle.start)
+            {
                 blanks.push(MacroBlank { range: before.start..before.end, in_head: false, enum_head: false });
             }
             let in_head = matches!(before.text.as_str(), "class" | "struct" | "union" | "enum") && middle.gap_before;
@@ -1648,6 +1689,21 @@ fn heading_end(decl: Node<'_>) -> usize {
 
 /// A fingerprint of the declaration's heading with whitespace between tokens made one, without its body or
 /// initializer. Whitespace inside string, character, and other literal tokens stays part of the fingerprint.
+fn first_field_declarator(holder: Node<'_>) -> Option<Node<'_>> {
+    let mut stack = vec![holder];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "variable_declarator" | "property_element") {
+            return Some(node);
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    None
+}
+
 fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'_>) -> Result<String, Stuck> {
     let field_holder = match (language, decl.kind()) {
         (Language::Java, "variable_declarator") => ancestor(decl, &["field_declaration", "constant_declaration"]),
@@ -1655,52 +1711,64 @@ fn signature_of(language: Language, rope: &Rope, decl: Node<'_>, limit: &Limit<'
         (Language::Php, "property_element") => ancestor(decl, &["property_declaration"]),
         _ => None,
     };
-    let (root, start, end) =
-        if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
-            let holder = owner(language, decl);
-            (holder, holder.start_byte(), decl.end_byte().min(rope.len()))
-        } else if let Some(holder) = field_holder {
-            (holder, holder.start_byte(), heading_end(decl).min(rope.len()))
-        } else if decl.kind() == "variable_declarator" {
-            let end = decl
-                .child_by_field_name("value")
+    let mut segments = Vec::new();
+    if language == Language::Cpp && matches!(decl.kind(), "function_declarator" | "operator_cast") {
+        let holder = owner(language, decl);
+        segments.push((holder, holder.start_byte()..decl.end_byte().min(rope.len())));
+    } else if let Some(holder) = field_holder {
+        let prefix_end = first_field_declarator(holder).map_or(holder.start_byte(), |first| first.start_byte());
+        if holder.start_byte() < prefix_end {
+            segments.push((holder, holder.start_byte()..prefix_end));
+        }
+        let end = heading_end(decl).min(rope.len());
+        if decl.start_byte() < end {
+            segments.push((decl, decl.start_byte()..end));
+        }
+    } else {
+        let end = if decl.kind() == "variable_declarator" {
+            decl.child_by_field_name("value")
                 .filter(|value| {
                     let kind = value.kind();
                     kind.contains("function") || kind.contains("arrow") || kind.contains("class")
                 })
                 .map(heading_end)
                 .unwrap_or_else(|| heading_end(decl))
-                .min(rope.len());
-            (decl, decl.start_byte(), end)
         } else {
-            (decl, decl.start_byte(), heading_end(decl).min(rope.len()))
-        };
-    if start >= end {
+            heading_end(decl)
+        }
+        .min(rope.len());
+        if decl.start_byte() < end {
+            segments.push((decl, decl.start_byte()..end));
+        }
+    }
+    if segments.is_empty() {
         return Ok(String::new());
     }
-    let mut literals = Vec::new();
-    literal_ranges(root, start, end, limit, &mut literals)?;
     let mut signer = Signer::new();
-    let mut cursor = start;
     let mut visited = 0usize;
-    for range in literals {
-        if range.end <= cursor {
-            continue;
+    for (root, range) in segments {
+        let mut literals = Vec::new();
+        literal_ranges(root, range.start, range.end, limit, &mut literals)?;
+        let mut cursor = range.start;
+        for literal in literals {
+            if literal.end <= cursor {
+                continue;
+            }
+            let from = literal.start.max(cursor);
+            for letter in rope.slice(cursor..from).chars() {
+                still_allowed(limit, &mut visited)?;
+                signer.ordinary(letter);
+            }
+            for letter in rope.slice(from..literal.end).chars() {
+                still_allowed(limit, &mut visited)?;
+                signer.exact(letter);
+            }
+            cursor = literal.end;
         }
-        let from = range.start.max(cursor);
-        for letter in rope.slice(cursor..from).chars() {
+        for letter in rope.slice(cursor..range.end).chars() {
             still_allowed(limit, &mut visited)?;
             signer.ordinary(letter);
         }
-        for letter in rope.slice(from..range.end).chars() {
-            still_allowed(limit, &mut visited)?;
-            signer.exact(letter);
-        }
-        cursor = range.end;
-    }
-    for letter in rope.slice(cursor..end).chars() {
-        still_allowed(limit, &mut visited)?;
-        signer.ordinary(letter);
     }
     Ok(format!("{:016x}", signer.hash))
 }
@@ -3920,5 +3988,53 @@ mod tests {
         assert!(outlines.iter().all(|outline| outline.has_errors));
         assert!(outlines[0].symbols.iter().any(|symbol| symbol.name == "A"));
         assert!(outlines[1].symbols.iter().any(|symbol| symbol.name == "S"));
+    }
+
+    #[test]
+    fn given_cpp_all_caps_variable_before_type_head_when_masking_then_the_variable_stays() {
+        // Given
+        let cases = [
+            "int MAX;\nstruct API Foo { int x; };\n",
+            "int MAX;\nclass Foo { int x; };\nfn broken( {\n",
+            "const char* NAME;\nstruct API Foo { int x; };\n",
+        ];
+
+        // When
+        let outlines: Vec<_> = cases.iter().map(|code| outline_of("mask.hpp", code)).collect();
+
+        // Then
+        assert!(outlines.iter().all(|outline| outline.symbols.iter().any(|symbol| symbol.name == "MAX")
+            || outline.symbols.iter().any(|symbol| symbol.name == "NAME")));
+        assert!(outlines.iter().all(|outline| outline.symbols.iter().any(|symbol| symbol.name == "Foo")));
+    }
+
+    #[test]
+    fn given_multi_declarator_field_when_sibling_initializer_changes_then_identity_stays() {
+        // Given
+        let cases = [
+            ("Multi.java", "class A { int a = 1, b = 2; }\n", "class A { int a = 3, b = 2; }\n", "b"),
+            ("Multi.cs", "class A { int a = 1, b = 2; }\n", "class A { int a = 3, b = 2; }\n", "b"),
+            (
+                "multi.php",
+                "<?php class A { public int $a = 1, $b = 2; }\n",
+                "<?php class A { public int $a = 3, $b = 2; }\n",
+                "$b",
+            ),
+        ];
+
+        // When
+        let kept: Vec<_> = cases
+            .iter()
+            .map(|(path, before, after, name)| {
+                let old = outline_of(path, before);
+                let at = old.symbols.iter().position(|symbol| symbol.name == *name);
+                let wanted = at.and_then(|at| old.identity(at));
+                let new = outline_of(path, after);
+                wanted.and_then(|identity| new.find_after_change(&identity))
+            })
+            .collect();
+
+        // Then
+        assert_eq!(kept, [Some(2), Some(2), Some(2)]);
     }
 }
