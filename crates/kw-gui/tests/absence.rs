@@ -1497,6 +1497,7 @@ fn given_finished_agent_whose_agent_is_gone_when_going_through_then_it_is_over_a
 
     // Then
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
+    assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
     next(&mut desk);
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
     assert!(!has_review(&desk));
@@ -2709,4 +2710,52 @@ fn given_walk_from_removed_worktree_when_destination_opened_after_move_then_line
     assert_eq!(rows, [("Claude Code is done".to_owned(), "shop / fix-login".to_owned())]);
     assert_eq!(desk.selected(), "ws_2");
     assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+}
+
+#[test]
+fn given_put_off_completion_when_agent_moved_and_finished_again_then_current_worktree_shows_it() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [event_at("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), at)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+
+    // When
+    value["agents"][2]["workspace"] = json!("ws_2");
+    value["news"] =
+        json!({"events": [event_at("ws_2", json!({"agent": "ag_3"}), json!({"done": "claude"}), at + MINUTE)]});
+    value["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != json!("ws_4"));
+    value["sessions"].as_array_mut().unwrap().retain(|session| session["id"] != json!("se_4"));
+    desk.learns(value);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "shop / fix-login".to_owned())]);
+}
+
+#[test]
+fn given_put_off_conflict_when_resolved_elsewhere_then_opening_it_says_it_is_gone() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_2", json!({"conflict": "ws_3"}), json!("conflict"), 10)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["news"] = json!({"events": []});
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert!(!desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::absence::{Event, LookedAt, Presence, Sign, Subject};
-use crate::id::WorkspaceId;
+use crate::id::{AgentId, WorkspaceId};
 use crate::project::Millis;
 
 /// The user was away, and is there again.
@@ -529,8 +529,18 @@ impl Attendance {
 
     /// The user has opened a worktree. A moved result belongs to the worktree it is in now.
     pub fn open(&mut self, workspace: &WorkspaceId, events: &[Event], now: Millis) {
-        let effective =
-            |event: &Event| events.iter().find(|live| Self::is_same(live, event)).unwrap_or(event).workspace.clone();
+        self.open_with(workspace, events, &BTreeMap::new(), now);
+    }
+
+    /// The same, with where each agent works now, for completions the daemon has already replaced.
+    pub fn open_with(
+        &mut self,
+        workspace: &WorkspaceId,
+        events: &[Event],
+        agents: &BTreeMap<AgentId, WorkspaceId>,
+        now: Millis,
+    ) {
+        let effective = |event: &Event| Self::resolve_event(event, events, agents).workspace;
         self.kept.retain(|event| effective(event) != *workspace);
         self.seen.insert(workspace.clone(), now);
         self.seen_events.insert(workspace.clone(), events.to_vec());
@@ -551,6 +561,26 @@ impl Attendance {
 
     fn has_same(list: &[Event], event: &Event) -> bool {
         list.iter().any(|own| Self::is_same(own, event))
+    }
+
+    fn resolve_event(event: &Event, events: &[Event], agents: &BTreeMap<AgentId, WorkspaceId>) -> Event {
+        if let Some(live) = events.iter().find(|live| Self::is_same(live, event)) {
+            return live.clone();
+        }
+        if let Subject::Agent(id) = &event.subject {
+            let owned = agents.get(id).cloned().or_else(|| {
+                events
+                    .iter()
+                    .find(|live| matches!(&live.subject, Subject::Agent(own) if own == id))
+                    .map(|live| live.workspace.clone())
+            });
+            if let Some(workspace) = owned
+                && workspace != event.workspace
+            {
+                return Event { workspace, ..event.clone() };
+            }
+        }
+        event.clone()
     }
 
     /// The user has opened one exact entry. A newer event of the same subject stays unseen, and the event counts even
@@ -675,6 +705,17 @@ impl Attendance {
         going.len() != before
     }
 
+    /// Adds an unknown pull request that the walk has just shown to its saved steps.
+    pub fn keep_walk_unknown(&mut self, workspace: &WorkspaceId) -> bool {
+        let entry = Entry::Unknown(workspace.clone());
+        let Some(going) = &mut self.reminder.going else { return false };
+        if going.entries().iter().any(|own| own.same(&entry)) {
+            return false;
+        }
+        going.extend([entry]);
+        true
+    }
+
     /// GitHub has answered about a worktree.
     pub fn hear(&mut self, workspace: &WorkspaceId, now: Millis) {
         if let Some(home) = &mut self.home {
@@ -705,8 +746,7 @@ impl Attendance {
             // has replaced or dropped it since then; a moved result is shown in the worktree it is in now.
             let mut resolved: Vec<Event> = Vec::new();
             for saved in &self.reminder.told {
-                let event =
-                    events.iter().find(|live| Self::is_same(saved, live)).cloned().unwrap_or_else(|| saved.clone());
+                let event = Self::resolve_event(saved, events, &BTreeMap::new());
                 if !resolved.iter().any(|own| Self::is_same(own, &event)) {
                     resolved.push(event);
                 }
@@ -1773,5 +1813,42 @@ mod tests {
 
         // Then
         assert_eq!(told, vec![LookedAt::These(vec![late])]);
+    }
+    #[test]
+    fn given_put_off_moved_completion_when_replaced_and_old_worktree_removed_then_current_worktree_shows_it() {
+        // Given
+        let subject = Subject::Agent(AgentId::new("ag_1"));
+        let old = event("ws_1", subject.clone(), DONE, 10);
+        let newer = event("ws_2", subject.clone(), DONE, 15);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+        let agents = BTreeMap::from([(AgentId::new("ag_1"), WorkspaceId::new("ws_2"))]);
+
+        // When
+        let news = user.news(std::slice::from_ref(&newer));
+        user.open_with(&WorkspaceId::new("ws_1"), std::slice::from_ref(&newer), &agents, 31 * MINUTE);
+        let after_old = user.news(std::slice::from_ref(&newer));
+        user.open_with(&WorkspaceId::new("ws_2"), std::slice::from_ref(&newer), &agents, 32 * MINUTE);
+        let after_new = user.news(std::slice::from_ref(&newer));
+
+        // Then
+        let resolved = Event { workspace: WorkspaceId::new("ws_2"), ..old };
+        assert_eq!((news, after_old, after_new), (vec![resolved.clone()], vec![resolved], Vec::new()));
+    }
+
+    #[test]
+    fn given_walk_when_an_unknown_pull_appears_then_it_joins_the_saved_walk_once() {
+        // Given
+        let event = check("ws_1", 10);
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(event)]);
+        user.going_mut().unwrap().advance();
+
+        // When
+        let first = user.keep_walk_unknown(&WorkspaceId::new("ws_2"));
+        let second = user.keep_walk_unknown(&WorkspaceId::new("ws_2"));
+
+        // Then
+        assert_eq!((first, second, user.going().map(|going| going.left().count())), (true, false, Some(1)));
     }
 }

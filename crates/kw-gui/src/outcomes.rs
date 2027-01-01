@@ -157,7 +157,7 @@ impl Outcomes {
             if let Some(why) = &pull.refused {
                 return Some(why.clone());
             }
-            if pull.answer.is_some() {
+            if pull.answer.is_some() && self.asked_since.contains(workspace) {
                 return None;
             }
         }
@@ -479,6 +479,18 @@ impl Outcomes {
             Err(why) => {
                 self.fails += 1;
                 self.trouble = Some(why);
+                let is_unheard = {
+                    let store = self.store.read(cx);
+                    let pulls = self.pulls_to_hear_of(store);
+                    store.attendance.unheard(&pulls).iter().any(|id| **id == workspace)
+                };
+                if is_unheard {
+                    self.store.update(cx, |store, cx| {
+                        if store.attendance.keep_walk_unknown(&workspace) {
+                            store.save(cx);
+                        }
+                    });
+                }
                 rest_after(self.fails)
             }
         };

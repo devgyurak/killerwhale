@@ -249,7 +249,13 @@ impl Store {
     /// The user has opened a worktree. What happens there later is told again.
     pub(crate) fn open_news(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
         let now = now();
-        self.attendance.open(workspace, &self.state.news.events, now);
+        let agents: std::collections::BTreeMap<_, _> = self
+            .state
+            .agents
+            .iter()
+            .filter_map(|agent| agent.workspace.clone().map(|workspace| (agent.id.clone(), workspace)))
+            .collect();
+        self.attendance.open_with(workspace, &self.state.news.events, &agents, now);
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
         self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
     }
@@ -368,14 +374,22 @@ impl Shell {
                 is_there && (outcomes.trouble_with(id).is_some() || waiting)
             }
         });
-        let events: Vec<_> = if store.attendance.going().is_some() {
+        let mut events: Vec<Event> = Vec::new();
+        let raw: Vec<_> = if store.attendance.going().is_some() {
             store.attendance.unread(&store.state.news.events)
         } else {
             store.unseen_news()
+        };
+        for event in raw {
+            let Entry::Event(event) = self.live_entry(&Entry::Event(event), cx) else { continue };
+            if !events.iter().any(|own| own.same_result(&event)) {
+                events.push(event);
+            }
         }
-        .into_iter()
-        .filter(|event| store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
-        .collect();
+        let events: Vec<_> = events
+            .into_iter()
+            .filter(|event| store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
+            .collect();
         let mut rows: Vec<_> = events.into_iter().map(Row::Event).chain(unknown.map(Row::Unknown)).collect();
         rows.sort_by_key(NewsGroup::of_row);
         rows
@@ -428,11 +442,20 @@ impl Shell {
             return Entry::Event(live.clone());
         }
         if let Subject::Agent(id) = &event.subject
-            && let Some(workspace) =
-                state.agents.iter().find(|agent| agent.id == *id).and_then(|agent| agent.workspace.clone())
-            && workspace != event.workspace
+            && let Some(agent) = state.agents.iter().find(|agent| agent.id == *id)
         {
-            return Entry::Event(Event { workspace, ..event.clone() });
+            let workspace = agent.workspace.clone().or_else(|| {
+                agent
+                    .session
+                    .as_ref()
+                    .and_then(|session| state.sessions.iter().find(|own| own.id == *session))
+                    .and_then(|session| session.workspace.clone())
+            });
+            if let Some(workspace) = workspace
+                && workspace != event.workspace
+            {
+                return Entry::Event(Event { workspace, ..event.clone() });
+            }
         }
         entry.clone()
     }
@@ -671,7 +694,6 @@ impl Shell {
                     going.mark_over();
                 }
                 if let Entry::Event(event) = &entry {
-                    store.look_at_event(event, cx);
                     store.attendance.note_over(event);
                 }
                 store.save(cx);
@@ -716,7 +738,7 @@ impl Shell {
             } else if !store.state.workspaces.iter().any(|workspace| workspace.id == event.workspace) {
                 return false;
             }
-            if matches!(event.subject, Subject::Check) {
+            if matches!(event.subject, Subject::Check | Subject::Conflict(_)) {
                 return self.entry_is_live(entry, cx);
             }
             if matches!(event.subject, Subject::Decision(_)) && !store.state.news.events.contains(event) {
@@ -780,7 +802,6 @@ impl Shell {
             self.store.update(cx, |store, cx| {
                 store.attendance.opened_entry(entries, &entry);
                 if let Row::Event(event) = &row {
-                    store.look_at_event(event, cx);
                     store.attendance.note_over(event);
                 }
                 store.save(cx);
