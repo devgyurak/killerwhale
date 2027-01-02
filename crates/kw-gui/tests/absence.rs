@@ -1033,6 +1033,19 @@ fn answers_old_pull_until_released(
     }
 }
 
+fn holds_save(
+    held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| {
+        if matches!(request, Request::SaveUi { .. })
+            && let Some(held) = held.lock().unwrap().take()
+        {
+            let _ = held.recv();
+        }
+        None
+    }
+}
+
 fn held_pull_then(
     answer: fn() -> Result<Reply, Failure>,
     held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -4071,4 +4084,64 @@ fn given_pull_question_in_flight_when_daemon_is_lost_then_a_stale_failure_is_ign
     // Then
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble, None);
+}
+
+#[test]
+fn given_permission_from_an_ended_agent_in_a_saved_walk_when_next_then_it_is_over() {
+    // Given
+    let at = now() - 2 * MINUTE;
+    let permission =
+        serde_json::from_value(event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::Line, going: Some(Going::new(vec![Entry::Event(permission)])), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    value["agents"][1]["status"]["since"] = json!(at);
+    value["agents"][1]["ended_at"] = json!(now());
+    let mut desk = desk(ui, value);
+    desk.settle();
+
+    // When
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Codex asks for permission · checkout · no longer there"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_walk_waiting_for_its_save_when_a_state_arrives_then_late_news_is_not_sent_before_the_seen_worktree() {
+    // Given
+    let failed_at = now() - 25 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), 20),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_2", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let mut desk = desk_with(left(42), value.clone(), holds_save(held));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+
+    // When the save is still held and a new state brings an event of that worktree:
+    let events = value["news"]["events"].as_array_mut().unwrap();
+    events.push(event_at("ws_2", json!({"pull": 9}), json!({"pull": "opened"}), failed_at + 5 * MINUTE));
+    desk.learns(value);
+
+    // Then nothing is told to the daemon about the worktree before the saved look is there.
+    assert_eq!(daemon.count(|request| matches!(request, Request::SeeNews { .. })), 0);
+    drop(release);
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
 }

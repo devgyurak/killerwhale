@@ -116,6 +116,8 @@ pub struct Store {
     pub(crate) closed_reminder: Option<Reminder>,
     /// Counts losses of the daemon, so an answer from an older one is not taken for the new one.
     pub(crate) connection_epoch: u64,
+    /// Worktrees whose saved look is on its way before the daemon is told that they were seen.
+    pub(crate) pending_seen: HashSet<WorkspaceId>,
     /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
     pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
@@ -287,6 +289,7 @@ impl Store {
             view_turn: 0,
             closed_reminder: None,
             connection_epoch: 0,
+            pending_seen: HashSet::new(),
             awaiting_front: false,
             put_off: None,
             version_check: None,
@@ -648,19 +651,29 @@ impl Store {
     }
 
     /// Saves the look in the background, then tells the daemon about a worktree seen only once it was stored.
-    pub(crate) fn save_then_tell(&mut self, seen: kw_core::absence::LookedAt, cx: &mut Context<Self>) {
+    pub(crate) fn save_then_tell(
+        &mut self,
+        workspace: WorkspaceId,
+        seen: kw_core::absence::LookedAt,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_ready || self.connection != Connection::Live {
             self.request(Request::SeeNews { seen }, cx).detach();
             return;
         }
+        self.pending_seen.insert(workspace.clone());
         self.save(cx);
         let done = self.send_ui();
         cx.spawn(async move |store, cx| {
             let stored = off_thread(move || done.recv().unwrap_or(false));
             if !stored.recv().await.unwrap_or(false) {
+                let _ = store.update(cx, |store, _| {
+                    store.pending_seen.remove(&workspace);
+                });
                 return;
             }
             let _ = store.update(cx, |store, cx| {
+                store.pending_seen.remove(&workspace);
                 store.request(Request::SeeNews { seen }, cx).detach();
             });
         })

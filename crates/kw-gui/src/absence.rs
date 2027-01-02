@@ -173,6 +173,9 @@ fn agent_matches_event(agent: &kw_core::agent::Agent, event: &Event) -> bool {
     if agent.status.since != event.at {
         return false;
     }
+    if matches!(event.what, What::Permission(_) | What::Question(_)) && !(agent.is_alive() || agent.cut_off) {
+        return false;
+    }
     match event.what {
         What::Done(_) => matches!(agent.status.activity, Activity::Done(Outcome::Completed)),
         What::Failed(_) => matches!(agent.status.activity, Activity::Done(Outcome::Failed)),
@@ -278,7 +281,7 @@ impl Store {
         let seen = LookedAt::Worktree { workspace: workspace.clone(), until: now };
         // The daemon may drop the other news of this worktree, so save a walk that still has steps there first.
         if self.attendance.going().is_some_and(|going| going.left().any(|entry| entry.workspace() == workspace)) {
-            self.save_then_tell(seen, cx);
+            self.save_then_tell(workspace.clone(), seen, cx);
             return;
         }
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
@@ -287,7 +290,16 @@ impl Store {
 
     /// The daemon still has something that has happened before the user has looked there.
     pub(crate) fn tell_late_news(&mut self, cx: &Context<Self>) {
-        self.attendance.late(&self.state.news.events, now()).into_iter().for_each(|seen| self.tell_seen(seen, cx));
+        let late = self.attendance.late(&self.state.news.events, now());
+        for seen in late {
+            let is_pending = match &seen {
+                LookedAt::Worktree { workspace, .. } => self.pending_seen.contains(workspace),
+                LookedAt::These(events) => events.iter().any(|event| self.pending_seen.contains(&event.workspace)),
+            };
+            if !is_pending {
+                self.tell_seen(seen, cx);
+            }
+        }
     }
 
     /// When the daemon does not hear of it, it tells these again. That is no trouble for anybody who opens a worktree.
