@@ -1142,7 +1142,8 @@ impl Attendance {
     }
 
     /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
-    /// Entries the walk has not opened yet stay as well, even when their worktree was already opened through another one.
+    /// Entries the walk has not opened yet stay as well, even when their worktree was already opened through another one,
+    /// unless a newer result says how the same thing is now.
     pub fn put_off(&mut self, events: &[Event], unknown: &[WorkspaceId]) {
         let handled: Vec<Event> = self
             .reminder
@@ -1177,8 +1178,8 @@ impl Attendance {
                     Entry::Event(event) => {
                         if !is_handled_step(event)
                             && !is_handled(&self.known, &told, event)
-                            && !Self::superseded_in(&self.known, event)
-                            && !Self::superseded_in(&told, event)
+                            && !Self::replaced_in(&self.known, event)
+                            && !Self::replaced_in(&told, event)
                         {
                             told.push(event.clone());
                         }
@@ -3410,6 +3411,43 @@ mod tests {
         // Then
         assert_eq!((user.stage(), user.reminder().told.len()), (Stage::Idle, 0));
     }
+    #[rstest]
+    #[case::check(check("ws_1", 10), check("ws_1", 20))]
+    #[case::pull(pull("ws_1", 10), event("ws_1", Subject::Pull(7), What::Pull(PullNews::ChecksFailed), 20))]
+    #[case::conflict(
+        event("ws_1", Subject::Conflict(None), What::Conflict, 10),
+        event("ws_1", Subject::Conflict(None), What::Conflict, 20)
+    )]
+    fn given_waiting_walk_step_when_a_newer_result_replaced_it_and_put_off_then_only_the_newer_one_counts(
+        #[case] old: Event,
+        #[case] new: Event,
+    ) {
+        // Given
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(old)]);
+
+        // When
+        user.put_off(std::slice::from_ref(&new), &[]);
+
+        // Then
+        assert_eq!((user.stage(), user.reminder().told.clone()), (Stage::PutOff, vec![new]));
+    }
+
+    #[test]
+    fn given_waiting_check_step_when_another_worktree_has_a_newer_check_and_put_off_then_both_count() {
+        // Given
+        let old = check("ws_1", 10);
+        let other = check("ws_2", 20);
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(old.clone())]);
+
+        // When
+        user.put_off(std::slice::from_ref(&other), &[]);
+
+        // Then
+        assert_eq!((user.stage(), user.reminder().told.clone()), (Stage::PutOff, vec![other, old]));
+    }
+
     #[test]
     fn given_saved_unfinished_walk_with_a_skipped_agent_step_when_restored_then_it_is_still_told() {
         // Given
