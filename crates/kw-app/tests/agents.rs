@@ -389,6 +389,28 @@ fn given_grok_with_nested_subagents_when_they_report_then_the_agent_keeps_its_co
     assert_eq!(crew, [("a1", &Parent::Agent, true), ("a2", &Parent::Subagent("a1".into()), false)]);
 }
 
+/// What a subagent does is written down beside the conversation in which it began.
+#[test]
+fn given_agent_that_begins_another_conversation_when_it_starts_subagents_then_each_keeps_its_own() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app/packages/web");
+    s.scan();
+    let starts = |by: &str, id: &str| json!({"hookEventName": "subagent_start", "sessionId": by, "subagentId": id, "subagentType": "explore"});
+    let asks = |talk: &str| json!({"hookEventName": "user_prompt_submit", "sessionId": talk, "prompt": "Fix it"});
+    s.report(200, &asks("talk-1"));
+    s.report(200, &starts("talk-1", "a1"));
+
+    // When
+    s.report(200, &asks("talk-2"));
+    s.report(200, &starts("talk-2", "a2"));
+
+    // Then
+    let agent = s.only();
+    let began: Vec<_> = agent.crew.members().iter().map(|one| (one.id.as_str(), one.conversation.as_deref())).collect();
+    assert_eq!(began, [("a1", Some("talk-1")), ("a2", Some("talk-2"))]);
+}
+
 /// Installed with npm it is a launcher and the program.
 #[rstest]
 #[case::reports_after_a_look(true)]

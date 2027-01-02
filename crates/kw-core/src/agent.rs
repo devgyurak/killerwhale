@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub use catalog::{AgentKind, LaunchOptions, is_script, recognize, runs_once};
 pub use crew::{Crew, CrewEvent, Listed, Parent, Program, Subagent};
+pub(crate) use crew::{PROGRAM, UNNAMED};
 pub use hook::{AgentHooks, HookReport, HookState, HookWord, Origin, read_hook, shorten};
 pub use status::{Activity, Call, LONG_SILENCE, Need, Outcome, Signal, Source, Status, ToolChange};
 pub use title::{

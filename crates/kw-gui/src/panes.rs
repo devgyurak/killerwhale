@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, DragMoveEvent,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, DragMoveEvent,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
@@ -16,6 +16,7 @@ use kw_core::graph::NodeState;
 use kw_core::id::{SessionId, WorkspaceId};
 use kw_core::layout::{Axis, Border, Content, Edge, Group, GroupId, Layout, Node, Part, Tab, TabId};
 use kw_core::session::Session;
+use kw_core::story::Member;
 
 use crate::assets::{BELL, CLOSE, PLUS, SPLIT_DOWN, SPLIT_RIGHT, icon, icon_of};
 use crate::editor;
@@ -418,7 +419,7 @@ impl Shell {
             .children(self.zoomed(beside, cx))
             .child(self.tab_buttons(id, cx));
         let visible = group.visible().map(|tab| tab.content.clone());
-        let is_terminal = matches!(visible, Some(Content::Terminal(_)));
+        let is_terminal = matches!(visible, Some(Content::Terminal(_) | Content::Subagent(_)));
         let content = match visible {
             Some(Content::Terminal(session)) => {
                 let pane = self.pane(&session, window, cx);
@@ -429,6 +430,7 @@ impl Shell {
             Some(Content::Merges) => div().size_full().child(self.merges_view(cx)),
             Some(Content::Overlay) => div().size_full().child(self.overlay.clone()),
             Some(Content::Review(scope)) => div().size_full().children(self.review_of(&scope, cx)),
+            Some(Content::Subagent(member)) => self.subagent_view(&member, cx),
             Some(Content::File(file)) => {
                 let workspace = self.store.read(cx).selected().map(|workspace| workspace.id.clone());
                 let view = workspace.map(|workspace| self.file_view(&workspace, &file.0, window, cx));
@@ -569,6 +571,10 @@ impl Shell {
             Content::Merges => (t!("Merge order").to_owned(), None),
             Content::Overlay => (t!("All changes").to_owned(), None),
             Content::Review(scope) => (name_of(scope), None),
+            Content::Subagent(member) => {
+                let view = self.watched.iter().find(|(own, _)| own == member);
+                (store.subagent_name(member), view.map(|(_, view)| view.read(cx).state(cx)))
+            }
             Content::File(file) => (editor::title(&file.0), None),
             Content::Terminal(session) => {
                 let known = store.state.sessions.iter().find(|known| known.id == *session);
@@ -726,6 +732,45 @@ impl Shell {
         Some(if can_restart { bar.child(restart).child(forget) } else { bar })
     }
 
+    /// What it was asked and how it went, around what it has written down.
+    fn subagent_view(&mut self, member: &Member, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let view = self.watching(member, cx);
+        let (watching, store) = (view.read(cx), self.store.read(cx));
+        let (state, name) = (watching.state(cx), store.subagent_name(member));
+        let task = store.subagent(member).and_then(|known| known.task.clone()).unwrap_or_default();
+        let agent = store.state.agents.iter().find(|agent| agent.id == member.agent);
+        let to = agent.filter(|agent| agent.session.is_some()).map(|agent| {
+            let id = agent.id.clone();
+            let label = t!("Terminal of {agent}", agent = agent.kind.label());
+            div()
+                .id("to-agent")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(dp(6.0))
+                .px(dp(8.0))
+                .py(dp(3.0))
+                .rounded(theme::ROUND)
+                .cursor_pointer()
+                .text_color(palette.dim)
+                .hover(|style| style.bg(palette.hover).text_color(palette.text))
+                .child(icon(icon_of(agent.kind), dp(12.0), palette.dim))
+                .child(label)
+                .on_click(cx.listener(move |shell, _, window, cx| shell.show_agent(&id, window, cx)))
+        });
+        let bar = || div().flex().flex_none().items_center().gap(dp(8.0)).px(dp(12.0)).bg(palette.panel);
+        let top = bar().h(dp(30.0)).border_b_1().border_color(palette.line).text_size(theme::BODY);
+        let top = top.child(palette.mark(state)).child(div().flex_none().child(name));
+        let top = top.child(div().flex_1().min_w_0().truncate().text_color(palette.dim).child(task)).children(to);
+        let end = watching.end(cx).map(|end| {
+            let end = div().flex_1().min_w_0().text_color(palette.dim).child(end);
+            let end = bar().py(dp(6.0)).border_t_1().border_color(palette.line).text_size(theme::BODY).child(end);
+            end.id("subagent-end")
+        });
+        div().size_full().flex().flex_col().child(top).child(div().flex_1().min_h_0().child(view)).children(end)
+    }
+
     /// Ends what runs in the tab, after a question when that could lose something.
     pub(crate) fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
@@ -733,7 +778,7 @@ impl Shell {
         let session = match content {
             Some(Content::Terminal(session)) => session,
             Some(Content::File(file)) => return self.close_file(tab, file, window, cx),
-            Some(Content::Agents | Content::Merges | Content::Overlay | Content::Review(_)) => {
+            Some(Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::Subagent(_)) => {
                 let Some(workspace) = store.ui.selected.clone() else { return };
                 self.end_page(&workspace, tab, cx);
                 self.focus_tab(window, cx);

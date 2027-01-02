@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::absence::{Event, LookedAt, Subject};
-use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
+use kw_core::agent::{Activity, Agent, AgentKind, Outcome, Subagent, cut_off_in};
 use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
@@ -21,6 +21,7 @@ use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
+use kw_core::story::Member;
 use kw_core::ui::{StartsWith, TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
@@ -995,6 +996,17 @@ impl Store {
     /// Asks for something and tells the user when it fails.
     pub fn ask(&self, request: Request, cx: &mut Context<Self>) {
         self.ask_then(request, cx, |_, _, _| {});
+    }
+
+    /// What is known about a subagent. None when its agent is gone, or the daemon was started again.
+    pub fn subagent(&self, member: &Member) -> Option<&Subagent> {
+        let agent = self.state.agents.iter().find(|agent| agent.id == member.agent)?;
+        agent.crew.members().iter().find(|own| own.id == member.id)
+    }
+
+    pub(crate) fn subagent_name(&self, member: &Member) -> String {
+        let kind = self.subagent(member).and_then(|known| known.kind.clone());
+        kind.unwrap_or_else(|| t!("Subagent").to_owned())
     }
 
     /// Asks the daemon. Whoever asks deals with a failure.

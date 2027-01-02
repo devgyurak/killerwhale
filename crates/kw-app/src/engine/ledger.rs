@@ -6,10 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use kw_core::agent::Agent;
 use kw_core::id::{AgentId, ProjectId};
 use kw_core::ledger::{Meter, Report, Stint};
+use kw_core::orchestration::Address;
 use kw_core::project::Workspace;
+use kw_core::story::{Member, Place as Stop, Story};
 
 use super::Engine;
-use crate::api::Failure;
+use crate::api::{Caller, Failure, FailureKind};
 use crate::ledger::Place;
 
 struct Read {
@@ -100,6 +102,20 @@ impl Engine {
             // The remarks have arrived, and only the statistics do not know it.
             let _ = self.ledger.change(&agent, &Place::of(workspace), |entry| entry.course.review(now));
         }
+    }
+
+    /// It is asked for again and again while somebody watches, so nobody looks for new agents first.
+    pub(super) fn read_subagent(
+        &self,
+        caller: &Caller,
+        member: &Member,
+        from: Option<Stop>,
+        asks_end: bool,
+    ) -> Result<Story, Failure> {
+        if self.speaker(caller) != Address::User {
+            return Err(Failure::new(FailureKind::Conflict, "only the user can see what a subagent does"));
+        }
+        self.programs.story(member, from, asks_end).map_err(|why| Failure::new(FailureKind::Unavailable, why))
     }
 
     pub(super) fn show_ledger(&self, project: Option<&ProjectId>) -> Report {

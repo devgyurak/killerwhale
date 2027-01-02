@@ -25,9 +25,9 @@ const LATE: Millis = 2_000;
 /// After this time, one whose end may have been missed is not shown in later turns any more.
 const LOST: Millis = 30 * 60 * 1000;
 /// Marks subagents that are programs of their own.
-const PROGRAM: &str = "pid:";
+pub(crate) const PROGRAM: &str = "pid:";
 /// Marks subagents that their agent gives no id. A number follows.
-const UNNAMED: &str = "nr:";
+pub(crate) const UNNAMED: &str = "nr:";
 /// What Claude Code starts when no kind is given.
 const DEFAULT_KIND: &str = "general-purpose";
 
@@ -50,6 +50,9 @@ pub struct Subagent {
     pub kind: Option<String>,
     /// What it was asked to do, in a few words.
     pub task: Option<String>,
+    /// The one of its agent when it began. What it does is written down beside that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     /// Folder of a program, when it is known. All others work where their agent does.
     #[serde(default, with = "any_path::option")]
     pub cwd: Option<PathBuf>,
@@ -233,10 +236,17 @@ impl Crew {
             let ended = self.members.iter().position(|member| !member.is_alive());
             self.members.remove(ended.unwrap_or(0));
         }
-        let (cwd, workspace) = (None, None);
-        let member =
-            Subagent { id: id.to_owned(), parent, kind, task, cwd, workspace, started_at: now, ended_at: None };
-        self.members.push(member);
+        self.members.push(Subagent {
+            id: id.to_owned(),
+            parent,
+            kind,
+            task,
+            conversation: None,
+            cwd: None,
+            workspace: None,
+            started_at: now,
+            ended_at: None,
+        });
         true
     }
 
@@ -253,6 +263,13 @@ impl Crew {
             parent => parent,
         };
         self.add(id, parent, kind, task.or(asked), now)
+    }
+
+    /// Notes in which conversation those began of whom that is not known yet.
+    pub fn began_in(&mut self, conversation: Option<&str>) {
+        for member in self.members.iter_mut().filter(|member| member.conversation.is_none()) {
+            member.conversation = conversation.map(str::to_owned);
+        }
     }
 
     /// An id for one that has none.

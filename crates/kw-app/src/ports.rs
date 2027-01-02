@@ -27,6 +27,7 @@ use kw_core::session::GridSize;
 use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Scope, Versions, WorkingTree,
 };
+use kw_core::story::{Member, Place, Story};
 use kw_core::transcript::Record;
 use zeroize::Zeroizing;
 
@@ -751,6 +752,9 @@ pub trait AgentPrograms: Send + Sync {
         whole: bool,
         each: &mut dyn FnMut(Record),
     ) -> Result<bool, String>;
+    /// Goes on reading what a subagent has written down, from where somebody has stopped. `asks_end` also looks for what its
+    /// agent has noted about its end.
+    fn story(&self, member: &Member, from: Option<Place>, asks_end: bool) -> Result<Story, String>;
     /// Something that is different after a conversation has got longer, without reading it. None when nothing was found.
     fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64>;
     /// Asks a program how much of the plan is used. The error says for the user why it is not known.

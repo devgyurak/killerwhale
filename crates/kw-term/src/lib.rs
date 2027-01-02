@@ -29,7 +29,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 pub use queries::WithoutQueries;
 use screen::Screen;
-pub use screen::{decode, redraw};
+pub use screen::{blank, decode, redraw};
 
 const READ_CHUNK: usize = 32 * 1024;
 /// Chunks waiting for the screen. The reader stops here and the kernel then blocks the program.

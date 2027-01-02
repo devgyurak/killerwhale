@@ -25,6 +25,7 @@ use kw_core::notes::describe;
 use kw_core::project::{Millis, Project};
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
+use kw_core::story::Member;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
 use kw_core::words::text;
 
@@ -60,6 +61,7 @@ use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
 use crate::trees::{Trees, TreesSignal};
+use crate::watching::{Watching, why_unseen};
 
 const SIDEBAR: u32 = 280;
 const NARROWEST: u32 = 180;
@@ -71,6 +73,8 @@ const NARROWEST_SIDE: u32 = 264;
 const MOST_REVIEWS: usize = 3;
 /// Terminals that stay ready while nobody sees them. The daemon has the content of all, so the others cost nothing here.
 const MOST_HIDDEN: usize = 8;
+/// The same for what subagents do.
+const MOST_WATCHED: usize = 4;
 /// Room for the buttons macOS draws into the title bar.
 pub(crate) const BUTTONS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
 pub(crate) const BAR: f32 = 34.0;
@@ -299,6 +303,8 @@ pub struct Shell {
     pub(crate) reviews: Vec<OpenReview>,
     /// Shown last at the end.
     recent: VecDeque<SessionId>,
+    /// What subagents do. The one that was shown last is the last one.
+    pub(crate) watched: VecDeque<(Member, Entity<Watching>)>,
     /// Terminals that rang while they were behind others, until somebody looks.
     pub(crate) rang: HashSet<SessionId>,
     pub(crate) modal: Option<Modal>,
@@ -534,6 +540,7 @@ impl Shell {
             // Whatever the last window has set counts for all, so a new one sets its own in any case.
             text_size: 0,
             recent: VecDeque::new(),
+            watched: VecDeque::new(),
             rang: HashSet::new(),
             modal: None,
             kept: Kept::default(),
@@ -710,7 +717,12 @@ impl Shell {
         let shown =
             store.layout().into_iter().flat_map(Layout::groups).filter_map(|group| match &group.visible()?.content {
                 Content::Terminal(session) => Some(session),
-                Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
+                Content::Agents
+                | Content::Merges
+                | Content::Overlay
+                | Content::Review(_)
+                | Content::File(_)
+                | Content::Subagent(_) => None,
             });
         let known = |id: &SessionId| store.state.sessions.iter().find(|session| session.id == *id);
         let cut_off = shown.filter_map(known).filter(|session| store.can_go_on(session));
@@ -1086,6 +1098,71 @@ impl Shell {
         }
     }
 
+    /// The view of a subagent.
+    pub(crate) fn watching(&mut self, member: &Member, cx: &mut Context<Self>) -> Entity<Watching> {
+        let at = self.watched.iter().position(|(own, _)| own == member);
+        let one = at.and_then(|at| self.watched.remove(at)).unwrap_or_else(|| {
+            let (store, settings) = (self.store.clone(), self.settings.clone());
+            (member.clone(), cx.new(|cx| Watching::new(member.clone(), store, &settings, cx)))
+        });
+        let view = one.1.clone();
+        self.watched.push_back(one);
+        view
+    }
+
+    /// The tab of this subagent, for tests.
+    pub fn watching_of(&self, id: &str) -> Option<&Entity<Watching>> {
+        self.watched.iter().find(|(member, _)| member.id == id).map(|(_, view)| view)
+    }
+
+    /// Only what somebody sees is read, and only some of what they have seen is kept. The rest is read again.
+    fn watch_subagents(&mut self, cx: &mut Context<Self>) {
+        let layout = self.store.read(cx).layout();
+        let shown = layout.into_iter().flat_map(Layout::groups).filter_map(Group::visible);
+        let shown: HashSet<_> = shown
+            .filter_map(|tab| match &tab.content {
+                Content::Subagent(member) => Some(member.clone()),
+                _ => None,
+            })
+            .collect();
+        for (member, view) in &self.watched {
+            let is_seen = shown.contains(member);
+            view.update(cx, |view, cx| view.is_seen(is_seen, cx));
+        }
+        while self.watched.len() > shown.len() + MOST_WATCHED {
+            self.watched.pop_front();
+        }
+    }
+
+    /// Goes to what a part of the diagram stands for.
+    pub(crate) fn open_node(
+        &mut self,
+        session: Option<&SessionId>,
+        member: Option<&Member>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = match member.map(|member| (member, member.unseen())) {
+            Some((member, None)) => return self.open_tab(Content::Subagent(member.clone()), window, cx),
+            Some((_, Some(why))) => Some(why_unseen(why)),
+            None => None,
+        };
+        let before = self.trouble.take();
+        if let Some(session) = session {
+            self.show_session(session, window, cx);
+        }
+        // That the terminal cannot be shown is more important.
+        if let Some(why) = why.filter(|_| self.trouble.is_none()) {
+            let why = match session {
+                Some(_) => format!("{why} {}", t!("This is the terminal of its agent.")),
+                None => why,
+            };
+            self.trouble = Some(why.into());
+        }
+        self.trouble = self.trouble.take().or(before);
+        cx.notify();
+    }
+
     /// Behind all terminals.
     pub(crate) fn terminal_ground(&self) -> Hsla {
         terminal::hsla(self.settings.background.unwrap_or(BACKGROUND))
@@ -1113,8 +1190,18 @@ impl Shell {
     pub(crate) fn terminal_shown(&self, cx: &App) -> Option<SessionId> {
         match &self.store.read(cx).layout()?.current()?.content {
             Content::Terminal(session) => Some(session.clone()),
-            Content::Agents | Content::Merges | Content::Overlay | Content::Review(_) | Content::File(_) => None,
+            Content::Agents
+            | Content::Merges
+            | Content::Overlay
+            | Content::Review(_)
+            | Content::File(_)
+            | Content::Subagent(_) => None,
         }
+    }
+
+    fn watched_shown(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let content = self.store.read(cx).layout()?.current()?.content.clone();
+        if let Content::Subagent(member) = content { Some(self.watching(&member, cx).focus_handle(cx)) } else { None }
     }
 
     pub fn review_shown(&mut self, cx: &mut Context<Self>) -> Option<Entity<Review>> {
@@ -1197,8 +1284,8 @@ impl Shell {
         }
         let handle = match self.terminal_shown(cx) {
             Some(session) => self.pane(&session, window, cx).focus_handle(cx),
-            None => match self.review_shown(cx) {
-                Some(view) => view.focus_handle(cx),
+            None => match self.review_shown(cx).map(|view| view.focus_handle(cx)).or_else(|| self.watched_shown(cx)) {
+                Some(handle) => handle,
                 None => match self.file_shown(window, cx) {
                     Some(view) => view.focus_handle(cx),
                     None => {
@@ -1868,6 +1955,7 @@ impl Render for Shell {
         let shown = self.store.read(cx).layout().map_or(0, |layout| layout.groups().len());
         let content = self.content(window, cx);
         self.forget_hidden(shown);
+        self.watch_subagents(cx);
         let (width, fits) = (self.sidebar_width(cx), self.fits(window, cx));
         if fits.sidebar {
             self.is_sidebar_over = false;

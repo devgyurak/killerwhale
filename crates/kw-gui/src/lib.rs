@@ -82,6 +82,7 @@ pub mod trees;
 mod turns;
 mod usage;
 pub mod versions;
+pub mod watching;
 pub mod web;
 mod welcome;
 pub mod words;

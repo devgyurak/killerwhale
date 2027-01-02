@@ -234,6 +234,7 @@ Only the user: it ends an agent, and tells another provider what was said.
 ### What agents write down
 
 - `transcript.rs` in core knows the records of each agent, and `kw-agents` finds the files: JSON lines for Claude Code, Codex, Pi, Copilot, Grok and Gemini, a database for OpenCode. They are only read.
+- What one subagent has done is read from the same places for the window: [Orchestration](orchestration.md#what-a-subagent-has-done).
 - Compressed rollouts of Codex are not read.
 - The forms were taken from Orca and are checked with written examples, not with files of real agents. <!-- sync: crates/kw-core/src/transcript.rs::Reader -->
 

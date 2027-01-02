@@ -558,6 +558,7 @@ impl Desk {
             Content::Overlay => "all worktrees".to_owned(),
             Content::Review(_) => "review".to_owned(),
             Content::File(file) => format!("file {}", file.0.display()),
+            Content::Subagent(member) => format!("subagent {}", member.id),
         };
         let mut tabs: Vec<_> =
             self.store.read_with(&self.cx, |store, _| store.layout().unwrap().tabs().map(name).collect());

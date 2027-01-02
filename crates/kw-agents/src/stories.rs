@@ -1,0 +1,641 @@
+//! Goes on reading what a subagent has written down. Where that lies was taken from Orca, `src/main/native-chat`, and so
+//! was how a file that was replaced is told from one that grew (`transcript-watching`). Only read, never changed.
+
+use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use kw_core::agent::AgentKind;
+use kw_core::story::{Ending, Entry, Member, Message, Place, Story, Teller, verdict};
+use rusqlite::{Connection, OptionalExtension, Row};
+use serde_json::Value;
+
+use crate::transcripts::{Folders, entries, is_name, lines_below, opened, stem};
+
+/// Longer ones are left out. Source: Orca, `transcript-tail-reader.ts`.
+const LONGEST_LINE: u64 = 2 << 20;
+/// Read in one go. Whoever wants more asks again.
+const PAGE: u64 = 512 << 10;
+/// So much of the end is shown of what was there before somebody came.
+const RECENT: u64 = 4 << 20;
+/// The task is among the first lines.
+const HEAD: u64 = 64 << 10;
+/// Before the place where somebody has stopped. Source: Orca, `transcript-watching`.
+const MARK: u64 = 64;
+/// The end of a conversation in which its agent notes how a subagent ended.
+const NOTES: u64 = 8 << 20;
+const MESSAGES: u32 = 40;
+const RECENT_MESSAGES: u32 = 200;
+
+fn hashed(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Where this subagent writes, when that is a file.
+fn file_of(folders: &Folders<'_>, member: &Member) -> Option<PathBuf> {
+    let id = member.id.as_str();
+    let conversation = member.conversation.as_deref().filter(|conversation| is_name(conversation));
+    match member.kind {
+        AgentKind::Claude => {
+            let name = format!("agent-{id}");
+            let of = |project: PathBuf| {
+                let all = lines_below(&project.join(conversation?).join("subagents"), 3);
+                all.into_iter().find(|path| stem(path) == name)
+            };
+            entries(&folders.claude().join("projects")).find_map(of)
+        }
+        AgentKind::Grok => {
+            let line = format!("{id}.jsonl");
+            let of = |project: PathBuf| {
+                let beside = project.join("agent-transcripts").join(conversation?).join("subagents");
+                [beside.join(&line), beside.join(id).join(&line)].into_iter().find(|path| path.is_file())
+            };
+            let beside = folders.grok_hosts().iter().flat_map(|host| entries(host)).find_map(of);
+            beside.or_else(|| folders.files(member.kind, id).into_iter().next())
+        }
+        _ => folders.files(member.kind, id).into_iter().next(),
+    }
+}
+
+/// What is just before this place.
+fn mark(file: &mut File, at: u64) -> std::io::Result<u64> {
+    let from = at.saturating_sub(MARK);
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(from))?;
+    file.take(at - from).read_to_end(&mut bytes)?;
+    Ok(hashed(bytes))
+}
+
+/// Calls `each` with the records of whole lines from `start`, and returns where the next one begins. Stops after `most`
+/// bytes, or when `each` returns false.
+fn records(file: &mut File, start: u64, most: u64, each: &mut dyn FnMut(Value) -> bool) -> std::io::Result<u64> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut lines = BufReader::new(file);
+    let (mut at, mut line) = (start, Vec::new());
+    while at - start < most {
+        line.clear();
+        let mut read = (&mut lines).take(LONGEST_LINE).read_until(b'\n', &mut line)? as u64;
+        let mut is_whole = line.last() == Some(&b'\n');
+        if !is_whole && read == LONGEST_LINE {
+            line.clear();
+            (is_whole, read) = pass(&mut lines, read)?;
+        }
+        // The rest of it is still to come.
+        if !is_whole {
+            break;
+        }
+        at += read;
+        if let Ok(record) = serde_json::from_slice(&line)
+            && !each(record)
+        {
+            break;
+        }
+    }
+    Ok(at)
+}
+
+/// Goes to the end of a line of which `read` bytes were read. Tells whether it has one, and how long it is.
+fn pass(lines: &mut impl BufRead, mut read: u64) -> std::io::Result<(bool, u64)> {
+    loop {
+        let rest = lines.fill_buf()?;
+        if rest.is_empty() {
+            return Ok((false, read));
+        }
+        let end = rest.iter().position(|byte| *byte == b'\n');
+        let passed = end.map_or(rest.len(), |end| end + 1);
+        lines.consume(passed);
+        read += passed as u64;
+        if end.is_some() {
+            return Ok((true, read));
+        }
+    }
+}
+
+/// The beginning of the first whole line after this place.
+fn next_line(file: &mut File, at: u64) -> std::io::Result<u64> {
+    file.seek(SeekFrom::Start(at))?;
+    let (is_there, length) = pass(&mut BufReader::new(&mut *file), 0)?;
+    Ok(if is_there { at + length } else { at })
+}
+
+fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Result<Story> {
+    let mut file = File::open(path)?;
+    let about = file.metadata()?;
+    let source = hashed((path, about.dev(), about.ino()));
+    let mut first = None;
+    records(&mut file, 0, 1, &mut |record| {
+        first = Some(record);
+        false
+    })?;
+    let teller = Teller::new(kind, first.as_ref());
+    let mut story = Story::default();
+    let is_same = match from {
+        Some(from) if from.source == source && from.at <= about.len() => mark(&mut file, from.at)? == from.mark,
+        _ => false,
+    };
+    let start = match from.filter(|_| is_same) {
+        Some(from) => from.at,
+        None => {
+            story.is_anew = from.is_some();
+            let recent = about.len().saturating_sub(RECENT);
+            if recent == 0 {
+                0
+            } else {
+                let mut task = None;
+                records(&mut file, 0, HEAD, &mut |record| {
+                    task = teller.read(&record).into_iter().find(|entry| matches!(entry, Entry::Asked(_)));
+                    task.is_none()
+                })?;
+                story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
+                next_line(&mut file, recent)?
+            }
+        }
+    };
+    let entries = &mut story.entries;
+    let at = records(&mut file, start, PAGE, &mut |record| {
+        entries.extend(teller.read(&record));
+        true
+    })?;
+    story.has_more = at - start >= PAGE;
+    story.place = Some(Place { source, at, mark: mark(&mut file, at)? });
+    Ok(story)
+}
+
+/// How the agent has noted that it ended. Later words count more, because it can go on after an end.
+fn noted(folders: &Folders<'_>, member: &Member) -> std::io::Result<Option<Ending>> {
+    let conversation = member.conversation.as_deref().filter(|id| member.kind == AgentKind::Claude && is_name(id));
+    let Some(path) = conversation.and_then(|id| folders.files(member.kind, id).into_iter().next()) else {
+        return Ok(None);
+    };
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let start = if length > NOTES { next_line(&mut file, length - NOTES)? } else { 0 };
+    let mut ending = None;
+    records(&mut file, start, NOTES, &mut |record| {
+        ending = verdict(&record, &member.id).or(ending);
+        true
+    })?;
+    Ok(ending)
+}
+
+struct Kept {
+    /// Where it is in the conversation.
+    at: i64,
+    id: String,
+    message: Message,
+}
+
+/// The texts of a database, for each way in which OpenCode has written one. `?1` is the conversation.
+struct Questions {
+    /// Messages from `?2` on, at most `?3`.
+    messages: &'static str,
+    /// Of the message `?1`.
+    parts: Option<&'static str>,
+    /// Where the newest but `?2` is.
+    recent: &'static str,
+    /// Where the first one of the user is.
+    task: &'static str,
+}
+
+// Nobody writes as much as two million letters into one message, and pictures are not shown.
+const NEW: Questions = Questions {
+    messages: "SELECT seq, id, type, iif(length(data) <= 2097152, data, '{}') FROM session_message \
+        WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
+    parts: Some(
+        "SELECT iif(length(data) <= 2097152, data, '{}') FROM session_part WHERE message_id = ?1 ORDER BY ordinal",
+    ),
+    recent: "SELECT seq FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+    task: "SELECT min(seq) FROM session_message WHERE session_id = ?1 AND type = 'user'",
+};
+const OLD: Questions = Questions {
+    messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(data) <= 2097152, data, '{}') \
+        FROM message WHERE session_id = ?1 AND rowid >= ?2 ORDER BY rowid LIMIT ?3",
+    parts: Some("SELECT iif(length(data) <= 2097152, data, '{}') FROM part WHERE message_id = ?1 ORDER BY id"),
+    recent: "SELECT rowid FROM message WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
+    task: "SELECT min(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
+};
+
+fn kept(row: &Row<'_>) -> rusqlite::Result<Kept> {
+    let data: String = row.get(3)?;
+    let data: Value = serde_json::from_str(&data).unwrap_or_default();
+    let parts = data.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(Kept { at: row.get(0)?, id: row.get(1)?, message: Message { kind: row.get(2)?, data, parts } })
+}
+
+fn messages(
+    database: &Connection,
+    questions: &Questions,
+    id: &str,
+    from: i64,
+    most: u32,
+) -> rusqlite::Result<Vec<Kept>> {
+    let mut found = database.prepare(questions.messages)?;
+    let mut all = found.query_map((id, from, most), kept)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(parts) = questions.parts {
+        let mut parts = database.prepare(parts)?;
+        for one in all.iter_mut().filter(|one| one.message.parts.is_empty()) {
+            let rows = parts.query_map([&one.id], |row| row.get::<_, String>(0))?;
+            one.message.parts = rows.flatten().filter_map(|part| serde_json::from_str(&part).ok()).collect();
+        }
+    }
+    Ok(all)
+}
+
+/// None when the conversation is not in this database.
+fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result<Option<Story>> {
+    let database = opened(path)?;
+    let has = |table: &str| database.table_exists(None, table);
+    let is_in = |questions: &Questions| -> rusqlite::Result<bool> {
+        Ok(!messages(&database, &Questions { parts: None, ..*questions }, id, i64::MIN, 1)?.is_empty())
+    };
+    let new = Questions { parts: NEW.parts.filter(|_| has("session_part").unwrap_or_default()), ..NEW };
+    let questions = if has("session_message")? && is_in(&new)? {
+        new
+    } else if has("message")? && has("part")? && is_in(&OLD)? {
+        OLD
+    } else {
+        return Ok(None);
+    };
+    let source = hashed((path, id, questions.messages));
+    let mut story = Story::default();
+    let mut told = 0;
+    let mut start = i64::MIN;
+    let mut page = Vec::new();
+    if let Some(from) = from.filter(|from| from.source == source) {
+        start = from.at.cast_signed();
+        page = messages(&database, &questions, id, start, MESSAGES + 1)?;
+        told = usize::try_from(from.mark).unwrap_or(usize::MAX);
+    }
+    // The user can take messages back.
+    if page.first().is_none_or(|first| first.at != start) {
+        story.is_anew = from.is_some();
+        (start, told) = (i64::MIN, 0);
+        let recent = database.query_row(questions.recent, (id, RECENT_MESSAGES), |row| row.get(0)).optional()?;
+        if let Some(recent) = recent {
+            start = recent;
+            let task: Option<i64> = database.query_row(questions.task, [id], |row| row.get(0))?;
+            let task = task.map(|task| messages(&database, &questions, id, task, 1)).transpose()?.unwrap_or_default();
+            let task = task.iter().flat_map(|task| task.message.told(false).0).flatten();
+            story.entries.extend(task.take(1).chain([Entry::LeftOut]));
+        }
+        page = messages(&database, &questions, id, start, MESSAGES + 1)?;
+    }
+    let mut place = None;
+    for (at, one) in page.iter().take(MESSAGES as usize).enumerate() {
+        let (steps, is_whole) = one.message.told(at + 1 == page.len());
+        let before = if at == 0 { told } else { 0 };
+        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len().max(before) as u64 });
+        story.entries.extend(steps.into_iter().skip(before).flatten());
+        if !is_whole {
+            break;
+        }
+    }
+    story.has_more = page.len() > MESSAGES as usize;
+    story.place = place;
+    Ok(Some(story))
+}
+
+pub(crate) fn read(
+    folders: &Folders<'_>,
+    member: &Member,
+    from: Option<Place>,
+    asks_end: bool,
+) -> Result<Story, String> {
+    // It becomes a part of paths.
+    if member.unseen().is_some() || !is_name(&member.id) {
+        return Ok(Story::default());
+    }
+    let unread = |error: &dyn std::fmt::Display| {
+        format!("cannot read what a subagent of {} has written down: {error}", member.kind.label())
+    };
+    if member.kind == AgentKind::Opencode {
+        for path in folders.databases() {
+            if let Some(story) = read_database(&path, &member.id, from).map_err(|e| unread(&e))? {
+                return Ok(story);
+            }
+        }
+        return Ok(Story::default());
+    }
+    let Some(path) = file_of(folders, member) else { return Ok(Story::default()) };
+    let mut story = read_file(&path, member.kind, from).map_err(|e| unread(&e))?;
+    if asks_end {
+        story.ending = noted(folders, member).map_err(|e| unread(&e))?;
+    }
+    Ok(story)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use kw_core::id::AgentId;
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    const CHILD: &str = ".claude/projects/-w-app/talk-1/subagents/agent-a1.jsonl";
+
+    fn write(home: &Path, name: &str, content: &str) -> PathBuf {
+        let path = home.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn append(path: &Path, content: &str) {
+        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(content.as_bytes()).unwrap();
+    }
+
+    fn member(kind: AgentKind, id: &str) -> Member {
+        Member { agent: AgentId::new("ag_1"), kind, conversation: Some("talk-1".into()), id: id.into() }
+    }
+
+    fn read_as(home: &Path, member: &Member, from: Option<Place>, asks_end: bool) -> Story {
+        read(&Folders { home, variable: &|_| None }, member, from, asks_end).unwrap()
+    }
+
+    fn read_child(home: &Path, from: Option<Place>) -> Story {
+        read_as(home, &member(AgentKind::Claude, "a1"), from, false)
+    }
+
+    fn asked(text: &str) -> String {
+        json!({"type": "user", "message": {"content": text}}).to_string() + "\n"
+    }
+
+    fn said(text: &str) -> String {
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string() + "\n"
+    }
+
+    fn words(story: &Story) -> Vec<String> {
+        let words = |entry: &Entry| match entry {
+            Entry::Asked(text) => format!("asked {text}"),
+            Entry::Said(text) => format!("said {text}"),
+            other => format!("{other:?}"),
+        };
+        story.entries.iter().map(words).collect()
+    }
+
+    const TALK: &str = "{\"type\":\"user\",\"message\":{\"content\":\"find it\"}}\n";
+    const CODEX: &str = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"find it\"}}\n";
+    const GROK: &str = "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"find it\"}]}}\n";
+
+    #[rstest]
+    #[case::claude(AgentKind::Claude, CHILD, TALK)]
+    #[case::claude_in_a_workflow(
+        AgentKind::Claude,
+        ".claude/projects/-w-app/talk-1/subagents/workflows/w1/agent-a1.jsonl",
+        TALK
+    )]
+    #[case::codex(AgentKind::Codex, ".codex/sessions/2026/12/25/rollout-2026-12-25T10-00-00-a1.jsonl", CODEX)]
+    #[case::grok(AgentKind::Grok, ".grok/agent-host/projects/w/agent-transcripts/talk-1/subagents/a1.jsonl", GROK)]
+    #[case::grok_in_a_folder(
+        AgentKind::Grok,
+        ".grok/agent-host/projects/w/agent-transcripts/talk-1/subagents/a1/a1.jsonl",
+        GROK
+    )]
+    #[case::grok_as_a_conversation(AgentKind::Grok, ".grok/sessions/%2Fw/a1/chat_history.jsonl", GROK)]
+    fn given_subagent_when_reading_then_its_own_record_is_found(
+        #[case] kind: AgentKind,
+        #[case] name: &str,
+        #[case] content: &str,
+    ) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), name, content);
+
+        // When
+        let story = read_as(home.path(), &member(kind, "a1"), None, false);
+
+        // Then
+        assert_eq!((words(&story), story.is_anew, story.has_more), (vec!["asked find it".to_owned()], false, false));
+    }
+
+    #[rstest]
+    #[case::nothing_there_yet("a1")]
+    #[case::way_out_of_the_folder("../../../secret")]
+    #[case::beginning_of_another_one("a")]
+    fn given_subagent_without_a_record_when_reading_then_nothing_is_found(#[case] id: &str) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), ".claude/projects/-w-app/talk-1/subagents/agent-a12.jsonl", TALK);
+        write(home.path(), ".claude/projects/-w-app/secret.jsonl", TALK);
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, id), None, false);
+
+        // Then
+        assert_eq!(story, Story::default());
+    }
+
+    #[test]
+    fn given_record_that_grows_when_going_on_then_only_whole_new_lines_are_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), CHILD, &asked("find it"));
+        let first = read_child(home.path(), None);
+        let (half, rest) = (said("there"), said("done"));
+        append(&path, &half[..20]);
+
+        // When
+        let unfinished = read_child(home.path(), first.place);
+        append(&path, &half[20..]);
+        append(&path, &rest);
+        let finished = read_child(home.path(), unfinished.place);
+        let nothing = read_child(home.path(), finished.place);
+
+        // Then
+        assert_eq!((words(&unfinished), unfinished.place), (vec![], first.place));
+        assert_eq!(
+            (words(&finished), finished.is_anew),
+            (vec!["said there".to_owned(), "said done".to_owned()], false)
+        );
+        assert_eq!((words(&nothing), nothing.place), (vec![], finished.place));
+    }
+
+    #[rstest]
+    #[case::shorter(&[asked("b")])]
+    #[case::as_long_as_before(&[asked("look for it"), said("here")])]
+    #[case::longer(&[asked("look for something else"), said("here it is")])]
+    fn given_record_that_was_written_anew_when_going_on_then_all_of_it_is_told_again(#[case] new: &[String]) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), CHILD, &(asked("look at it") + &said("there")));
+        let first = read_child(home.path(), None);
+        std::fs::write(&path, new.concat()).unwrap();
+
+        // When
+        let story = read_child(home.path(), first.place);
+
+        // Then
+        assert_eq!((story.entries.len(), story.is_anew), (new.len(), true));
+    }
+
+    #[test]
+    fn given_long_record_when_reading_then_the_task_and_the_end_are_told_in_pieces() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let line = said(&"x".repeat(10_000));
+        let content = asked("find it") + &line.repeat(600) + &said("done");
+        write(home.path(), CHILD, &content);
+
+        // When
+        let first = read_child(home.path(), None);
+        let pieces = std::iter::successors(Some(first.clone()), |story| {
+            story.has_more.then(|| read_child(home.path(), story.place))
+        });
+        let pieces: Vec<_> = pieces.collect();
+
+        // Then
+        assert_eq!(first.entries[..2], [Entry::Asked("find it".into()), Entry::LeftOut]);
+        assert_eq!(pieces.last().unwrap().entries.last(), Some(&Entry::Said("done".into())));
+        let told: usize = pieces.iter().map(|piece| piece.entries.len()).sum();
+        assert!((400..430).contains(&told), "{told}");
+        assert!(pieces.iter().all(|piece| piece.entries.len() < 60));
+    }
+
+    #[test]
+    fn given_line_that_is_far_too_long_when_reading_then_what_follows_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let long = said(&"x".repeat(2_500_000));
+        write(home.path(), CHILD, &(asked("find it") + &long + "not json\n" + &said("done")));
+
+        // When
+        let first = read_child(home.path(), None);
+        let second = read_child(home.path(), first.place);
+
+        // Then
+        assert_eq!([words(&first), words(&second)].concat(), ["asked find it", "said done"]);
+    }
+
+    #[test]
+    fn given_subagent_that_was_stopped_when_asking_for_its_end_then_the_last_note_of_its_agent_tells_it() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &asked("find it"));
+        let note = |status: &str| {
+            asked(&format!(
+                "<task-notification>\n<task-id>a1</task-id>\n<status>{status}</status>\n</task-notification>"
+            ))
+        };
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &(note("completed") + &note("killed")));
+
+        // When
+        let (usual, asking) = (
+            read_as(home.path(), &member(AgentKind::Claude, "a1"), None, false),
+            read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true),
+        );
+
+        // Then
+        assert_eq!((usual.ending, asking.ending), (None, Some(Ending::Stopped)));
+    }
+
+    /// As OpenCode writes it today.
+    fn database(home: &Path) -> Connection {
+        let path = write(home, ".local/share/opencode/opencode.db", "");
+        let database = Connection::open(path).unwrap();
+        let tables =
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+            CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, data TEXT);";
+        database.execute_batch(tables).unwrap();
+        database
+    }
+
+    fn add(database: &Connection, seq: u32, kind: &str, data: &Value) {
+        let row = (format!("m{seq}"), "ses_2", kind, seq, data.to_string());
+        database.execute("INSERT OR REPLACE INTO session_message VALUES (?1, ?2, ?3, ?4, ?5)", row).unwrap();
+    }
+
+    fn add_part(database: &Connection, seq: u32, ordinal: u32, data: &Value) {
+        let row = (format!("m{seq}"), "ses_2", ordinal, data.to_string());
+        database.execute("INSERT INTO session_part VALUES (?1, ?2, ?3, ?4)", row).unwrap();
+    }
+
+    fn read_session(home: &Path, from: Option<Place>) -> Story {
+        read_as(home, &member(AgentKind::Opencode, "ses_2"), from, false)
+    }
+
+    #[test]
+    fn given_subagent_of_opencode_that_works_when_going_on_then_each_step_is_told_once() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        let text = |text: &str| json!({"type": "text", "text": text});
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        add(&database, 2, "assistant", &json!({"time": {"created": 1}}));
+        add_part(&database, 2, 0, &text("a"));
+
+        // When
+        let first = read_session(home.path(), None);
+        add_part(&database, 2, 1, &text("b"));
+        let second = read_session(home.path(), first.place);
+        add(&database, 2, "assistant", &json!({"time": {"created": 1, "completed": 2}, "finish": "tool-calls"}));
+        add(&database, 3, "idle", &json!({"outcome": "succeeded"}));
+        let third = read_session(home.path(), second.place);
+        let nothing = read_session(home.path(), third.place);
+
+        // Then
+        assert_eq!(words(&first), ["asked find it"]);
+        assert_eq!(words(&second), ["said a"]);
+        assert_eq!(words(&third), ["said b", "Over(Completed)"]);
+        assert_eq!((words(&nothing), nothing.is_anew, nothing.place), (vec![], false, third.place));
+    }
+
+    #[test]
+    fn given_subagent_of_opencode_with_many_messages_when_reading_then_the_task_and_the_newest_are_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        (1..=300).for_each(|seq| add(&database, seq, "user", &json!({"text": seq.to_string()})));
+
+        // When
+        let first = read_session(home.path(), None);
+        let second = read_session(home.path(), first.place);
+
+        // Then
+        assert_eq!(words(&first)[..3], ["asked 1", "LeftOut", "asked 100"]);
+        assert_eq!((words(&first).len(), first.has_more), (42, true));
+        assert_eq!(words(&second)[0], "asked 140");
+    }
+
+    #[test]
+    fn given_messages_that_the_user_took_back_when_going_on_then_all_is_told_again() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        add(&database, 1, "user", &json!({"text": "a"}));
+        add(&database, 2, "user", &json!({"text": "b"}));
+        let first = read_session(home.path(), None);
+        database.execute("DELETE FROM session_message WHERE seq = 2", []).unwrap();
+
+        // When
+        let story = read_session(home.path(), first.place);
+
+        // Then
+        assert_eq!((words(&story), story.is_anew), (vec!["asked a".to_owned()], true));
+    }
+
+    #[test]
+    fn given_subagent_of_an_older_opencode_when_reading_then_its_messages_are_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), ".local/share/opencode/opencode.db", "");
+        let database = Connection::open(path).unwrap();
+        let rows = r#"CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, data TEXT);
+            INSERT INTO message VALUES ('m1', 'ses_2', 1, '{"role":"user"}'), ('m2', 'ses_2', 2, '{"role":"assistant","finish":"stop","time":{"completed":3}}');
+            INSERT INTO part VALUES ('p1', 'm1', '{"type":"text","text":"find it"}'), ('p2', 'm2', '{"type":"text","text":"done"}');"#;
+        database.execute_batch(rows).unwrap();
+
+        // When
+        let story = read_session(home.path(), None);
+
+        // Then
+        assert_eq!(words(&story), ["asked find it", "said done", "Over(Completed)"]);
+    }
+}

@@ -1218,5 +1218,22 @@
   "← →: smaller or larger, Enter: the usual size": "← →: 작게 또는 크게, Enter: 기본 크기",
   "↑ ↓: a setting, or type what you look for": "↑ ↓: 설정 이동, 또는 찾을 말 입력",
   "− on disk   + your unsaved edits": "− 디스크   + 저장하지 않은 편집",
-  "⋯  {lines} unchanged lines": "⋯  변경 없는 {lines}줄"
+  "⋯  {lines} unchanged lines": "⋯  변경 없는 {lines}줄",
+  "Failed": "실패",
+  "Subagent": "서브에이전트",
+  "Terminal of {agent}": "{agent} 터미널",
+  "It is done.": "끝났습니다.",
+  "It has failed.": "실패했습니다.",
+  "It was stopped.": "중단되었습니다.",
+  "It has ended. Nobody has noted how.": "끝났습니다. 어떻게 끝났는지는 기록되지 않았습니다.",
+  "It is not known whether it still works.": "아직 작업 중인지 알 수 없습니다.",
+  "It has not written down anything yet.": "아직 기록한 내용이 없습니다.",
+  "Nothing that it has written down was found.": "기록한 내용을 찾지 못했습니다.",
+  "The conversation was too long and was summarized.": "대화가 너무 길어 요약되었습니다.",
+  "What came in between is left out, because it is long.": "내용이 길어 중간 부분을 생략했습니다.",
+  "{agent} writes down what it does, but not what comes back.": "{agent} 에이전트는 실행한 작업만 기록하고 그 결과는 기록하지 않습니다.",
+  "This subagent is a program of its own, and nobody knows where it writes down what it does.": "이 서브에이전트는 별도의 프로그램이며, 작업 기록이 어디에 있는지 알 수 없습니다.",
+  "{agent} does not write down what each of its subagents does.": "{agent} 에이전트는 서브에이전트별 작업을 기록하지 않습니다.",
+  "It is not known in which conversation this subagent was started.": "이 서브에이전트가 어느 대화에서 시작되었는지 알 수 없습니다.",
+  "This is the terminal of its agent.": "대신 이 서브에이전트를 시작한 에이전트의 터미널을 엽니다."
 }

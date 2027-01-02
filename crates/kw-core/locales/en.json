@@ -1262,5 +1262,22 @@
   "← →: smaller or larger, Enter: the usual size": "← →: smaller or larger, Enter: the usual size",
   "↑ ↓: a setting, or type what you look for": "↑ ↓: a setting, or type what you look for",
   "− on disk   + your unsaved edits": "− on disk   + your unsaved edits",
-  "⋯  {lines} unchanged lines": "⋯  {lines} unchanged lines"
+  "⋯  {lines} unchanged lines": "⋯  {lines} unchanged lines",
+  "Failed": "Failed",
+  "Subagent": "Subagent",
+  "Terminal of {agent}": "Terminal of {agent}",
+  "It is done.": "It is done.",
+  "It has failed.": "It has failed.",
+  "It was stopped.": "It was stopped.",
+  "It has ended. Nobody has noted how.": "It has ended. Nobody has noted how.",
+  "It is not known whether it still works.": "It is not known whether it still works.",
+  "It has not written down anything yet.": "It has not written down anything yet.",
+  "Nothing that it has written down was found.": "Nothing that it has written down was found.",
+  "The conversation was too long and was summarized.": "The conversation was too long and was summarized.",
+  "What came in between is left out, because it is long.": "What came in between is left out, because it is long.",
+  "{agent} writes down what it does, but not what comes back.": "{agent} writes down what it does, but not what comes back.",
+  "This subagent is a program of its own, and nobody knows where it writes down what it does.": "This subagent is a program of its own, and nobody knows where it writes down what it does.",
+  "{agent} does not write down what each of its subagents does.": "{agent} does not write down what each of its subagents does.",
+  "It is not known in which conversation this subagent was started.": "It is not known in which conversation this subagent was started.",
+  "This is the terminal of its agent.": "This is the terminal of its agent."
 }

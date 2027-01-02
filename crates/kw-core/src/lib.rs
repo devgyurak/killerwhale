@@ -49,6 +49,7 @@ pub mod seek;
 pub mod session;
 pub mod settings;
 pub mod source_control;
+pub mod story;
 pub mod text;
 pub mod toolchain;
 pub mod transcript;

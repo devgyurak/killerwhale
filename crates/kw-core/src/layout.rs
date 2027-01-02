@@ -9,6 +9,7 @@ use crate::files::moved;
 use crate::id::SessionId;
 use crate::path::FileName;
 use crate::source_control::Scope;
+use crate::story::Member;
 
 /// Shares of a split add up to roughly this. Integers, so that a layout is the same after it was stored.
 const WHOLE: u32 = 1000;
@@ -31,6 +32,8 @@ pub enum Content {
     Review(Scope),
     /// A file to read and write.
     File(FileName),
+    /// What a subagent does.
+    Subagent(Member),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

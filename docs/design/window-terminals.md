@@ -10,6 +10,7 @@ In short:
 
 - Terminals get the snapshot and then the bytes, and keep their own libghostty state for drawing.
 - Only the terminals in front and the eight seen last have one; the others are opened again when somebody looks. <!-- sync: crates/kw-gui/src/shell.rs::MOST_HIDDEN=8 -->
+- A view that is only for reading has no program behind it. It takes no keys, pasted text, or dropped files, and the arrows, Page Up, Page Down, Home, and End move through it. What uses it: [what a subagent does](window.md#what-a-subagent-does). <!-- sync: crates/kw-gui/src/terminal.rs::read_only -->
 - Output is taken in portions, so a flood does not keep the window from answering keys.
 - Lines that did not change are not shaped again.
 - The terminal decides in which cell a letter is, never the font: some fonts call Korean letters one cell wide. <!-- sync: crates/kw-gui/src/terminal.rs::is_in_cells -->
@@ -18,7 +19,7 @@ In short:
 ## Several terminals side by side
 
 - The buttons at the right end of the tabs, the menu of a tab, and keys open a terminal beside or below.
-- A tab for the whole project is named "Agents", "All changes", or "Merge order"; a tab of changes is named by its scope.
+- A tab for the whole project is named "Agents", "All changes", or "Merge order"; a tab of changes is named by its scope, and that of a subagent by its kind.
 - A tab that is dropped near an edge of a terminal goes there, and one dropped in the middle becomes a tab of that group. <!-- sync: crates/kw-gui/src/panes.rs::edge_at -->
 - The border between two follows the mouse, as far from it as when it was taken hold of, up to where the mouse lets go. It does so however often the mouse tells its place before the window draws again, and leaves each side some room. Until then only the window knows where it is; the layout gets that once, at the end. The end is also when another workspace or application comes to the front, and when the next move or press shows that the button is no longer held. Showing one part alone and quitting end it as well. When the split gets another size meanwhile, the border stays below the mouse. When the terminals change their places, it goes back. The programs beside it are told their new size once, at the end, or they would draw themselves anew all the time. <!-- sync: crates/kw-gui/src/panes.rs::let_go_of_border -->
 

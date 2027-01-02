@@ -238,6 +238,11 @@ pub fn redraw(snapshot: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(formatter.format_alloc(None)?.to_vec())
 }
 
+/// The snapshot of a terminal in which nothing has happened yet. It keeps as much as any other.
+pub fn blank(size: GridSize) -> Result<Vec<u8>, TerminalError> {
+    Screen::new(size, None)?.snapshot()
+}
+
 /// Rebuilds a terminal from a snapshot. It answers no queries: the daemon's copy already does.
 pub fn decode(snapshot: &[u8]) -> Result<Terminal<'static>, Error> {
     Decoder::new_buf(snapshot)?.decode()

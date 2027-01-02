@@ -1,0 +1,1033 @@
+//! What a subagent has written down about its work, for somebody who watches it.
+//!
+//! What the records mean was taken from Orca, `src/main/native-chat/transcript-decoding` and
+//! `src/main/native-chat/transcript-history/opencode`. The rest was seen in what the agents write today.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::agent::{AgentKind, PROGRAM, UNNAMED};
+use crate::id::AgentId;
+use crate::transcript::{blocks, is_injected, shortened, text, typed};
+
+/// Words of somebody. Longer ones are cut in the middle.
+const LONGEST_WORDS: usize = 20_000;
+/// What came back from a tool. Source: Orca, `native-chat-tool-output.ts`.
+const LONGEST_ANSWER: usize = 4000;
+/// What a tool was asked.
+const LONGEST_CALL: usize = 2000;
+/// Source: Orca, `transcript-line-decoders-claude.ts`.
+const MOST_HUNKS: usize = 40;
+const MOST_LINES: usize = 400;
+
+/// A subagent, and where its agent has written down what it does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Member {
+    /// The agent that started it, or for which it was started.
+    pub agent: AgentId,
+    pub kind: AgentKind,
+    /// The one of the agent when the subagent began.
+    pub conversation: Option<String>,
+    /// The agent's own id for it.
+    pub id: String,
+}
+
+/// Why nobody can watch it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unseen {
+    /// It is a program of its own, and nobody knows its conversation.
+    Program,
+    /// This agent keeps nothing about its subagents, or not which of them it was.
+    NotKept(AgentKind),
+    /// It is not known in which conversation it was started.
+    NoConversation,
+}
+
+impl Member {
+    pub fn unseen(&self) -> Option<Unseen> {
+        if self.id.starts_with(PROGRAM) {
+            return Some(Unseen::Program);
+        }
+        let is_kept = matches!(self.kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Opencode);
+        if !is_kept || self.id.starts_with(UNNAMED) {
+            return Some(Unseen::NotKept(self.kind));
+        }
+        (self.kind == AgentKind::Claude && self.conversation.is_none()).then_some(Unseen::NoConversation)
+    }
+
+    /// Whether what its tools have answered is written down, too.
+    pub fn keeps_answers(&self) -> bool {
+        self.kind != AgentKind::Grok
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Completed,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entry {
+    /// Its task, or something it was told later.
+    Asked(String),
+    Said(String),
+    Thought(String),
+    Called {
+        /// The answer has the same one.
+        call: Option<String>,
+        /// None for a command.
+        tool: Option<String>,
+        what: String,
+    },
+    Answered {
+        call: Option<String>,
+        text: String,
+        has_failed: bool,
+    },
+    Changed {
+        path: String,
+        /// Each begins with `+`, `-`, or a space, and `@@` where others are left out.
+        lines: Vec<String>,
+    },
+    /// The conversation was too long and was summarized.
+    Summed,
+    /// What came before is not shown.
+    LeftOut,
+    /// It is done for now. Anything that follows means that it goes on.
+    Over(Ending),
+}
+
+/// How far somebody has read. Whoever reads on gives back what they got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// Which file or database it is.
+    pub source: u64,
+    /// So much of it was read.
+    pub at: u64,
+    /// What was there just before, or how much of what follows was told already.
+    pub mark: u64,
+}
+
+/// A part of what a subagent has written down.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Story {
+    pub entries: Vec<Entry>,
+    /// None while nothing was found.
+    pub place: Option<Place>,
+    /// Something else is there now, so what was read before does not count any more.
+    pub is_anew: bool,
+    /// There is more to read right now.
+    pub has_more: bool,
+    /// What its agent has noted about its end. Only when somebody asked for it.
+    pub ending: Option<Ending>,
+}
+
+fn words(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| shortened(text, LONGEST_WORDS))
+}
+
+fn said(text: &str) -> Option<Entry> {
+    words(text).map(Entry::Said)
+}
+
+fn thought(text: &str) -> Option<Entry> {
+    words(text).map(Entry::Thought)
+}
+
+fn asked(text: &str) -> Option<Entry> {
+    if is_injected(text) {
+        return None;
+    }
+    words(typed(text)).map(Entry::Asked)
+}
+
+fn answered(call: Option<&str>, text: &str, has_failed: bool) -> Entry {
+    Entry::Answered {
+        call: call.map(str::to_owned),
+        text: shortened(text.trim_matches(['\n', '\r']), LONGEST_ANSWER),
+        has_failed,
+    }
+}
+
+/// A command is a text or a list of words.
+fn command(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return Some(text.to_owned());
+    }
+    let words: Vec<_> = value.as_array()?.iter().filter_map(Value::as_str).collect();
+    // What a shell is told to run is what matters.
+    let is_shell = words.len() == 3 && matches!(words[1], "-c" | "-lc" | "-ic" | "-ilc");
+    (!words.is_empty()).then(|| if is_shell { words[2].to_owned() } else { words.join(" ") })
+}
+
+fn called(call: Option<&str>, name: &str, input: &Value) -> Entry {
+    // Codex and Grok write it as text.
+    let read = input.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let input = read.as_ref().unwrap_or(input);
+    let call = call.map(str::to_owned);
+    if let Some(command) = ["command", "cmd"].iter().find_map(|key| command(input.get(key)?)) {
+        return Entry::Called { call, tool: None, what: shortened(command.trim(), LONGEST_CALL) };
+    }
+    const TELLING: [&str; 12] = [
+        "file_path",
+        "filePath",
+        "path",
+        "target_file",
+        "notebook_path",
+        "pattern",
+        "query",
+        "url",
+        "description",
+        "message",
+        "name",
+        "prompt",
+    ];
+    let telling = TELLING.iter().find_map(|key| text(input, &format!("/{key}")));
+    let place = text(input, "/path").filter(|_| text(input, "/pattern").is_some());
+    let what = match (text(input, "/pattern"), place, telling) {
+        (Some(pattern), Some(place), _) => format!("{pattern} {place}"),
+        (_, _, Some(telling)) => telling.to_owned(),
+        _ => match input {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            Value::Object(fields) if fields.is_empty() => String::new(),
+            other => other.to_string(),
+        },
+    };
+    Entry::Called { call, tool: Some(name.to_owned()), what: shortened(what.trim(), LONGEST_CALL) }
+}
+
+/// A list of hunks as Claude Code and others write it.
+fn hunks(path: Option<&str>, hunks: &Value) -> Option<Entry> {
+    let mut lines = Vec::new();
+    for hunk in hunks.as_array()?.iter().take(MOST_HUNKS) {
+        let own = hunk.get("lines").and_then(Value::as_array)?;
+        lines.push(format!("@@ {} @@", hunk.get("newStart").and_then(Value::as_u64).unwrap_or_default()));
+        lines.extend(own.iter().take(MOST_LINES).filter_map(Value::as_str).map(str::to_owned));
+    }
+    (!lines.is_empty()).then(|| Entry::Changed { path: path.unwrap_or_default().to_owned(), lines })
+}
+
+fn cut(mut lines: Vec<String>) -> Vec<String> {
+    if lines.len() > MOST_LINES {
+        lines.truncate(MOST_LINES);
+        lines.push("@@".to_owned());
+    }
+    lines
+}
+
+/// The lines of a file that is new, or that is gone.
+fn all_lines(sign: char, content: &str) -> Vec<String> {
+    cut(content.lines().take(MOST_LINES + 1).map(|line| format!("{sign}{line}")).collect())
+}
+
+/// A patch as git writes it, without what comes before its first hunk.
+fn unified(patch: &str) -> Vec<String> {
+    let lines = patch.lines().skip_while(|line| !line.starts_with("@@"));
+    cut(lines.take(MOST_LINES + 1).map(str::to_owned).collect())
+}
+
+/// What `apply_patch` gets.
+fn begin_patch(patch: &str) -> Vec<Entry> {
+    let mut files: Vec<(String, Vec<String>)> = Vec::new();
+    for line in patch.lines() {
+        let begins = ["*** Update File: ", "*** Add File: ", "*** Delete File: "];
+        if let Some(path) = begins.iter().find_map(|begin| line.strip_prefix(begin)) {
+            files.push((path.trim().to_owned(), Vec::new()));
+        } else if let (false, Some((_, lines))) = (line.starts_with("*** "), files.last_mut()) {
+            lines.push(line.to_owned());
+        }
+    }
+    files.into_iter().take(MOST_HUNKS).map(|(path, lines)| Entry::Changed { path, lines: cut(lines) }).collect()
+}
+
+/// Reads the records of one subagent. Each means the same, whatever was read before it, so that anybody can begin anywhere.
+#[derive(Debug, Clone, Copy)]
+pub struct Teller {
+    kind: AgentKind,
+    /// Codex has written its records in two ways. The first one of a file tells which.
+    is_paginated: bool,
+}
+
+impl Teller {
+    /// `first` is the record at the beginning of the file.
+    pub fn new(kind: AgentKind, first: Option<&Value>) -> Self {
+        let mode = first.and_then(|first| text(first, "/payload/history_mode"));
+        Self { kind, is_paginated: mode == Some("paginated") }
+    }
+
+    /// Records that nobody knows are left out: agents add new ones all the time.
+    pub fn read(&self, record: &Value) -> Vec<Entry> {
+        match self.kind {
+            AgentKind::Claude => claude(record),
+            AgentKind::Codex => self.codex(record),
+            AgentKind::Grok => grok(record),
+            _ => Vec::new(),
+        }
+    }
+
+    fn codex(&self, record: &Value) -> Vec<Entry> {
+        let Some(payload) = record.get("payload") else { return Vec::new() };
+        let call = text(payload, "/call_id");
+        let one = |entry: Option<Entry>| entry.into_iter().collect();
+        match (text(record, "/type").unwrap_or_default(), text(payload, "/type").unwrap_or_default()) {
+            ("event_msg", "task_complete") => vec![Entry::Over(Ending::Completed)],
+            ("event_msg", "turn_aborted") => vec![Entry::Over(Ending::Stopped)],
+            ("event_msg" | "compacted", "context_compacted") => vec![Entry::Summed],
+            ("event_msg", "item_completed") if self.is_paginated => codex_item(&payload["item"]),
+            ("event_msg", "user_message") if !self.is_paginated => one(text(payload, "/message").and_then(asked)),
+            ("event_msg", "agent_message") if !self.is_paginated => one(text(payload, "/message").and_then(said)),
+            // Its task, and what other agents tell it.
+            ("response_item", "agent_message") => one(asked(&blocks(payload.get("content"), &["text", "input_text"]))),
+            ("response_item", "reasoning") if !self.is_paginated => {
+                one(thought(&blocks(payload.get("summary"), &["summary_text", "text"])))
+            }
+            ("response_item", "custom_tool_call" | "function_call")
+                if text(payload, "/name") == Some("apply_patch") && !self.is_paginated =>
+            {
+                let input = payload.get("input").or_else(|| payload.get("arguments")).unwrap_or(&Value::Null);
+                let read = input.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+                let patch = read.as_ref().and_then(|read| text(read, "/input")).or_else(|| input.as_str());
+                begin_patch(patch.unwrap_or_default())
+            }
+            // With pages, whatever that runs has an item of its own, which also tells how it went.
+            ("response_item", "custom_tool_call" | "custom_tool_call_output") if self.is_paginated => Vec::new(),
+            ("response_item", "function_call" | "custom_tool_call" | "local_shell_call") => {
+                let input = ["arguments", "input", "action"].iter().find_map(|key| payload.get(key));
+                let name = text(payload, "/name").unwrap_or("shell");
+                vec![called(call, name, input.unwrap_or(&Value::Null))]
+            }
+            ("response_item", "function_call_output" | "custom_tool_call_output") => {
+                vec![codex_answer(call, payload.get("output").unwrap_or(&Value::Null))]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The output is a text, a list of texts, or a text that holds both the output and how it ended.
+fn codex_answer(call: Option<&str>, output: &Value) -> Entry {
+    let read = output.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).filter(Value::is_object);
+    let whole = read.as_ref().unwrap_or(output);
+    let inner = whole.get("content").or_else(|| whole.get("output"));
+    let words = match inner {
+        Some(inner) => blocks(Some(inner), &["text", "input_text", "output_text"]),
+        None if whole.is_object() => whole.to_string(),
+        None => blocks(Some(whole), &["text", "input_text", "output_text"]),
+    };
+    let code = whole.pointer("/metadata/exit_code").and_then(Value::as_i64);
+    let has_failed = whole.get("success") == Some(&Value::Bool(false)) || code.is_some_and(|code| code != 0);
+    answered(call, &words, has_failed)
+}
+
+fn codex_item(item: &Value) -> Vec<Entry> {
+    let words = || blocks(item.get("content"), &["text", "Text", "input_text", "output_text"]);
+    let id = text(item, "/id");
+    match text(item, "/type").unwrap_or_default() {
+        "UserMessage" => asked(&words()).into_iter().collect(),
+        "AgentMessage" => said(&words()).into_iter().collect(),
+        "Reasoning" => {
+            let summary = item.get("summary_text").and_then(Value::as_array).into_iter().flatten();
+            let summary: Vec<_> = summary.filter_map(Value::as_str).collect();
+            thought(&summary.join("\n")).into_iter().collect()
+        }
+        "ContextCompaction" => vec![Entry::Summed],
+        "CommandExecution" => {
+            let code = item.get("exit_code").and_then(Value::as_i64);
+            let has_failed = code.is_some_and(|code| code != 0) || text(item, "/status") == Some("failed");
+            let output = text(item, "/aggregated_output").unwrap_or_default();
+            vec![called(id, "shell", item), answered(id, output, has_failed)]
+        }
+        "FileChange" => {
+            let changes = item.get("changes").and_then(Value::as_object).into_iter().flatten();
+            let change = |(path, change): (&String, &Value)| {
+                let content = text(change, "/content").unwrap_or_default();
+                let lines = match text(change, "/type") {
+                    Some("add") => all_lines('+', content),
+                    Some("delete") => all_lines('-', content),
+                    _ => unified(text(change, "/unified_diff").unwrap_or_default()),
+                };
+                Entry::Changed { path: path.clone(), lines }
+            };
+            changes.take(MOST_HUNKS).map(change).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// With this tool a subagent gives its last words to its agent, and then it is over. What the tool answers comes after that.
+const HAND_BACK: &str = "SubagentHandback";
+
+fn claude(record: &Value) -> Vec<Entry> {
+    let message = &record["message"];
+    let content = message.get("content");
+    let is = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
+    match text(record, "/type").unwrap_or_default() {
+        "system" if text(record, "/subtype") == Some("compact_boundary") => vec![Entry::Summed],
+        "user" => {
+            let is_interrupted = text(record, "/interruptedMessageId").is_some()
+                || blocks(content, &["text"]).trim_start().starts_with("[Request interrupted");
+            if is_interrupted {
+                return vec![Entry::Over(Ending::Stopped)];
+            }
+            let parts = content.and_then(Value::as_array);
+            let results = parts.into_iter().flatten().filter(|part| part["type"] == "tool_result");
+            let results: Vec<_> = results.collect();
+            if results.is_empty() {
+                let is_own = is("isMeta") || is("isSynthetic") || is("isCompactSummary");
+                let words = blocks(content.filter(|_| !is_own), &["text"]);
+                return asked(&words).into_iter().collect();
+            }
+            claude_answers(&results, &record["toolUseResult"])
+        }
+        "attachment" => {
+            let attachment = &record["attachment"];
+            let is_prompt = attachment["type"] == "queued_command" && attachment["commandMode"] == "prompt";
+            asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
+        }
+        "assistant" => {
+            let has_failed = is("isApiErrorMessage");
+            let part = |part: &Value| match text(part, "/type").unwrap_or_default() {
+                "text" => text(part, "/text").and_then(said),
+                "thinking" => text(part, "/thinking").and_then(thought),
+                "tool_use" if text(part, "/name") == Some(HAND_BACK) => text(part, "/input/message").and_then(said),
+                "tool_use" | "server_tool_use" => {
+                    Some(called(text(part, "/id"), text(part, "/name").unwrap_or("tool"), &part["input"]))
+                }
+                _ => None,
+            };
+            let mut entries: Vec<_> = match content {
+                Some(Value::String(words)) => said(words).into_iter().collect(),
+                _ => content.and_then(Value::as_array).into_iter().flatten().filter_map(part).collect(),
+            };
+            let is_last = matches!(text(message, "/stop_reason"), Some("end_turn" | "stop_sequence" | "max_tokens"));
+            let parts = content.and_then(Value::as_array).into_iter().flatten();
+            let is_handed_back = parts.filter_map(|part| text(part, "/name")).any(|name| name == HAND_BACK);
+            if has_failed {
+                entries.push(Entry::Over(Ending::Failed));
+            } else if is_handed_back || is_last && !entries.iter().any(|entry| matches!(entry, Entry::Thought(_))) {
+                // Each part of an answer is a record of its own, and all of them say how it ended.
+                entries.push(Entry::Over(Ending::Completed));
+            }
+            entries
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `result` is what the program itself knows about the only one of them.
+fn claude_answers(results: &[&Value], result: &Value) -> Vec<Entry> {
+    let path = text(result, "/filePath");
+    let changed = match result.get("structuredPatch").and_then(|patch| hunks(path, patch)) {
+        None if text(result, "/type") == Some("create") => {
+            let lines = all_lines('+', text(result, "/content").unwrap_or_default());
+            path.map(|path| Entry::Changed { path: path.to_owned(), lines })
+        }
+        changed => changed,
+    };
+    let by_command = result.pointer("/bashEditDiff/files").and_then(Value::as_array).into_iter().flatten();
+    let by_command = by_command.filter_map(|file| hunks(text(file, "/filePath"), file.get("hunks")?));
+    let mut entries = Vec::new();
+    for part in results {
+        let call = text(part, "/tool_use_id");
+        let has_failed = part.get("is_error").and_then(Value::as_bool) == Some(true);
+        // That a file was changed is all it says otherwise.
+        if changed.is_none() || has_failed {
+            entries.push(answered(call, &blocks(part.get("content"), &["text"]), has_failed));
+        }
+    }
+    entries.extend(changed);
+    entries.extend(by_command);
+    entries
+}
+
+/// Grok, also as `cursor-agent`. It writes down what it does, but not what comes back.
+fn grok(record: &Value) -> Vec<Entry> {
+    let message = record.get("message").unwrap_or(record);
+    let content = message.get("content");
+    match text(record, "/type").or_else(|| text(record, "/role")).unwrap_or_default() {
+        "turn_ended" => {
+            let ending = match text(record, "/status") {
+                Some("success") => Ending::Completed,
+                Some("aborted") => Ending::Stopped,
+                Some("error") => Ending::Failed,
+                _ => return Vec::new(),
+            };
+            vec![Entry::Over(ending)]
+        }
+        "user" if text(record, "/synthetic_reason").is_none() => {
+            asked(&blocks(content, &["text"])).into_iter().collect()
+        }
+        "reasoning" => {
+            let words = blocks(record.get("text").or_else(|| record.get("summary")), &["text", "summary_text"]);
+            thought(&words).into_iter().collect()
+        }
+        "assistant" => {
+            let part = |part: &Value| match text(part, "/type").unwrap_or_default() {
+                "text" => text(part, "/text").and_then(said),
+                "tool_use" => Some(called(text(part, "/id"), text(part, "/name").unwrap_or("tool"), &part["input"])),
+                _ => None,
+            };
+            let calls = message.get("tool_calls").and_then(Value::as_array).into_iter().flatten();
+            let calls = calls.map(|call| {
+                let input = ["arguments", "input", "args"].iter().find_map(|key| call.get(key));
+                called(text(call, "/id"), text(call, "/name").unwrap_or("tool"), input.unwrap_or(&Value::Null))
+            });
+            let words: Vec<_> = match content {
+                Some(Value::String(words)) => said(words).into_iter().collect(),
+                _ => content.and_then(Value::as_array).into_iter().flatten().filter_map(part).collect(),
+            };
+            words.into_iter().chain(calls).collect()
+        }
+        "tool_result" => {
+            let has_failed = record.get("is_error").or_else(|| record.get("isError")) == Some(&Value::Bool(true));
+            let output = ["content", "output", "result"].iter().find_map(|key| record.get(key));
+            vec![answered(text(record, "/tool_call_id"), &blocks(output, &["text"]), has_failed)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What OpenCode keeps about one message, and the parts of it, in their order. It is written anew while the message grows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Message {
+    /// `user`, `assistant`, or what else there is.
+    pub kind: String,
+    pub data: Value,
+    pub parts: Vec<Value>,
+}
+
+impl Message {
+    /// What will not change any more, and whether that is all. `is_last` when none follows it yet.
+    ///
+    /// Something new is only ever added at the end, so that whoever has read some of it knows where to go on.
+    pub fn told(&self, is_last: bool) -> (Vec<Vec<Entry>>, bool) {
+        let data = &self.data;
+        let is_over = !is_last || self.kind != "assistant" || data.pointer("/time/completed").is_some();
+        let mut told = Vec::new();
+        for (at, part) in self.parts.iter().enumerate() {
+            let is_settled = is_over || at + 1 < self.parts.len();
+            let (steps, is_whole) = opencode_part(&self.kind, part, is_settled);
+            told.extend(steps);
+            if !is_whole {
+                return (told, false);
+            }
+        }
+        if !is_over {
+            return (told, false);
+        }
+        told.extend(self.closing());
+        (told, true)
+    }
+
+    fn closing(&self) -> Option<Vec<Entry>> {
+        let data = &self.data;
+        let over = |ending| Some(vec![Entry::Over(ending)]);
+        match self.kind.as_str() {
+            "user" if self.parts.is_empty() => text(data, "/text").and_then(asked).map(|entry| vec![entry]),
+            "compaction" => Some(vec![Entry::Summed]),
+            "idle" => match text(data, "/outcome") {
+                Some("succeeded") => over(Ending::Completed),
+                Some("interrupted") => over(Ending::Stopped),
+                Some("failed") => over(Ending::Failed),
+                _ => None,
+            },
+            "assistant" if data.get("error").is_some_and(|error| !error.is_null()) => {
+                let is_stopped = text(data, "/error/name") == Some("MessageAbortedError");
+                let why = text(data, "/error/message").or_else(|| text(data, "/error/data/message"));
+                let ending = if is_stopped { Ending::Stopped } else { Ending::Failed };
+                Some(why.and_then(said).into_iter().chain([Entry::Over(ending)]).collect())
+            }
+            "assistant" if text(data, "/finish") == Some("stop") => over(Ending::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// The steps of a part that are known, and whether there will be no others.
+fn opencode_part(kind: &str, part: &Value, is_settled: bool) -> (Vec<Vec<Entry>>, bool) {
+    let words = text(part, "/text").unwrap_or_default();
+    let one = |entry: Option<Entry>| (entry.into_iter().map(|entry| vec![entry]).collect(), true);
+    match text(part, "/type").unwrap_or_default() {
+        "text" | "reasoning" if !is_settled && part.pointer("/time/completed").is_none() => (Vec::new(), false),
+        // What it adds to a prompt by itself is marked.
+        "text" if part.get("synthetic") == Some(&Value::Bool(true)) => (Vec::new(), true),
+        "text" if kind == "user" => one(asked(words)),
+        "text" => one(said(words)),
+        "reasoning" => one(thought(words)),
+        "tool" => {
+            let state = &part["state"];
+            let status = text(state, "/status").unwrap_or_default();
+            let is_done = matches!(status, "completed" | "error");
+            if !is_done && status != "running" {
+                // A message that is over starts nothing any more.
+                return (Vec::new(), is_settled && status != "streaming" && status != "pending");
+            }
+            let id = text(part, "/callID").or_else(|| text(part, "/id"));
+            let name = text(part, "/name").or_else(|| text(part, "/tool")).unwrap_or("tool");
+            let call = vec![called(id, name, &state["input"])];
+            if !is_done {
+                return (vec![call], false);
+            }
+            (vec![call, opencode_answer(id, state, status == "error")], true)
+        }
+        _ => (Vec::new(), true),
+    }
+}
+
+fn opencode_answer(call: Option<&str>, state: &Value, has_failed: bool) -> Vec<Entry> {
+    if has_failed {
+        let why = text(state, "/error/message").or_else(|| text(state, "/error")).unwrap_or_default();
+        return vec![answered(call, why, true)];
+    }
+    let input = &state["input"];
+    let path = ["/filePath", "/path"].iter().find_map(|key| text(input, key));
+    let diff = text(state, "/metadata/diff").map(unified).filter(|lines| !lines.is_empty());
+    // Newer ones keep only what was replaced.
+    let replaced = || {
+        let (old, new) = (text(input, "/oldString").unwrap_or_default(), text(input, "/newString")?);
+        Some([all_lines('-', old), all_lines('+', new)].concat())
+    };
+    if let (Some(path), Some(lines)) = (path, diff.or_else(replaced)) {
+        return vec![Entry::Changed { path: path.to_owned(), lines }];
+    }
+    let output = state.get("content").or_else(|| state.get("output"));
+    let code = ["/metadata/exit", "/metadata/exitCode"].iter().find_map(|key| state.pointer(key)?.as_i64());
+    vec![answered(call, &blocks(output, &["text"]), code.is_some_and(|code| code != 0))]
+}
+
+/// How a subagent of Claude Code ended, when this record of the conversation that started it says so.
+pub fn verdict(record: &Value, id: &str) -> Option<Ending> {
+    let ending = |status: &str| match status {
+        "completed" => Some(Ending::Completed),
+        "failed" => Some(Ending::Failed),
+        "killed" | "stopped" => Some(Ending::Stopped),
+        _ => None,
+    };
+    let result = &record["toolUseResult"];
+    if text(result, "/agentId") == Some(id) {
+        return ending(text(result, "/status")?);
+    }
+    // The notice waits in a queue first.
+    let places = ["/message/content", "/attachment/prompt", "/content"];
+    let content = places.iter().find_map(|place| record.pointer(place));
+    let words = blocks(content, &["text"]);
+    let note = words.trim_start().strip_prefix("<task-notification>")?;
+    // A summary can quote anything.
+    let head = note.split("<summary>").next().unwrap_or_default();
+    let field = |name: &str| {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        Some(head.split_once(&open)?.1.split_once(&close)?.0.trim())
+    };
+    if field("task-id") == Some(id) { ending(field("status")?) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use serde_json::json;
+
+    use super::*;
+
+    fn told(kind: AgentKind, records: &[Value]) -> Vec<Entry> {
+        let teller = Teller::new(kind, records.first());
+        records.iter().flat_map(|record| teller.read(record)).collect()
+    }
+
+    fn command(call: &str, what: &str) -> Entry {
+        Entry::Called { call: Some(call.into()), tool: None, what: what.into() }
+    }
+
+    fn answer(call: &str, text: &str, has_failed: bool) -> Entry {
+        Entry::Answered { call: Some(call.into()), text: text.into(), has_failed }
+    }
+
+    fn changed(path: &str, lines: &[&str]) -> Entry {
+        Entry::Changed { path: path.into(), lines: lines.iter().map(|line| (*line).to_owned()).collect() }
+    }
+
+    fn asked(text: &str) -> Entry {
+        Entry::Asked(text.into())
+    }
+
+    fn said(text: &str) -> Entry {
+        Entry::Said(text.into())
+    }
+
+    fn use_of(tool: &str, input: &Value) -> Value {
+        json!({"type": "assistant", "isSidechain": true, "message": {"stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t1", "name": tool, "input": input}]}})
+    }
+
+    fn result(content: &Value, is_error: bool, known: &Value) -> Value {
+        json!({"type": "user", "isSidechain": true, "toolUseResult": known, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": content}]}})
+    }
+
+    #[test]
+    fn given_subagent_of_claude_when_reading_then_its_task_words_commands_and_end_are_told() {
+        // Given
+        let records = [
+            json!({"type": "user", "isSidechain": true, "agentId": "a1", "message": {"role": "user", "content": "Find the redirect"}}),
+            json!({"type": "attachment", "attachment": {"type": "environment"}}),
+            json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "Hm."}]}}),
+            json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "text", "text": "I look."}]}}),
+            use_of("Bash", &json!({"command": "rg redirect", "description": "Look"})),
+            result(&json!("src/a.ts"), false, &json!({"stdout": "src/a.ts"})),
+            json!({"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "It is in a.ts."}]}}),
+        ];
+
+        // When
+        let entries = told(AgentKind::Claude, &records);
+
+        // Then
+        let expected = [
+            asked("Find the redirect"),
+            Entry::Thought("Hm.".into()),
+            said("I look."),
+            command("t1", "rg redirect"),
+            answer("t1", "src/a.ts", false),
+            said("It is in a.ts."),
+            Entry::Over(Ending::Completed),
+        ];
+        assert_eq!(entries, expected);
+    }
+
+    #[rstest]
+    #[case::replaced(
+        json!({"filePath": "/w/a.rs", "structuredPatch": [{"oldStart": 3, "newStart": 4, "lines": [" a", "-b", "+c"]}]}),
+        &["@@ 4 @@", " a", "-b", "+c"])]
+    #[case::new(
+        json!({"type": "create", "filePath": "/w/a.rs", "content": "a\nb\n", "structuredPatch": []}), &["+a", "+b"])]
+    fn given_file_changed_by_claude_when_reading_then_its_lines_are_told_and_not_that_it_worked(
+        #[case] known: Value,
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let record = result(&json!("The file has been updated."), false, &known);
+
+        // When
+        let entries = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(entries, [changed("/w/a.rs", expected)]);
+    }
+
+    #[test]
+    fn given_command_of_claude_that_changed_files_when_reading_then_both_are_told() {
+        // Given
+        let files = json!([{"filePath": "/w/a.rs", "hunks": [{"newStart": 1, "lines": ["+c"]}]}]);
+        let record = result(&json!("done"), false, &json!({"stdout": "done", "bashEditDiff": {"files": files}}));
+
+        // When
+        let entries = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(entries, [answer("t1", "done", false), changed("/w/a.rs", &["@@ 1 @@", "+c"])]);
+    }
+
+    #[rstest]
+    #[case::interrupted(
+        json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}}),
+        &[Entry::Over(Ending::Stopped)])]
+    #[case::error_of_the_service(
+        json!({"type": "assistant", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "Overloaded"}]}}),
+        &[Entry::Said("Overloaded".into()), Entry::Over(Ending::Failed)])]
+    #[case::thought_before_the_last_words(
+        json!({"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": "So."}]}}),
+        &[Entry::Thought("So.".into())])]
+    #[case::handed_back(
+        json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t1", "name": "SubagentHandback", "input": {"message": "It is in a.ts."}}]}}),
+        &[Entry::Said("It is in a.ts.".into()), Entry::Over(Ending::Completed)])]
+    #[case::summarized(json!({"type": "system", "subtype": "compact_boundary"}), &[Entry::Summed])]
+    #[case::written_by_the_program(
+        json!({"type": "user", "isMeta": true, "message": {"content": "remember"}}), &[])]
+    #[case::unknown(json!({"type": "from-tomorrow", "message": {"content": "x"}}), &[])]
+    fn given_record_of_claude_when_reading_then_it_is_told_what_it_means(
+        #[case] record: Value,
+        #[case] expected: &[Entry],
+    ) {
+        // Given
+        let records = [record];
+
+        // When
+        let entries = told(AgentKind::Claude, &records);
+
+        // Then
+        assert_eq!(entries, expected);
+    }
+
+    #[rstest]
+    #[case::file("Read", json!({"file_path": "/w/a.rs", "limit": 5}), "/w/a.rs")]
+    #[case::search("Grep", json!({"pattern": "redirect", "path": "/w"}), "redirect /w")]
+    #[case::other_subagent("Agent", json!({"description": "Look around", "prompt": "secret"}), "Look around")]
+    #[case::unknown("Odd", json!({"depth": 3}), r#"{"depth":3}"#)]
+    #[case::nothing("List", json!({}), "")]
+    fn given_tool_when_reading_then_what_tells_most_about_it_is_told(
+        #[case] tool: &str,
+        #[case] input: Value,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let record = use_of(tool, &input);
+
+        // When
+        let entries = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(
+            entries,
+            [Entry::Called { call: Some("t1".into()), tool: Some(tool.into()), what: expected.into() }]
+        );
+    }
+
+    #[test]
+    fn given_long_output_when_reading_then_its_middle_is_left_out() {
+        // Given
+        let output = format!("begin{}end", "x".repeat(50_000));
+
+        // When
+        let entries = told(AgentKind::Claude, &[result(&json!(output), false, &json!({}))]);
+
+        // Then
+        let Entry::Answered { text, .. } = &entries[0] else { panic!("no answer") };
+        assert!(text.starts_with("beginx") && text.ends_with("xend") && text.contains("[...]"));
+        assert!(text.len() < 4100, "{}", text.len());
+    }
+
+    /// Codex as it writes today, with the task as a message of another agent.
+    #[test]
+    fn given_subagent_of_codex_with_pages_when_reading_then_nothing_is_told_twice() {
+        // Given
+        let item = |item: Value| json!({"type": "event_msg", "payload": {"type": "item_completed", "item": item}});
+        let response = |payload: Value| json!({"type": "response_item", "payload": payload});
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "c1", "history_mode": "paginated"}}),
+            response(
+                json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "rules"}]}),
+            ),
+            response(
+                json!({"type": "agent_message", "author": "/root", "content": [{"type": "input_text", "text": "Find it"}]}),
+            ),
+            response(json!({"type": "custom_tool_call", "name": "exec", "call_id": "x", "input": "run()"})),
+            item(
+                json!({"type": "CommandExecution", "id": "e1", "command": ["/bin/zsh", "-lc", "rg it"], "exit_code": 1,
+                "aggregated_output": "nothing\n", "status": "failed"}),
+            ),
+            response(
+                json!({"type": "custom_tool_call_output", "call_id": "x", "output": [{"type": "input_text", "text": "nothing"}]}),
+            ),
+            item(json!({"type": "FileChange", "id": "f1", "changes": {
+                "a.rs": {"type": "update", "unified_diff": "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"}}})),
+            response(
+                json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}),
+            ),
+            item(json!({"type": "AgentMessage", "id": "m1", "content": [{"type": "Text", "text": "Done."}]})),
+            json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Done."}}),
+        ];
+
+        // When
+        let entries = told(AgentKind::Codex, &records);
+
+        // Then
+        let expected = [
+            asked("Find it"),
+            command("e1", "rg it"),
+            answer("e1", "nothing", true),
+            changed("a.rs", &["@@ -1 +1 @@", "-x", "+y"]),
+            said("Done."),
+            Entry::Over(Ending::Completed),
+        ];
+        assert_eq!(entries, expected);
+    }
+
+    #[test]
+    fn given_subagent_of_an_older_codex_when_reading_then_its_calls_and_patches_are_told() {
+        // Given
+        let response = |payload: Value| json!({"type": "response_item", "payload": payload});
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-x\n+y\n*** Add File: b.rs\n+z\n*** End Patch";
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "c1"}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Find it"}}),
+            response(
+                json!({"type": "function_call", "name": "shell", "call_id": "e1", "arguments": "{\"command\":[\"bash\",\"-lc\",\"rg it\"]}"}),
+            ),
+            response(
+                json!({"type": "function_call_output", "call_id": "e1", "output": "{\"output\":\"a.rs\",\"metadata\":{\"exit_code\":0}}"}),
+            ),
+            response(json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "p1", "input": patch})),
+            json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}),
+        ];
+
+        // When
+        let entries = told(AgentKind::Codex, &records);
+
+        // Then
+        let expected = [
+            asked("Find it"),
+            command("e1", "rg it"),
+            answer("e1", "a.rs", false),
+            changed("a.rs", &["@@", "-x", "+y"]),
+            changed("b.rs", &["+z"]),
+            Entry::Over(Ending::Stopped),
+        ];
+        assert_eq!(entries, expected);
+    }
+
+    #[test]
+    fn given_subagent_of_grok_when_reading_then_what_it_did_and_how_it_ended_is_told() {
+        // Given
+        let records = [
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nFind it\n</user_query>"}]}}),
+            json!({"role": "assistant", "message": {"content": [
+                {"type": "text", "text": "I look."}, {"type": "tool_use", "name": "Shell", "input": {"command": "rg it"}}]}}),
+            json!({"type": "turn_ended", "status": "error"}),
+        ];
+
+        // When
+        let entries = told(AgentKind::Grok, &records);
+
+        // Then
+        let call = Entry::Called { call: None, tool: None, what: "rg it".into() };
+        assert_eq!(entries, [asked("Find it"), said("I look."), call, Entry::Over(Ending::Failed)]);
+    }
+
+    fn of_assistant(data: Value, parts: &[Value]) -> Message {
+        Message { kind: "assistant".into(), data, parts: parts.to_vec() }
+    }
+
+    fn shell(status: &str) -> Value {
+        json!({"type": "tool", "id": "s1", "name": "shell", "state": {"status": status, "input": {"command": "rg it"},
+            "content": [{"type": "text", "text": "a.rs"}]}})
+    }
+
+    /// Whoever has read some steps goes on after them, so none may change or come before another one later.
+    #[test]
+    fn given_message_of_opencode_that_grows_when_reading_it_again_then_steps_are_only_added() {
+        // Given
+        let text = json!({"type": "text", "text": "I look."});
+        let (pending, running, done) = (shell("pending"), shell("running"), shell("completed"));
+        let grows = [
+            (json!({"time": {}}), vec![text.clone()]),
+            (json!({"time": {}}), vec![text.clone(), pending]),
+            (json!({"time": {}}), vec![text.clone(), running]),
+            (json!({"time": {}}), vec![text.clone(), done.clone()]),
+            (json!({"time": {"completed": 5}, "finish": "tool-calls"}), vec![text, done]),
+        ];
+
+        // When
+        let told = grows.map(|(data, parts)| of_assistant(data, &parts).told(true));
+
+        // Then
+        let (words, call) = (vec![said("I look.")], vec![command("s1", "rg it")]);
+        let all = vec![words.clone(), call.clone(), vec![answer("s1", "a.rs", false)]];
+        let expected = [
+            (vec![], false),
+            (vec![words.clone()], false),
+            (vec![words, call], false),
+            (all.clone(), false),
+            (all, true),
+        ];
+        assert_eq!(told, expected);
+    }
+
+    #[rstest]
+    #[case::succeeded("succeeded", Ending::Completed)]
+    #[case::interrupted("interrupted", Ending::Stopped)]
+    #[case::failed("failed", Ending::Failed)]
+    fn given_opencode_that_rests_when_reading_then_it_is_told_how_it_ended(
+        #[case] outcome: &str,
+        #[case] expected: Ending,
+    ) {
+        // Given
+        let message = Message { kind: "idle".into(), data: json!({"outcome": outcome}), parts: vec![] };
+
+        // When
+        let told = message.told(true);
+
+        // Then
+        assert_eq!(told, (vec![vec![Entry::Over(expected)]], true));
+    }
+
+    #[test]
+    fn given_edit_of_opencode_when_reading_then_the_lines_are_told() {
+        // Given
+        let input = json!({"path": "a.rs", "oldString": "x", "newString": "y\nz"});
+        let edit =
+            json!({"type": "tool", "id": "s1", "name": "edit", "state": {"status": "completed", "input": input}});
+
+        // When
+        let (told, _) = of_assistant(json!({"time": {"completed": 1}}), &[edit]).told(true);
+
+        // Then
+        assert_eq!(told[1], [changed("a.rs", &["-x", "+y", "+z"])]);
+    }
+
+    fn note(text: &str) -> Value {
+        json!({"type": "user", "message": {"content": [{"type": "text", "text": text}]}})
+    }
+
+    #[rstest]
+    #[case::stopped(
+        note("<task-notification>\n<task-id>a1</task-id>\n<status>killed</status>\n<summary>x</summary>"),
+        Some(Ending::Stopped)
+    )]
+    #[case::waited_for(json!({"toolUseResult": {"agentId": "a1", "status": "completed"}}), Some(Ending::Completed))]
+    #[case::waiting_in_the_queue(
+        json!({"type": "queue-operation", "operation": "enqueue",
+            "content": "<task-notification><task-id>a1</task-id><status>failed</status>"}), Some(Ending::Failed))]
+    #[case::only_begun(json!({"toolUseResult": {"agentId": "a1", "status": "async_launched"}}), None)]
+    #[case::another_one(note("<task-notification><task-id>a12</task-id><status>failed</status>"), None)]
+    #[case::quoted_in_a_summary(
+        note("<task-notification><task-id>a1</task-id><summary><status>failed</status></summary>"),
+        None
+    )]
+    #[case::quoted_by_the_user(note("see <task-notification><task-id>a1</task-id><status>failed</status>"), None)]
+    fn given_note_of_an_agent_when_looking_for_an_end_then_only_that_of_the_subagent_counts(
+        #[case] record: Value,
+        #[case] expected: Option<Ending>,
+    ) {
+        // Given
+        let id = "a1";
+
+        // When
+        let ending = verdict(&record, id);
+
+        // Then
+        assert_eq!(ending, expected);
+    }
+
+    #[rstest]
+    #[case::claude(AgentKind::Claude, "a1", Some("c1"), None)]
+    #[case::claude_without_a_conversation(AgentKind::Claude, "a1", None, Some(Unseen::NoConversation))]
+    #[case::codex(AgentKind::Codex, "t1", None, None)]
+    #[case::grok(AgentKind::Grok, "a1", Some("c1"), None)]
+    #[case::opencode(AgentKind::Opencode, "ses_2", None, None)]
+    #[case::copilot(AgentKind::Copilot, "nr:1", Some("c1"), Some(Unseen::NotKept(AgentKind::Copilot)))]
+    #[case::gemini(AgentKind::Gemini, "nr:1", Some("c1"), Some(Unseen::NotKept(AgentKind::Gemini)))]
+    #[case::pi(AgentKind::Pi, "a1", Some("/s/1"), Some(Unseen::NotKept(AgentKind::Pi)))]
+    #[case::program(AgentKind::Claude, "pid:7@1", Some("c1"), Some(Unseen::Program))]
+    fn given_subagent_when_asking_whether_it_can_be_watched_then_the_reason_is_told_if_not(
+        #[case] kind: AgentKind,
+        #[case] id: &str,
+        #[case] conversation: Option<&str>,
+        #[case] expected: Option<Unseen>,
+    ) {
+        // Given
+        let conversation = conversation.map(str::to_owned);
+        let member = Member { agent: AgentId::new("ag_1"), kind, conversation, id: id.into() };
+
+        // When
+        let unseen = member.unseen();
+
+        // Then
+        assert_eq!(unseen, expected);
+    }
+}
