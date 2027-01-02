@@ -14,7 +14,7 @@ use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Border, Layout};
+use kw_core::layout::{Border, Content, Layout};
 use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
@@ -101,6 +101,8 @@ pub struct Store {
     is_ready: bool,
     is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
+    /// Those with a tab, as they were known last. An agent forgets the ones that have ended.
+    subagents: HashMap<Member, Subagent>,
     /// Repository roots of folders outside every workspace, looked up off the window thread.
     repo_roots: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
     repo_pending: HashSet<PathBuf>,
@@ -287,6 +289,7 @@ impl Store {
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
+            subagents: HashMap::new(),
             repo_roots: HashMap::new(),
             repo_pending: HashSet::new(),
             may_start,
@@ -345,6 +348,7 @@ impl Store {
     fn receive(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::State(state) => {
+                self.note_subagents();
                 let known = std::mem::take(&mut self.state.settings);
                 let projects = std::mem::take(&mut self.state.projects);
                 self.state = *state;
@@ -1004,8 +1008,24 @@ impl Store {
         agent.crew.members().iter().find(|own| own.id == member.id)
     }
 
+    /// As it was when somebody knew it, for one that has a tab.
+    pub fn last_known(&self, member: &Member) -> Option<&Subagent> {
+        self.subagent(member).or_else(|| self.subagents.get(member))
+    }
+
+    /// Keeps what is known about those with a tab, before the next state may not have them any more.
+    fn note_subagents(&mut self) {
+        let contents = self.ui.layouts.values().flat_map(Layout::tabs).map(|tab| &tab.content);
+        let members = contents.filter_map(|content| match content {
+            Content::Subagent(member) => Some(member),
+            _ => None,
+        });
+        let known = members.filter_map(|member| Some((member.clone(), self.last_known(member)?.clone())));
+        self.subagents = known.collect();
+    }
+
     pub(crate) fn subagent_name(&self, member: &Member) -> String {
-        let kind = self.subagent(member).and_then(|known| known.kind.clone());
+        let kind = self.last_known(member).and_then(|known| known.kind.clone());
         kind.unwrap_or_else(|| t!("Subagent").to_owned())
     }
 

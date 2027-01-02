@@ -349,7 +349,7 @@ impl Watching {
     }
 
     fn ask(&self, cx: &App) -> (bool, Task<Result<Reply, kw_app::api::Failure>>) {
-        let asks_end = self.is_read && self.ending.is_none() && self.tries < TRIES && !self.is_alive(cx);
+        let asks_end = self.is_read && self.ending.is_none() && !self.is_alive(cx);
         let request = Request::ReadSubagent { member: self.member.clone(), from: self.place, asks_end };
         (asks_end, self.store.read(cx).request(request, cx))
     }
@@ -367,7 +367,8 @@ impl Watching {
         self.trouble = None;
         self.has_looked = true;
         let is_alive = self.is_alive(cx);
-        if is_alive {
+        // One that writes works, also when nobody has told that it does.
+        if is_alive || !story.entries.is_empty() {
             self.tries = 0;
         }
         self.is_read = !story.has_more;
@@ -406,7 +407,7 @@ impl Watching {
     /// Takes what its agent has noted about the end. Returns how long to wait.
     fn rest(&mut self, asks_end: bool, noted: Option<Ending>, is_alive: bool) -> Duration {
         if asks_end {
-            self.tries += 1;
+            self.tries = self.tries.saturating_add(1);
             self.ending = self.ending.or(noted);
         }
         if is_alive || (self.ending.is_none() && self.tries < TRIES) { PULSE } else { REST }
@@ -420,8 +421,15 @@ impl Watching {
         self.known(cx).is_some_and(Subagent::is_alive)
     }
 
+    /// Whether it goes on, when that is known. Its agent forgets those that have ended with its next turn.
+    fn goes_on(&self, cx: &App) -> Option<bool> {
+        let store = self.store.read(cx);
+        let was = || store.last_known(&self.member).filter(|last| !last.is_alive());
+        store.subagent(&self.member).or_else(was).map(Subagent::is_alive)
+    }
+
     pub fn state(&self, cx: &App) -> NodeState {
-        match (self.known(cx).map(Subagent::is_alive), self.ending) {
+        match (self.goes_on(cx), self.ending) {
             (Some(true), _) => NodeState::Working,
             (_, Some(Ending::Completed)) => NodeState::Done,
             (_, Some(Ending::Failed)) => NodeState::Failed,
@@ -433,8 +441,7 @@ impl Watching {
 
     /// How it ended. None while it works.
     pub fn end(&self, cx: &App) -> Option<&'static str> {
-        let known = self.known(cx).map(Subagent::is_alive);
-        Some(match (known, self.ending) {
+        Some(match (self.goes_on(cx), self.ending) {
             (Some(true), _) => return None,
             (_, Some(Ending::Completed)) => t!("It is done."),
             (_, Some(Ending::Failed)) => t!("It has failed."),

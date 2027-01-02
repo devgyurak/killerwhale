@@ -191,9 +191,9 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 - The tab looks like a terminal and can be scrolled, searched, selected, copied, split, and put beside others. Nothing can be typed or pasted there, because nobody would read it. <!-- sync: crates/kw-gui/src/watching.rs::Watching -->
 - It shows the task, what the subagent says and thinks, its commands with what they answer, and the lines it changes in files. An answer that comes after something else has the name of its call above it.
-- Above the text are the kind, the task, and a button to the terminal of the agent. Below it stands how the subagent ended, or that nobody has noted how. Nothing is shown as at work or as ended when it is not known.
+- Above the text are the kind, the task, and a button to the terminal of the agent. Below it stands how the subagent ended, or that nobody has noted how. Nothing is shown as at work or as ended when it is not known. An agent forgets the subagents that have ended with its next turn, but their tabs keep what was known until the window closes.
 - Text of agents and of their commands is cleaned first, so it cannot move the cursor, change the title, or fill the clipboard. <!-- sync: crates/kw-gui/src/watching.rs::harmless -->
-- While somebody sees the tab it is read on every second, and every five once the subagent is over. A hidden one is not read, also when another part is shown alone. The four that were seen last go on where they were, and others are read again. <!-- sync: crates/kw-gui/src/watching.rs::PULSE -->
+- While somebody sees the tab it is read on every second, and every five once the subagent is over, or when nobody knows whether it works and nothing new has come five times. A hidden one is not read, also when another part is shown alone. The four that were seen last go on where they were, and others are read again. <!-- sync: crates/kw-gui/src/watching.rs::PULSE -->
 - Where nothing is written down about one subagent, a click goes to the terminal of its agent and says why. What each agent writes down: [Orchestration](orchestration.md#what-a-subagent-has-done).
 
 ### Questions of a run

@@ -20,8 +20,8 @@ const LONGEST_LINE: u64 = 2 << 20;
 const PAGE: u64 = 512 << 10;
 /// So much of the end is shown of what was there before somebody came.
 const RECENT: u64 = 4 << 20;
-/// The task is among the first lines.
-const HEAD: u64 = 64 << 10;
+/// The task is among the first lines. In Codex what it is told about its work comes before, half a million letters at times.
+const HEAD: u64 = 2 << 20;
 /// Before the place where somebody has stopped. Source: Orca, `transcript-watching`.
 const MARK: u64 = 64;
 const MESSAGES: u32 = 40;
@@ -154,7 +154,7 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
                 task.is_none()
             })?;
             // A task in what is shown anyway would be there twice.
-            if start < after {
+            if start == 0 || start < after {
                 0
             } else {
                 story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
@@ -169,6 +169,10 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
         is_first = false;
         true
     })?;
+    if start == 0 && teller.is_fork() {
+        let task = entries.iter().position(|entry| matches!(entry, Entry::Asked(_)));
+        entries.drain(..task.unwrap_or_default());
+    }
     story.has_more = at - start >= PAGE;
     story.place = Some(Place { source, at, mark: mark(&mut file, at)? });
     Ok(story)
@@ -179,14 +183,16 @@ fn time_of(record: &Value) -> Option<&str> {
     record.get("timestamp").and_then(Value::as_str)
 }
 
-/// When the last record of this file was written down.
+/// When the subagent has last done something. Claude Code writes down more behind that, such as what it has reminded it of.
 fn last_time(path: &Path) -> std::io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let recent = file.metadata()?.len().saturating_sub(LONGEST_LINE);
     let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
+    let teller = Teller::new(AgentKind::Claude, None);
     let mut last = None;
     records(&mut file, start, LONGEST_LINE, &mut |record| {
-        last = time_of(&record).map(str::to_owned).or(last.take());
+        let time = time_of(&record).filter(|_| !teller.read(&record).is_empty());
+        last = time.map(str::to_owned).or(last.take());
         true
     })?;
     Ok(last)
@@ -287,6 +293,8 @@ fn messages(
 /// None when the conversation is not in this database.
 fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result<Option<Story>> {
     let database = opened(path)?;
+    // All questions are about the same moment.
+    let database = database.unchecked_transaction()?;
     let has = |table: &str| database.table_exists(None, table);
     let is_in = |questions: &Questions| -> rusqlite::Result<bool> {
         Ok(!messages(&database, &Questions { parts: None, ..*questions }, id, i64::MIN, 1)?.is_empty())
@@ -317,9 +325,17 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         if let Some(recent) = recent {
             start = recent;
             let task: Option<i64> = database.query_row(questions.task, [id], |row| row.get(0))?;
-            let task = task.map(|task| messages(&database, &questions, id, task, 1)).transpose()?.unwrap_or_default();
+            let task = task
+                .filter(|task| *task < start)
+                .map(|task| messages(&database, &questions, id, task, 1))
+                .transpose()?
+                .unwrap_or_default();
             let task = task.iter().flat_map(|task| task.message.told(true).0).flatten();
-            story.entries.extend(task.take(1).chain([Entry::LeftOut]));
+            let task: Vec<_> = task.take(1).collect();
+            // Otherwise it is in what is shown, and nothing of the subagent comes before it.
+            if !task.is_empty() {
+                story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
+            }
         }
         page = messages(&database, &questions, id, start, MESSAGES + 1)?;
     }
@@ -603,6 +619,68 @@ mod tests {
         assert_eq!(story.ending, expected);
     }
 
+    /// Claude Code writes more into the file than what the subagent does.
+    #[test]
+    fn given_note_about_an_end_when_only_reminders_follow_then_it_counts() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let reminder = json!({"type": "attachment", "attachment": {"type": "environment"}}).to_string() + "\n";
+        write(home.path(), CHILD, &(at("01", &asked("find it")) + &at("09", &reminder)));
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &at("05", DONE));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, Some(Ending::Completed));
+    }
+
+    #[rstest]
+    #[case::empty("")]
+    #[case::half_a_line("{\"type\":")]
+    fn given_record_without_a_whole_line_when_reading_then_nothing_is_said_to_be_left_out(#[case] content: &str) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, content);
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries, []);
+    }
+
+    #[test]
+    fn given_fork_when_reading_then_the_last_turn_of_its_agent_is_not_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let task = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "started"},
+            {"type": "text", "text": "<fork-boilerplate>x</fork-boilerplate>\n\nYour directive: find it"}]}});
+        let all = json!({"type": "fork-context-ref"}).to_string() + "\n" + &said("I send one.");
+        write(home.path(), CHILD, &(all + &task.to_string() + "\n" + &said("here")));
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(words(&story), ["asked find it", "said here"]);
+    }
+
+    #[test]
+    fn given_long_record_whose_task_comes_late_when_reading_then_the_task_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let before = json!({"type": "session_meta", "x": "x".repeat(600_000)}).to_string() + "\n";
+        write(home.path(), CHILD, &(before + &asked("find it") + &said(&"x".repeat(500_000)).repeat(9)));
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries[..2], [Entry::Asked("find it".into()), Entry::LeftOut]);
+    }
+
     #[test]
     fn given_subagent_without_a_record_when_its_agent_noted_its_end_long_ago_then_that_is_found() {
         // Given
@@ -772,6 +850,21 @@ mod tests {
             (words(&first), words(&second)),
             (vec!["asked find it".into()], vec!["said I look.".into(), "asked and that".into()])
         );
+    }
+
+    #[test]
+    fn given_opencode_with_one_message_more_than_is_shown_when_reading_then_the_task_is_told_once() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        (2..=201).for_each(|seq| add(&database, seq, "compaction", &json!({})));
+
+        // When
+        let story = read_session(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries[..2], [Entry::Asked("find it".into()), Entry::Summed]);
     }
 
     #[test]

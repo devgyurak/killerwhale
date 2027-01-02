@@ -257,6 +257,47 @@ fn given_subagent_whose_end_nobody_has_noted_when_showing_it_then_that_is_said_a
     desk.asked("how it ended", |request| matches!(request, Request::ReadSubagent { asks_end: true, .. }));
 }
 
+/// Its agent does that when its next turn begins.
+#[test]
+fn given_subagent_that_has_ended_when_its_agent_forgets_it_then_its_tab_still_knows_it() {
+    // Given
+    let mut desk = watching(known("claude"), &Record::of([story(1, vec![said("one")])]));
+    let (mut ended, mut forgotten) = (known("claude"), known("claude"));
+    ended["agents"][0]["crew"][0]["ended_at"] = ended["agents"][0]["crew"][0]["started_at"].clone();
+    forgotten["agents"][0]["crew"] = json!([]);
+    desk.learns(ended);
+
+    // When
+    desk.learns(forgotten.clone());
+    desk.learns(forgotten);
+
+    // Then
+    assert_eq!(end(&desk, "a"), Some("It has ended. Nobody has noted how."));
+    let last = desk.store.read_with(&desk.cx, |store, _| store.last_known(&member("a")).cloned()).unwrap();
+    assert_eq!(last.kind.as_deref(), Some("Explore"));
+}
+
+/// An agent can note it only with its next turn.
+#[test]
+fn given_subagent_that_has_ended_when_its_agent_notes_that_late_then_the_tab_still_hears_it() {
+    // Given
+    let mut value = known("claude");
+    value["agents"][0]["crew"][0]["ended_at"] = value["agents"][0]["crew"][0]["started_at"].clone();
+    let mut desk = window(value);
+    desk.answers(|request| matches!(request, Request::ReadSubagent { .. }).then(|| Ok(Reply::Story(Story::default()))));
+    desk.click(MouseButton::Left, SUBAGENT.0, SUBAGENT.1);
+    desk.settle();
+    desk.pass(20_000);
+    let before = end(&desk, "a");
+
+    // When
+    desk.answers(only_failed);
+    desk.pass(5_100);
+
+    // Then
+    assert_eq!((before, end(&desk, "a")), (Some("It has ended. Nobody has noted how."), Some("It has failed.")));
+}
+
 /// The daemon was started again, or the agent is gone. The record is still there.
 #[test]
 fn given_subagent_nobody_knows_any_more_when_showing_it_then_its_record_is_there_and_its_state_unknown() {

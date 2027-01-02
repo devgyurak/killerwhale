@@ -738,7 +738,7 @@ impl Shell {
         let view = self.watching(member, cx);
         let (watching, store) = (view.read(cx), self.store.read(cx));
         let (state, name) = (watching.state(cx), store.subagent_name(member));
-        let task = store.subagent(member).and_then(|known| known.task.clone()).unwrap_or_default();
+        let task = store.last_known(member).and_then(|known| known.task.clone()).unwrap_or_default();
         let agent = store.state.agents.iter().find(|agent| agent.id == member.agent);
         let to = agent.filter(|agent| agent.session.is_some()).map(|agent| {
             let id = agent.id.clone();

@@ -252,19 +252,30 @@ pub struct Teller {
     kind: AgentKind,
     /// Codex has written its records in two ways. The first one of a file tells which.
     is_paginated: bool,
+    /// A subagent of Claude Code that goes on with what its agent knows. Its file begins with the last turn of the agent.
+    is_fork: bool,
 }
 
 impl Teller {
     /// `first` is the record at the beginning of the file.
     pub fn new(kind: AgentKind, first: Option<&Value>) -> Self {
         let mode = first.and_then(|first| text(first, "/payload/history_mode"));
-        Self { kind, is_paginated: mode == Some("paginated") }
+        let is_fork = first.and_then(|first| text(first, "/type")) == Some("fork-context-ref");
+        Self { kind, is_paginated: mode == Some("paginated"), is_fork }
+    }
+
+    /// Does the file begin with something that others have done?
+    pub fn is_fork(&self) -> bool {
+        self.is_fork
     }
 
     /// Records that nobody knows are left out: agents add new ones all the time.
     pub fn read(&self, record: &Value) -> Vec<Entry> {
         match self.kind {
-            AgentKind::Claude => claude(record),
+            AgentKind::Claude => match fork_task(record).filter(|_| self.is_fork) {
+                Some(task) => vec![task],
+                None => claude(record),
+            },
             AgentKind::Codex => self.codex(record),
             AgentKind::Grok => grok(record),
             _ => Vec::new(),
@@ -376,6 +387,14 @@ fn codex_item(item: &Value) -> Vec<Entry> {
 /// With this tool a subagent gives its last words to its agent, and then it is over. What the tool answers comes after that.
 const HAND_BACK: &str = "SubagentHandback";
 
+/// What a fork was asked to do. It stands beside the answers to the calls of its agent, behind words of Claude Code.
+fn fork_task(record: &Value) -> Option<Entry> {
+    let words_of = blocks(record.pointer("/message/content").filter(|_| record["type"] == "user"), &["text"]);
+    let (_, task) = words_of.trim_start().strip_prefix("<fork-boilerplate>")?.split_once("</fork-boilerplate>")?;
+    let task = task.trim_start();
+    words(task.strip_prefix("Your directive:").unwrap_or(task)).map(Entry::Asked)
+}
+
 fn is_set(record: &Value, name: &str) -> bool {
     record.get(name).and_then(Value::as_bool) == Some(true)
 }
@@ -427,10 +446,12 @@ fn claude(record: &Value) -> Vec<Entry> {
             };
             let is_last = matches!(text(message, "/stop_reason"), Some("end_turn" | "stop_sequence" | "max_tokens"));
             let parts = content.and_then(Value::as_array).into_iter().flatten();
-            let is_handed_back = parts.filter_map(|part| text(part, "/name")).any(|name| name == HAND_BACK);
+            let is_handed_back = parts.clone().filter_map(|part| text(part, "/name")).any(|name| name == HAND_BACK);
+            // Most thoughts are written down without their text.
+            let has_thought = parts.filter_map(|part| text(part, "/type")).any(|kind| kind == "thinking");
             if has_failed {
                 entries.push(Entry::Over(Ending::Failed));
-            } else if is_handed_back || is_last && !entries.iter().any(|entry| matches!(entry, Entry::Thought(_))) {
+            } else if is_handed_back || is_last && !has_thought {
                 // Each part of an answer is a record of its own, and all of them say how it ended.
                 entries.push(Entry::Over(Ending::Completed));
             }
@@ -559,10 +580,13 @@ impl Message {
                 _ => None,
             },
             "assistant" if data.get("error").is_some_and(|error| !error.is_null()) => {
-                let is_stopped = text(data, "/error/name") == Some("MessageAbortedError");
+                let is_stopped = text(data, "/error/name") == Some("MessageAbortedError")
+                    || text(data, "/error/type") == Some("aborted");
+                if is_stopped {
+                    return over(Ending::Stopped);
+                }
                 let why = text(data, "/error/message").or_else(|| text(data, "/error/data/message"));
-                let ending = if is_stopped { Ending::Stopped } else { Ending::Failed };
-                Some(why.and_then(said).into_iter().chain([Entry::Over(ending)]).collect())
+                Some(why.and_then(said).into_iter().chain([Entry::Over(Ending::Failed)]).collect())
             }
             "assistant" if text(data, "/finish") == Some("stop") => over(Ending::Completed),
             _ => None,
@@ -639,14 +663,43 @@ pub fn verdict(record: &Value, id: &str) -> Option<Ending> {
     let places = ["/message/content", "/attachment/prompt", "/content"];
     let content = places.iter().find_map(|place| record.pointer(place));
     let words = blocks(content, &["text"]);
-    let note = words.trim_start().strip_prefix("<task-notification>")?;
-    // A summary can quote anything.
-    let head = note.split("<summary>").next().unwrap_or_default();
-    let field = |name: &str| {
-        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
-        Some(head.split_once(&open)?.1.split_once(&close)?.0.trim())
+    let of = |note: &str| {
+        // A summary can quote anything.
+        let head = note.split("<summary>").next().unwrap_or_default();
+        let field = |name: &str| {
+            let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+            Some(head.split_once(&open)?.1.split_once(&close)?.0.trim())
+        };
+        if field("task-id") == Some(id) { ending(field("status")?) } else { None }
     };
-    if field("task-id") == Some(id) { ending(field("status")?) } else { None }
+    notices(&words).into_iter().filter_map(of).next_back()
+}
+
+const NOTICE: &str = "<task-notification>";
+const NOTICE_END: &str = "</task-notification>";
+
+/// What is in each notice of a text that begins with one. Several that came at the same time stand behind each other. One
+/// that another one quotes is a part of that.
+fn notices(words: &str) -> Vec<&str> {
+    let words = words.trim_start();
+    let framed = words.strip_prefix("[SYSTEM NOTIFICATION - NOT USER INPUT]");
+    let mut rest = framed.and_then(|words| Some(&words[words.find(NOTICE)?..])).unwrap_or(words);
+    let mut found = Vec::new();
+    while let Some(inside) = rest.trim_start().strip_prefix(NOTICE) {
+        let (mut depth, mut at) = (1, 0);
+        while depth > 0 {
+            let Some(end) = inside[at..].find(NOTICE_END) else {
+                found.push(inside);
+                return found;
+            };
+            depth += inside[at..at + end].matches(NOTICE).count();
+            depth -= 1;
+            at += end + NOTICE_END.len();
+        }
+        found.push(&inside[..at - NOTICE_END.len()]);
+        rest = &inside[at..];
+    }
+    found
 }
 
 #[cfg(test)]
@@ -950,6 +1003,48 @@ mod tests {
         assert_eq!(told, expected);
     }
 
+    /// Claude Code puts the last turn of the agent before the task of a fork.
+    #[test]
+    fn given_fork_of_claude_when_reading_then_its_task_is_told() {
+        // Given
+        let first = json!({"type": "fork-context-ref"});
+        let text = "<fork-boilerplate>\nYou are a fork.\n</fork-boilerplate>\n\nYour directive: Find it";
+        let task = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "started"}, {"type": "text", "text": text}]}});
+
+        // When
+        let told = told(AgentKind::Claude, &[first, task]);
+
+        // Then
+        assert_eq!(told, [asked("Find it")]);
+    }
+
+    /// Each part is a record of its own, and the words are still to come.
+    #[test]
+    fn given_thought_without_its_text_when_reading_then_the_subagent_is_not_over() {
+        // Given
+        let record = json!({"type": "assistant", "message": {"stop_reason": "end_turn",
+            "content": [{"type": "thinking", "thinking": ""}]}});
+
+        // When
+        let told = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(told, []);
+    }
+
+    #[test]
+    fn given_message_of_opencode_that_was_stopped_when_reading_then_it_has_not_failed() {
+        // Given
+        let message = of_assistant(json!({"time": {}, "error": {"type": "aborted", "message": "Aborted"}}), &[]);
+
+        // When
+        let told = message.told(true);
+
+        // Then
+        assert_eq!(told, (vec![vec![Entry::Over(Ending::Stopped)]], true));
+    }
+
     /// Whoever has read some steps goes on after them, so none may change or come before another one later.
     #[test]
     fn given_message_of_opencode_that_grows_when_reading_it_again_then_steps_are_only_added() {
@@ -1046,6 +1141,28 @@ mod tests {
             "content": "<task-notification><task-id>a1</task-id><status>failed</status>"}), Some(Ending::Failed))]
     #[case::only_begun(json!({"toolUseResult": {"agentId": "a1", "status": "async_launched"}}), None)]
     #[case::another_one(note("<task-notification><task-id>a12</task-id><status>failed</status>"), None)]
+    #[case::second_of_two(
+        note(
+            "<task-notification><task-id>b</task-id><status>completed</status><summary>x</summary></task-notification>\n\
+            <task-notification><task-id>a1</task-id><status>failed</status></task-notification>"
+        ),
+        Some(Ending::Failed)
+    )]
+    #[case::whole_one_quoted_by_another(
+        note(
+            "<task-notification><task-id>b</task-id><status>completed</status><summary>\
+            <task-notification><task-id>a1</task-id><status>failed</status></task-notification></summary>\
+            </task-notification>"
+        ),
+        None
+    )]
+    #[case::said_to_be_from_the_system(
+        note(
+            "[SYSTEM NOTIFICATION - NOT USER INPUT]\nNobody has answered.\n\n\
+            <task-notification><task-id>a1</task-id><status>completed</status></task-notification>"
+        ),
+        Some(Ending::Completed)
+    )]
     #[case::quoted_in_a_summary(
         note("<task-notification><task-id>a1</task-id><summary><status>failed</status></summary>"),
         None
