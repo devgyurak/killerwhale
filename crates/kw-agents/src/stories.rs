@@ -128,9 +128,9 @@ fn is_record(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|about| about.is_file())
 }
 
-/// When it was written to last.
-fn nanos(about: &std::fs::Metadata) -> i64 {
-    about.mtime().wrapping_mul(1_000_000_000).wrapping_add(about.mtime_nsec())
+/// Of when it was written to last. Somebody can set that time back, but not the other one.
+fn version(about: &std::fs::Metadata) -> i64 {
+    hashed((about.mtime(), about.mtime_nsec(), about.ctime(), about.ctime_nsec())).cast_signed()
 }
 
 fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Result<Story> {
@@ -144,7 +144,7 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     })?;
     let teller = Teller::new(kind, first.as_ref());
     let mut story = Story::default();
-    let changed = nanos(&about);
+    let changed = version(&about);
     // Nothing is ever taken out of it. Nothing was added to one that is as long as before, so another time means that it
     // was written anew.
     let is_rewritten = |from: Place| {
@@ -247,13 +247,12 @@ fn noted(folders: &Folders<'_>, member: &Member, own: Option<&Path>) -> std::io:
             ending = record.and_then(|record| verdict(&record, &member.id).filter(|_| is_late(&record))).or(ending);
         }
     };
-    if let Some(ending) = last_in(&path)? {
+    // Another subagent may have started it, and has the note then. One that cannot be read has only no note for us.
+    if let Ok(Some(ending)) = last_in(&path) {
         return Ok(Some(ending));
     }
-    // Another subagent may have started it, and has the note then.
     let others = lines_below(&path.with_extension("").join("subagents"), 3);
     for other in others.iter().filter(|other| Some(other.as_path()) != own && is_record(other)) {
-        // One that cannot be read has only no note for us.
         if let Ok(Some(ending)) = last_in(other) {
             return Ok(Some(ending));
         }

@@ -132,9 +132,12 @@ pub struct Story {
     pub ending: Option<Ending>,
 }
 
+/// Without the empty lines around it. What the first line begins with stays, as in code.
 fn words(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| shortened(text, LONGEST_WORDS))
+    let text = text.trim_end();
+    let first = text.find(|letter: char| !letter.is_whitespace())?;
+    let begin = text[..first].rfind('\n').map_or(0, |at| at + 1);
+    Some(shortened(&text[begin..], LONGEST_WORDS))
 }
 
 fn said(text: &str) -> Option<Entry> {
@@ -145,10 +148,14 @@ fn thought(text: &str) -> Option<Entry> {
     words(text).map(Entry::Thought)
 }
 
+fn task(text: &str) -> Option<Entry> {
+    words(text.trim()).map(Entry::Asked)
+}
+
 fn asked(text: &str) -> Option<Entry> {
     // What the agent program puts before the words of the user does not make them its own.
     let text = typed(text);
-    if is_injected(text) { None } else { words(text).map(Entry::Asked) }
+    if is_injected(text) { None } else { task(text) }
 }
 
 fn answered(call: Option<&str>, text: &str, has_failed: bool) -> Entry {
@@ -294,7 +301,7 @@ impl Teller {
         if !told.is_empty() || self.kind != AgentKind::Claude || text(record, "/type") != Some("user") {
             return told;
         }
-        let words_of = |content| words(typed(&blocks(content, &["text"]))).map(Entry::Asked);
+        let words_of = |content| task(typed(&blocks(content, &["text"])));
         claude_words(record).and_then(|content| words_of(Some(content))).into_iter().collect()
     }
 
@@ -311,7 +318,7 @@ impl Teller {
             ("event_msg", "agent_message") if !self.is_paginated => one(text(payload, "/message").and_then(said)),
             // Its task, and what other agents tell it.
             ("response_item", "agent_message") => {
-                one(words(typed(&blocks(payload.get("content"), &["text", "input_text"]))).map(Entry::Asked))
+                one(task(typed(&blocks(payload.get("content"), &["text", "input_text"]))))
             }
             ("response_item", "reasoning") if !self.is_paginated => {
                 one(thought(&blocks(payload.get("summary"), &["summary_text", "text"])))
@@ -399,9 +406,9 @@ const HAND_BACK: &str = "SubagentHandback";
 /// What a fork was asked to do. It stands beside the answers to the calls of its agent, behind words of Claude Code.
 fn fork_task(record: &Value) -> Option<Entry> {
     let words_of = blocks(record.pointer("/message/content").filter(|_| record["type"] == "user"), &["text"]);
-    let (_, task) = words_of.trim_start().strip_prefix("<fork-boilerplate>")?.split_once("</fork-boilerplate>")?;
-    let task = task.trim_start();
-    words(task.strip_prefix("Your directive:").unwrap_or(task)).map(Entry::Asked)
+    let (_, words) = words_of.trim_start().strip_prefix("<fork-boilerplate>")?.split_once("</fork-boilerplate>")?;
+    let words = words.trim_start();
+    task(words.strip_prefix("Your directive:").unwrap_or(words))
 }
 
 fn is_set(record: &Value, name: &str) -> bool {
@@ -493,7 +500,7 @@ fn claude_answers(results: &[&Value], result: &Value) -> Vec<Entry> {
         let call = text(part, "/tool_use_id");
         let has_failed = part.get("is_error").and_then(Value::as_bool) == Some(true);
         // That a file was changed is all it says otherwise.
-        if changed.is_none() || has_failed {
+        if changed.is_none() || has_failed || results.len() > 1 {
             entries.push(answered(call, &blocks(part.get("content"), &["text"]), has_failed));
         }
     }
@@ -583,6 +590,9 @@ impl Message {
         if !is_over {
             return (told, false);
         }
+        if self.kind == "assistant" && self.parts.is_empty() {
+            told.extend(text(data, "/text").and_then(said).map(|entry| vec![entry]));
+        }
         told.extend(self.closing());
         (told, true)
     }
@@ -626,6 +636,12 @@ fn opencode_part(kind: &str, part: &Value, is_settled: bool, is_over: bool) -> (
         "text" if kind == "user" => one(asked(words)),
         "text" => one(said(words)),
         "reasoning" => one(thought(words)),
+        "patch" => {
+            let files = part.get("files").and_then(Value::as_array).into_iter().flatten();
+            let files: Vec<_> = files.filter_map(Value::as_str).collect();
+            let what = shortened(&files.join(", "), LONGEST_CALL);
+            one((!files.is_empty()).then(|| Entry::Called { call: None, tool: Some("patch".to_owned()), what }))
+        }
         "tool" => {
             let state = &part["state"];
             let status = text(state, "/status").unwrap_or_default();
@@ -1134,6 +1150,59 @@ mod tests {
 
         // Then
         assert_eq!(told, (vec![vec![Entry::Over(expected)]], true));
+    }
+
+    #[test]
+    fn given_answer_of_opencode_without_parts_when_reading_then_its_words_are_told() {
+        // Given
+        let message = of_assistant(json!({"text": "Done.", "finish": "stop", "time": {"completed": 1}}), &[]);
+
+        // When
+        let (told, _) = message.told(false);
+
+        // Then
+        assert_eq!(told.concat(), [Entry::Said("Done.".into()), Entry::Over(Ending::Completed)]);
+    }
+
+    #[test]
+    fn given_files_that_opencode_has_changed_when_reading_then_they_are_named() {
+        // Given
+        let patch = json!({"type": "patch", "hash": "h1", "files": ["/w/a.rs", "/w/b.rs"]});
+
+        // When
+        let (told, _) = of_assistant(json!({"time": {"completed": 1}}), &[patch]).told(true);
+
+        // Then
+        let what = "/w/a.rs, /w/b.rs".to_owned();
+        assert_eq!(told.concat(), [Entry::Called { call: None, tool: Some("patch".into()), what }]);
+    }
+
+    #[test]
+    fn given_change_with_another_answer_in_one_record_when_reading_then_both_are_told() {
+        // Given
+        let known = json!({"filePath": "a.rs", "structuredPatch": [{"lines": ["-x", "+y"]}]});
+        let record = json!({"type": "user", "toolUseResult": known, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "changed"},
+            {"type": "tool_result", "tool_use_id": "t2", "content": "what was read"}]}});
+
+        // When
+        let told = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert!(told.contains(&answered(Some("t2"), "what was read", false)), "{told:?}");
+        assert!(told.contains(&changed("a.rs", &["@@ 0 @@", "-x", "+y"])), "{told:?}");
+    }
+
+    #[test]
+    fn given_words_that_begin_with_code_when_reading_then_its_first_line_stays_indented() {
+        // Given
+        let text = "\n \n    fn main() {\n    }\n\n";
+
+        // When
+        let words = words(text);
+
+        // Then
+        assert_eq!(words.as_deref(), Some("    fn main() {\n    }"));
     }
 
     #[test]
