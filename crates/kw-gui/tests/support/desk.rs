@@ -327,10 +327,14 @@ impl Desk {
 
     /// From the top left corner of the window.
     pub fn click(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.clicks(button, x, y, 1);
+    }
+
+    pub fn clicks(&mut self, button: MouseButton, x: f32, y: f32, click_count: usize) {
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
                 let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
-                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+                let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
                 let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
                 window.dispatch_event(PlatformInput::MouseDown(down), cx);
                 window.dispatch_event(PlatformInput::MouseUp(up), cx);

@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::agent::AgentKind;
+use crate::attendance::Reminder;
 use crate::files::moved;
 use crate::id::{ProjectId, SessionId, WorkspaceId};
 use crate::layout::Layout;
@@ -217,6 +218,9 @@ pub struct Ui {
     /// When the user has used the window the last time, to the minute while they do so.
     #[serde(deserialize_with = "or_none")]
     pub last_input: Option<crate::project::Millis>,
+    /// What the last return told and what was still left of it, also while the user was away from the window.
+    #[serde(deserialize_with = "or_none")]
+    pub reminder: Reminder,
     /// The user knows that the system shows no notifications, and leaves it so.
     #[serde(deserialize_with = "or_none")]
     pub knows_silence: bool,

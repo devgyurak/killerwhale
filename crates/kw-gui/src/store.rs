@@ -1,6 +1,6 @@
 //! What the window knows: the state of the daemon, and how the window looks.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -8,8 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
+use kw_core::absence::{Event, LookedAt, Subject};
 use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
-use kw_core::attendance::Attendance;
+use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
@@ -57,6 +58,29 @@ enum Update {
     Lost(Failure),
 }
 
+struct PendingSeen {
+    revision: u64,
+    seen: LookedAt,
+}
+
+/// What the background connection has ready for the window. A loss stays before a later state, so a restart is never
+/// missed while the window was busy.
+#[derive(Default)]
+struct Inbox {
+    state: Option<Box<State>>,
+    lost: Option<Failure>,
+}
+
+fn absorb(inbox: &mut Inbox, update: Update) {
+    match update {
+        Update::State(state) => inbox.state = Some(state),
+        Update::Lost(why) => {
+            inbox.lost = Some(why);
+            inbox.state = None;
+        }
+    }
+}
+
 /// Something went wrong that the user asked for.
 pub struct Trouble(pub Failure);
 
@@ -91,6 +115,22 @@ pub struct Store {
     pub(crate) closed: ClosedTabs,
     pub(crate) told: Told,
     pub(crate) attendance: Attendance,
+    /// Counts selections, layouts, and other views, so that an answer for an older one can be ignored.
+    pub(crate) view_turn: u64,
+    /// The reminder of a window that closed while the application stayed in the menu bar.
+    pub(crate) closed_reminder: Option<Reminder>,
+    /// Counts losses of the daemon, so an answer from an older one is not taken for the new one.
+    pub(crate) connection_epoch: u64,
+    /// Worktrees whose saved look is on its way before the daemon is told that they were seen.
+    pending_seen: HashMap<WorkspaceId, PendingSeen>,
+    /// Handled walk steps the daemon has not accepted as seen yet.
+    pending_handled: Vec<Event>,
+    /// Whether the task sending pending handled steps is running.
+    handling_handled: bool,
+    /// A closed window returned with nothing left, but news may still arrive for its first state.
+    pub(crate) closed_idle_return: bool,
+    /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
+    pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
     pub(crate) put_off: Option<String>,
     /// The last answer to a question about new versions that the user asked for, with the try it belongs to.
@@ -122,7 +162,7 @@ impl EventEmitter<Trouble> for Store {}
 struct Look {
     ui: Box<Ui>,
     revision: u64,
-    done: mpsc::Sender<()>,
+    done: mpsc::Sender<bool>,
 }
 
 /// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
@@ -131,13 +171,18 @@ fn save_looks(backend: Shared, kept: Arc<AtomicU64>) -> mpsc::Sender<Look> {
     let (saver, looks) = mpsc::channel::<Look>();
     std::thread::spawn(move || {
         while let Ok(first) = looks.recv() {
-            let newest = looks.try_iter().last().unwrap_or(first);
+            let mut batch = vec![first];
+            batch.extend(looks.try_iter());
+            let Some(newest) = batch.last() else { continue };
             // After a failure the store sends it again.
-            if backend.request(Request::SaveUi { ui: newest.ui }).is_ok() {
+            let stored = backend.request(Request::SaveUi { ui: newest.ui.clone() }).is_ok();
+            if stored {
                 kept.store(newest.revision, Ordering::SeqCst);
             }
-            // Nobody waits for it, unless the application ends.
-            let _ = newest.done.send(());
+            // Nobody waits for it, unless the application ends or a worktree is told after the save.
+            for look in batch {
+                let _ = look.done.send(stored);
+            }
         }
     });
     saver
@@ -187,14 +232,16 @@ fn top_folder<'a>(path: &'a Path, root: &'a Path) -> Option<&'a Path> {
 
 impl Store {
     pub fn new(backend: Shared, cx: &mut Context<Self>) -> Self {
-        // Only the newest state matters, so a slow window never falls behind.
-        let newest = Arc::new(Mutex::new(None));
+        // Only the newest state matters, so a slow window never falls behind. A loss stays before any later state.
+        let newest = Arc::new(Mutex::new(Inbox::default()));
         let (wake, woken) = async_channel::bounded(1);
         let may_start = Arc::new(AtomicBool::new(true));
         let (slot, following, start) = (newest.clone(), backend.clone(), may_start.clone());
         std::thread::spawn(move || {
             let tell = |update| {
-                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
+                let mut inbox = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                absorb(&mut inbox, update);
+                drop(inbox);
                 !matches!(wake.try_send(()), Err(async_channel::TrySendError::Closed(())))
             };
             loop {
@@ -211,9 +258,18 @@ impl Store {
         let saver = save_looks(backend.clone(), kept.clone());
         let following = cx.spawn(async move |store, cx| {
             while woken.recv().await.is_ok() {
-                let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
-                let Some(update) = update else { continue };
-                if store.update(cx, |store, cx| store.receive(update, cx)).is_err() {
+                let (lost, state) = {
+                    let mut inbox = newest.lock().unwrap_or_else(PoisonError::into_inner);
+                    (inbox.lost.take(), inbox.state.take())
+                };
+                if let Some(why) = lost
+                    && store.update(cx, |store, cx| store.receive(Update::Lost(why), cx)).is_err()
+                {
+                    return;
+                }
+                if let Some(state) = state
+                    && store.update(cx, |store, cx| store.receive(Update::State(state), cx)).is_err()
+                {
                     return;
                 }
             }
@@ -241,6 +297,14 @@ impl Store {
             closed: ClosedTabs::default(),
             told: Told::default(),
             attendance: Attendance::default(),
+            view_turn: 0,
+            closed_reminder: None,
+            connection_epoch: 0,
+            pending_seen: HashMap::new(),
+            pending_handled: Vec::new(),
+            handling_handled: false,
+            closed_idle_return: false,
+            awaiting_front: false,
             put_off: None,
             version_check: None,
             version_asking: false,
@@ -286,13 +350,74 @@ impl Store {
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.remember_repo_roots(cx);
+                let was_live = self.connection == Connection::Live;
                 self.connection = Connection::Live;
+                let skip_on_screen = self.attendance.going().is_some_and(|going| going.is_finished());
+                let selected = self.ui.selected.clone();
+                let there: Vec<_> = self
+                    .state
+                    .news
+                    .events
+                    .iter()
+                    .filter(|event| self.state.workspaces.iter().any(|workspace| workspace.id == event.workspace))
+                    .filter(|event| {
+                        !(skip_on_screen
+                            && selected.as_ref() == Some(&event.workspace)
+                            && matches!(event.subject, Subject::Agent(_) | Subject::Decision(_)))
+                    })
+                    .cloned()
+                    .collect();
+                if self.attendance.keep_walk(&there) {
+                    self.save(cx);
+                }
                 let view = std::mem::replace(&mut self.state.settings, known);
                 self.settle(view, cx);
                 crate::words::follow(self.settings.language, cx);
                 self.remember();
+                if self.is_ready && self.settle_missing_put_off() {
+                    self.save(cx);
+                }
+                if self.is_ready
+                    && self.closed_idle_return
+                    && self.attendance.show_return_card(&self.state.news.events, &self.state.news.open_pulls, now())
+                {
+                    self.closed_idle_return = false;
+                    self.save(cx);
+                }
+                if self.is_ready {
+                    let resolve = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.resolve_answered_pulls_with(events, self.state.revision, agents, decisions)
+                    };
+                    if resolve {
+                        self.save(cx);
+                    }
+                    let review = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.review_put_off_with(events, agents, decisions)
+                    };
+                    if review {
+                        self.save(cx);
+                    }
+                    let dropped = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.drop_answered_questions_with(events, agents, decisions)
+                    };
+                    if dropped {
+                        self.save(cx);
+                    }
+                }
                 self.tell_news(cx);
                 if self.is_ready {
+                    if !was_live {
+                        self.confirm_handled(cx);
+                    }
                     self.tell_late_news(cx);
                     self.arrange(&projects, cx);
                 } else {
@@ -301,12 +426,38 @@ impl Store {
             }
             Update::Lost(why) => {
                 self.connection = Connection::Lost(why.message);
+                self.connection_epoch = self.connection_epoch.wrapping_add(1);
                 self.attendance.doubt();
                 // The next daemon counts from the beginning.
                 self.settings_revision = 0;
             }
         }
         cx.notify();
+    }
+
+    /// Where each agent is now: its worktree, or the worktree of its registered terminal.
+    pub(crate) fn agent_workspaces(&self) -> BTreeMap<AgentId, WorkspaceId> {
+        self.state
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                let workspace = agent.workspace.clone().or_else(|| {
+                    agent
+                        .session
+                        .as_ref()
+                        .and_then(|session| self.state.sessions.iter().find(|own| own.id == *session))
+                        .and_then(|session| session.workspace.clone())
+                });
+                workspace.map(|workspace| (agent.id.clone(), workspace))
+            })
+            .collect()
+    }
+
+    /// Drops put-off entries whose worktree the daemon no longer lists.
+    pub(crate) fn settle_missing_put_off(&mut self) -> bool {
+        let workspaces: Vec<_> = self.state.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+        let agents = self.agent_workspaces();
+        self.attendance.forget_missing_workspaces(&self.state.news.events, &agents, &workspaces)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -361,7 +512,14 @@ impl Store {
                 }
                 self.follow_versions(cx);
                 self.arrange(&[], cx);
-                self.attendance.resume(self.ui.last_input, now());
+                let at = now();
+                self.attendance.resume(self.ui.last_input, at);
+                let saved = self.ui.reminder.clone();
+                let dropped = self.restore_reminder(saved, at, cx);
+                if self.settle_missing_put_off() || dropped {
+                    self.save(cx);
+                }
+                self.awaiting_front = !self.attendance.is_front();
                 cx.notify();
             }
             Ok(_) => cx.emit(Trouble(Failure::new(FailureKind::Unavailable, t!("the daemon speaks another language")))),
@@ -444,8 +602,16 @@ impl Store {
     }
 
     pub fn select(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        self.view_turn = self.view_turn.wrapping_add(1);
         self.ui.selected = Some(workspace.clone());
         self.open_news(workspace, cx);
+        self.save(cx);
+    }
+
+    /// Selects a worktree without marking all of its news as looked at.
+    pub(crate) fn select_quiet(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        self.view_turn = self.view_turn.wrapping_add(1);
+        self.ui.selected = Some(workspace.clone());
         self.save(cx);
     }
 
@@ -456,6 +622,7 @@ impl Store {
 
     pub fn change_layout(&mut self, change: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         let Some(workspace) = self.ui.selected.clone() else { return };
+        self.view_turn = self.view_turn.wrapping_add(1);
         change(self.ui.layouts.entry(workspace).or_default());
         self.save(cx);
     }
@@ -506,7 +673,7 @@ impl Store {
         let wait = moment(&mut self.waits_since, SAVE_AFTER, cx);
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(wait).await;
-            let mut on_its_way: Option<mpsc::Receiver<()>> = None;
+            let mut on_its_way: Option<mpsc::Receiver<bool>> = None;
             // An error means that the application ends, which has stored it itself.
             while let Ok(true) = store.update(cx, |store, _| {
                 let is_waiting =
@@ -521,12 +688,186 @@ impl Store {
         }));
     }
 
-    fn send_ui(&mut self) -> mpsc::Receiver<()> {
+    fn send_ui(&mut self) -> mpsc::Receiver<bool> {
         self.waits_since = None;
+        self.ui.reminder = self.attendance.reminder().clone();
         let (done, is_done) = mpsc::channel();
         // The thread lives as long as the sender.
         let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), revision: self.revision, done });
         is_done
+    }
+
+    /// Saves the look in the background, then tells the daemon about a worktree seen only once it was stored.
+    pub(crate) fn save_then_tell(&mut self, workspace: WorkspaceId, seen: LookedAt, cx: &mut Context<Self>) {
+        if !self.is_ready {
+            self.request(Request::SeeNews { seen }, cx).detach();
+            return;
+        }
+        self.save(cx);
+        let wanted = self.revision;
+        self.pending_seen
+            .entry(workspace.clone())
+            .and_modify(|pending| {
+                if wanted >= pending.revision {
+                    pending.revision = wanted;
+                    pending.seen = seen.clone();
+                }
+            })
+            .or_insert(PendingSeen { revision: wanted, seen });
+        let done = self.send_ui();
+        cx.spawn(async move |store, cx| {
+            let stored = off_thread(move || done.recv().unwrap_or(false));
+            let _ = stored.recv().await;
+            loop {
+                let next = store.update(cx, |store, cx| {
+                    let Some(pending) = store.pending_seen.get(&workspace) else {
+                        return (3, None, None);
+                    };
+                    if store.connection != Connection::Live {
+                        return (0, None, None);
+                    }
+                    if store.kept.load(Ordering::SeqCst) < pending.revision {
+                        return (1, None, None);
+                    }
+                    let (needed, seen) = (pending.revision, pending.seen.clone());
+                    let request = store.request(Request::SeeNews { seen }, cx);
+                    (2, Some(needed), Some(request))
+                });
+                let Ok((code, needed, request)) = next else { return };
+                match code {
+                    3 => return,
+                    0 | 1 => cx.background_executor().timer(TRY_AGAIN).await,
+                    2 => {
+                        let Some(request) = request else { continue };
+                        if request.await.is_ok() {
+                            let Some(needed) = needed else { continue };
+                            let _ = store.update(cx, |store, _| {
+                                if store.pending_seen.get(&workspace).is_some_and(|pending| pending.revision <= needed)
+                                {
+                                    store.pending_seen.remove(&workspace);
+                                }
+                            });
+                        } else {
+                            cx.background_executor().timer(TRY_AGAIN).await;
+                        }
+                    }
+                    _ => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the daemon has not yet been told that a worktree was seen because its look is still being saved.
+    pub(crate) fn has_pending_seen(&self, workspace: &WorkspaceId) -> bool {
+        self.pending_seen.contains_key(workspace)
+    }
+
+    /// Restores a saved reminder with the current agents and decisions, and tells the daemon about handled steps
+    /// of a restored walk that it still lists.
+    pub(crate) fn restore_reminder(&mut self, saved: Reminder, now: Millis, cx: &mut Context<Self>) -> bool {
+        let handled: Vec<Event> = saved
+            .going
+            .as_ref()
+            .map(|going| {
+                going
+                    .handled()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => {
+                            self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
+                        }
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dropped = {
+            let events = &self.state.news.events;
+            let agents = &self.state.agents;
+            let decisions = &self.state.teams.decisions;
+            self.attendance.restore_with(saved, events, agents, decisions, now)
+        };
+        self.queue_handled(handled);
+        self.send_pending_handled(cx);
+        dropped
+    }
+
+    fn queue_handled(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            if !self.pending_handled.iter().any(|own| own.same_result(&event)) {
+                self.pending_handled.push(event);
+            }
+        }
+    }
+
+    fn send_pending_handled(&mut self, cx: &mut Context<Self>) {
+        if self.pending_handled.is_empty() || self.handling_handled || self.connection != Connection::Live {
+            return;
+        }
+        self.handling_handled = true;
+        cx.spawn(async move |store, cx| {
+            loop {
+                let next = store.update(cx, |store, cx| {
+                    if store.pending_handled.is_empty() {
+                        store.handling_handled = false;
+                        return None;
+                    }
+                    if store.connection != Connection::Live {
+                        return None;
+                    }
+                    let events = store.pending_handled.clone();
+                    let request = store.request(Request::SeeNews { seen: LookedAt::These(events.clone()) }, cx);
+                    Some((events, request))
+                });
+                match next {
+                    Ok(Some((events, request))) => {
+                        if request.await.is_ok() {
+                            let _ = store.update(cx, |store, _| {
+                                store.pending_handled.retain(|own| !events.iter().any(|sent| sent.same_result(own)));
+                            });
+                        } else {
+                            cx.background_executor().timer(TRY_AGAIN).await;
+                        }
+                    }
+                    Ok(None) => {
+                        let empty = store.update(cx, |store, _| store.pending_handled.is_empty()).unwrap_or(true);
+                        if empty {
+                            return;
+                        }
+                        cx.background_executor().timer(TRY_AGAIN).await;
+                    }
+                    Err(_) => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Queues seen events to be told until the daemon accepts them.
+    pub(crate) fn queue_seen_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        self.queue_handled(events);
+        self.send_pending_handled(cx);
+    }
+
+    /// Tells the daemon again about handled walk steps it still lists, after a lost connection or a restore.
+    fn confirm_handled(&mut self, cx: &mut Context<Self>) {
+        let handled: Vec<Event> = self
+            .attendance
+            .going()
+            .map(|going| {
+                going
+                    .handled()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => {
+                            self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
+                        }
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.queue_handled(handled);
+        self.send_pending_handled(cx);
     }
 
     /// Stores what has not been stored yet, before the application ends.
@@ -1104,5 +1445,36 @@ impl Store {
         waiting.sort_by_key(|agent| (!matches!(agent.status.activity, Activity::NeedsYou(_)), agent.status.since));
         let at = waiting.iter().position(|agent| agent.session.as_ref() == shown).map_or(0, |at| at + 1);
         waiting.get(at).or(waiting.first()).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_lost_before_a_new_state_when_the_inbox_is_read_then_both_stay() {
+        // Given
+        let mut inbox = Inbox::default();
+
+        // When
+        absorb(&mut inbox, Update::Lost(Failure::new(FailureKind::Unavailable, "gone")));
+        absorb(&mut inbox, Update::State(Box::default()));
+
+        // Then
+        assert!(inbox.lost.is_some() && inbox.state.is_some());
+    }
+
+    #[test]
+    fn given_a_queued_state_when_lost_then_the_old_state_is_dropped() {
+        // Given
+        let mut inbox = Inbox::default();
+        absorb(&mut inbox, Update::State(Box::default()));
+
+        // When
+        absorb(&mut inbox, Update::Lost(Failure::new(FailureKind::Unavailable, "gone")));
+
+        // Then
+        assert!(inbox.lost.is_some() && inbox.state.is_none());
     }
 }

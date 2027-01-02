@@ -2655,6 +2655,7 @@ fn given_first_project_when_its_terminal_opens_then_every_part_of_the_window_is_
         step(&mut desk, "more").0,
         step(&mut desk, "views").0,
         step(&mut desk, "panel").0,
+        step(&mut desk, "away").0,
         step(&mut desk, "tabs").0,
         step(&mut desk, "status").0,
     ];
@@ -2667,6 +2668,7 @@ fn given_first_project_when_its_terminal_opens_then_every_part_of_the_window_is_
         "Make a worktree or a terminal",
         "See all of it at once",
         "Files and changes",
+        "While you were away",
         "Work side by side",
         "What is left of your plans",
     ];
@@ -2854,7 +2856,7 @@ fn given_sidebar_over_the_content_when_going_on_from_it_then_it_does_not_cover_t
     // Then
     assert_eq!((first, stop(&desk)), ("Your projects and agents", Some("Start an agent")));
     // The sidebar is not there any more.
-    assert_eq!(count, Some((1, 6)));
+    assert_eq!(count, Some((1, 7)));
 }
 
 #[test]

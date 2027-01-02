@@ -7,6 +7,7 @@ mod support;
 use std::process::Command;
 
 use kw_app::api::{Edit, FileName, Look, Reply, Request};
+use kw_core::absence::{PullNews, What};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::WorkspaceId;
 use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
@@ -290,6 +291,14 @@ fn look(world: &World, workspace: &WorkspaceId, look: Look) -> Reply {
     world.client().request(&Request::Look { workspace: workspace.clone(), look }).unwrap()
 }
 
+fn pull_answer(reply: Reply) -> PullAnswer {
+    match reply {
+        Reply::PullRequest(answer) => answer,
+        Reply::PullRequestAt { answer, .. } => answer,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn create(world: &World, workspace: &WorkspaceId, base: &str) -> Result<Reply, String> {
     create_called(world, workspace, base, "Fix it")
 }
@@ -440,8 +449,8 @@ fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_
     let found = look(&world, &id, Look::PullRequest);
 
     // Then
-    let nothing = [PullAnswer::Unpublished, PullAnswer::None].map(Reply::PullRequest);
-    assert_eq!([unpublished, none], nothing);
+    let nothing = [PullAnswer::Unpublished, PullAnswer::None];
+    assert_eq!([unpublished, none].map(pull_answer), nothing);
     assert!(dirty.contains("commit or discard") && unpushed.contains("push the branch first"), "{dirty} {unpushed}");
     assert!(into_itself.contains("into itself"), "{into_itself}");
     let head = Some(git(&world, &dir, &["rev-parse", "HEAD"]));
@@ -671,7 +680,7 @@ fn given_project_elsewhere_when_asking_for_its_pull_request_then_gh_is_not_asked
     let answer = look(&world, &id, Look::PullRequest);
 
     // Then
-    assert_eq!(answer, Reply::PullRequest(PullAnswer::Elsewhere));
+    assert_eq!(pull_answer(answer), PullAnswer::Elsewhere);
     assert!(!world.path("asked").exists());
 }
 
@@ -764,6 +773,25 @@ fn given_open_pull_request_when_it_is_merged_and_its_branch_deleted_then_github_
 }
 
 #[test]
+fn given_pull_request_answer_with_news_when_asking_then_its_revision_covers_the_new_state_event() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+    merge_there(&world, &dir);
+    git(&world, &dir, &["push", "-q", "origin", "--delete", "fix"]);
+    let Reply::State(before) = world.client().request(&Request::State).unwrap() else { panic!() };
+
+    // When
+    let answer = look(&world, &id, Look::PullRequest);
+    let Reply::State(after) = world.client().request(&Request::State).unwrap() else { panic!() };
+
+    // Then
+    let Reply::PullRequestAt { revision, .. } = answer else { panic!("{answer:?}") };
+    assert!(revision > before.revision);
+    assert!(after.revision >= revision);
+    assert!(after.news.events.iter().any(|event| matches!(event.what, What::Pull(PullNews::Merged))));
+}
+
+#[test]
 fn given_open_pull_request_when_the_worktree_goes_to_a_new_branch_and_back_then_nothing_has_happened_to_it() {
     // Given
     let (world, id, dir) = world_with_pull();
@@ -777,7 +805,7 @@ fn given_open_pull_request_when_the_worktree_goes_to_a_new_branch_and_back_then_
     let back = look(&world, &id, Look::PullRequest);
 
     // Then
-    assert_eq!([next, none], [PullAnswer::Unpublished, PullAnswer::Unpublished].map(Reply::PullRequest));
+    assert_eq!([next, none].map(pull_answer), [PullAnswer::Unpublished, PullAnswer::Unpublished]);
     assert!(format!("{back:?}").contains("state: Open"), "{back:?}");
     assert_eq!(news(&world), serde_json::json!([]));
 }

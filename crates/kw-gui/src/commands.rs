@@ -162,6 +162,7 @@ pub const COMMANDS: &[Command] = commands! {
     Go go_to_anything: "Go to anything\u{2026}", Everywhere ["cmd+k", "cmd+j"] ["ctrl+shift+k", "ctrl+shift+j"] => shell::OpenPalette;
     Go back: "Back to where you were", Everywhere ["cmd+alt+u"] ["ctrl+alt+u"] => shell::GoBack;
     Go while_away: "What happened while you were away", Everywhere [] [] => shell::ShowNews;
+    Go next_news: "Go to the next thing that happened while you were away", Everywhere ["cmd+alt+n"] ["ctrl+alt+n"] => shell::NextNews;
     Go next_tab: "Next tab", Everywhere ["ctrl+tab"] ["ctrl+tab"] => shell::NextTab;
     Go previous_tab: "Previous tab", Everywhere ["ctrl+shift+tab"] ["ctrl+shift+tab"] => shell::PreviousTab;
     Go next_split: "Next split", Everywhere ["cmd+]"] ["ctrl+shift+]"] => shell::NextPane;

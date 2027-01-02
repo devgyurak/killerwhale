@@ -366,8 +366,10 @@ impl Engine {
     }
 
     pub fn state(&self) -> State {
+        let revision = self.changes.version();
         let view = self.view();
         State {
+            revision,
             projects: view.projects.clone(),
             workspaces: view.workspaces.clone(),
             archives: view.archives.clone(),
@@ -1086,7 +1088,10 @@ impl Engine {
                 let (workspace, project) = self.working_tree(&workspace)?;
                 let base = || self.base_of(&workspace, &project);
                 match look {
-                    Look::PullRequest => Reply::PullRequest(self.pull_request(&workspace, project.forge.as_ref())?),
+                    Look::PullRequest => {
+                        let answer = self.pull_request(&workspace, project.forge.as_ref())?;
+                        Reply::PullRequestAt { answer, revision: self.changes.version() }
+                    }
                     look => self.working_trees.look(&workspace.path, look, base, project.forge.as_ref())?,
                 }
             }

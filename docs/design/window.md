@@ -22,6 +22,7 @@ In short:
 ## A client like any other
 
 - The window has no data of its own. One thread follows the state of the daemon and keeps only the newest one, each terminal has a reader and a writer, and every request has a thread, so the window never waits. <!-- sync: crates/kw-gui/src/link.rs::Backend --> It starts the daemon once.
+- When a return was put off, or going through its entries had started, what it told, how far the walk got, and saved put-off entries from an earlier return are kept with the look of the window, so they survive closing and opening it. <!-- sync: crates/kw-core/src/ui.rs::Ui -->
 - When the daemon is stopped later, the window says so, keeps what it knew, and starts it only when the user wants that.
 
 ## One window
@@ -72,7 +73,8 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - Every command has a name, a place where its keys count, and usual keys for macOS and Linux, all in one table. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
 - The palette, the menus, and "Keyboard shortcuts" in the settings are made from it.
 - Other keys are in `[keys]` of `settings.toml`: `split_right = "cmd+shift+r"`, a list for several, an empty list for none. A command with numbers, such as `tab_by_number`, is written with 1 and counts for 1 to 9. <!-- sync: crates/kw-core/src/keys.rs::effective -->
-- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
+- "Go to the next thing that happened while you were away" has Cmd+Option+N on macOS and Ctrl+Alt+N elsewhere. It goes on to the next entry of what the return told, one at a time. <!-- sync: crates/kw-gui/src/commands.rs::COMMANDS -->
+- The screen refuses keys another command has in the same place, and names it. <!-- sync: crates/kw-core/src/keys.rs::conflicts --> Keys in the file that conflict do not count, and the window says so. A command that came with a later version leaves its usual keys to whom the user has given them, including the shortcut for the next news. <!-- sync: crates/kw-gui/src/shortcuts.rs::LATE -->
 - Keys that write or edit text, such as Cmd+Z or on macOS Option with a letter, cannot be chosen, except those that a command has from the beginning. <!-- sync: crates/kw-core/src/keys.rs::allowed -->
 - Tab, the arrows, Enter, and Escape in dialogs are fixed, and the menu beside "Agent" in the title bar opens the palette and the settings, so nobody is locked in.
 
@@ -98,7 +100,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 ### Tour
 
-- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
+- When the first project has its first terminal, a card points at the parts of the window one after the other, and says what each does: the projects, the button for an agent, the menu beside it, the views, the button of the panel, what happened while away, those of the tabs, and the limits. The rest of the window is darker meanwhile. <!-- sync: crates/kw-gui/src/tour.rs::Stop -->
 - Enter and the arrows go on and back, and Escape ends it. A part that is not in the window, such as a closed sidebar, is left out. Without git, the views card says that All changes and Merges are about changes and need a git repository, and nothing is said about worktrees and commits. A sidebar that lies over the content closes when the next part comes. <!-- sync: crates/kw-gui/src/tour.rs::tour_key -->
 - It comes once, to whoever has no project yet when they open the window or has taken the last one away. A dialog that is open comes first, and so does a command that is chosen in it. "Show me around" in the list of commands brings it back. <!-- sync: crates/kw-gui/src/tour.rs::show_around_new_user -->
 
@@ -125,6 +127,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - Names that do not fit are cut in the middle, because names of branches differ at the end, and the whole name is in the tooltip.
 - An agent whose turn is over while work in the background goes on has its own mark and says that it is waiting for background work in its tooltip and in the agents diagram. It stays that way while silent, and becomes unknown after four hours without a report. <!-- sync: crates/kw-core/src/agent/status.rs::LONG_SILENCE -->
 - An agent that waits for a permission or an answer says for what in its tooltip, and its row has an orange ground. One that is done and was not looked at is bold.
+- When the user put off what they were told on return, "To look at: N" stands at the top of the sidebar, counting only what was told on return and is still not looked at. While the sidebar is hidden, the same count stands on its button in the title bar. <!-- sync: crates/kw-gui/src/sidebar.rs::news_top -->
 - The sidebar has the ground of the panel on the right, and its names the color of the text there. On the darker ground of the frame, and with most names dimmed, it looked paler than everything beside it.
 - The thin line below the name of an agent is its last half hour: grey is work, orange is waiting, and the tooltip says so.
 
@@ -134,6 +137,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 - GitHub is asked for one pull request at a time, about the selected worktree every minute, the others every two minutes or, when nothing is expected to change, every 15, and not at all while the window is in the background.
 - After a failure the pauses grow up to 15 minutes.
 - A worktree that git cannot read rests in the same way and does not keep the others from being read.
+- When a question about a pull request fails, the answer from before stays in the list, and the reason is told with it. A worktree whose own answer arrived for the current return is not said to be not asked yet because another question failed; an answer from before does not stand in for it. <!-- sync: crates/kw-gui/src/outcomes.rs::trouble_with -->
 - A question under way is waited for, whatever is selected meanwhile, so that none is asked twice.
 
 ### Groups
@@ -203,7 +207,7 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 ### After an absence
 
-One line tells what has happened while the user was away: [While you were away](absence.md).
+A card over the terminal, then a line above the terminals or a count in the sidebar, tells what has happened while the user was away: [While you were away](absence.md). New results join a saved walk as the daemon reports them, a pull request answer that brings news while a reopened put-off list is shown returns the card with both, and a put-off entry whose worktree leaves the daemon's list is dropped. A completion whose agent now belongs to the worktree of its registered terminal is shown and opened there, and the same reconciliation runs when a closed window returns. A saved walk continues when the window first comes to the front after loading, every later absence starts a new card, and once a walk is finished new agent or decision events in the worktree on screen are left to typing there. Before the daemon is told that a worktree was seen, a walk that still has handled, unopened, or skipped steps there is saved with retries after a failed save, late news of that worktree waits for that save, an opened, restored, or reconnected handled step the daemon still lists is told again and retried until accepted, a closed return with nothing left stays idle until unseen news gives it a card, while an unheard open pull keeps it waiting without an empty card, and a told entry on a shown card or line without a walk is dropped once it is answered or replaced. When GitHub answers about an unknown pull request step, the step is done and saved with the look; on a put-off unknown pull request the answer becomes the news it brought or drops the unknown entry when a daemon state at least as new as the reply arrives, even if the reply comes first; a reply without a revision asks for a fresh state after the answer, losing the daemon forgets revisions it was waiting for, a loss is processed before any state after it, and answers from the lost connection are ignored. <!-- sync: crates/kw-gui/src/store.rs::receive -->
 
 ### New versions
 
@@ -245,6 +249,7 @@ An icon at the right of the menu bar tells about the agents without the window. 
 - Dialogs have the keyboard for themselves.
 - Shortcuts of the window do nothing meanwhile, and nothing that happens behind them takes the keyboard away.
 - An answer that arrives after its dialog was closed never touches the next one; a failure is then told above the terminals.
+- A finished agent's late answer does not open a tab or a dialog after the user has moved to another worktree, tab, or dialog, marked all as seen, or typed a key since asking. Daemon-driven changes to terminals in the current workspace do not count as moving on. <!-- sync: crates/kw-gui/src/dialogs.rs::show -->
 - In those that can appear while the user types, Enter does nothing before they have chosen the button with Tab, which works half a second after the dialog has appeared.
 - Arrows choose nothing there, because programs in terminals use them. <!-- sync: crates/kw-gui/src/dialogs.rs::needs_choice -->
 

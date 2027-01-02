@@ -498,6 +498,7 @@ impl Shell {
     }
 
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_travel = self.news_travel.wrapping_add(1);
         self.modal = None;
         self.focus_tab(window, cx);
         // Whoever is new here and had a dialog open when their first terminal came would else see it while they type.
@@ -513,6 +514,7 @@ impl Shell {
 
     /// Opens a dialog. Its number tells it from those before and after it.
     pub(crate) fn show(&mut self, modal: Modal, _: &Window, cx: &mut Context<Self>) -> u64 {
+        self.news_travel = self.news_travel.wrapping_add(1);
         self.modal = Some(modal);
         // It would lie over the dialog.
         self.shows_limits = false;

@@ -150,6 +150,21 @@ pub struct Distance {
     pub lines: LineCount,
 }
 
+/// What is known about the base that the worktree is compared with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseState {
+    /// A base was compared, or no failure was reported.
+    #[default]
+    Known,
+    /// The repository has no commits yet.
+    NoCommits,
+    /// There are commits, but no base could be resolved or compared.
+    Unknown,
+    /// Looking up or naming the base failed.
+    Failed,
+}
+
 /// What a worktree has come to, in a few numbers for a list of many.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Digest {
@@ -164,6 +179,37 @@ pub struct Digest {
     pub conflicts: u32,
     /// None when there is nothing to compare with.
     pub distance: Option<Distance>,
+    /// Why a comparison is missing, when that is known. Missing from an older daemon is unknown when there is no distance.
+    #[serde(default = "unreported_base")]
+    pub base: BaseState,
+}
+
+fn unreported_base() -> BaseState {
+    BaseState::Unknown
+}
+
+impl Digest {
+    /// The first view of the changes that is worth showing, or none when there is nothing to review.
+    pub fn review_scope(&self) -> Option<Scope> {
+        if self.uncommitted > 0 || self.conflicts > 0 {
+            return Some(Scope::Uncommitted);
+        }
+        let has_commits = self
+            .distance
+            .as_ref()
+            .is_some_and(|distance| distance.ahead > 0 || distance.lines.added > 0 || distance.lines.removed > 0);
+        has_commits.then_some(Scope::Since(None))
+    }
+
+    /// The commits cannot be counted because their base is missing or unrelated.
+    pub fn has_unknown_base(&self) -> bool {
+        self.distance.is_none() && self.base == BaseState::Unknown
+    }
+
+    /// Looking up the base failed, while the rest of the digest is still there.
+    pub fn has_failed_base(&self) -> bool {
+        self.distance.is_none() && self.base == BaseState::Failed
+    }
 }
 
 /// A branch to start from.
@@ -677,5 +723,63 @@ mod tests {
 
         // Then
         assert_eq!(action, expected);
+    }
+
+    #[test]
+    fn given_digest_when_choosing_what_to_review_then_uncommitted_comes_before_branch_and_nothing_means_none() {
+        // Given
+        let distance = Distance { base: "refs/remotes/origin/main".into(), ahead: 2, ..Distance::default() };
+        let uncommitted = Digest { uncommitted: 1, ..Digest::default() };
+        let branch = Digest { distance: Some(distance), ..Digest::default() };
+        let none = Digest::default();
+
+        let ahead_without_base = Digest { branch: Some("topic".into()), ahead: 2, ..Digest::default() };
+        let unknown = Digest { base: BaseState::Unknown, branch: Some("topic".into()), ..Digest::default() };
+        let detached = Digest { base: BaseState::Unknown, ..Digest::default() };
+        let unborn = Digest { base: BaseState::NoCommits, branch: Some("topic".into()), ..Digest::default() };
+        let operation = Digest { operation: Some(Operation::Merge), ..Digest::default() };
+
+        // When / Then
+        assert_eq!(
+            (
+                uncommitted.review_scope(),
+                branch.review_scope(),
+                none.review_scope(),
+                ahead_without_base.review_scope(),
+                operation.review_scope(),
+                unknown.has_unknown_base(),
+                detached.has_unknown_base(),
+                unborn.has_unknown_base(),
+                none.has_unknown_base(),
+            ),
+            (Some(Scope::Uncommitted), Some(Scope::Since(None)), None, None, None, true, true, false, false)
+        );
+    }
+    #[test]
+    fn given_old_digest_without_base_when_deserialized_then_missing_distance_is_unknown() {
+        // Given
+        let old = r#"{
+            "branch": "topic", "upstream": null, "ahead": 0, "behind": 0, "operation": null,
+            "uncommitted": 0, "conflicts": 0, "distance": null
+        }"#;
+
+        // When
+        let digest: Digest = serde_json::from_str(old).unwrap();
+        let known: Digest = serde_json::from_value(serde_json::json!({
+            "branch": "topic", "upstream": null, "ahead": 0, "behind": 0, "operation": null,
+            "uncommitted": 0, "conflicts": 0, "distance": null, "base": "known"
+        }))
+        .unwrap();
+
+        // Then
+        assert_eq!((digest.has_unknown_base(), known.has_unknown_base()), (true, false));
+    }
+    #[test]
+    fn given_digest_with_a_failed_base_when_choosing_what_to_review_then_it_is_told_apart_and_opens_none() {
+        // Given
+        let failed = Digest { base: BaseState::Failed, branch: Some("topic".into()), ..Digest::default() };
+
+        // When / Then
+        assert_eq!((failed.has_failed_base(), failed.has_unknown_base(), failed.review_scope()), (true, false, None));
     }
 }

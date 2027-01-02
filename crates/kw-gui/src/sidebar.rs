@@ -125,6 +125,7 @@ impl Shell {
     pub(crate) fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = Palette::get(cx);
         let store = self.store.read(cx);
+        let news = self.news_left(cx).map(|count| self.news_top(count, cx).into_any_element());
         let mut rows: Vec<AnyElement> = Vec::new();
         for shelf in store.shelves() {
             if let Some(name) = shelf.name {
@@ -180,6 +181,7 @@ impl Shell {
             .on_drop(cx.listener(|shell, files: &ExternalPaths, _, cx| {
                 shell.add_folders(files.paths().to_vec(), None, cx);
             }))
+            .children(news)
             .child(
                 div()
                     .id("projects")
@@ -193,6 +195,27 @@ impl Shell {
                     .child(Self::empty_space(cx)),
             )
             .child(add.flex_none())
+    }
+
+    /// What the user put off, at the top of the sidebar.
+    pub(crate) fn news_top(&self, count: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let palette = Palette::get(cx);
+        let waits = self.news_waits(cx);
+        let text = t!("To look at: {count}", count = count);
+        div()
+            .id("news-left")
+            .flex()
+            .items_center()
+            .gap(dp(6.0))
+            .mx(MARGIN)
+            .px(MARGIN)
+            .h(dp(26.0))
+            .rounded(theme::ROUND)
+            .cursor_pointer()
+            .when(waits, |row| row.bg(palette.waiting).hover(|style| style.bg(palette.waiting_hover)))
+            .when(!waits, |row| row.hover(|style| style.bg(palette.hover)))
+            .on_click(cx.listener(|shell, _, window, cx| shell.show_news(window, cx)))
+            .child(div().text_color(if waits { palette.signal } else { palette.text }).child(text))
     }
 
     /// The row of a project among those of the list.
