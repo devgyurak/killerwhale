@@ -579,6 +579,18 @@ pub enum Request {
     },
     /// Starts an agent in a new terminal.
     StartAgent(NewAgent),
+    /// Starts an agent for notes and returns its terminal before the notes are delivered.
+    StartAgentForNotes(NewAgent),
+    /// Delivers notes to a new agent's verified terminal.
+    DeliverStartNotes {
+        session: SessionId,
+        kind: AgentKind,
+        text: String,
+    },
+    /// Takes back notes that wait for a new agent to report before they are typed.
+    CancelStartNotes {
+        session: SessionId,
+    },
     /// Types a prompt into the terminal of an agent and submits it.
     PromptAgent {
         agent: AgentId,
@@ -590,6 +602,17 @@ pub enum Request {
         #[serde(default)]
         is_review: bool,
     },
+    /// Types a review note only into an agent on an empty line in its worktree, and refuses older daemons that do not know it.
+    ReviewAgent {
+        agent: AgentId,
+        text: String,
+        /// Also when the agent has not told what it is doing.
+        #[serde(default)]
+        unsure: bool,
+        /// The worktree the note belongs to; the agent must still be there when the note is typed.
+        #[serde(default)]
+        workspace: Option<WorkspaceId>,
+    },
     /// The user has looked at what the agent finished.
     SeeAgent {
         agent: AgentId,
@@ -598,6 +621,10 @@ pub enum Request {
     FindAgents,
     /// Which agents are installed.
     InstalledAgents,
+    /// Which agents are installed when the login shell starts in this workspace's start folder.
+    InstalledAgentsIn {
+        workspace: WorkspaceId,
+    },
     /// Whether our entries are in the settings of the agents.
     Hooks,
     /// Adds them to one of these, or takes them out. Only for the user.
@@ -1028,6 +1055,10 @@ pub enum FailureKind {
     Unknown,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct Failure {
@@ -1035,10 +1066,54 @@ pub struct Failure {
     pub message: String,
     #[serde(default)]
     pub blockers: Vec<Blocker>,
+    /// A terminal that started even though the request failed afterwards, such as notes that could not be delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Box<Session>>,
+    /// The daemon ended and forgot the terminal that the failed request had started.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal_ended: bool,
+    /// The user took the notes back before they were typed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancelled: bool,
+    /// The refusal may clear up while an agent finishes starting.
+    #[serde(skip)]
+    pub retryable: bool,
+    /// The agent is alive but has not reported its activity yet, so waiting can last until it does.
+    #[serde(skip)]
+    pub waiting_for_activity: bool,
 }
 
 impl Failure {
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), blockers: Vec::new() }
+        Self {
+            kind,
+            message: message.into(),
+            blockers: Vec::new(),
+            session: None,
+            terminal_ended: false,
+            cancelled: false,
+            retryable: false,
+            waiting_for_activity: false,
+        }
+    }
+
+    pub fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
+    }
+
+    pub fn terminal_ended(mut self) -> Self {
+        self.terminal_ended = true;
+        self
+    }
+
+    pub fn cancelled(mut self) -> Self {
+        self.cancelled = true;
+        self
+    }
+
+    pub fn waiting_for_activity(mut self) -> Self {
+        self.waiting_for_activity = true;
+        self
     }
 }

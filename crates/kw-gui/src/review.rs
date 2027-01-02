@@ -1,23 +1,27 @@
 //! All changes of a workspace in one view.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
-    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseMoveEvent, ParentElement, Pixels, Render,
-    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions,
-    div, list, px,
+    AnyElement, App, AppContext, Context, DispatchPhase, Div, Entity, FocusHandle, Focusable, Font, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Window, actions, canvas, div, list, px,
 };
+use gpui_component::input::Escape;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use kw_app::api::{Failure, Look, Reply, Request};
-use kw_core::diff::{Pair, Row, Whitespace};
+use kw_core::diff::{Pair, Row, Text, Whitespace, side_by_side};
 use kw_core::git::ChangeKind;
 use kw_core::id::WorkspaceId;
+use kw_core::notes::Commentable;
 use kw_core::source_control::{Area, ChangedFile, Comparison, LineCount, Scope, WorkingTree, short_ref};
 use kw_core::ui::ReviewStyle;
 
@@ -26,7 +30,7 @@ use crate::classes::{ClassSignal, ClassView};
 use crate::file_icons::file_icon;
 use crate::ground::Ground;
 use crate::link::{Shared, off_thread};
-use crate::notes::{Notes, NotesSignal};
+use crate::notes::{FRAME, Notes, NotesSignal, drag_scroll_step};
 use crate::sheet::{Body, Item, Key, Line, Load, Sheet, load};
 use crate::sideways::Sideways;
 use crate::store::Store;
@@ -41,6 +45,7 @@ const HEADING: f32 = 30.0;
 const TEXT: f32 = 12.5;
 /// Files that are compared at once.
 const MOST_AT_ONCE: usize = 3;
+static NEXT_HOLD_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Items that are drawn beyond what is visible.
 const BEYOND: f32 = 300.0;
 /// Room for what stands before a line: its number, its sign, and some air.
@@ -139,6 +144,40 @@ pub struct Review {
     ground: Ground,
     notes: Entity<Notes>,
     _noted: Subscription,
+    _notes_seen: Subscription,
+    /// Dragging to choose lines.
+    drag: Option<Drag>,
+    drag_serial: u64,
+    /// Lines that can take notes, by file, while the sheet stays as it is.
+    commentable: HashMap<PathBuf, Rc<Commentable>>,
+    /// Staged paths whose hidden unstaged entry was looked up exactly.
+    capped_checked: HashSet<PathBuf>,
+    /// Staged paths known to have an unstaged entry outside the capped list.
+    capped_newer: HashSet<PathBuf>,
+    /// Staged paths whose exact entry is being looked up again; new notes wait, an open note stays until the answer.
+    capped_pending: HashSet<PathBuf>,
+    /// Staged paths whose last verified answer had no newer unstaged entry, kept for showing their notes during a recheck.
+    capped_shown: HashSet<PathBuf>,
+    /// Generation of the newest exact-entry lookup; replies from older rounds are ignored.
+    capped_generation: u64,
+    /// An exact-entry lookup is on its way.
+    capped_in_flight: bool,
+    /// The loaded working-tree text the open draft's lines belong to, kept across section changes for remapping.
+    draft_base: Option<(PathBuf, Text)>,
+    /// The open note waits on this staged row whose last check was not clean, so saving it marks it unverified.
+    hold_unverified: Option<PathBuf>,
+    /// Identifies this review when counting held drafts per workspace in the store.
+    hold_token: u64,
+    /// Releases the workspace hold if the review goes away.
+    _released: Subscription,
+    /// The focus goes back to the review after its note field closed without a window.
+    refocus_home: bool,
+    /// Rows came or went, which can push the open note out of sight.
+    draft_moves: bool,
+    /// The field that the user types into, how many rows below the first one in sight it is, and which one that was.
+    draft_place: Option<(gpui::EntityId, usize, usize)>,
+    /// The line under the mouse, whose number shows the button for a new note.
+    hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
     is_listed: bool,
     error: Option<String>,
@@ -193,11 +232,28 @@ pub struct Review {
     focus: FocusHandle,
 }
 
+/// Whether a file in this comparison takes notes: only the working tree does, and not an older staged version beside
+/// newer changes.
+fn takes_notes_for(scope: &Scope, area: Area, has_newer: bool) -> bool {
+    !matches!(scope, Scope::Commit(_) | Scope::Incoming(_)) && (area != Area::Staged || !has_newer)
+}
+
 /// A line of one version.
 struct Half {
     line: Option<u32>,
     is_after: bool,
     is_change: bool,
+}
+
+/// Dragging over lines, with the scroll continuing while the pointer waits at the edge.
+struct Drag {
+    path: PathBuf,
+    pointer: Point<Pixels>,
+    serial: u64,
+    /// When the last frame at the edge was drawn.
+    last: Instant,
+    /// Whether frames are running at the edge.
+    scrolling: bool,
 }
 
 fn exact_target<'a>(files: &'a [(ChangedFile, Comparison)], first: &Path) -> Option<&'a (ChangedFile, Comparison)> {
@@ -287,11 +343,19 @@ impl Review {
         let notes = cx.new(|cx| Notes::new(workspace.clone(), store.clone(), focus.clone(), cx));
         let noted = cx.subscribe(&notes, |review, _, signal, cx| match signal {
             NotesSignal::Resized => {
+                let draft_path = review.notes.read(cx).draft_span().map(|(path, ..)| path);
+                if review.hold_unverified.as_ref().is_some_and(|held| draft_path.as_ref() != Some(held)) {
+                    review.hold_unverified = None;
+                }
                 review.list.remeasure();
+                review.reveal_draft(cx);
+                review.sync_held_draft(cx);
                 cx.notify();
             }
+            NotesSignal::Refocus => review.refocus_home = true,
             NotesSignal::Go(path, line) => review.show_line(path, line.saturating_sub(1), false, cx),
         });
+        let notes_seen = cx.observe(&notes, |_, _, cx| cx.notify());
         let mut review = Self {
             workspace,
             scope,
@@ -315,6 +379,27 @@ impl Review {
             ground: Ground::default(),
             notes,
             _noted: noted,
+            _notes_seen: notes_seen,
+            drag: None,
+            drag_serial: 0,
+            commentable: HashMap::new(),
+            capped_checked: HashSet::new(),
+            capped_newer: HashSet::new(),
+            capped_pending: HashSet::new(),
+            capped_shown: HashSet::new(),
+            capped_generation: 0,
+            capped_in_flight: false,
+            draft_base: None,
+            hold_unverified: None,
+            hold_token: NEXT_HOLD_TOKEN.fetch_add(1, Ordering::Relaxed),
+            _released: cx.on_release(|review, cx| {
+                let (store, workspace, token) = (review.store.clone(), review.workspace.clone(), review.hold_token);
+                store.update(cx, |store, _| store.hold_review(&workspace, token, false));
+            }),
+            refocus_home: false,
+            draft_moves: false,
+            draft_place: None,
+            hover_line: None,
             is_listed: false,
             error: None,
             follow_error: None,
@@ -373,6 +458,9 @@ impl Review {
     pub fn set_in_view(&mut self, is_in_view: bool, cx: &mut Context<Self>) {
         if self.in_view != is_in_view {
             self.in_view = is_in_view;
+            if !is_in_view {
+                self.cancel_drag(cx);
+            }
             if is_in_view {
                 if std::mem::take(&mut self.only_stale) {
                     let paths = self
@@ -387,6 +475,7 @@ impl Review {
                 if !self.extra.is_empty() && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
                     self.refresh_pinned(cx);
                 }
+                self.verify_capped_staged(cx);
             }
         }
     }
@@ -415,6 +504,17 @@ impl Review {
         if !immutable && !self.extra.is_empty() {
             self.refresh_pinned(cx);
         }
+        self.verify_capped_staged(cx);
+    }
+
+    /// Forgets what was verified about hidden unstaged entries, and ignores any lookup on its way.
+    fn reset_capped(&mut self) {
+        self.capped_generation = self.capped_generation.wrapping_add(1);
+        self.capped_in_flight = false;
+        self.capped_checked.clear();
+        self.capped_newer.clear();
+        self.capped_pending.clear();
+        self.commentable.clear();
     }
 
     /// The working tree is like this now.
@@ -429,6 +529,9 @@ impl Review {
             return;
         }
         let is_first = self.tree.replace(tree.clone()).is_none();
+        if !is_first {
+            self.reset_capped();
+        }
         // What nobody looks at is read again when somebody does.
         if !is_first && !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_)) {
             match &self.classes {
@@ -654,6 +757,10 @@ impl Review {
 
     fn receive(&mut self, files: Vec<(ChangedFile, Comparison)>, cx: &mut Context<Self>) {
         self.error = None;
+        if let Some((path, _)) = self.notes.read(cx).draft_end() {
+            self.capture_draft_base(&path);
+        }
+        self.reset_capped();
         // A jump that leads out of the comparison goes on waiting, and so does the reason why nothing opens.
         let leads_out = self.awaited.as_ref().is_some_and(|(path, ..)| !self.is_allowed(path));
         if !leads_out {
@@ -763,7 +870,101 @@ impl Review {
                 self.resolve_change(path, line, is_gone, cx);
             }
         }
+        if let Some((path, _)) = self.notes.read(cx).draft_end()
+            && self.capped_staged_only_paths().contains(&path)
+        {
+            self.capped_pending.insert(path);
+        }
+        self.reconcile_draft(cx);
+        self.verify_capped_staged(cx);
         cx.notify();
+    }
+
+    /// Staged rows shown without a newer unstaged row of the same path, when the list is capped.
+    fn capped_staged_only_paths(&self) -> HashSet<PathBuf> {
+        if !self.tree.as_ref().is_some_and(|tree| tree.left_out > 0) {
+            return HashSet::new();
+        }
+        let sections = self.sheet.sections();
+        sections
+            .iter()
+            .filter(|section| {
+                section.file.area == Area::Staged
+                    && !sections
+                        .iter()
+                        .any(|other| other.file.area == Area::Changes && other.file.path == section.file.path)
+            })
+            .map(|section| section.file.path.clone())
+            .collect()
+    }
+
+    /// Asks for the exact entries of staged rows when the capped list may hide a newer unstaged one.
+    fn verify_capped_staged(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self.capped_staged_only_paths().into_iter().collect();
+        if paths.is_empty() {
+            self.capped_shown.clear();
+            if !self.capped_checked.is_empty()
+                || !self.capped_newer.is_empty()
+                || !self.capped_pending.is_empty()
+                || self.capped_in_flight
+            {
+                self.reset_capped();
+                self.reconcile_draft(cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.capped_shown.retain(|path| paths.contains(path));
+        if self.capped_in_flight {
+            return;
+        }
+        let mut changed = false;
+        for path in &paths {
+            changed |= self.capped_pending.insert(path.clone());
+            changed |= self.capped_checked.remove(path);
+            changed |= self.capped_newer.remove(path);
+        }
+        if changed {
+            self.commentable.clear();
+            self.reconcile_draft(cx);
+        }
+        self.capped_generation = self.capped_generation.wrapping_add(1);
+        let generation = self.capped_generation;
+        self.capped_in_flight = true;
+        let (backend, workspace) = (self.backend.clone(), self.workspace.clone());
+        let look = Look::ChangesAtMany { paths: paths.clone() };
+        let reply = off_thread(move || backend.request(Request::Look { workspace, look }));
+        cx.spawn(async move |review, cx| {
+            let reply = reply.recv().await;
+            let _ = review.update(cx, |review, cx| {
+                if review.capped_generation != generation {
+                    return;
+                }
+                review.capped_in_flight = false;
+                let Ok(Ok(Reply::WorkingTree(tree))) = reply else {
+                    // The rows stay pending and unchecked; only an already open note stays alive, and the next poll retries.
+                    cx.notify();
+                    return;
+                };
+                let newer: HashSet<PathBuf> =
+                    tree.files.into_iter().filter(|file| file.area == Area::Changes).map(|file| file.path).collect();
+                for path in paths {
+                    review.capped_pending.remove(&path);
+                    review.capped_checked.insert(path.clone());
+                    if newer.contains(&path) {
+                        review.capped_newer.insert(path.clone());
+                        review.capped_shown.remove(&path);
+                    } else {
+                        review.capped_newer.remove(&path);
+                        review.capped_shown.insert(path);
+                    }
+                }
+                review.commentable.clear();
+                review.reconcile_draft(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Adds files fetched by path for a capped conflict list without touching a newer destination's error or state.
@@ -827,6 +1028,7 @@ impl Review {
         self.keep_place(|sheet| {
             sheet.update(files);
         });
+        self.reconcile_draft(cx);
         if let Some(goal) = self.goal.take() {
             self.place_file(goal, cx);
         }
@@ -839,6 +1041,8 @@ impl Review {
                 _ => self.classes = None,
             }
         }
+        self.reset_capped();
+        self.verify_capped_staged(cx);
         cx.notify();
     }
 
@@ -1016,6 +1220,7 @@ impl Review {
                         review.splice(|sheet| sheet.change(section, |section| section.is_stale = true));
                     }
                 }
+                review.reconcile_draft(cx);
                 review.refresh_ready = Some(Instant::now() + pause(started.elapsed(), true));
                 let again = std::mem::take(&mut review.refresh_again);
                 if again && !review.extra.is_empty() && review.in_view {
@@ -1029,15 +1234,18 @@ impl Review {
 
     /// Changes the list without moving what the user looks at, or the line they have stepped to.
     fn keep_place(&mut self, change: impl FnOnce(&mut Sheet)) {
+        self.commentable.clear();
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
         let own = self.cursor.and_then(|at| self.sheet.place_of(at));
+        self.follow_scroll();
         change(&mut self.sheet);
         self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
         if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
             self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });
         }
+        self.rows_changed();
     }
 
     /// Shows lines in this view while the setting for how changes open stays as it is.
@@ -1120,6 +1328,7 @@ impl Review {
             }
             None => self.goal = Some(file),
         }
+        self.reconcile_draft(cx);
         cx.notify();
     }
 
@@ -1385,6 +1594,7 @@ impl Review {
             return true;
         }
         self.extra.push((file.clone(), comparison.clone()));
+        self.commentable.clear();
         if !self.sheet.add(file, comparison) {
             return false;
         }
@@ -1409,13 +1619,73 @@ impl Review {
     /// Notes are about the files as they are now, so an older version of one takes none.
     fn takes_notes(&self, section: usize) -> bool {
         let file = &self.sheet.sections()[section].file;
-        !matches!(self.scope, Scope::Commit(_) | Scope::Incoming(_))
-            && (file.area != Area::Staged || self.sheet.find(&(Area::Changes, file.path.clone())).is_none())
+        let listed = self.sheet.find(&(Area::Changes, file.path.clone())).is_some();
+        let has_newer = listed || self.capped_newer.contains(&file.path);
+        if file.area == Area::Staged && self.capped_pending.contains(&file.path) {
+            return false;
+        }
+        if file.area == Area::Staged
+            && !has_newer
+            && self.tree.as_ref().is_some_and(|tree| tree.left_out > 0)
+            && !self.capped_checked.contains(&file.path)
+        {
+            return false;
+        }
+        takes_notes_for(&self.scope, file.area, has_newer)
     }
 
     /// The window is about to close.
     pub fn keep_draft(&mut self, cx: &mut Context<Self>) {
         self.notes.update(cx, |notes, cx| notes.keep_draft(cx));
+        self.sync_held_draft(cx);
+    }
+
+    /// Does an open note with text wait for its staged row to be verified again?
+    pub fn has_held_draft(&self, cx: &App) -> bool {
+        self.notes.read(cx).has_held_draft(cx)
+    }
+
+    /// Where a line of the new version is in the window, inside its number, for a test that points at it.
+    pub fn line_place(&self, path: &Path, line: u32) -> Option<(f32, f32)> {
+        self.line_place_in(path, line, None)
+    }
+
+    /// The same for one side of the comparison that takes no notes, such as an older staged version.
+    pub fn line_place_in(&self, path: &Path, line: u32, area: Option<Area>) -> Option<(f32, f32)> {
+        let sections = self.sheet.sections().len();
+        for section in 0..sections {
+            let file = &self.sheet.sections()[section].file;
+            let right_file = file.path == path && area.is_none_or(|area| file.area == area);
+            if !right_file || (area.is_none() && !self.takes_notes(section)) {
+                continue;
+            }
+            for at in self.sheet.items(section) {
+                if let Some(Item::Line(_, row)) = self.sheet.item(at)
+                    && row.after().map(|after| after + 1) == Some(line)
+                    && let Some(bounds) = self.list.bounds_for_item(at)
+                {
+                    let half = if self.style.is_split && matches!(row, Line::Sides(_)) {
+                        bounds.size.width / 2.0
+                    } else {
+                        px(0.0)
+                    };
+                    let x = bounds.left() + half + px(10.0);
+                    let y = bounds.top() + px(9.5);
+                    return Some((f32::from(x), f32::from(y)));
+                }
+            }
+        }
+        None
+    }
+
+    /// The open note field, for a test that composes a letter in it.
+    pub fn note_input(&self, cx: &App) -> Option<Entity<gpui_component::input::TextareaState>> {
+        self.notes.read(cx).draft_input()
+    }
+
+    /// What is in the open note field now.
+    pub fn note_draft_text(&self, cx: &App) -> Option<String> {
+        self.notes.read(cx).draft_text(cx)
     }
 
     /// Is a file still on its way?
@@ -1477,8 +1747,238 @@ impl Review {
         self.sheet.sections().iter().map(|section| section.file.path.clone()).collect()
     }
 
-    fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn picked(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_drag_at(Some(event.position), window, cx);
+    }
+
+    /// Whether a drag for choosing lines is running.
+    pub fn has_drag(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn set_hover_line(&mut self, next: Option<(PathBuf, u32)>, cx: &mut Context<Self>) {
+        if self.hover_line != next {
+            self.hover_line = next;
+            cx.notify();
+        }
+    }
+
+    /// Lines that can take notes in one file, while the sheet stays as it is.
+    fn commentable_lines(&mut self, path: &Path) -> Rc<Commentable> {
+        if let Some(found) = self.commentable.get(path) {
+            return found.clone();
+        }
+        let mut lines = Commentable::default();
+        let sections = self.sheet.sections().len();
+        for section in 0..sections {
+            if !self.takes_notes(section) || self.sheet.sections()[section].is_folded {
+                continue;
+            }
+            if self.sheet.sections()[section].file.path != path {
+                continue;
+            }
+            let mut rows = Vec::new();
+            let mut pairs = Vec::new();
+            let mut is_sides = false;
+            for at in self.sheet.items(section) {
+                let Some(Item::Line(_, line)) = self.sheet.item(at) else { continue };
+                match line {
+                    Line::Inline(row) => rows.push(row),
+                    Line::Sides(pair) => {
+                        is_sides = true;
+                        pairs.push(pair);
+                    }
+                }
+            }
+            // Both renderings use the logical pairs, so a deletion-only row stops the same lines inline and side by side.
+            let pairs = if is_sides { pairs } else { side_by_side(&rows) };
+            let mut previous: Option<u32> = None;
+            let mut removed = false;
+            for pair in pairs {
+                let after = match pair {
+                    Pair::Same { after, .. } => Some(after),
+                    Pair::Changed { after, .. } => after,
+                    Pair::Folded { .. } => None,
+                };
+                if let Some(after) = after {
+                    let number = after + 1;
+                    if let Some(prev) = previous
+                        && number == prev.saturating_add(1)
+                        && removed
+                    {
+                        lines.stop_after(prev);
+                    }
+                    lines.insert(number);
+                    previous = Some(number);
+                    removed = false;
+                } else if matches!(pair, Pair::Changed { after: None, .. }) {
+                    removed = true;
+                }
+            }
+        }
+        let lines = Rc::new(lines);
+        self.commentable.insert(path.to_path_buf(), lines.clone());
+        lines
+    }
+
+    fn pick_line(
+        &mut self,
+        path: &Path,
+        line: u32,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let available = self.commentable_lines(path);
+        if !available.contains(line) {
+            return;
+        }
+        let starts =
+            self.notes.update(cx, |notes, cx| notes.pick(path, line, event.modifiers.shift, &available, window, cx));
+        if starts {
+            window.focus(&self.focus, cx);
+            self.start_drag(path.to_path_buf(), event.position, cx);
+        }
+    }
+
+    fn start_drag(&mut self, path: PathBuf, pointer: Point<Pixels>, _cx: &mut Context<Self>) {
+        // An older drag keeps the lines that were just picked, and its frames stop at the next tick.
+        self.drag = None;
+        self.drag_serial = self.drag_serial.wrapping_add(1);
+        let serial = self.drag_serial;
+        self.drag = Some(Drag { path, pointer, serial, last: Instant::now(), scrolling: false });
+    }
+
+    fn finish_drag_at(&mut self, pointer: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pointer) = pointer
+            && let Some(path) = self.drag.as_ref().map(|drag| drag.path.clone())
+        {
+            let viewport = self.list.viewport_bounds();
+            let y = pointer.y.max(viewport.top() + px(1.0)).min(viewport.bottom() - px(1.0));
+            let available = self.commentable_lines(&path);
+            if let Some((found, line)) = self.line_at_y(y)
+                && found == path
+            {
+                self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+            } else {
+                self.notes.update(cx, |notes, cx| notes.refresh_pick(&path, &available, cx));
+            }
+        }
+        // Frames at the edge end when they no longer belong to a drag.
+        self.drag = None;
         self.notes.update(cx, |notes, cx| notes.picked(window, cx));
+        self.reconcile_draft(cx);
+        cx.notify();
+    }
+
+    /// Starts frames at the edge of the view while the pointer rests there.
+    fn ensure_scroll_frames(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut().filter(|drag| !drag.scrolling) else { return };
+        drag.scrolling = true;
+        drag.last = Instant::now();
+        let serial = drag.serial;
+        cx.spawn(async move |review, cx| {
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                let keep = review.update(cx, |review, cx| review.scroll_tick(serial, cx)).unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        let had = self.drag.take().is_some();
+        self.notes.update(cx, |notes, cx| notes.cancel_pick(cx));
+        if had {
+            cx.notify();
+        }
+    }
+
+    fn line_at_y(&self, y: Pixels) -> Option<(PathBuf, u32)> {
+        let viewport = self.list.viewport_bounds();
+        let from = self.list.logical_scroll_top().item_ix;
+        for at in from..self.sheet.len() {
+            let Some(bounds) = self.list.bounds_for_item(at) else { break };
+            if bounds.top() > viewport.bottom() {
+                break;
+            }
+            if y < bounds.top() || y > bounds.bottom() {
+                continue;
+            }
+            let Some(Item::Line(section, line)) = self.sheet.item(at) else { continue };
+            if !self.takes_notes(section) {
+                continue;
+            }
+            let Some(after) = line.after() else { continue };
+            return Some((self.sheet.sections()[section].file.path.clone(), after + 1));
+        }
+        None
+    }
+
+    fn scroll_tick(&mut self, serial: u64, cx: &mut Context<Self>) -> bool {
+        if self.drag.as_ref().is_none_or(|drag| drag.serial != serial) || !self.notes.read(cx).has_drag() {
+            return false;
+        }
+        let Some(drag) = self.drag.as_mut() else { return false };
+        let frame_ms = drag.last.elapsed().as_secs_f32() * 1000.0;
+        drag.last = Instant::now();
+        let (path, pointer) = (drag.path.clone(), drag.pointer);
+        let viewport = self.list.viewport_bounds();
+        let step =
+            drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer.y), frame_ms);
+        let moved = if step != 0.0 {
+            let before = self.list.logical_scroll_top();
+            self.list.scroll_by(px(step));
+            if self.list.logical_scroll_top() != before {
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let y = pointer.y.max(viewport.top() + px(1.0)).min(viewport.bottom() - px(1.0));
+        if let Some((found, line)) = self.line_at_y(y)
+            && found == path
+        {
+            let available = self.commentable_lines(&path);
+            self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+        }
+        if !moved && let Some(drag) = self.drag.as_mut().filter(|drag| drag.serial == serial) {
+            drag.scrolling = false;
+        }
+        moved
+    }
+
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_none() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The release came too far away to be seen.
+            self.finish_drag_at(None, window, cx);
+            return;
+        }
+        let Some(drag) = self.drag.as_mut() else { return };
+        drag.pointer = event.position;
+        let path = drag.path.clone();
+        let pointer_y = event.position.y;
+        if let Some((found, line)) = self.line_at_y(pointer_y)
+            && found == path
+        {
+            let available = self.commentable_lines(&path);
+            self.notes.update(cx, |notes, cx| notes.extend(&path, line, &available, cx));
+        }
+        let viewport = self.list.viewport_bounds();
+        let step =
+            drag_scroll_step(f32::from(viewport.top()), f32::from(viewport.bottom()), f32::from(pointer_y), 16.0);
+        if step != 0.0 {
+            self.ensure_scroll_frames(cx);
+        }
     }
 
     /// Writes a note about the line the user stepped to, or the first one below it.
@@ -1492,7 +1992,8 @@ impl Review {
         drop(lines);
         let path = self.sheet.sections()[section].file.path.clone();
         self.cursor = Some(at);
-        self.notes.update(cx, |notes, cx| notes.write_at(&path, line + 1, window, cx));
+        let available = self.commentable_lines(&path);
+        self.notes.update(cx, |notes, cx| notes.write_at(&path, line + 1, (*available).clone(), window, cx));
     }
 
     fn show_wanted(&mut self) {
@@ -1526,7 +2027,227 @@ impl Review {
         self.list.remeasure();
     }
 
+    /// Is an open field that waits below this line drawn in a version that takes no notes? Only when no
+    /// lines of a version that does are shown, because it would be there twice otherwise.
+    fn holds_draft_at(&self, path: &Path, line: u32, cx: &App) -> bool {
+        let sections = self.sheet.sections();
+        let takes = |section: usize| {
+            let own = &sections[section];
+            own.file.path == path && matches!(own.load, Load::Ready(_)) && self.takes_notes(section)
+        };
+        self.notes.read(cx).has_held_draft_at(path, line) && !(0..sections.len()).any(takes)
+    }
+
+    /// Whether this version of a file is the staged one of a list that was cut off, and is known to take its notes.
+    fn is_known_staged(&self, section: usize) -> bool {
+        let file = &self.sheet.sections()[section].file;
+        file.area == Area::Staged && self.capped_shown.contains(&file.path)
+    }
+
+    /// Are notes, or the open field, drawn below this line of this version?
+    fn has_notes_below(&self, section: usize, line: u32, cx: &App) -> bool {
+        let path = &self.sheet.sections()[section].file.path;
+        let is_host = self.takes_notes(section) || self.is_known_staged(section) || self.holds_draft_at(path, line, cx);
+        is_host && self.notes.read(cx).has_below(path, line)
+    }
+
+    /// The row below which a note about this line is drawn, also for a held draft on a pending staged row.
+    fn note_item(&self, path: &Path, line: u32, cx: &App) -> Option<usize> {
+        let held = self.holds_draft_at(path, line, cx);
+        let section = (0..self.sheet.sections().len()).find(|section| {
+            (self.takes_notes(*section) || held) && self.sheet.sections()[*section].file.path == path
+        })?;
+        let key = (self.sheet.sections()[section].file.area, path.to_path_buf());
+        self.sheet.at_line(&key, line, false)
+    }
+
+    /// Keeps the field that the user types into where it is on the screen when other rows come before it. What is not
+    /// drawn loses the keyboard. The new rows have no height yet, so they are counted.
+    fn keep_draft_in_place(&mut self, window: &Window, cx: &App) {
+        let moves = std::mem::take(&mut self.draft_moves);
+        let notes = self.notes.read(cx);
+        let Some(field) = notes.draft_input().filter(|_| notes.has_keyboard(window, cx)) else {
+            self.draft_place = None;
+            return;
+        };
+        let Some(at) = notes.draft_end().and_then(|(path, line)| self.note_item(&path, line, cx)) else { return };
+        let top = self.list.logical_scroll_top();
+        // The user has scrolled past it.
+        let Some(below) = at.checked_sub(top.item_ix) else {
+            self.draft_place = None;
+            return;
+        };
+        if moves {
+            self.follow_scroll();
+        }
+        let known = self.draft_place.filter(|(known, ..)| moves && *known == field.entity_id());
+        let before = known.map_or(below, |(_, before, _)| before);
+        let first = at.saturating_sub(before);
+        if before != below {
+            self.list.scroll_to(ListOffset { item_ix: first, ..top });
+        }
+        self.draft_place = Some((field.entity_id(), before, first));
+    }
+
+    /// What the user has scrolled since the place was noted stays.
+    fn follow_scroll(&mut self) {
+        let first = self.list.logical_scroll_top().item_ix;
+        let now = |(field, below, known): (_, usize, usize)| Some((field, (known + below).checked_sub(first)?, first));
+        self.draft_place = self.draft_place.and_then(now);
+    }
+
+    /// After rows came or went. That is no scroll of the user.
+    fn rows_changed(&mut self) {
+        self.draft_moves = true;
+        let first = self.list.logical_scroll_top().item_ix;
+        self.draft_place = self.draft_place.map(|(field, below, _)| (field, below, first));
+    }
+
+    /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
+    fn reveal_draft(&mut self, cx: &App) {
+        let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
+        if let Some(at) = self.note_item(&path, line, cx) {
+            self.list.scroll_to_reveal_item(at);
+        }
+    }
+
+    /// The loaded working-tree text of a section that takes notes for `path`.
+    fn loaded_note_text(&self, path: &Path) -> Option<Text> {
+        (0..self.sheet.sections().len()).find_map(|section| {
+            let own = &self.sheet.sections()[section];
+            if own.file.path != path || !self.takes_notes(section) {
+                return None;
+            }
+            match &own.load {
+                Load::Ready(body) => Some(body.after.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    fn capture_draft_base(&mut self, path: &Path) {
+        if let Some(text) = self.loaded_note_text(path) {
+            self.draft_base = Some((path.to_path_buf(), text));
+        }
+    }
+
+    /// Is a note-taking section for `path` being loaded again, so the draft's current lines may still remap to the new
+    /// text? On-demand or failed sections do not hold it.
+    fn awaiting_note_body(&self, path: &Path) -> bool {
+        (0..self.sheet.sections().len()).any(|section| {
+            let own = &self.sheet.sections()[section];
+            own.file.path == path
+                && self.takes_notes(section)
+                && (own.is_stale
+                    || matches!(own.load, Load::Waiting | Load::Loading)
+                    || self.loading.contains(&(own.file.area, own.file.path.clone())))
+        })
+    }
+
+    /// Could the lines of `path` that take notes not be read?
+    fn has_failed(&self, path: &Path) -> bool {
+        (0..self.sheet.sections().len()).any(|section| {
+            let own = &self.sheet.sections()[section];
+            own.file.path == path && self.takes_notes(section) && matches!(own.load, Load::Failed(_))
+        })
+    }
+
+    /// Starts loading the note-taking body of `path` even when the review is hidden or the section folded.
+    fn start_note_body_load(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let section = (0..self.sheet.sections().len()).find(|section| {
+            let own = &self.sheet.sections()[*section];
+            own.file.path == path && self.takes_notes(*section) && (own.is_stale || matches!(own.load, Load::Waiting))
+        });
+        if let Some(section) = section {
+            self.load(section, cx);
+        }
+    }
+
+    /// Tells the store whether this review holds a draft that must keep its workspace and tab.
+    fn sync_held_draft(&mut self, cx: &mut Context<Self>) {
+        let held = self.notes.read(cx).has_held_draft(cx);
+        let (workspace, token) = (self.workspace.clone(), self.hold_token);
+        self.store.update(cx, |store, _| store.hold_review(&workspace, token, held));
+    }
+
+    /// Keeps an open note hosted on its line, or saves its text as a note when its row or line is gone.
+    fn reconcile_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((path, first, last)) = self.notes.read(cx).draft_span() else {
+            self.draft_base = None;
+            self.hold_unverified = None;
+            return;
+        };
+        let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
+        if pending {
+            self.hold_unverified = Some(path.clone());
+            self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
+            self.sync_held_draft(cx);
+            return;
+        }
+        if self.awaiting_note_body(&path) && self.draft_base.as_ref().is_some_and(|(own, _)| *own == path) {
+            self.start_note_body_load(&path, cx);
+            self.notes.update(cx, |notes, cx| notes.hold_draft(true, cx));
+            self.sync_held_draft(cx);
+            return;
+        }
+        let available = self.commentable_lines(&path);
+        if !available.contains_range(first, last) {
+            let was_waiting = self.notes.read(cx).is_holding_draft() && self.has_failed(&path);
+            let unverified = was_waiting || self.hold_unverified.as_ref() == Some(&path);
+            self.draft_base = None;
+            self.notes.update(cx, |notes, cx| notes.keep_draft_as(unverified, cx));
+            self.hold_unverified = None;
+            self.sync_held_draft(cx);
+            self.list.remeasure();
+            self.refocus_home = true;
+            return;
+        }
+        self.hold_unverified = None;
+        self.notes.update(cx, |notes, cx| notes.hold_draft(false, cx));
+        self.sync_held_draft(cx);
+        self.notes.update(cx, |notes, cx| notes.set_draft_available((*available).clone(), cx));
+        self.capture_draft_base(&path);
+    }
+
+    /// Whether the shelf offers to start an agent with the notes, for tests.
+    pub fn offers_start(&self, cx: &App) -> bool {
+        self.notes.read(cx).offers_start(cx)
+    }
+
+    /// Whether the shelf asks which agent gets the notes, for tests.
+    pub fn shelf_chooser_open(&self, cx: &App) -> bool {
+        self.notes.read(cx).is_choosing_shelf()
+    }
+
+    /// Whether a note field or notes of this row are shown, also while its staged row is checked again, for tests.
+    pub fn note_field_shown(&self, path: &Path, line: u32, cx: &App) -> bool {
+        self.note_fields_shown(path, line, cx) > 0
+    }
+
+    /// In how many versions of the file they are shown, for tests.
+    pub fn note_fields_shown(&self, path: &Path, line: u32, cx: &App) -> usize {
+        let sections = self.sheet.sections();
+        let has = |section: &usize| {
+            let own = &sections[*section];
+            let is_drawn = own.file.path == path && matches!(own.load, Load::Ready(_));
+            is_drawn && self.has_notes_below(*section, line, cx)
+        };
+        (0..sections.len()).filter(has).count()
+    }
+
+    /// Whether the open note's row and card fit in the list, for tests.
+    pub fn note_end_visible(&self, cx: &App) -> bool {
+        let Some((path, line)) = self.notes.read(cx).draft_end() else { return false };
+        let Some(at) = self.note_item(&path, line, cx) else { return false };
+        let viewport = self.list.viewport_bounds();
+        self.list.bounds_for_item(at).is_some_and(|bounds| {
+            bounds.top() >= viewport.top() - px(1.0) && bounds.bottom() <= viewport.bottom() + px(1.0)
+        })
+    }
+
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
+        self.commentable.clear();
+        self.follow_scroll();
         let (before, now) = change(&mut self.sheet);
         // The line it is at may have moved with what is above.
         self.cursor = self.cursor.and_then(|at| match at {
@@ -1535,6 +2256,7 @@ impl Review {
             _ => None,
         });
         self.list.splice(before, now);
+        self.rows_changed();
     }
 
     fn load(&mut self, section: usize, cx: &mut Context<Self>) {
@@ -1546,6 +2268,7 @@ impl Review {
         let original = file.file.original.clone();
         let paths = [original.clone().unwrap_or_else(|| key.1.clone()), key.1.clone()];
         let look = Look::Versions { path: key.1.clone(), original, comparison };
+        self.commentable.clear();
         let _ = self.sheet.change(section, |section| {
             section.is_stale = false;
             if matches!(section.load, Load::Waiting | Load::OnDemand(_)) {
@@ -1568,7 +2291,35 @@ impl Review {
             let _ = review.update(cx, |review, cx| {
                 review.loading.remove(&key);
                 if let Some(section) = review.sheet.find(&key) {
+                    let old_after = review
+                        .takes_notes(section)
+                        .then(|| match &review.sheet.sections()[section].load {
+                            Load::Ready(body) => Some(body.after.clone()),
+                            _ => None,
+                        })
+                        .flatten();
+                    let new_after = match &loaded {
+                        Load::Ready(body) => Some(body.after.clone()),
+                        _ => None,
+                    };
                     review.splice(|sheet| sheet.change(section, |section| section.load = loaded));
+                    let takes = review.takes_notes(section);
+                    let path = key.1.clone();
+                    let base = review.draft_base.as_ref().filter(|(own, _)| *own == path).map(|(_, text)| text.clone());
+                    // Another file says nothing about the lines of the open note.
+                    let is_noted = review.notes.read(cx).draft_span().is_some_and(|(own, ..)| own == path);
+                    if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
+                        && takes
+                        && is_noted
+                    {
+                        let unverified = review.hold_unverified.as_ref() == Some(&path);
+                        review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, unverified, cx));
+                        review.draft_base = Some((path.clone(), new));
+                        if review.notes.read(cx).draft_span().is_none() {
+                            review.hold_unverified = None;
+                        }
+                    }
+                    review.reconcile_draft(cx);
                     review.show_wanted();
                 }
                 cx.notify();
@@ -1579,6 +2330,7 @@ impl Review {
 
     /// Other colors, or another way to compare.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.commentable.clear();
         self.sheet.reload();
         cx.notify();
     }
@@ -1693,6 +2445,7 @@ impl Review {
         if self.style != before {
             cx.emit(ReviewSignal::Styled(self.style));
         }
+        self.reconcile_draft(cx);
         cx.notify();
     }
 
@@ -1750,10 +2503,17 @@ impl Review {
             Item::Line(section, line) => {
                 let Load::Ready(body) = &self.sheet.sections()[section].load else { return div().into_any_element() };
                 let is_current = self.cursor == Some(at);
-                let row = self.line(section, &body.clone(), line, is_current, window, cx);
-                let Some(after) = line.after().filter(|_| self.takes_notes(section)) else { return row };
-                let path = &self.sheet.sections()[section].file.path;
-                let below = self.notes.update(cx, |notes, cx| notes.below(path, after + 1, cx));
+                let row = self.line(at, section, &body.clone(), line, is_current, window, cx);
+                let Some(after) = line.after() else { return row };
+                let path = self.sheet.sections()[section].file.path.clone();
+                if !self.has_notes_below(section, after + 1, cx) {
+                    return row;
+                }
+                let (takes, known) = (self.takes_notes(section), self.is_known_staged(section));
+                let available = self.commentable_lines(&path);
+                let below = self.notes.update(cx, |notes, cx| {
+                    notes.below(&path, after + 1, window, available, !takes && !known, !takes, cx)
+                });
                 if below.is_empty() { row } else { div().w_full().child(row).children(below).into_any_element() }
             }
         }
@@ -1783,6 +2543,7 @@ impl Review {
             .cursor_pointer()
             .on_click(cx.listener(move |review, _, _, cx| {
                 review.splice(|sheet| sheet.change(at, |section| section.is_folded = !section.is_folded));
+                review.reconcile_draft(cx);
                 cx.notify();
             }))
             .child(arrow(!section.is_folded, dp(12.0), palette.dim))
@@ -1849,8 +2610,10 @@ impl Review {
         row.child(div().min_w_0().child(text)).children(action).into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the row, the comparison, and the line it shows")]
     fn line(
         &self,
+        at: usize,
         section: usize,
         body: &Body,
         line: Line,
@@ -1862,9 +2625,23 @@ impl Review {
         let digits = (body.before.len().max(body.after.len()) + 1).ilog10() + 1;
         #[expect(clippy::cast_precision_loss, reason = "at most ten digits")]
         let gutter = self.letter(window) * (digits.max(3) as f32 + 1.0);
-        let row = div().flex().w_full().min_h(dp(LINE)).font(self.font.clone()).text_size(dp(TEXT));
+        let row = div().id(("line", at)).flex().w_full().min_h(dp(LINE)).font(self.font.clone()).text_size(dp(TEXT));
         let row = row.line_height(dp(LINE)).when(is_current, |row| row.border_l_2().border_color(palette.text));
         let path = self.takes_notes(section).then_some(self.sheet.sections()[section].file.path.as_path());
+        let hover = path.and_then(|path| line.after().map(|after| (path.to_owned(), after + 1)));
+        let row = if let Some((hover_path, hover_line)) = hover {
+            row.hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent).on_hover(cx.listener(
+                move |review, is_hovered, _, cx| {
+                    if *is_hovered {
+                        review.set_hover_line(Some((hover_path.clone(), hover_line)), cx);
+                    } else if review.hover_line.as_ref() == Some(&(hover_path.clone(), hover_line)) {
+                        review.set_hover_line(None, cx);
+                    }
+                },
+            ))
+        } else {
+            row
+        };
         let half = |line: Option<u32>, is_after: bool, is_change: bool| {
             self.half(body, Half { line, is_after, is_change }, gutter, path.filter(|_| is_after), cx)
         };
@@ -1885,6 +2662,7 @@ impl Review {
                     .hover(|style| style.text_color(palette.text))
                     .on_click(cx.listener(move |review, _, _, cx| {
                         review.splice(|sheet| sheet.unfold(section, after));
+                        review.reconcile_draft(cx);
                         cx.notify();
                     }))
                     .child(text)
@@ -1916,7 +2694,7 @@ impl Review {
         cx: &Context<Self>,
     ) -> Div {
         let palette = Palette::get(cx);
-        let half = div().flex().flex_1().min_w_0().min_h(dp(LINE)).overflow_hidden();
+        let half = div().relative().flex().flex_1().min_w_0().min_h(dp(LINE)).overflow_hidden();
         let Some(line) = line else { return half.bg(palette.panel) };
         let (text, inks) = if is_after { (&body.after, &body.after_inks) } else { (&body.before, &body.before_inks) };
         let (ground, word, sign, color) = match (is_change, is_after) {
@@ -1939,14 +2717,19 @@ impl Review {
             Some(path) => self.pickable(number, path, line + 1, cx),
             None => number.into_any_element(),
         };
-        let half = half.when_some(path.map(Path::to_owned), |half, path| {
-            half.on_mouse_move(cx.listener(move |review, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    review.notes.update(cx, |notes, cx| notes.extend(&path, line + 1, cx));
-                }
-            }))
+        let is_marked = path.is_some_and(|path| self.notes.read(cx).marks(path, line + 1));
+        let overlay = is_marked.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(palette.chosen.opacity(0.55))
+                .border_l_2()
+                .border_color(palette.chosen_bar)
         });
         half.when_some(ground, |half, ground| half.bg(ground))
+            .children(overlay)
             .child(number)
             .child(div().w(dp(16.0)).flex_none().text_color(color).child(sign))
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
@@ -1956,19 +2739,34 @@ impl Review {
     fn pickable(&self, number: Div, path: &Path, line: u32, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let is_marked = self.notes.read(cx).marks(path, line);
+        let show_plus = self.hover_line.as_ref().is_some_and(|(own, at)| own == path && *at == line);
         let path = path.to_owned();
-        let plus = div().absolute().left(dp(3.0)).top_0().text_color(palette.text).child("+");
+        let plus = div()
+            .absolute()
+            .left(dp(0.0))
+            .top(px(3.0))
+            .size(dp(12.0))
+            .rounded(dp(3.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.text)
+            .text_color(palette.ground)
+            .text_size(theme::SMALL)
+            .child("+");
         number
             .relative()
-            .group("number")
+            .group("line")
             .cursor_pointer()
-            .when(is_marked, |number| number.text_color(palette.text).bg(palette.selected))
+            .when(is_marked, |number| number.text_color(palette.text))
             .hover(|style| style.text_color(palette.text))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |review, _, _, cx| review.notes.update(cx, |notes, cx| notes.pick(&path, line, cx))),
+                cx.listener(move |review, event: &MouseDownEvent, window, cx| {
+                    review.pick_line(&path, line, event, window, cx);
+                }),
             )
-            .child(plus.invisible().group_hover("number", |style| style.visible()))
+            .when(show_plus, |number| number.child(plus))
             .into_any_element()
     }
 
@@ -2018,6 +2816,7 @@ impl Review {
             .child(toggle("fold", if is_folded { t!("Unfold all") } else { t!("Fold all") }, false).on_click(
                 cx.listener(move |review, _, _, cx| {
                     review.keep_place(|sheet| sheet.fold_all(!is_folded));
+                    review.reconcile_draft(cx);
                     cx.notify();
                 }),
             ))
@@ -2044,6 +2843,10 @@ impl Review {
 
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus_home) {
+            window.focus(&self.focus, cx);
+        }
+        self.keep_draft_in_place(window, cx);
         let palette = Palette::get(cx);
         if self.is_dark != palette.is_dark {
             self.is_dark = palette.is_dark;
@@ -2072,8 +2875,9 @@ impl Render for Review {
             (_, true) if self.sheet.is_empty() && self.conflicts == 0 => centered(t!("Nothing changed").to_owned()),
             _ => {
                 let review = cx.entity();
+                let list_review = review.clone();
                 let items = list(self.list.clone(), move |at, window, cx| {
-                    review.update(cx, |review, cx| review.item(at, window, cx))
+                    list_review.update(cx, |review, cx| review.item(at, window, cx))
                 });
                 let top = self.list.logical_scroll_top();
                 // The heading of the file on top stays while its lines go by.
@@ -2087,7 +2891,39 @@ impl Render for Review {
                 self.measure_sideways(window, cx);
                 // The scrollbar lies over the end of the list.
                 let items = items.size_full().when(!self.style.wraps, |items| items.pb(dp(16.0)));
-                let content = div().relative().flex_1().min_h_0().child(self.sideways.place()).child(items);
+                let watch = {
+                    let view = review.downgrade();
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _cx| {
+                            let moves = view.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble {
+                                    return;
+                                }
+                                let Some(view) = moves.upgrade() else { return };
+                                if !view.read(cx).has_drag() {
+                                    return;
+                                }
+                                view.update(cx, |review, cx| review.mouse_moved(event, window, cx));
+                            });
+                            let ups = view;
+                            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble {
+                                    return;
+                                }
+                                let Some(view) = ups.upgrade() else { return };
+                                view.update(cx, |review, cx| review.picked(event, window, cx));
+                            });
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                };
+                let content =
+                    div().relative().flex_1().min_h_0().child(watch).child(self.sideways.place()).child(items);
                 content
                     .children(pinned)
                     .child(Scrollbar::horizontal(&self.sideways).mode(ScrollbarMode::Always))
@@ -2124,8 +2960,23 @@ impl Render for Review {
                 cx.listener(|review, _: &ToggleWrap, _, cx| review.style(|style| style.wraps = !style.wraps, cx)),
             )
             .on_action(cx.listener(|review, _: &AddNote, window, cx| review.add_note(window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|review, _, window, cx| review.picked(window, cx)))
+            .capture_action(cx.listener(|review, _: &Escape, _, cx| {
+                if review.has_drag() {
+                    cx.stop_propagation();
+                    review.cancel_drag(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|review, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && review.has_drag() {
+                    cx.stop_propagation();
+                    review.cancel_drag(cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|review, event, window, cx| review.picked(event, window, cx)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|review, event, window, cx| review.picked(event, window, cx)),
+            )
             .on_action(cx.listener(|review, _: &ToggleSplit, _, cx| {
                 review.style(|style| style.is_split = !style.is_split, cx);
             }))
@@ -2154,7 +3005,30 @@ impl Render for Review {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::uncommitted_change(Scope::Uncommitted, Area::Changes, false, true)]
+    #[case::staged_without_newer(Scope::Uncommitted, Area::Staged, false, true)]
+    #[case::staged_with_newer(Scope::Uncommitted, Area::Staged, true, false)]
+    #[case::commit(Scope::Commit("a".repeat(40)), Area::Changes, false, false)]
+    #[case::incoming(Scope::Incoming("main".to_owned()), Area::Changes, false, false)]
+    fn given_comparison_when_asking_if_a_file_takes_notes_then_only_the_working_tree_does(
+        #[case] scope: Scope,
+        #[case] area: Area,
+        #[case] has_newer: bool,
+        #[case] expected: bool,
+    ) {
+        // Given
+
+        // When
+        let takes = takes_notes_for(&scope, area, has_newer);
+
+        // Then
+        assert_eq!(takes, expected);
+    }
 
     #[test]
     fn given_a_rename_alias_when_resolving_the_first_target_then_both_names_match() {

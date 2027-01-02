@@ -220,7 +220,7 @@ enum ProjectCommand {
     /// Take a project off the list. Its files stay.
     Rm {
         project: String,
-        /// Something that may be lost with it. Only unsaved text can be.
+        /// Something that may be lost with it. Only unsaved text and collected notes can be.
         #[arg(long, value_enum)]
         lose: Vec<Loss>,
     },
@@ -249,7 +249,7 @@ enum Loss {
     Submodules,
     HiddenChanges,
     IgnoredFiles,
-    /// Text that was typed into the editor and not saved.
+    /// Text that was typed into the editor and not saved, or collected notes.
     UnsavedFiles,
     /// The folder is gone, and with it what git knew about its index.
     MissingFolder,

@@ -54,7 +54,10 @@ Which worktrees of a project would not go together, also with what nobody has co
 
 - A click on a file in the tab "Merge order" shows what each side has changed in it, next to each other, uncommitted work included. <!-- sync: crates/kw-gui/src/clash.rs::Clash -->
 - When the other side is the base, it shows what the base has got since the worktree left it.
-- Which files there are is as it was at the click, with rename sources and destinations from both sides included, including in the class diagram and for member jumps, and a clicked file or class member waits for its rename alias to arrive before it is selected, unless the user chooses something newer first by stepping, scrolling, or switching between lines and classes; a capped list asks for the comparison's fixed paths by path before choosing that target and collecting aliases; switching between lines and classes with the Classes shortcut after opening the comparison changes every side together, and every worktree of the comparison is watched and its pinned files refresh only while Merge order is shown. When the two conflict in other files by now, or not any more, the comparison says so.
+- Which files there are is as it was at the click, with the old and new names of renamed files from both sides, in the class diagram and for member jumps, too. When the two conflict in other files by now, or not any more, the comparison says so.
+- A clicked file or class member is selected once the other name of its file has arrived, unless the user has chosen something newer by then. A capped list asks for the files of the comparison by path first.
+- The Classes shortcut switches every side together after the comparison is open. Its worktrees are watched and its files read again only while Merge order is shown.
+- Leaving or replacing the comparison saves the notes of its reviews. One that is still held for a capped staged row is marked "Not checked".
 
 ### Letting an agent solve it
 

@@ -313,7 +313,15 @@ impl App {
                 if text.trim().is_empty() {
                     return Err("nothing to send: the text is empty".into());
                 }
-                self.ask(&Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: review })?;
+                let request = if review {
+                    let Some(workspace) = agent.workspace.clone() else {
+                        return Err("the agent is in no worktree, so no review note can be sent".into());
+                    };
+                    Request::ReviewAgent { agent: agent.id.clone(), text, unsure, workspace: Some(workspace) }
+                } else {
+                    Request::PromptAgent { agent: agent.id.clone(), text, unsure, is_review: false }
+                };
+                self.ask(&request)?;
                 if wait {
                     return self.await_agent(Awaited::Agent(agent.id, Some(agent.status.since)), timeout);
                 }

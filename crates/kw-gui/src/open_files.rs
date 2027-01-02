@@ -370,9 +370,27 @@ impl Shell {
         places.any(|workspace| !self.unsaved(workspace, Path::new(""), cx).is_empty())
     }
 
+    /// Makes notes of what is open in ordinary reviews and both sides of a conflict comparison.
+    pub(crate) fn keep_review_drafts(&mut self, cx: &mut Context<Self>) {
+        self.keep_review_drafts_of(|_| true, cx);
+    }
+
+    /// The same for some worktrees only, before one of them goes away: the daemon counts what the window has saved.
+    pub(crate) fn keep_review_drafts_of(&mut self, is_of: impl Fn(&WorkspaceId) -> bool, cx: &mut Context<Self>) {
+        for open in self.reviews.iter().filter(|open| is_of(&open.workspace)) {
+            open.view.update(cx, |review, cx| review.keep_draft(cx));
+        }
+        if let Some(clash) = &self.clash {
+            for review in clash.reviews_of(is_of) {
+                review.update(cx, |review, cx| review.keep_draft(cx));
+            }
+        }
+    }
+
     /// May only the window go? The application that stays has what was typed, and gives it to the next window.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if household::stays(cx) {
+            self.keep_review_drafts(cx);
             self.files_open.iter().for_each(|open| open.view.update(cx, FileView::keep_draft));
             return true;
         }
@@ -382,6 +400,7 @@ impl Shell {
     /// May the application end? What was typed is kept by the daemon, so without one, or when it does not take it, it would be
     /// lost.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.keep_review_drafts(cx);
         if !self.has_unsaved(cx) && !self.store.read(cx).has_unkept_remarks() {
             return true;
         }
@@ -475,7 +494,7 @@ impl Shell {
             ExplorerSignal::Terminal(folder) => {
                 let dir = Some(workspace.path.as_path().join(folder));
                 let new = NewSession { dir, workspace: None, command: Vec::new(), name: None, size: None };
-                self.open_new(Request::CreateSession(new), None, None, window, cx);
+                self.open_new(Request::CreateSession(new), None, None, None, window, cx);
             }
             ExplorerSignal::Leave => self.focus_tab(window, cx),
             ExplorerSignal::Failed(why) => {

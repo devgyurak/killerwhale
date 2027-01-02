@@ -16,11 +16,12 @@ use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kw_app::ports::{
-    Attachment, NoticeSink, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Delivered, Delivery, DeliveryReceipt, NoticeSink, Terminal, TerminalError, TerminalEvent,
+    TerminalNotice, TerminalSpec, Terminals,
 };
 use kw_core::project::Millis;
 use kw_core::session::GridSize;
@@ -78,21 +79,110 @@ enum Request {
     OutputEnded,
 }
 
+struct Waiting {
+    outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
+    ready: Condvar,
+    progress: Mutex<Progress>,
+}
+
+/// How far a guarded write has come, for somebody who wants to take it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// Nothing was written yet.
+    Queued,
+    /// Some of it was written, or is being written now.
+    Writing,
+    Cancelled,
+}
+
+impl Waiting {
+    fn new() -> Self {
+        Self { outcome: Mutex::new(None), ready: Condvar::new(), progress: Mutex::new(Progress::Queued) }
+    }
+
+    fn set(&self, outcome: Result<Delivered, TerminalError>) {
+        let mut slot = lock(&self.outcome);
+        *slot = Some(outcome);
+        self.ready.notify_all();
+    }
+
+    fn cancelled(&self) -> bool {
+        *lock(&self.progress) == Progress::Cancelled
+    }
+
+    /// False when somebody has taken it back. From now on they get to know that it may have been written.
+    fn begin(&self) -> bool {
+        let mut progress = lock(&self.progress);
+        if *progress == Progress::Cancelled {
+            return false;
+        }
+        *progress = Progress::Writing;
+        true
+    }
+
+    /// The terminal took none of it, so it can still be taken back.
+    fn pause(&self) {
+        let mut progress = lock(&self.progress);
+        if *progress == Progress::Writing {
+            *progress = Progress::Queued;
+        }
+    }
+}
+
+impl DeliveryReceipt for Waiting {
+    fn wait(&self, timeout: std::time::Duration) -> Option<Result<Delivered, TerminalError>> {
+        let slot = lock(&self.outcome);
+        let (slot, _) = self
+            .ready
+            .wait_timeout_while(slot, timeout, |outcome| outcome.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        slot.clone()
+    }
+
+    fn cancel(&self) -> bool {
+        std::mem::replace(&mut *lock(&self.progress), Progress::Cancelled) == Progress::Queued
+    }
+}
+
+/// The writer's end of a receipt. What it throws away when it ends was never written, and whoever waits hears it at once.
+struct Promise(Arc<Waiting>);
+
+impl Drop for Promise {
+    fn drop(&mut self) {
+        lock(&self.0.outcome).get_or_insert(Err(TerminalError::Ended));
+        self.0.ready.notify_all();
+    }
+}
+
+struct Queued {
+    bytes: Vec<u8>,
+    delivery: Option<Arc<dyn Delivery>>,
+    reply: Option<Promise>,
+    deadline: Option<Instant>,
+}
+
 struct Input {
     /// Taken when the terminal ends, which ends the writer.
-    queue: Mutex<Option<Sender<Vec<u8>>>>,
+    queue: Mutex<Option<Sender<Queued>>>,
     pending: AtomicUsize,
 }
 
 impl Input {
-    fn push(&self, bytes: Vec<u8>) -> Result<(), TerminalError> {
+    fn push(
+        &self,
+        bytes: Vec<u8>,
+        delivery: Option<Arc<dyn Delivery>>,
+        reply: Option<Arc<Waiting>>,
+        deadline: Option<Instant>,
+    ) -> Result<(), TerminalError> {
         let size = bytes.len();
         if self.pending.fetch_add(size, Ordering::AcqRel) + size > MAX_PENDING_INPUT {
             self.pending.fetch_sub(size, Ordering::AcqRel);
             return Err(TerminalError::InputFull);
         }
         let queue = lock(&self.queue);
-        let sent = queue.as_ref().and_then(|queue| queue.send(bytes).ok());
+        let reply = reply.map(Promise);
+        let sent = queue.as_ref().and_then(|queue| queue.send(Queued { bytes, delivery, reply, deadline }).ok());
         if sent.is_none() {
             self.pending.fetch_sub(size, Ordering::AcqRel);
         }
@@ -108,6 +198,8 @@ struct Shared {
     /// The last one somebody asked for.
     size: Mutex<GridSize>,
     input: Input,
+    /// Whether the program has bracketed paste (DEC mode 2004) enabled.
+    bracketed_paste: AtomicBool,
     /// Present until the program is reaped. A pid may only be signalled while this is held.
     child: Mutex<Option<Pid>>,
     ended: AtomicBool,
@@ -117,6 +209,8 @@ struct Shared {
     /// The reader has taken output from the kernel and not put it into the queue yet.
     reading: AtomicBool,
     terminating: AtomicBool,
+    /// A partial bracketed paste is being closed before any later input goes out.
+    recovering: AtomicBool,
     /// Closing the other end wakes the reader and writer.
     wake: Mutex<Option<UnixStream>>,
 }
@@ -150,7 +244,7 @@ impl Shared {
         child: Option<Pid>,
         requests: SyncSender<Request>,
         size: GridSize,
-    ) -> (Self, Receiver<Vec<u8>>) {
+    ) -> (Self, Receiver<Queued>) {
         let (queue, input) = mpsc::channel();
         let shared = Self {
             master,
@@ -158,12 +252,14 @@ impl Shared {
             waiting: Arc::default(),
             size: Mutex::new(size),
             input: Input { queue: Mutex::new(Some(queue)), pending: AtomicUsize::new(0) },
+            bracketed_paste: AtomicBool::new(false),
             child: Mutex::new(child),
             ended: AtomicBool::new(false),
             output: AtomicU64::new(0),
             has_reader: AtomicBool::new(true),
             reading: AtomicBool::new(false),
             terminating: AtomicBool::new(false),
+            recovering: AtomicBool::new(false),
             wake: Mutex::new(None),
         };
         (shared, input)
@@ -285,22 +381,196 @@ fn read_output(shared: &Shared, woken: &UnixStream) {
     shared.has_reader.store(false, Ordering::SeqCst);
 }
 
-fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Vec<u8>>) {
-    while let Ok(bytes) = queue.recv() {
-        let mut rest = bytes.as_slice();
+/// Why a bounded wait for the terminal stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    Ready,
+    TimedOut,
+    Closed,
+}
+
+fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, until: Instant) -> Waited {
+    loop {
+        let now = Instant::now();
+        if now >= until {
+            return Waited::TimedOut;
+        }
+        let left = until - now;
+        let timeout =
+            Timespec { tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX), tv_nsec: left.subsec_nanos().into() };
+        let mut fds = [PollFd::new(&shared.master, interest), PollFd::new(woken, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return Waited::TimedOut,
+            Ok(_) if !fds[1].revents().is_empty() => return Waited::Closed,
+            Ok(_) => return Waited::Ready,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return Waited::Closed,
+        }
+    }
+}
+
+const PASTE_OPEN: &[u8] = b"\x1b[200~";
+const PASTE_CLOSE: &[u8] = b"\x1b[201~";
+
+/// Bytes that still close a bracketed paste interrupted after `rest` remained unwritten. An opener that was cut is
+/// finished first, because the program would take the next key for a part of it. None when nothing was written or the
+/// bytes are not a bracketed paste.
+fn paste_close_after(bytes: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
+    let written = bytes.len().checked_sub(rest.len())?;
+    if rest.is_empty() || !bytes.starts_with(PASTE_OPEN) || !bytes.ends_with(PASTE_CLOSE) {
+        return None;
+    }
+    if written == 0 {
+        return None;
+    }
+    if let Some(missing) = PASTE_OPEN.get(written..).filter(|missing| !missing.is_empty()) {
+        return Some([missing, PASTE_CLOSE].concat());
+    }
+    if rest.len() < PASTE_CLOSE.len() { Some(rest.to_vec()) } else { Some(PASTE_CLOSE.to_vec()) }
+}
+
+/// Writes recovery bytes before any later input, waiting while the program does not read. False when the terminal ended.
+fn write_recovery(shared: &Shared, woken: &UnixStream, mut rest: &[u8]) -> bool {
+    while !rest.is_empty() {
+        match rustix::io::write(&shared.master, rest) {
+            Ok(size) => rest = &rest[size..],
+            Err(rustix::io::Errno::AGAIN) => {
+                if !wait_ready(shared, woken, PollFlags::OUT) {
+                    return false;
+                }
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// None when the queued write may proceed. A cancelled or expired write stops before the next bytes: timeout before
+/// any byte is `InputFull`, after some bytes it is `Partial`.
+fn stopped_timed_out(
+    reply: Option<&Arc<Waiting>>,
+    deadline: Option<Instant>,
+    now: Instant,
+    total: usize,
+    remaining: usize,
+) -> Option<Result<Delivered, TerminalError>> {
+    let cancelled = reply.is_some_and(|reply| reply.cancelled());
+    let expired = deadline.is_some_and(|until| now >= until);
+    if cancelled || expired {
+        Some(if remaining == total { Err(TerminalError::InputFull) } else { Ok(Delivered::Partial) })
+    } else {
+        None
+    }
+}
+
+/// None when the queued write may proceed. A refused guard before any byte is `Rejected`, after some `Partial`.
+fn stopped_refused(
+    delivery: Option<&Arc<dyn Delivery>>,
+    total: usize,
+    remaining: usize,
+) -> Option<Result<Delivered, TerminalError>> {
+    if delivery.is_some_and(|delivery| !delivery.allowed()) {
+        Some(Ok(if remaining == total { Delivered::Rejected } else { Delivered::Partial }))
+    } else {
+        None
+    }
+}
+
+/// Only an ended terminal stops the writer thread; a timed-out guarded write leaves it running for later input.
+fn stops_writer(outcome: &Result<Delivered, TerminalError>) -> bool {
+    matches!(outcome, Err(TerminalError::Ended))
+}
+
+fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
+    let mut closing: Vec<u8> = Vec::new();
+    loop {
+        if !closing.is_empty() {
+            if !write_recovery(shared, woken, &closing) {
+                shared.recovering.store(false, Ordering::Release);
+                return;
+            }
+            closing.clear();
+            shared.recovering.store(false, Ordering::Release);
+        }
+        let Ok(queued) = queue.recv() else { break };
+        let total = queued.bytes.len();
+        let reply = queued.reply.as_ref().map(|promise| &promise.0);
+        let mut rest = queued.bytes.as_slice();
+        let mut outcome = Ok(Delivered::All);
         while !rest.is_empty() {
-            match rustix::io::write(&shared.master, rest) {
+            let timed_out = |reply: Option<&Arc<Waiting>>, deadline: Option<Instant>, remaining: usize| {
+                stopped_timed_out(reply, deadline, Instant::now(), total, remaining)
+            };
+            if let Some(stop) = timed_out(reply, queued.deadline, rest.len()) {
+                outcome = stop;
+                break;
+            }
+            if let Some(stop) = stopped_refused(queued.delivery.as_ref(), total, rest.len()) {
+                outcome = stop;
+                break;
+            }
+            // The guard check may have taken time; a caller that gave up meanwhile must not receive these bytes.
+            if let Some(stop) = timed_out(reply, queued.deadline, rest.len()) {
+                outcome = stop;
+                break;
+            }
+            if reply.is_some_and(|reply| !reply.begin()) {
+                // The next look says what that means.
+                continue;
+            }
+            let written = rustix::io::write(&shared.master, rest);
+            if let Some(reply) = reply.filter(|_| written.is_err() && rest.len() == total) {
+                reply.pause();
+            }
+            match written {
                 Ok(size) => rest = &rest[size..],
                 Err(rustix::io::Errno::AGAIN) => {
-                    if !wait_ready(shared, woken, PollFlags::OUT) {
-                        return;
+                    let waited = match queued.deadline {
+                        Some(until) => wait_ready_before(shared, woken, PollFlags::OUT, until),
+                        None if wait_ready(shared, woken, PollFlags::OUT) => Waited::Ready,
+                        None => Waited::Closed,
+                    };
+                    if waited != Waited::Ready {
+                        outcome = if rest.len() == total {
+                            if waited == Waited::TimedOut {
+                                Err(TerminalError::InputFull)
+                            } else {
+                                Err(TerminalError::Ended)
+                            }
+                        } else {
+                            Ok(Delivered::Partial)
+                        };
+                        break;
                     }
                 }
                 Err(rustix::io::Errno::INTR) => {}
-                Err(_) => return,
+                Err(_) => {
+                    outcome = if rest.len() == total { Err(TerminalError::Ended) } else { Ok(Delivered::Partial) };
+                    break;
+                }
             }
         }
-        shared.input.pending.fetch_sub(bytes.len(), Ordering::AcqRel);
+        let fatal = stops_writer(&outcome);
+        let close =
+            if matches!(outcome, Ok(Delivered::Partial)) { paste_close_after(&queued.bytes, rest) } else { None };
+        if close.is_some() {
+            shared.recovering.store(true, Ordering::Release);
+        }
+        shared.input.pending.fetch_sub(total, Ordering::AcqRel);
+        if let Some(reply) = reply {
+            reply.set(outcome);
+            if fatal {
+                shared.recovering.store(false, Ordering::Release);
+                return;
+            }
+        } else if outcome.is_err() {
+            shared.recovering.store(false, Ordering::Release);
+            return;
+        }
+        if let Some(close) = close {
+            closing = close;
+        }
     }
 }
 
@@ -353,9 +623,10 @@ impl ScreenLoop {
 
     fn output(&mut self, bytes: &[u8], foreground: Option<u32>, after: Option<u32>, stable: bool, at: Millis) {
         let (replies, notices) = self.screen.feed(bytes);
+        self.shared.bracketed_paste.store(self.screen.bracketed_paste().unwrap_or(false), Ordering::Release);
         if !replies.is_empty() {
             // Dropped when the program ignores its input; it is not waiting for the answer then.
-            let _ = self.shared.input.push(replies);
+            let _ = self.shared.input.push(replies, None, None, None);
         }
         self.shared.output.fetch_add(1, Ordering::Relaxed);
         self.broadcast(&TerminalEvent::Output(bytes.into()));
@@ -393,6 +664,7 @@ impl ScreenLoop {
     }
 
     fn run(mut self, requests: &Receiver<Request>) {
+        self.shared.bracketed_paste.store(self.screen.bracketed_paste().unwrap_or(false), Ordering::Release);
         let mut exited: Option<(Option<i32>, Instant)> = None;
         let mut drained = false;
         // What the program can have printed before its end and nobody has read yet: the queue, and what the kernel holds.
@@ -444,7 +716,21 @@ impl Terminal for PtyTerminal {
         if self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        self.0.input.push(bytes.to_vec())
+        self.0.input.push(bytes.to_vec(), None, None, None)
+    }
+
+    fn write_guarded(
+        &self,
+        bytes: &[u8],
+        delivery: Arc<dyn Delivery>,
+    ) -> Result<Arc<dyn DeliveryReceipt>, TerminalError> {
+        if self.0.ended.load(Ordering::Acquire) {
+            return Err(TerminalError::Ended);
+        }
+        let waiting = Arc::new(Waiting::new());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        self.0.input.push(bytes.to_vec(), Some(delivery), Some(waiting.clone()), Some(deadline))?;
+        Ok(waiting)
     }
 
     fn press(&self, key: u8) -> Result<(), TerminalError> {
@@ -453,7 +739,7 @@ impl Terminal for PtyTerminal {
         if queue.is_none() || self.0.ended.load(Ordering::Acquire) {
             return Err(TerminalError::Ended);
         }
-        if self.0.input.pending.load(Ordering::Acquire) > 0 {
+        if self.0.input.pending.load(Ordering::Acquire) > 0 || self.0.recovering.load(Ordering::Acquire) {
             return Err(TerminalError::InputFull);
         }
         match rustix::io::write(&self.0.master, &[key]) {
@@ -474,6 +760,10 @@ impl Terminal for PtyTerminal {
 
     fn snapshot(&self) -> Result<Vec<u8>, TerminalError> {
         self.0.ask(Request::Snapshot)
+    }
+
+    fn bracketed_paste(&self) -> Result<bool, TerminalError> {
+        Ok(self.0.bracketed_paste.load(Ordering::Acquire))
     }
 
     fn output_count(&self) -> u64 {
@@ -823,5 +1113,155 @@ mod tests {
         // Then
         end(shared, &mut child);
         assert_eq!(has_output, reading);
+    }
+
+    #[test]
+    fn given_bracketed_paste_when_part_written_then_only_the_missing_closing_bytes_are_returned() {
+        // Given
+        let bytes = b"\x1b[200~note\x1b[201~";
+        let after_open = &bytes[6..];
+        let inside_text = &bytes[10..];
+        let partial_close = &bytes[bytes.len() - 3..];
+        let plain = b"note";
+
+        // When
+        let opener_only = paste_close_after(bytes, after_open);
+        let inside = paste_close_after(bytes, inside_text);
+        let inside_close = paste_close_after(bytes, partial_close);
+        let inside_open = paste_close_after(bytes, &bytes[3..]);
+        let before_open = paste_close_after(bytes, bytes);
+        let not_paste = paste_close_after(plain, b"te");
+        let complete = paste_close_after(bytes, b"");
+
+        // Then
+        assert_eq!(opener_only.as_deref(), Some(b"\x1b[201~".as_slice()));
+        assert_eq!(inside.as_deref(), Some(b"\x1b[201~".as_slice()));
+        assert_eq!(inside_close.as_deref(), Some(b"01~".as_slice()));
+        assert_eq!(inside_open.as_deref(), Some(b"00~\x1b[201~".as_slice()));
+        assert_eq!(before_open, None);
+        assert_eq!(not_paste, None);
+        assert_eq!(complete, None);
+    }
+
+    struct Allowed(bool);
+
+    impl Delivery for Allowed {
+        fn allowed(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn given_cancelled_guarded_write_when_checked_then_it_stops_before_its_first_byte() {
+        // Given
+        let reply = Arc::new(Waiting::new());
+        reply.cancel();
+
+        // When
+        let stop = stopped_timed_out(Some(&reply), None, Instant::now(), 6, 6);
+        let part = stopped_timed_out(Some(&reply), None, Instant::now(), 6, 2);
+
+        // Then
+        assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_guarded_write_behind_another_when_the_writer_ends_then_nobody_waits_for_it() {
+        // Given
+        let (sender, queue) = std::sync::mpsc::channel();
+        let receipt = Arc::new(Waiting::new());
+        let reply = Some(Promise(receipt.clone()));
+        sender.send(Queued { bytes: b"note".to_vec(), delivery: None, reply, deadline: None }).unwrap();
+
+        // When
+        drop(queue);
+
+        // Then
+        assert!(matches!(receipt.wait(std::time::Duration::ZERO), Some(Err(TerminalError::Ended))));
+    }
+
+    #[test]
+    fn given_guarded_write_when_taking_it_back_then_it_is_told_whether_any_of_it_may_have_been_written() {
+        // Given
+        let (waiting, begun, blocked) = (Waiting::new(), Waiting::new(), Waiting::new());
+        begun.begin();
+        blocked.begin();
+        blocked.pause();
+
+        // When
+        let nothing_written = [&waiting, &begun, &blocked].map(DeliveryReceipt::cancel);
+
+        // Then
+        assert_eq!(nothing_written, [true, false, true]);
+        assert_eq!([&waiting, &begun, &blocked].map(Waiting::begin), [false, false, false]);
+    }
+
+    #[test]
+    fn given_expired_guarded_write_when_checked_then_it_stops_before_its_first_byte() {
+        // Given
+        let now = Instant::now();
+
+        // When
+        let stop = stopped_timed_out(None, Some(now), now, 6, 6);
+        let part = stopped_timed_out(None, Some(now), now, 6, 2);
+
+        // Then
+        assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_guard_check_outlives_deadline_when_checked_again_then_no_byte_is_written() {
+        // Given
+        let allowed: Arc<dyn Delivery> = Arc::new(Allowed(true));
+        let (start, until) = (Instant::now(), Instant::now() + Duration::from_secs(5));
+
+        // When
+        let before =
+            stopped_timed_out(None, Some(until), start, 6, 6).or_else(|| stopped_refused(Some(&allowed), 6, 6));
+        let after = stopped_timed_out(None, Some(until), start + Duration::from_secs(6), 6, 6);
+
+        // Then
+        assert!(before.is_none());
+        assert!(matches!(after, Some(Err(TerminalError::InputFull))));
+    }
+
+    #[test]
+    fn given_delivery_guard_when_checked_then_refusal_is_rejected_and_allowed_proceeds() {
+        // Given
+        let denied: Arc<dyn Delivery> = Arc::new(Allowed(false));
+        let allowed: Arc<dyn Delivery> = Arc::new(Allowed(true));
+        let now = Instant::now();
+        let until = now + Duration::from_secs(5);
+
+        // When
+        let leftover = stopped_timed_out(None, Some(until), now, 6, 6).or_else(|| stopped_refused(Some(&denied), 6, 6));
+        let refused = stopped_refused(Some(&denied), 6, 6);
+        let part = stopped_refused(Some(&denied), 6, 2);
+        let go = stopped_timed_out(None, Some(until), now, 6, 6)
+            .or_else(|| stopped_refused(Some(&allowed), 6, 6))
+            .or_else(|| stopped_timed_out(None, Some(until), now, 6, 6));
+
+        // Then
+        assert!(leftover.is_some());
+        assert!(matches!(refused, Some(Ok(Delivered::Rejected))));
+        assert!(matches!(part, Some(Ok(Delivered::Partial))));
+        assert!(go.is_none());
+    }
+
+    #[test]
+    fn given_recoverable_write_outcome_when_deciding_the_writer_then_it_keeps_running() {
+        // Given
+        let recoverable =
+            [Err(TerminalError::InputFull), Ok(Delivered::Partial), Ok(Delivered::Rejected), Ok(Delivered::All)];
+
+        // When
+        let keeps_running = recoverable.iter().all(|outcome| !stops_writer(outcome));
+        let stops = stops_writer(&Err(TerminalError::Ended));
+
+        // Then
+        assert!(keeps_running);
+        assert!(stops);
     }
 }

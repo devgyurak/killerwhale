@@ -18,7 +18,6 @@ use kw_core::files::Names;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::layout::TabId;
-use kw_core::notes::Note;
 use kw_core::outline::{Identity, Kind, Outline};
 use kw_core::project::{Millis, Workspace, group_name};
 use kw_core::removal::{Blocker, Known, RemovalFacts, RemovalMode};
@@ -44,7 +43,7 @@ use crate::permissions::Allowed;
 use crate::questions::Question;
 use crate::settings::{self, SettingsForm};
 use crate::shell::{NextChoice, NextRow, NextValue, PreviousChoice, PreviousRow, PreviousValue, Shell};
-use crate::store::state_of;
+use crate::store::{NoteId, state_of};
 use crate::theme::{self, Palette, doing, dp};
 use crate::tour::Stop;
 use crate::turns::TurnsForm;
@@ -108,7 +107,7 @@ pub(crate) enum Modal {
         chosen: usize,
         prompt: Text,
         /// What it is told as well.
-        notes: Vec<Note>,
+        notes: Vec<NoteId>,
         /// The task as we have written it, for an agent that puts two sides together.
         offered: Option<String>,
     },
@@ -224,7 +223,7 @@ pub(crate) struct Briefing {
     /// Where it starts, whatever happens to the selection meanwhile.
     pub(crate) workspace: WorkspaceId,
     pub(crate) prompt: String,
-    pub(crate) notes: Vec<Note>,
+    pub(crate) notes: Vec<NoteId>,
 }
 
 impl Modal {
@@ -388,9 +387,7 @@ pub fn describe(blocker: Blocker, facts: &RemovalFacts) -> String {
             |count| tn!(count, "Lose {count} ignored file or folder", "Lose {count} ignored files and folders"),
             t!("Lose an unknown number of ignored files and folders"),
         ),
-        Blocker::UnsavedFiles => {
-            tn!(facts.unsaved_files, "Lose unsaved text in {count} file", "Lose unsaved text in {count} files")
-        }
+        Blocker::UnsavedFiles => t!("Lose unsaved text or collected notes").into(),
         Blocker::MissingFolder => {
             t!("Forget a folder that is not there. If it comes back, staged changes are lost").into()
         }
@@ -580,8 +577,19 @@ impl Shell {
         self.ask_plain(Modal::Archives, window, cx);
     }
 
-    pub(crate) fn ask_agent(&mut self, notes: Vec<Note>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_agent(&mut self, notes: Vec<NoteId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.store.read(cx).selected().map(|w| w.id.clone()) else { return };
+        self.ask_agent_in(workspace, notes, window, cx);
+    }
+
+    /// Starts an agent for a workspace that may not be the selected one.
+    pub(crate) fn ask_agent_in(
+        &mut self,
+        workspace: WorkspaceId,
+        notes: Vec<NoteId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let kept = self.kept.prompts.remove(&workspace);
         self.brief(workspace, kept, notes, window, cx);
     }
@@ -600,7 +608,7 @@ impl Shell {
         &mut self,
         workspace: WorkspaceId,
         before: Option<(Option<AgentKind>, String)>,
-        notes: Vec<Note>,
+        notes: Vec<NoteId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -610,16 +618,33 @@ impl Shell {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
-        self.show(Modal::Agent { workspace, kinds: Vec::new(), chosen: 0, prompt, notes, offered: None }, window, cx);
+        let own = prompt.input.entity_id();
+        self.show(
+            Modal::Agent { workspace: workspace.clone(), kinds: Vec::new(), chosen: 0, prompt, notes, offered: None },
+            window,
+            cx,
+        );
         self.store.update(cx, |store, cx| store.ask(Request::FindAgents, cx));
         self.look_at_hooks(window, cx);
         let backend = self.store.read(cx).backend().clone();
-        let installed = off_thread(move || backend.request(Request::InstalledAgents));
+        let scoped = backend.clone();
+        let asked = workspace.clone();
+        let installed = off_thread(move || scoped.request(Request::InstalledAgentsIn { workspace: asked }));
         cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Reply::Installed(found))) = installed.recv().await else { return };
+            let found = match installed.recv().await {
+                Ok(Ok(Reply::Installed(found))) => found,
+                _ => {
+                    let old = off_thread(move || backend.request(Request::InstalledAgents));
+                    let Ok(Ok(Reply::Installed(found))) = old.recv().await else { return };
+                    found
+                }
+            };
             let _ = shell.update(cx, |shell, cx| {
                 let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).settings.starts_with);
-                if let Some(Modal::Agent { kinds, chosen, .. }) = &mut shell.modal {
+                // It can be another dialog by now, also about another worktree, where other programs are found.
+                if let Some(Modal::Agent { prompt, kinds, chosen, .. }) = &mut shell.modal
+                    && prompt.input.entity_id() == own
+                {
                     // Whoever was quicker with the arrows has nothing to choose from yet.
                     *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);
                     *kinds = found;
@@ -645,6 +670,7 @@ impl Shell {
             self.trouble = Some(first.into());
             return cx.notify();
         }
+        self.keep_review_drafts_of(|own| *own == workspace, cx);
         let mode = RemovalMode::Archive;
         let modal = Modal::Removal {
             workspace: workspace.clone(),
@@ -669,7 +695,8 @@ impl Shell {
         if let (Some(known), Some(Modal::Removal { path, .. })) = (known, &mut self.modal) {
             *path = known.path.as_path().to_path_buf();
         }
-        let plans = off_thread(move || {
+        let saved = self.store.update(cx, |store, cx| store.saved_ack(cx));
+        let plans = move || {
             let plan = |mode| match backend.request(Request::PlanRemoval { workspace: id.clone(), mode })? {
                 Reply::Plan { facts, blockers } => Ok((facts, blockers)),
                 _ => Err(Failure::new(FailureKind::Unavailable, t!("unexpected answer"))),
@@ -677,9 +704,14 @@ impl Shell {
             let (facts, archive) = plan(RemovalMode::Archive)?;
             let (_, delete) = plan(RemovalMode::Delete)?;
             Ok::<_, Failure>(Plans { facts: *facts, archive, delete })
-        });
+        };
         cx.spawn(async move |shell, cx| {
-            let Ok(found) = plans.recv().await else { return };
+            // The daemon tells what would be lost by what it has been given.
+            let found = match saved.await {
+                Ok(()) => off_thread(plans).recv().await,
+                Err(failure) => Ok(Err(failure)),
+            };
+            let Ok(found) = found else { return };
             let _ = shell.update(cx, |shell, cx| {
                 let is_open = shell.is_open(asked);
                 let Some(Modal::Removal { plans, error, .. }) = shell.modal.as_mut().filter(|_| is_open) else {
@@ -1150,8 +1182,22 @@ impl Shell {
             Some(Modal::Forget(project)) => {
                 let project = project.clone();
                 self.dismiss(window, cx);
-                // The daemon refuses when text would be lost that nobody has saved, and says so.
-                self.ask(Request::ForgetProject { project, confirmed: Vec::new() }, cx);
+                let all = self.store.read(cx).state.workspaces.iter().filter(|workspace| workspace.project == project);
+                let own: Vec<_> = all.map(|workspace| workspace.id.clone()).collect();
+                self.keep_review_drafts_of(|workspace| own.contains(workspace), cx);
+                // The daemon refuses when text would be lost that nobody has saved, and says so. It hears of that first.
+                let saved = self.store.update(cx, |store, cx| store.saved_ack(cx));
+                cx.spawn(async move |shell, cx| {
+                    let saved = saved.await;
+                    let _ = shell.update(cx, |shell, cx| match saved {
+                        Ok(()) => shell.ask(Request::ForgetProject { project, confirmed: Vec::new() }, cx),
+                        Err(failure) => {
+                            shell.trouble = Some(failure.message.into());
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
             Some(Modal::Stop(session)) => {
                 let session = session.clone();

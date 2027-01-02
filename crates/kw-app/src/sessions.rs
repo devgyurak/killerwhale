@@ -3,23 +3,25 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use kw_core::agent::Agent;
+use kw_core::agent::{Agent, may_be_asking};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
-use kw_core::project::Workspace;
+use kw_core::project::{Millis, Workspace};
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
-    Draft, GridSize, Session, SessionState, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours, is_shell,
-    program,
+    Draft, GridSize, Session, SessionState, clears_line, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours,
+    is_shell, program,
 };
 
 use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens, Store, StoreError,
-    Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Delivered, Delivery, DeliveryReceipt, Files, HeldFolder, Ids, LiveSessions, Process,
+    Processes, Screens, Store, StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec,
+    Terminals,
 };
 
 const SESSION: &str = "session";
@@ -41,10 +43,29 @@ struct Live {
     saved_at: u64,
     /// How often somebody has typed something.
     typed: u64,
+    /// A guarded paste is queued or being written; its bytes are reserved in the draft and automated sends stay out.
+    pasting: bool,
+    /// A partial paste left the input line unknown until the user clears it.
+    unknown: bool,
+    /// The draft before the reserved paste bytes, to roll back a rejected paste.
+    paste_before: Draft,
+    /// What the user typed while the reserved paste was in flight, to roll back a rejected paste.
+    typed_during: Vec<u8>,
+    /// Ctrl-C arrived while the reserved paste was in flight, so a partial result leaves the line cleared.
+    paste_cancelled: bool,
     /// The folder it was started in. None when it could not be opened.
     folder: Option<Box<dyn HeldFolder>>,
     /// Somebody has ended it before the daemon did.
     is_stopped: bool,
+}
+
+/// What became of a guarded paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paste {
+    All,
+    Rejected,
+    /// Some bytes may have reached the terminal; its input line is unknown until the user clears it.
+    Partial,
 }
 
 #[derive(Default)]
@@ -139,6 +160,10 @@ const INPUT_PIECE: usize = 64 * 1024;
 /// Programs get three seconds before they are killed.
 const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
 const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+/// How long a program may take to read what is pasted for somebody else than the user.
+const SETTLING: Duration = Duration::from_secs(10);
+/// How soon a note that was taken back is not written any more.
+const STOP_LOOK: Duration = Duration::from_millis(20);
 
 pub(crate) fn terminal_failure(e: TerminalError) -> Failure {
     let kind = match e {
@@ -377,7 +402,21 @@ impl Sessions {
                     terminal.terminate();
                 }
                 if session.is_running() {
-                    table.live.insert(id, Live { terminal, saved_at: 0, typed: 0, folder, is_stopped: false });
+                    table.live.insert(
+                        id,
+                        Live {
+                            terminal,
+                            saved_at: 0,
+                            typed: 0,
+                            pasting: false,
+                            unknown: false,
+                            paste_before: Draft::default(),
+                            typed_during: Vec::new(),
+                            paste_cancelled: false,
+                            folder,
+                            is_stopped: false,
+                        },
+                    );
                 }
                 Ok(session)
             }
@@ -593,40 +632,81 @@ impl Sessions {
     /// decides on something that is about to change. False when `only_if` says no and nothing was typed. With such a
     /// condition it is our own Enter, which does not count as typing, and never answers a question.
     fn type_in(
-        &self,
+        self: &Arc<Self>,
         id: &SessionId,
         terminal: &Arc<dyn Terminal>,
         bytes: &[u8],
-        only_if: Option<(&AgentId, LineCheck<'_>)>,
+        only_if: Option<KeyCheck<'_>>,
     ) -> Result<bool, TerminalError> {
+        // Ownership is checked without the sessions lock; the guard below rechecks ownership, process and folder under it.
+        if let Some(guard) = only_if.as_ref() {
+            match (&guard.target.worktree, guard.verified_cwd) {
+                (Some(worktree), Some(path)) => {
+                    if !worktree.owner.still_owner(&worktree.workspace, path) {
+                        return Ok(false);
+                    }
+                }
+                (Some(_), None) => return Ok(false),
+                (None, _) => {}
+            }
+        }
         // What answers a question is no draft. The group is read before the key, so a child that ends from it still names its agent.
         let front = terminal.foreground();
         let target = self.agents.id_at(id, front);
-        let is_answer = match only_if {
-            // Another one can be in the background of the same terminal, and ask something there.
-            Some((agent, _)) => self.agents.get(agent).is_ok_and(|agent| agent.is_asking()),
-            None => {
-                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
-            }
-        };
         let mut table = self.table();
         let mut draft = table.drafts.get(id).cloned().unwrap_or_default();
         // The terminal may have been restarted, and the line of the new one is another.
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
         };
-        if only_if.is_some_and(|(_, allows)| is_answer || !allows(live, &draft)) {
-            return Ok(false);
-        }
-        match only_if {
+        let is_answer = match only_if.as_ref() {
+            Some(guard) => {
+                let now_front = terminal.foreground();
+                if !guard_allows(&self.agents, &guard.target, now_front, guard.verified_cwd)
+                    || !(guard.allows)(live, &draft)
+                {
+                    return Ok(false);
+                }
+                if let (Some(worktree), Some(path)) = (&guard.target.worktree, guard.verified_cwd)
+                    && !worktree.owner.still_owner(&worktree.workspace, path)
+                {
+                    return Ok(false);
+                }
+                false
+            }
+            // Another one can be in the background of the same terminal, and ask something there.
+            None => {
+                target.as_ref().and_then(|target| self.agents.get(target).ok()).is_some_and(|agent| agent.is_asking())
+            }
+        };
+        match &only_if {
             None => terminal.write(bytes)?,
-            Some(_) => bytes.iter().try_for_each(|key| terminal.press(*key))?,
+            Some(guard) => {
+                let Some(delivery) = self.delivery(terminal.clone(), &guard.target, guard.verified_cwd, false, false)
+                else {
+                    return Ok(false);
+                };
+                for key in bytes {
+                    if !terminal.press_guarded(*key, delivery.clone())? {
+                        return Ok(false);
+                    }
+                }
+            }
         }
         live.typed += u64::from(only_if.is_none());
         let was_empty = draft.is_empty();
         draft.type_in(bytes);
         if was_empty && is_answer {
             draft.forget_text();
+        }
+        // A draft that was deleted says nothing: it knows only what arrived for certain, and only the beginning of that.
+        let is_cleared = only_if.is_none() && clears_line(bytes);
+        if is_cleared {
+            live.unknown = false;
+        }
+        if only_if.is_none() && live.pasting {
+            live.typed_during.extend_from_slice(bytes);
+            live.paste_cancelled |= is_cleared;
         }
         if draft == Draft::default() {
             table.drafts.remove(id);
@@ -642,9 +722,137 @@ impl Sessions {
         Ok(true)
     }
 
-    /// Text typed now would be mixed with what somebody is writing.
+    /// Text typed now would be mixed with what somebody is writing, or a partial paste left the line unknown.
     pub fn has_draft(&self, id: &SessionId) -> bool {
-        self.table().drafts.get(id).is_some_and(|draft| !draft.is_empty())
+        let table = self.table();
+        table.live.get(id).is_some_and(|live| live.unknown || live.pasting)
+            || table.drafts.get(id).is_some_and(|draft| !draft.is_empty())
+    }
+
+    /// Did a partial paste leave the input line unknown?
+    pub fn input_unknown(&self, id: &SessionId) -> bool {
+        self.table().live.get(id).is_some_and(|live| live.unknown)
+    }
+
+    /// Pastes bytes only while the target agent, foreground process, worktree, and line are still as checked. The
+    /// delivery guard is checked by the terminal writer before writing, the sessions lock is released while waiting for
+    /// its result, the paste bytes are reserved in the draft while in flight so user typing stays after them, and a
+    /// rejected paste rolls the reservation back.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the sessions lock, terminal, target, verified folder, count, bytes, wake hook and cancellation"
+    )]
+    pub(crate) fn paste_untouched(
+        self: &Arc<Self>,
+        id: &SessionId,
+        terminal: &Arc<dyn Terminal>,
+        target: &Target<'_>,
+        verified_cwd: Option<&Path>,
+        typed: u64,
+        bytes: &[u8],
+        when_queued: impl FnOnce(),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Paste, TerminalError> {
+        let receipt = {
+            let mut table = self.table();
+            let now_front = terminal.foreground();
+            let bound = guard_allows(&self.agents, target, now_front, verified_cwd);
+            let draft = table.drafts.get(id).cloned().unwrap_or_default();
+            let Some(delivery) = self.delivery(terminal.clone(), target, verified_cwd, target.needs_paste, true) else {
+                return Ok(Paste::Rejected);
+            };
+            let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                return Err(TerminalError::Ended);
+            };
+            if !bound || live.typed != typed || !draft.is_empty() || live.pasting || live.unknown {
+                return Ok(Paste::Rejected);
+            }
+            let receipt = terminal.write_guarded(bytes, delivery)?;
+            let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                receipt.cancel();
+                return Err(TerminalError::Ended);
+            };
+            live.pasting = true;
+            live.paste_before = draft.clone();
+            live.typed_during.clear();
+            live.paste_cancelled = false;
+            let mut reserved = draft;
+            reserved.type_in(bytes);
+            if reserved == Draft::default() {
+                table.drafts.remove(id);
+            } else {
+                table.drafts.insert(id.clone(), reserved);
+            }
+            receipt
+        };
+        when_queued();
+        let outcome = settle(receipt.as_ref(), stop);
+        let mut table = self.table();
+        let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+            return Err(TerminalError::Ended);
+        };
+        live.pasting = false;
+        let rejected = matches!(outcome, Some(Ok(Delivered::Rejected)) | Some(Err(TerminalError::InputFull)));
+        if matches!(outcome, None | Some(Ok(Delivered::Partial))) {
+            live.unknown = !live.paste_cancelled;
+            live.paste_cancelled = false;
+            live.paste_before = Draft::default();
+            live.typed_during.clear();
+            return Ok(Paste::Partial);
+        }
+        if rejected {
+            live.paste_cancelled = false;
+            let mut back = std::mem::take(&mut live.paste_before);
+            let during = std::mem::take(&mut live.typed_during);
+            back.type_in(&during);
+            if back == Draft::default() {
+                table.drafts.remove(id);
+            } else {
+                table.drafts.insert(id.clone(), back);
+            }
+            return Ok(Paste::Rejected);
+        }
+        if let Some(Err(e)) = outcome {
+            live.paste_cancelled = false;
+            live.paste_before = Draft::default();
+            live.typed_during.clear();
+            return Err(e);
+        }
+        live.typed += 1;
+        live.paste_cancelled = false;
+        live.paste_before = Draft::default();
+        live.typed_during.clear();
+        drop(table);
+        if is_interrupt(bytes) {
+            let target = self.agents.id_at(id, terminal.foreground());
+            if let Some(target) = target.as_ref() {
+                self.agents.interrupt_agent(target, is_ctrl_c(bytes));
+            }
+        }
+        Ok(Paste::All)
+    }
+
+    fn delivery(
+        self: &Arc<Self>,
+        terminal: Arc<dyn Terminal>,
+        target: &Target<'_>,
+        verified_cwd: Option<&Path>,
+        needs_paste: bool,
+        check_owner: bool,
+    ) -> Option<Arc<dyn Delivery>> {
+        let agent = self.agents.get(target.agent).ok()?;
+        let harness = if target.worktree.is_some() { Some(self.agents.live_process(&agent)?) } else { None };
+        Some(Arc::new(BoundDelivery {
+            sessions: self.clone(),
+            terminal,
+            agent: target.agent.clone(),
+            front: target.front,
+            harness,
+            worktree: target.worktree.clone().map(|worktree| (worktree, verified_cwd.map(Path::to_path_buf))),
+            check_owner,
+            checks_asking: target.checks_asking,
+            needs_paste,
+        }))
     }
 
     /// The terminal as it runs now. It stays that one when somebody starts the session again.
@@ -713,6 +921,46 @@ impl Sessions {
         self.forget(id)
     }
 
+    /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup. The input
+    /// guard is held through the final check and termination so typing started meanwhile is not cut off. One that has
+    /// ended by itself stays with its last output, and so does one that was started again since `started_at`.
+    pub fn close_terminal_untouched(&self, id: &SessionId, started_at: Millis) -> Result<(), Failure> {
+        let (terminal, typed) = {
+            let table = self.table();
+            let is_same = table.records.get(id).is_some_and(|session| session.started_at == started_at);
+            let Some(live) = table.live.get(id).filter(|_| is_same) else {
+                return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has ended by itself")));
+            };
+            let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
+            (live.terminal.clone(), typed)
+        };
+        let is_untouched = |table: &Table, terminal: &Arc<dyn Terminal>| {
+            let Some(live) = table.live.get(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
+                return false;
+            };
+            live.typed == 0
+                && !live.pasting
+                && !live.unknown
+                && !table.drafts.get(id).is_some_and(|draft| !draft.is_empty())
+        };
+        let Some(leader) = terminal.leader() else {
+            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+        };
+        if typed || !self.is_idle(leader) {
+            return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+        }
+        {
+            let table = self.table();
+            // Something can have begun since the processes were looked at, and this takes no time.
+            if !is_untouched(&table, &terminal) || terminal.foreground() != Some(leader) {
+                return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
+            }
+            terminal.terminate();
+        }
+        self.await_end(id);
+        self.forget(id)
+    }
+
     fn await_end(&self, id: &SessionId) {
         let until = std::time::Instant::now() + LONGEST_END;
         while self.table().live.contains_key(id) && std::time::Instant::now() < until {
@@ -755,7 +1003,15 @@ impl Sessions {
         let is_alone = |running: Vec<Process>| {
             running.iter().all(|process| match process.pid == leader {
                 true => is_shell(&process.arguments),
-                false => processes.session_of(process.pid) != Some(leader),
+                false => match processes.session_of(process.pid) {
+                    Some(other) => other != leader,
+                    // A program without a terminal cannot be in ours. One that has a terminal might be, unless it has
+                    // gone since the list was taken.
+                    None => {
+                        let has_gone = |now: Vec<Process>| now.iter().all(|other| other.pid != process.pid);
+                        !process.interactive || processes.list().is_ok_and(has_gone)
+                    }
+                },
             })
         };
         waits && processes.list().is_ok_and(is_alone)
@@ -1050,6 +1306,140 @@ fn outside(programs: Vec<u32>, agents: &[Agent]) -> BTreeSet<u32> {
 /// Decides by the terminal and what is on its input line.
 type LineCheck<'a> = &'a dyn Fn(&Live, &Draft) -> bool;
 
+/// Resolves the workspace a live folder belongs to by git-aware ownership.
+pub trait WorkspaceOracle: Send + Sync {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId>;
+    /// Cheap recheck against cached ownership and the folder's identity, without running git, for the terminal writer.
+    fn still_owner(&self, workspace: &WorkspaceId, dir: &Path) -> bool {
+        self.owner(dir).as_ref() == Some(workspace)
+    }
+}
+
+struct OwnerFn<F>(F);
+
+impl<F: Fn(&Path) -> Option<WorkspaceId> + Send + Sync> WorkspaceOracle for OwnerFn<F> {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId> {
+        (self.0)(dir)
+    }
+}
+
+/// The worktree a review note belongs to, and how a live folder resolves to its owner.
+#[derive(Clone)]
+pub struct WorktreeCheck {
+    pub workspace: WorkspaceId,
+    pub owner: Arc<dyn WorkspaceOracle>,
+}
+
+impl WorktreeCheck {
+    pub fn new(workspace: WorkspaceId, owner: impl Fn(&Path) -> Option<WorkspaceId> + Send + Sync + 'static) -> Self {
+        Self { workspace, owner: Arc::new(OwnerFn(owner)) }
+    }
+}
+
+/// The agent, foreground group, and worktree a guarded write is bound to.
+#[derive(Clone)]
+pub struct Target<'a> {
+    pub agent: &'a AgentId,
+    /// Foreground process group checked before the key; the terminal must still have it in front.
+    pub front: u32,
+    pub worktree: Option<WorktreeCheck>,
+    /// Refuse an agent that may be asking something, as `ready` did.
+    pub checks_asking: bool,
+    /// The paste needs bracketed paste mode, checked again by the queued writer.
+    pub needs_paste: bool,
+}
+
+struct KeyCheck<'a> {
+    target: Target<'a>,
+    verified_cwd: Option<&'a Path>,
+    allows: LineCheck<'a>,
+}
+
+/// Checks the bound agent under the sessions lock, right before the write or Enter. The worktree ownership was resolved
+/// outside the lock; here only the same live folder and process may still be there.
+fn guard_allows(agents: &Agents, target: &Target<'_>, now_front: Option<u32>, verified_cwd: Option<&Path>) -> bool {
+    if now_front != Some(target.front) {
+        return false;
+    }
+    let Ok(agent) = agents.get(target.agent) else { return false };
+    if !agent.is_alive() || agent.is_asking() {
+        return false;
+    }
+    if target.checks_asking && may_be_asking(&agent) {
+        return false;
+    }
+    if !agents.is_in_front(&agent, now_front) {
+        return false;
+    }
+    match (&target.worktree, verified_cwd, agents.live_cwd(&agent)) {
+        (Some(_), Some(verified), Some(now)) => verified == now,
+        (Some(_), _, _) => false,
+        (None, _, _) => true,
+    }
+}
+
+/// Binds queued bytes to the verified recipient even after the sessions lock is released.
+struct BoundDelivery {
+    sessions: Arc<Sessions>,
+    terminal: Arc<dyn Terminal>,
+    agent: AgentId,
+    front: u32,
+    /// The harness process and start time the write belongs to; None for a prompt that does not need a verified harness.
+    harness: Option<(u32, Option<u64>)>,
+    /// No check, or the worktree rule with the verified folder path (None when it could not be verified).
+    worktree: Option<(WorktreeCheck, Option<PathBuf>)>,
+    /// Whether the cached ownership is checked here as well; the guard of Enter resolves it before the sessions lock.
+    check_owner: bool,
+    checks_asking: bool,
+    needs_paste: bool,
+}
+
+/// Waits for what becomes of a guarded write, and takes it back when nobody wants it any more or the program does not read.
+/// None when it is not known how much was written.
+fn settle(receipt: &dyn DeliveryReceipt, stop: &dyn Fn() -> bool) -> Option<Result<Delivered, TerminalError>> {
+    let until = Instant::now() + SETTLING;
+    loop {
+        if let Some(outcome) = receipt.wait(STOP_LOOK) {
+            return Some(outcome);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop() {
+            // Some of it may have been written, and then the writer still has to close the paste and tell.
+            return if receipt.cancel() { Some(Ok(Delivered::Rejected)) } else { receipt.wait(left) };
+        }
+    }
+}
+
+impl Delivery for BoundDelivery {
+    fn allowed(&self) -> bool {
+        let agents = self.sessions.agents();
+        let Ok(agent) = agents.get(&self.agent) else { return false };
+        if !agent.is_alive() || agent.is_asking() {
+            return false;
+        }
+        if self.checks_asking && may_be_asking(&agent) {
+            return false;
+        }
+        if self.needs_paste && !self.terminal.bracketed_paste().unwrap_or(false) {
+            return false;
+        }
+        if self.harness.is_some_and(|harness| agents.live_process(&agent) != Some(harness)) {
+            return false;
+        }
+        if self.terminal.foreground() != Some(self.front) || !agents.is_in_front(&agent, Some(self.front)) {
+            return false;
+        }
+        match &self.worktree {
+            Some((worktree, Some(path))) => {
+                agents.live_cwd(&agent).as_ref() == Some(path)
+                    && (!self.check_owner || worktree.owner.still_owner(&worktree.workspace, path))
+            }
+            Some(_) => false,
+            None => true,
+        }
+    }
+}
+
 /// Input for one run of a terminal. After a restart it does not reach the new program: whoever types has not seen it.
 pub struct TerminalInput {
     sessions: Arc<Sessions>,
@@ -1061,6 +1451,41 @@ impl TerminalInput {
     /// All of it, or nothing when the program has not read what it got before and there is no room for it.
     pub fn write_whole(&self, bytes: &[u8]) -> Result<(), Failure> {
         self.sessions.type_in(&self.id, &self.terminal, bytes, None).map(drop).map_err(terminal_failure)
+    }
+
+    /// Resolves the live folder against the target's worktree outside the sessions lock.
+    fn verified_cwd(&self, target: &Target<'_>) -> Option<Option<PathBuf>> {
+        let Some(worktree) = target.worktree.as_ref() else { return Some(None) };
+        let agent = self.sessions.agents().get(target.agent).ok()?;
+        let cwd = self.sessions.agents().live_cwd(&agent)?;
+        let owner = worktree.owner.owner(&cwd)?;
+        (owner == worktree.workspace).then_some(Some(cwd))
+    }
+
+    /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
+    /// is still empty, and nobody typed since `typed`, telling whether all, none, or only part may have been written.
+    pub fn paste_untouched_status(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<Paste, Failure> {
+        self.paste_untouched_status_when(target, typed, bytes, || {}, &|| false)
+    }
+
+    /// The same, calling `when_queued` once the bytes are queued and before waiting for the writer. What the writer has
+    /// not written when `stop` says so is not written any more.
+    pub fn paste_untouched_status_when(
+        &self,
+        target: &Target<'_>,
+        typed: u64,
+        bytes: &[u8],
+        when_queued: impl FnOnce(),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Paste, Failure> {
+        let Some(verified) = self.verified_cwd(target) else { return Ok(Paste::Rejected) };
+        self.sessions
+            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes, when_queued, stop)
+            .map_err(terminal_failure)
+    }
+
+    pub fn paste_untouched(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<bool, Failure> {
+        Ok(self.paste_untouched_status(target, typed, bytes)? == Paste::All)
     }
 
     /// For somebody who types or pastes: waits while the program does not read, so that nothing in the middle is missing.
@@ -1086,6 +1511,11 @@ impl TerminalInput {
         self.terminal.foreground()
     }
 
+    /// Does the program in front take bracketed paste?
+    pub fn bracketed_paste(&self) -> Result<bool, Failure> {
+        self.terminal.bracketed_paste().map_err(terminal_failure)
+    }
+
     pub fn is_same_run(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.terminal, &other.terminal)
     }
@@ -1104,12 +1534,14 @@ impl TerminalInput {
     /// `line` allows. Tells whether it did. It does not count as typing. The program has it when this returns.
     pub fn submit_untouched(
         &self,
-        agent: &AgentId,
+        target: &Target<'_>,
         count: u64,
         line: impl Fn(&Draft) -> bool,
     ) -> Result<bool, TerminalError> {
+        let Some(verified) = self.verified_cwd(target) else { return Ok(false) };
         let is_untouched = |live: &Live, draft: &Draft| live.typed == count && line(draft);
-        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some((agent, &is_untouched)))
+        let guard = KeyCheck { target: target.clone(), verified_cwd: verified.as_deref(), allows: &is_untouched };
+        self.sessions.type_in(&self.id, &self.terminal, b"\r", Some(guard))
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), Failure> {

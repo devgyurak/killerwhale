@@ -145,6 +145,12 @@ impl World {
         Client::connect(&Endpoint::new(self.path("kw")), Caller { session: None, cwd: None }).unwrap()
     }
 
+    /// Starts the daemon as somebody with this shell would.
+    pub fn starts_with_shell(&self, shell: &str) {
+        let mut first = self.command(&self.path(""), &["status"]);
+        assert!(first.env("SHELL", shell).output().unwrap().status.success());
+    }
+
     pub fn daemon_pid(&self) -> i32 {
         let text = self.kw("", &["daemon", "status"]);
         text.rsplit(' ').next().unwrap().parse().unwrap()
@@ -154,6 +160,13 @@ impl World {
     pub fn tool(&self, name: &str, script: &str) {
         write_program(&self.path("tools").join(name), script);
         std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
+    }
+
+    /// The same as a function, which is no process that somebody could see for a moment.
+    pub fn function(&self, name: &str, body: &str) {
+        let profile = self.path(".profile");
+        let text = std::fs::read_to_string(&profile).unwrap();
+        std::fs::write(profile, format!("{text}{name}() {{ {body}; }}\n")).unwrap();
     }
 
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {

@@ -1071,7 +1071,7 @@ fn given_a_member_of_a_class_when_clicking_it_then_a_note_there_goes_to_the_work
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write("Say why");
     desk.press("enter", "enter");
-    let note = Note { path: "src/order.py".into(), first: 9, last: 9, text: "Say why".into() };
+    let note = Note { path: "src/order.py".into(), first: 9, last: 9, text: "Say why".into(), unverified: false };
     assert_eq!(notes(&desk, "ws_3"), [note]);
 }
 
@@ -1098,7 +1098,8 @@ fn given_changes_that_were_open_before_when_clicking_a_member_that_has_moved_sin
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write("Say why");
     desk.press("enter", "enter");
-    let note = Note { path: "src/order.py".into(), first: LATER, last: LATER, text: "Say why".into() };
+    let note =
+        Note { path: "src/order.py".into(), first: LATER, last: LATER, text: "Say why".into(), unverified: false };
     assert_eq!(notes(&desk, "ws_3"), [note]);
 }
 
@@ -1144,7 +1145,7 @@ fn given_line_that_was_jumped_to_when_the_list_comes_again_then_a_note_still_goe
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write("Say why");
     desk.press("enter", "enter");
-    let note = Note { path: "src/order.py".into(), first: line, last: line, text: "Say why".into() };
+    let note = Note { path: "src/order.py".into(), first: line, last: line, text: "Say why".into(), unverified: false };
     assert_eq!(notes(&desk, "ws_3"), [note]);
 }
 

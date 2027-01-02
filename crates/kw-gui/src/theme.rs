@@ -39,6 +39,9 @@ pub struct Palette {
     /// How strongly the marks of working agents shine at the moment. They breathe slowly.
     pub breath: f32,
     pub danger: Hsla,
+    /// Lines chosen for a note, over what is added or removed. None of the colors that mean another thing.
+    pub chosen: Hsla,
+    pub chosen_bar: Hsla,
     /// Added lines: their sign, the ground behind them, and behind changed words. Muted, so that code stays readable.
     pub added: Hsla,
     pub added_ground: Hsla,
@@ -154,6 +157,8 @@ impl Palette {
             waiting_hover: rgb(0x0047_2811).into(),
             breath: 1.0,
             danger: rgb(0x00f0_756b).into(),
+            chosen: rgb(0x001d_3145).into(),
+            chosen_bar: rgb(0x006f_b4ff).into(),
             added: rgb(0x0093_b37c).into(),
             added_ground: rgb(0x001f_2a1c).into(),
             added_word: rgb(0x0036_4d2d).into(),
@@ -180,6 +185,8 @@ impl Palette {
             waiting_hover: rgb(0x00ef_d0b4).into(),
             breath: 1.0,
             danger: rgb(0x00a0_201b).into(),
+            chosen: rgb(0x00d8_e7f5).into(),
+            chosen_bar: rgb(0x002f_6fa8).into(),
             added: rgb(0x004c_6b1f).into(),
             added_ground: rgb(0x00e9_f0dc).into(),
             added_word: rgb(0x00cb_deb1).into(),

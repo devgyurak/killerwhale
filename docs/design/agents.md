@@ -99,6 +99,18 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 ## Starting
 
 - `kw agent start` runs the agent from the login shell, so it is found the way the user finds it, and leaves a shell behind when it ends.
+- An agent that is to carry notes is refused before a terminal starts when there are no notes, when its folder is in no workspace, or when the login shell does not find it in that folder. It is refused, too, when it cannot report that it is ready for notes: that takes injected or installed hooks, except for Codex, and OpenCode tells nothing from its home screen.
+- It starts without the notes as its launch argument. The daemon waits up to ten seconds for a live instance of the harness in the expected worktree, and sends the notes as review notes.
+- While the harness is alive but has not reported what it does, as at a first-run dialog, the wait goes on until it reports or ends. Its title alone is no report, because most write one beside such a question, too. Then the ten seconds start again. Temporary refusals, such as an agent that is not in front yet, are tried again within them.
+- Codex tells nothing by its hooks before its first turn, but writes its title only when the questions of its start are over. So a title that shows it at rest counts for Codex. <!-- sync: crates/kw-core/src/agent.rs::has_settled -->
+- The window offers Cancel on the notes that a new agent waits for. Each terminal that waits has its own notes, so taking back those of one leaves the others on their way. Closing the window, quitting, and losing the connection take back all of them.
+- A window that closes before the agent has its terminal delivers nothing either: the agent starts, and the notes stay.
+- Two clients may send notes to the same new terminal. One that leaves takes back only its own. Cancel is about the terminal, so it takes back all that waits there, and the window only asks for it for terminals that it has started itself.
+- Notes that are taken back while they wait behind other input are never written. Once some of them were written, the failure says that the text is in the terminal.
+- A harness that has appeared and ended again keeps its terminal, because what it has printed tells why.
+- Review notes for an agent that runs are taken back, too, when whoever sent them leaves before they are typed. Closing only the window is no leaving where the application stays in the menu bar (`docs/design/window.md`): the notes arrive and count as sent.
+- Another worktree, another harness, a harness that may be asking something, and a look that cannot be verified keep both the notes and the terminal. A worktree cannot be verified on a file system that does not tell when a folder was made, as some over the network. Only a verified absence ends the terminal, and only one that was started for the notes, waits at its prompt with nothing else in it, and was never typed in. Whether somebody has typed and what is in front is looked at once more right before it ends. One that the user has started again is another terminal, and one that has ended by itself stays with its last output. A shell that edits no lines, such as `dash`, never counts as waiting, so its terminal stays.
+- A failure after the harness has started carries the terminal, so the window keeps it, the notes, and the typed task. Only one that says the daemon ended the terminal closes its tab and offers the start dialog again. A terminal that ended at once stays with its last output.
 - The prompt is an argument and never part of a script.
 - The shell gets the command with `-lic`, so a startup file that replaces the shell (`exec tmux`) loses the agent.
 - `kw` waits up to 10 seconds for the agent and warns when none appears.
@@ -160,12 +172,19 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 
 - The first line of the latest prompt is kept in memory only.
 - What is typed goes to whatever is in front, so a prompt is typed only while the process group of the agent is in front in its terminal, and never while it waits for an answer, because Enter would answer it.
-- Both are checked again between the paste and Enter, and both go to the same run of the terminal: when it was restarted in between, Enter is not pressed.
+- A review note is typed only into an agent whose live folder belongs to the worktree of the note by the same git-aware rule as a scan, and whose worktree folder can still be identified. An unlisted worktree of a known project belongs to that worktree, or to none when that cannot be verified.
+- Nothing may be written on the input line, so a note is never joined with somebody's unfinished prompt. The program must take bracketed paste, so that a line break in the note does not submit it.
+- The live folder, the process, the one in front, whether it may be asking something, and the line are checked under the lock that queues the paste, and again before Enter. The writer of the terminal checks them once more: `docs/design/daemon.md`.
+- A recorded harness whose process or start time cannot be read is refused, rather than taking the folder of a wrapper. Ordinary prompts need no start time.
+- After a paste that was written in part, or whose outcome is unknown, nothing is sent there automatically until the user clears the line with Enter, Ctrl-U, or Ctrl-C, or restarts the terminal. Such a key counts also while the paste is being written, and with Caps Lock or Num Lock on. Deleting letters does not count, because nobody knows how many there are.
+- `--unsure` allows an agent whose question cannot be ruled out, and keeps all other checks. `kw agent send --review` takes the workspace the agent is in now, and is refused when there is none.
+- The picker of a worktree offers the agents that the login shell finds in its start folder, as the launch does.
+- Both are checked again between the paste and Enter, and both go to the same run of the terminal and the same foreground process: when it was restarted or another process came in front in between, Enter is not pressed and the later keys are not typed.
 - Enter does not wait behind text that the terminal has not taken yet. What the system holds for the program, such as one short line, counts as taken, because nobody is told when that was read. It is tried again for up to half a minute, and the user can still say no to a continuation until it has arrived. <!-- sync: crates/kw-app/src/ports.rs::press -->
 
 ### Agents that may be asking something
 
-An agent that has not told what it is doing may be asking something, so that needs `--unsure`. So does one known only by a title that looks the same while it asks, as those of Claude Code and Pi do, unless its hooks have reported before, its title shows work, and that title would also show rest, and one known only by OSC 7501, which any output can contain.
+An agent that has not told what it is doing may be asking something, so that needs `--unsure`. So does one known only by a title that looks the same while it asks, as those of Claude Code and Pi do, unless its hooks have reported before, its title shows work, and that title would also show rest, and one known only by OSC 7501, which any output can contain. The rule is in core so the window uses the same one to disable Send with its reason; the daemon still decides whether a prompt is typed. <!-- sync: crates/kw-core/src/agent.rs::may_be_asking -->
 
 ### A second Enter
 

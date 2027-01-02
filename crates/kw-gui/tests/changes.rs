@@ -17,6 +17,7 @@ use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Content, Discard, LineCount, Versions, WorkingTree};
 use kw_core::ui::{Side, Ui};
 use kw_gui::shell::ReviewChanges;
+use kw_gui::store::Connection;
 use rstest::rstest;
 use support::desk::{Desk, busy, desk_with, selected, session};
 use support::{shot, wait_for};
@@ -282,7 +283,7 @@ fn notes(desk: &Desk) -> Vec<Note> {
 }
 
 fn note(first: u32, last: u32, text: &str) -> Note {
-    Note { path: "crates/web/src/login.rs".into(), first, last, text: text.into() }
+    Note { path: "crates/web/src/login.rs".into(), first, last, text: text.into(), unverified: false }
 }
 
 /// Moves the mouse from one place to another with its button down.
@@ -300,6 +301,13 @@ fn drag(desk: &mut Desk, from: (f32, f32), to: (f32, f32)) {
     }
 }
 
+/// Chooses "Collect" in the open card with the keyboard.
+fn collect(desk: &mut Desk) {
+    desk.press("tab", "tab");
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+}
+
 /// The changes, with a note about the first changed line.
 fn noted(text: &str) -> Desk {
     let (mut desk, _) = changed(selected("ws_2"), several());
@@ -308,7 +316,7 @@ fn noted(text: &str) -> Desk {
     desk.press("cmd-shift-a", "ctrl-alt-a");
     desk.write(text);
     shot(&mut desk.cx, desk.window.into(), "note-draft");
-    desk.press("enter", "enter");
+    collect(&mut desk);
     desk.settle();
     desk
 }
@@ -318,7 +326,7 @@ const LINE_5: (f32, f32) = (300.0, 266.0);
 const LINE_6: (f32, f32) = (300.0, 285.0);
 /// From the right and from the top.
 const SEND: (f32, f32) = (700.0, 112.0);
-const START: (f32, f32) = (512.0, 112.0);
+const START: (f32, f32) = (602.0, 112.0);
 
 #[test]
 fn given_line_of_a_change_when_writing_a_note_then_it_belongs_to_that_line() {
@@ -345,7 +353,7 @@ fn given_text_in_the_field_when_dragging_over_other_lines_then_it_is_kept_and_th
     drag(&mut desk, LINE_6, LINE_5);
     shot(&mut desk.cx, desk.window.into(), "note-range");
     desk.write("Second");
-    desk.press("enter", "enter");
+    collect(&mut desk);
 
     // Then
     assert_eq!(notes(&desk), [note(6, 6, "First"), note(5, 6, "Second")]);
@@ -382,6 +390,33 @@ fn given_note_that_is_being_written_when_the_application_quits_then_the_daemon_h
     assert!(desk.daemon.asked(|request| stores(request, &note(1, 1, "Half a"))));
 }
 
+#[test]
+fn given_note_being_written_when_quitting_without_a_daemon_then_it_asks_and_keeps_the_note() {
+    // Given
+    let (mut desk, _) = changed(selected("ws_2"), several());
+    review(&mut desk);
+    desk.press("cmd-shift-a", "ctrl-alt-a");
+    desk.write("Half a");
+    desk.store.update(&mut desk.cx, |store, _| store.connection = Connection::Lost("gone".into()));
+
+    // When
+    let shell = desk.shell();
+    let asked = desk
+        .cx
+        .update_window(desk.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| (shell.may_leave(window, cx), shell.is_asking()))
+        })
+        .unwrap();
+
+    // Then
+    assert_eq!(asked, (false, true));
+    assert_eq!(notes(&desk), [note(1, 1, "Half a")]);
+}
+
+fn sends_note(request: &Request) -> bool {
+    matches!(request, Request::PromptAgent { .. } | Request::ReviewAgent { .. })
+}
+
 fn stores(request: &Request, note: &Note) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.notes.values().any(|notes| notes.contains(note)))
 }
@@ -397,7 +432,7 @@ fn given_note_when_sending_it_then_it_stays_until_the_agent_has_it(
     // Given
     let mut desk = noted("Say why");
     desk.answers(move |request| {
-        let is_prompt = matches!(request, Request::PromptAgent { .. });
+        let is_prompt = sends_note(request);
         is_prompt.then(|| result.map(|()| Reply::Done).map_err(|why| Failure::new(FailureKind::Conflict, why)))
     });
 
@@ -437,16 +472,19 @@ fn given_note_when_starting_an_agent_for_it_then_it_is_told_and_the_note_is_gone
 
 fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgent(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
 }
 
 fn starts(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgent(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentForNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn says(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::PromptAgent { agent, text, unsure: false, is_review: true } if agent.as_str() == "ag_1" && text == wanted)
+    matches!(request, Request::ReviewAgent { agent, text, unsure: false, workspace: Some(workspace), .. } if agent.as_str() == "ag_1" && workspace.as_str() == "ws_2" && text == wanted)
 }

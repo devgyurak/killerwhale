@@ -29,7 +29,7 @@ fn desk_of(ui: Ui, value: serde_json::Value, refusal: Option<&'static str>) -> D
         hooks(AgentKind::Gemini, Ok(HookState::Outdated)),
     ]));
     desk_with(ui, value, move |request| match request {
-        Request::InstalledAgents => {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
             Some(Ok(Reply::Installed(vec![AgentKind::Codex, AgentKind::Gemini, AgentKind::Grok, AgentKind::Pi])))
         }
         Request::Hooks => Some(Ok(Reply::Hooks(known.lock().unwrap().clone()))),

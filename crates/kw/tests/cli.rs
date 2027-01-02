@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, NewSession, Request, StreamEvent};
-use kw_core::id::{SessionId, WorkspaceId};
+use kw_app::api::{Caller, NewAgent, NewSession, Reply, Request, State, StreamEvent};
+use kw_core::agent::{Agent, AgentKind};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
+use kw_core::session::Session;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated, write_program};
 
@@ -603,6 +605,7 @@ fn given_worktree_created_by_an_agent_when_starting_a_terminal_in_its_subfolder_
 /// An agent that reports like the real one: it takes a prompt, works, and is done.
 const AGENT: &str = r#"#!/bin/sh
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-1","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
 tell SessionStart
 echo "agent in $(pwd) with $*"
 while read -r line; do
@@ -811,6 +814,730 @@ fn given_suspended_agent_when_prompting_it_then_the_shell_in_front_does_not_get_
     // Then
     assert!(refused.contains("not in front"), "{refused}");
     assert!(!world.kw("", &["terminal", "read", &terminal]).contains("hacked"));
+}
+
+/// As the window does it: first the terminal, then the notes.
+fn start_with_notes(world: &World, new: NewAgent) -> Result<Session, ClientError> {
+    let (kind, text) = (new.kind, new.prompt.clone().unwrap_or_default());
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new))? else {
+        panic!("no terminal");
+    };
+    world.client().request(&Request::DeliverStartNotes { session: session.id.clone(), kind, text })?;
+    Ok(session)
+}
+
+#[test]
+fn given_notes_for_agent_that_is_not_installed_when_starting_it_then_it_is_refused_and_no_terminal_starts() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    std::fs::write(world.path(".profile"), "PATH=\"$HOME/none\"\n").unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("not installed"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn given_notes_for_opencode_when_starting_it_then_it_is_refused_before_a_terminal_starts() {
+    // Given
+    let world = World::new();
+    world.tool("opencode", "#!/bin/sh\nexec sleep 600\n");
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Opencode,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("cannot tell when it is ready"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal_ends_and_notes_are_kept() {
+    // Given
+    let world = World::new();
+    // `/bin/sh` of Ubuntu edits no lines, so nobody can tell that it waits.
+    world.starts_with_shell("/bin/bash");
+    world.function("claude", ":");
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("did not appear"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_terminal_and_notes_are_kept() {
+    // Given
+    let world = World::new();
+    world.function("claude", "sleep 600");
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("kept"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let sessions = state["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0]["state"].to_string().contains("running"), "{sessions:?}");
+}
+
+#[test]
+fn given_agent_moved_to_an_unlisted_worktree_when_sending_a_review_then_daemon_refuses_without_a_worktree_or_another_one()
+ {
+    // Given
+    let world = World::new();
+    let script = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-climb","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
+tell SessionStart
+echo ready
+while read -r line; do
+    case "$line" in
+        *nested*) cd "$HOME/app/nested";;
+        *away*) cd "$HOME/away";;
+        *sibling*) cd "$HOME/app-old";;
+    esac
+    echo "heard $line"
+done
+"#;
+    world.tool("claude", script);
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("away")).unwrap();
+    std::fs::create_dir_all(world.path("app-old")).unwrap();
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_shown(&terminal, "ready");
+    let listed: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "agent", "list"])).unwrap();
+    let agent = find(&listed, |agent| agent["session"] == terminal.as_str());
+    let (id, workspace) =
+        (AgentId::new(agent["id"].as_str().unwrap()), WorkspaceId::new(agent["workspace"].as_str().unwrap()));
+    let nested = world.path("app/nested");
+    world.git("app", &["worktree", "add", "-q", "-b", "nested", nested.to_str().unwrap()]);
+    world.kw("", &["terminal", "send", &terminal, "nested", "--enter"]);
+    world.until_shown(&terminal, "heard nested");
+
+    // When
+    let mut client = world.client();
+    let before = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-one".into(),
+            unsure: false,
+            workspace: Some(workspace.clone()),
+        })
+        .unwrap_err()
+        .to_string();
+    client.request(&Request::FindAgents).unwrap();
+    let after = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-two".into(),
+            unsure: false,
+            workspace: Some(workspace),
+        })
+        .unwrap_err()
+        .to_string();
+    let missing = client
+        .request(&Request::ReviewAgent {
+            agent: id.clone(),
+            text: "secret-three".into(),
+            unsure: false,
+            workspace: None,
+        })
+        .unwrap_err()
+        .to_string();
+    let old = client
+        .request(&Request::PromptAgent { agent: id, text: "secret-four".into(), unsure: false, is_review: true })
+        .unwrap_err()
+        .to_string();
+    world.kw("", &["terminal", "send", &terminal, "away", "--enter"]);
+    world.until_shown(&terminal, "heard away");
+    let cli = world.refusal("", &["agent", "send", "claude", "secret-five", "--review"]);
+    world.kw("", &["terminal", "send", &terminal, "sibling", "--enter"]);
+    world.until_shown(&terminal, "heard sibling");
+    let sibling = world.refusal("", &["agent", "send", "claude", "secret-six", "--review"]);
+
+    // Then
+    assert!(before.contains("worktree"), "{before}");
+    assert!(after.contains("worktree"), "{after}");
+    assert!(missing.contains("needs its worktree"), "{missing}");
+    assert!(old.contains("older killerwhale"), "{old}");
+    assert!(cli.contains("worktree"), "{cli}");
+    assert!(sibling.contains("worktree"), "{sibling}");
+    let screen = world.kw("", &["terminal", "read", &terminal]);
+    assert!(!screen.contains("secret-one"), "{screen}");
+    assert!(!screen.contains("secret-two"), "{screen}");
+    assert!(!screen.contains("secret-three"), "{screen}");
+    assert!(!screen.contains("secret-four"), "{screen}");
+    assert!(!screen.contains("secret-five"), "{screen}");
+    assert!(!screen.contains("secret-six"), "{screen}");
+}
+
+#[test]
+fn given_agent_in_an_unregistered_nested_repository_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    let nested = world.path("app/vendor/lib");
+    std::fs::create_dir_all(&nested).unwrap();
+    let mut init = Command::new("git");
+    isolated(&mut init, &world.path(""));
+    assert!(init.current_dir(&nested).args(["init", "-q"]).status().unwrap().success());
+    let terminal = world.id("app/vendor/lib", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "nested note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "nested note");
+}
+
+#[test]
+fn given_agent_in_a_plain_folder_inside_a_git_repository_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    std::fs::create_dir_all(world.path("app/notes/sub")).unwrap();
+    world.kw("app", &["project", "add", "--folder", "notes"]);
+    let terminal = world.id("app/notes/sub", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "plain note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "plain note");
+}
+
+#[test]
+fn given_agent_in_a_linked_worktree_subfolder_when_sending_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    world.kw("app", &["project", "add"]);
+    world.kw("app", &["worktree", "create", "fix"]);
+    let terminal = world.id("kw/worktrees/app/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+
+    // When
+    world.kw("", &["agent", "send", "claude", "linked note", "--review"]);
+
+    // Then
+    world.until_shown(&terminal, "linked note");
+}
+
+#[test]
+fn given_split_start_requests_when_agent_reports_late_then_notes_arrive_after_report() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-split","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '\033[?2004h'
+sleep 0.4
+echo reports
+tell SessionStart
+while read -r line; do echo "heard $line"; done
+"#,
+    );
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let session = start_with_notes(&world, new).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
+
+    // Then
+    let shown = world.kw("", &["terminal", "read", session.id.as_str()]);
+    let (reports, note) = (shown.find("reports").unwrap(), shown.find("fix it").unwrap());
+    assert!(reports < note, "{shown}");
+}
+
+fn notes_for(world: &World, kind: AgentKind) -> NewAgent {
+    NewAgent {
+        kind,
+        dir: Some(world.path("app/packages/web")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    }
+}
+
+/// Codex tells nothing by its hooks before the first turn, and writes its title only after the questions of its start.
+#[test]
+fn given_codex_that_only_has_a_title_when_starting_with_notes_then_they_wait_until_it_rests() {
+    // Given
+    let world = World::new();
+    let script = r#"#!/bin/sh
+printf '\033[?2004h\033]0;Starting | app\007'
+sleep 2
+echo begins
+printf '\033]0;Ready | app\007'
+while read -r line; do echo "heard $line"; done
+"#;
+    world.tool("codex", script);
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let session = start_with_notes(&world, notes_for(&world, AgentKind::Codex)).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
+
+    // Then
+    let shown = world.kw("", &["terminal", "read", session.id.as_str()]);
+    let (begins, note) = (shown.find("begins").unwrap(), shown.find("fix it").unwrap());
+    assert!(begins < note, "{shown}");
+}
+
+#[test]
+fn given_agent_that_ends_at_once_when_starting_with_notes_then_its_terminal_stays_with_the_reason() {
+    // Given
+    let world = World::new();
+    world.starts_with_shell("/bin/bash");
+    let seen = world.path("seen");
+    let script = "#!/bin/sh\necho 'settings rejected'\nwhile [ ! -f \"SEEN\" ]; do sleep 0.05; done\nexit 1\n";
+    world.tool("claude", &script.replace("SEEN", seen.to_str().unwrap()));
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let refused = std::thread::scope(|scope| {
+        let start = scope.spawn(|| start_with_notes(&world, notes_for(&world, AgentKind::Claude)).unwrap_err());
+        world.until_listed("claude");
+        std::fs::write(&seen, b"").unwrap();
+        start.join().unwrap().to_string()
+    });
+
+    // Then
+    assert!(refused.contains("has ended again"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let terminal = state["sessions"][0]["id"].as_str().unwrap();
+    assert!(world.kw("", &["terminal", "read", terminal]).contains("settings rejected"));
+}
+
+/// Nobody has typed there, but the user has opened it, and not for the notes.
+#[test]
+fn given_terminal_of_the_user_when_notes_are_to_go_to_an_agent_there_then_it_is_not_ended() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let new = NewSession { dir: Some(world.path("app")), workspace: None, command: Vec::new(), name: None, size: None };
+    let Reply::Session(session) = world.client().request(&Request::CreateSession(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let notes =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+
+    // When
+    let refused = world.client().request(&notes).unwrap_err().to_string();
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+
+    // Then
+    assert!(refused.contains("did not appear in that terminal"), "{refused}");
+    assert!(state.sessions.iter().any(|own| own.id == session.id && own.is_running()));
+}
+
+#[test]
+fn given_split_start_requests_when_notes_are_taken_back_before_report_then_delivery_stops() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        r#"#!/bin/sh
+printf '\033[?2004h'
+while read -r line; do echo "heard $line"; done
+"#,
+    );
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let id = session.id.clone();
+    let mut waiting = world.client();
+    let delivering = std::thread::spawn(move || {
+        waiting.request(&Request::DeliverStartNotes { session: id, kind: AgentKind::Claude, text: "fix it".into() })
+    });
+
+    // When
+    world.client().request(&Request::CancelStartNotes { session: session.id.clone() }).unwrap();
+    let refused = delivering.join().unwrap().unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("taken back"), "{refused}");
+    assert!(!world.kw("", &["terminal", "read", session.id.as_str()]).contains("fix it"));
+}
+
+/// Ends what runs in a terminal, and starts it again as soon as that has ended.
+fn start_again(world: &World, session: &SessionId) {
+    world.client().request(&Request::StopSession { session: session.clone() }).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while world.client().request(&Request::RestartSession { session: session.clone(), size: None }).is_err() {
+        assert!(Instant::now() < until, "it does not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The agent has not reported anything yet, as at a question when it runs for the first time.
+#[test]
+fn given_notes_that_wait_when_the_user_starts_the_terminal_again_then_it_is_neither_ended_nor_told() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\nprintf '\\033[?2004h'\necho started\nwhile read -r line; do echo \"heard $line\"; done\n",
+    );
+    world.kw("app", &["project", "add"]);
+    let notes = notes_for(&world, AgentKind::Claude);
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(notes)).unwrap() else {
+        panic!("no terminal");
+    };
+    let mut waiting = world.client();
+    let request =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+    let delivering = std::thread::spawn(move || waiting.request(&request));
+    world.until_shown(session.id.as_str(), "started");
+
+    // When
+    start_again(&world, &session.id);
+    let refused = delivering.join().unwrap().unwrap_err().to_string();
+
+    // Then
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    assert!(refused.contains("the notes were kept"), "{refused}");
+    assert!(state.sessions.iter().any(|own| own.id == session.id && own.is_running()));
+    assert!(!world.kw("", &["terminal", "read", session.id.as_str()]).contains("fix it"));
+}
+
+#[test]
+fn given_delivery_client_gone_before_agent_reports_when_notes_wait_then_they_are_taken_back_and_can_send_later() {
+    // Given
+    let world = World::new();
+    let sentinel = world.path("report");
+    let script = format!(
+        r#"#!/bin/sh
+tell() {{ printf '{{"hook_event_name":"%s","session_id":"talk-gone","prompt":"p"}}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }}
+printf '\033[?2004h'
+echo started
+while [ ! -f "{}" ]; do sleep 0.05; done
+tell SessionStart
+echo checked
+while read -r line; do echo "heard $line"; done
+"#,
+        sentinel.display()
+    );
+    world.tool("claude", &script);
+    world.kw("app", &["project", "add"]);
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let request =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+    world.until_shown(session.id.as_str(), "started");
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    receive(&mut socket);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, serde_json::to_string(&request).unwrap().as_bytes());
+
+    // When
+    drop(socket);
+    std::fs::write(&sentinel, b"report").unwrap();
+    world.until_shown(session.id.as_str(), "checked");
+    let before = world.kw("", &["terminal", "read", session.id.as_str()]);
+    world.client().request(&request).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
+    let after = world.kw("", &["terminal", "read", session.id.as_str()]);
+
+    // Then
+    assert!(!before.contains("fix it"), "{before}");
+    assert!(after.contains("heard") && after.contains("fix it"), "{after}");
+    assert_eq!(after.matches("heard").count(), 1, "{after}");
+}
+
+/// The daemon also knows the agents that run elsewhere on this computer.
+fn agent_in(state: &State, terminal: &str) -> AgentId {
+    let is_there = |agent: &&Agent| agent.session.as_ref().is_some_and(|session| session.as_str() == terminal);
+    state.agents.iter().find(is_there).unwrap().id.clone()
+}
+
+/// Asks the daemon and does not wait for the answer.
+fn asked(world: &World, request: &Request) -> UnixStream {
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    receive(&mut socket);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, serde_json::to_string(request).unwrap().as_bytes());
+    socket
+}
+
+/// Asks until the request waits behind what the agent has not read. It is refused at once as long as another one does.
+fn waiting_alone(world: &World, request: &Request) -> UnixStream {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut socket = asked(world, request);
+        socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        if socket.read(&mut [0; 1]).is_err() {
+            return socket;
+        }
+        assert!(Instant::now() < until, "the one before is still in the way");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// The note waits behind what was typed before and the agent has not read yet.
+#[test]
+fn given_review_note_that_waits_when_its_sender_leaves_then_it_is_never_typed() {
+    // Given
+    let world = World::new();
+    let go = world.path("go");
+    let script = format!(
+        r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004h'
+printf '{{"hook_event_name":"SessionStart","session_id":"talk-1"}}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+while [ ! -f "{}" ]; do sleep 0.05; done
+perl -e '$| = 1; while (sysread(STDIN, $b, 4096)) {{ $b =~ tr/x//d; $b =~ s/\r/\r\n/g; print $b }}'
+"#,
+        go.display()
+    );
+    world.tool("claude", &script);
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_listed(&terminal);
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    let (agent, workspace) = (agent_in(&state, &terminal), Some(state.workspaces[0].id.clone()));
+    let note = |text: &str| Request::ReviewAgent {
+        agent: agent.clone(),
+        text: text.into(),
+        unsure: false,
+        workspace: workspace.clone(),
+    };
+    world.kw("", &["terminal", "send", &terminal, &("x".repeat(20_000) + "typed before"), "--enter"]);
+    let socket = asked(&world, &note("left behind"));
+    // The daemon has it by the time it has answered several others.
+    world.kw("", &["status"]);
+    world.kw("", &["status"]);
+
+    // When
+    drop(socket);
+    let _next = waiting_alone(&world, &note("came after"));
+    std::fs::write(&go, b"").unwrap();
+    world.until_shown(&terminal, "typed before");
+    world.until_shown(&terminal, "came after");
+
+    // Then
+    let shown = world.kw("", &["terminal", "read", &terminal]);
+    assert!(!shown.contains("left behind"), "{shown}");
+}
+
+/// Nobody has looked at the worktrees since then.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_renamed_in_letter_case_only_when_sending_a_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_listed(&terminal);
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    let fix = state.workspaces.iter().find(|own| own.path.as_path().ends_with("trees/fix")).unwrap();
+    let note = Request::ReviewAgent {
+        agent: agent_in(&state, &terminal),
+        text: "fix it".into(),
+        unsure: false,
+        workspace: Some(fix.id.clone()),
+    };
+
+    // When
+    std::fs::rename(world.path("app/trees/fix"), world.path("app/trees/Fix")).unwrap();
+    world.client().request(&note).unwrap();
+
+    // Then
+    world.until_shown(&terminal, "fix it");
+}
+
+#[test]
+fn given_notes_outside_a_workspace_or_empty_when_starting_with_notes_then_refused_without_a_terminal() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let outside = world.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(outside),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+    let empty = NewAgent { dir: Some(world.path("app")), prompt: Some("   ".into()), ..new.clone() };
+
+    // When
+    let no_workspace = start_with_notes(&world, new).unwrap_err().to_string();
+    let no_text = start_with_notes(&world, empty).unwrap_err().to_string();
+
+    // Then
+    assert!(no_workspace.contains("not in a workspace"), "{no_workspace}");
+    assert!(no_text.contains("no notes"), "{no_text}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    assert!(state["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn given_notes_for_agent_that_is_only_found_in_the_start_folder_when_starting_it_then_they_arrive_after_verification() {
+    // Given
+    let world = World::new();
+    world.kw("app/packages/web", &["project", "add"]);
+    let only = world.path("only-here");
+    std::fs::create_dir_all(&only).unwrap();
+    let script = r#"#!/bin/sh
+tell() { printf '{"hook_event_name":"%s","session_id":"talk-notes","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
+printf '%s' "$*" > "$HOME/args"
+tell SessionStart
+sleep 0.2
+printf '\033[?2004h'
+echo "agent in $(pwd)"
+text=""
+started=0
+while IFS= read -r line; do
+    case "$line" in
+        *'200~'*) started=1; text="$line";;
+        *'201~'*)
+            if [ "$started" = 1 ]; then
+                text="$text
+$line"
+                echo "whole note: $text"
+                tell UserPromptSubmit
+                tell Stop
+                started=0
+                text=""
+            fi;;
+        *) if [ "$started" = 1 ]; then text="$text
+$line"; fi;;
+    esac
+done
+"#;
+    support::write_program(&only.join("claude"), script);
+    std::fs::write(world.path(".profile"), "case \"$PWD\" in */packages/web) PATH=\"$HOME/only-here:$PATH\";; esac\n")
+        .unwrap();
+    let new = NewAgent {
+        kind: AgentKind::Claude,
+        dir: Some(world.path("app/packages/web")),
+        workspace: None,
+        prompt: Some(
+            r#"File: docs/notes.md
+Line: 3
+User comment: "fix it""#
+                .into(),
+        ),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    };
+
+    // When
+    let session = start_with_notes(&world, new).unwrap();
+
+    // Then
+    world.until_shown(session.id.as_str(), "whole note:");
+    let args = std::fs::read_to_string(world.path("args")).unwrap();
+    assert!(!args.contains("fix it"), "{args}");
+    let screen = world.kw("", &["terminal", "read", session.id.as_str()]);
+    assert!(
+        screen.contains("agent in") && screen.contains(world.path("app/packages/web").to_str().unwrap()),
+        "{screen}"
+    );
+    assert!(screen.contains("whole note:") && screen.contains("Line: 3") && screen.contains("fix it"), "{screen}");
 }
 
 #[test]

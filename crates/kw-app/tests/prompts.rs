@@ -4,15 +4,17 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
 use kw_app::changes::Changes;
 use kw_app::ports::TerminalNotice;
-use kw_app::prompts::{Manner, Prompts};
-use kw_app::sessions::{NewTerminal, SessionPorts, Sessions};
+use kw_app::prompts::{Manner, Prompts, Where};
+use kw_app::sessions::{NewTerminal, SessionPorts, Sessions, Target};
 use kw_core::agent::{Activity, AgentKind, Signal};
 use kw_core::id::{AgentId, WorkspaceId};
 use kw_core::session::GridSize;
@@ -31,6 +33,20 @@ struct Setup {
     processes: Arc<FakeProcesses>,
     clock: Arc<SetClock>,
     agent: AgentId,
+}
+
+fn app_owner(dir: &Path) -> Option<WorkspaceId> {
+    if dir.starts_with("/w/app") {
+        Some(WorkspaceId::new("ws_app"))
+    } else if dir.starts_with("/w/other") {
+        Some(WorkspaceId::new("ws_other"))
+    } else {
+        None
+    }
+}
+
+fn in_worktree(workspace: &WorkspaceId, owner: fn(&Path) -> Option<WorkspaceId>) -> Option<Where> {
+    Some(Where::new(workspace.clone(), owner))
 }
 
 fn report(sessions: &Sessions, event: &str) {
@@ -574,4 +590,531 @@ fn given_background_work_known_by_a_resting_title_when_prompted_then_it_is_not_t
     // Then
     assert_eq!(sent, Ok(()));
     assert_eq!(s.typed(), format!("{TYPED}\r"));
+}
+
+#[test]
+fn given_agent_without_readable_start_time_when_prompting_on_a_free_line_then_the_prompt_is_typed_and_submitted() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.hide_started(AGENT);
+
+    // When
+    let sent = Prompts::default()
+        .send_while(&s.sessions, &s.agent, "fix `it`", Manner::Seen, || Some(()))
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_recorded_start_time_missing_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.hide_started(AGENT);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("cannot tell where it works yet"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_agent_in_the_worktree_with_an_empty_line_when_sending_a_review_note_then_it_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_text_on_the_agents_line_when_sending_a_review_note_then_neither_text_is_touched() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let session = s.sessions.all()[0].id.clone();
+    s.sessions.input(&session).unwrap().write_whole(b"mine").unwrap();
+    let before = s.typed();
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("typing there"), "{refused}");
+    assert_eq!(s.typed(), before);
+}
+
+#[test]
+fn given_agent_moved_to_another_worktree_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let other = WorkspaceId::new("ws_other");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&other, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_unknown_agent_when_sending_an_unsure_review_note_then_it_is_typed_on_an_empty_line() {
+    // Given
+    let s = setup("claude", None);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), true)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(refused.contains("has not told what it is doing"), "{refused}");
+    assert_eq!((sent, s.typed()), (Ok(()), format!("{TYPED}\r")));
+}
+
+#[test]
+fn given_process_in_another_folder_than_the_recorded_worktree_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "/w/other/packages");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("another worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_whose_folder_cannot_be_verified_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("cannot tell where it works"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_moved_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+    let workspace = WorkspaceId::new("ws_app");
+    let front = input.foreground().unwrap();
+    let target = Target {
+        agent: &s.agent,
+        front,
+        worktree: in_worktree(&workspace, app_owner),
+        checks_asking: true,
+        needs_paste: false,
+    };
+    s.processes.move_to(AGENT, "/w/other/packages");
+
+    // When
+    let pasted = input.paste_untouched(&target, input.typing_count(), b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_agent_that_may_be_asking_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", None);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+    let workspace = WorkspaceId::new("ws_app");
+    let front = input.foreground().unwrap();
+    let target = Target {
+        agent: &s.agent,
+        front,
+        worktree: in_worktree(&workspace, app_owner),
+        checks_asking: true,
+        needs_paste: false,
+    };
+
+    // When
+    let pasted = input.paste_untouched(&target, input.typing_count(), b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_process_in_folder_with_similar_name_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.processes.move_to(AGENT, "/w/app-old");
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("no verifiable worktree"), "{refused}");
+    assert_eq!(s.typed(), "");
+}
+
+fn owner_of_review(nested: bool, dir: &Path) -> Option<WorkspaceId> {
+    if !dir.starts_with("/w/app") {
+        return None;
+    }
+    if nested { Some(WorkspaceId::new("ws_other")) } else { Some(WorkspaceId::new("ws_app")) }
+}
+
+/// Records when the permit is dropped.
+struct PermitFlag(Arc<AtomicBool>);
+
+impl Drop for PermitFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Takes the queued guarded write a review note is waiting on.
+fn held_guarded(s: &Setup) -> support::HeldGuarded {
+    use std::collections::VecDeque;
+    support::eventually(|| !s.terminals.guarded.lock().unwrap().is_empty());
+    let mut queue: std::sync::MutexGuard<'_, VecDeque<support::HeldGuarded>> = s.terminals.guarded.lock().unwrap();
+    queue.pop_front().unwrap()
+}
+
+#[test]
+fn given_owner_changed_after_review_paste_was_queued_when_writer_checks_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let nested = Arc::new(AtomicBool::new(false));
+    let owner = nested.clone();
+    let place = Some(Where::new(WorkspaceId::new("ws_app"), move |dir: &Path| {
+        owner_of_review(owner.load(Ordering::SeqCst), dir)
+    }));
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    nested.store(true, Ordering::SeqCst);
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert_eq!(s.typed(), "");
+}
+
+/// The program does not read, so the note waits in the queue of its terminal.
+#[test]
+fn given_review_note_that_waits_to_be_written_when_it_is_taken_back_then_it_is_never_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let place = in_worktree(&WorkspaceId::new("ws_app"), app_owner);
+    let is_unwanted = Arc::new(AtomicBool::new(false));
+    let (sessions, agent, stop) = (s.sessions.clone(), s.agent.clone(), is_unwanted.clone());
+    let sending = std::thread::spawn(move || {
+        let stop = || stop.load(Ordering::SeqCst);
+        Prompts::default().send_review_when(&sessions, &agent, "fix `it`", place, false, stop)
+    });
+    let held = held_guarded(&s);
+
+    // When
+    is_unwanted.store(true, Ordering::SeqCst);
+    let since = Instant::now();
+    let unsent = sending.join().unwrap().unwrap_err();
+    let took = since.elapsed();
+    held.settle();
+
+    // Then
+    assert!(took < Duration::from_secs(5), "it waited for as long as the program may take to read: {took:?}");
+    assert!(!unsent.is_typed());
+    assert_eq!(s.typed(), "");
+    assert!(!s.sessions.input_unknown(&s.sessions.all()[0].id));
+}
+
+#[test]
+fn given_guarded_paste_that_times_out_before_writing_when_sending_review_note_then_line_stays_clear() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    held.settle_full();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+    let session = s.sessions.all()[0].id.clone();
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert!(!failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(!s.sessions.input_unknown(&session));
+    assert_eq!(s.typed(), "");
+}
+
+#[test]
+fn given_partial_paste_when_sending_review_note_then_it_says_text_may_have_arrived_and_refuses_sends() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+
+    // When
+    held.settle_partly(6);
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+    let session = s.sessions.all()[0].id.clone();
+    let before = s.typed();
+    let refused = s.send(false).unwrap_err();
+
+    // Then
+    assert!(failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(failure.message.contains("only part of the text may have reached"), "{}", failure.message);
+    assert!(s.sessions.input_unknown(&session));
+    assert_eq!(s.typed(), "\x1b[200~");
+    assert!(refused.contains("partial paste"), "{refused}");
+    assert_eq!(s.typed(), before);
+}
+
+#[rstest]
+#[case::raw(b"\x03")]
+#[case::kitty(b"\x1b[99;5u")]
+#[case::kitty_plain(b"\x1b[99;5:1u")]
+#[case::enter(b"\r")]
+#[case::kitty_enter(b"\x1b[13u")]
+#[case::ctrl_u(b"\x15")]
+#[case::kitty_ctrl_u(b"\x1b[117;5u")]
+#[case::kitty_ctrl_u_plain(b"\x1b[117;5:1u")]
+fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent(#[case] interrupt: &[u8]) {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    held.settle_partly(3);
+    let _ = sending.join().unwrap();
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(interrupt).unwrap();
+    s.terminals.defer_guarded.store(false, Ordering::SeqCst);
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(!s.sessions.input_unknown(&session));
+    assert!(!s.sessions.has_draft(&session));
+    assert_eq!(sent, Ok(()));
+    let expected = format!("\x1b[2{}{TYPED}\r", String::from_utf8_lossy(interrupt));
+    assert_eq!(s.typed(), expected);
+}
+
+/// Nobody knows how much of it arrived, so nobody can count how much was deleted.
+#[test]
+fn given_partial_paste_when_the_user_deletes_letters_then_the_line_stays_unknown() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let place = in_worktree(&WorkspaceId::new("ws_app"), app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    held.settle_partly(6);
+    let _ = sending.join().unwrap();
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(&[0x7f; 40]).unwrap();
+
+    // Then
+    assert!(s.sessions.input_unknown(&session));
+}
+
+#[test]
+fn given_ctrl_c_during_review_paste_when_it_ends_partial_then_the_line_is_not_unknown() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"\x03").unwrap();
+    held.settle_partly(6);
+    let _ = sending.join().unwrap();
+    s.terminals.defer_guarded.store(false, Ordering::SeqCst);
+    let sent = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message);
+
+    // Then
+    assert!(!s.sessions.input_unknown(&session));
+    assert!(!s.sessions.has_draft(&session));
+    assert_eq!(sent, Ok(()));
+}
+
+#[test]
+fn given_user_types_while_review_paste_is_rejected_when_it_settles_then_their_text_stays_in_the_draft() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"mine").unwrap();
+    s.processes.move_to(AGENT, "/w/other/packages");
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typing there"), "{}", failure.message);
+    assert_eq!(s.typed(), "mine");
+    assert!(!s.sessions.input_unknown(&session));
+    assert!(s.sessions.has_draft(&session));
+    assert_eq!(held.bytes(), TYPED.as_bytes());
+}
+
+#[test]
+fn given_prompt_without_worktree_check_when_paste_waits_then_its_permit_is_released_before_the_writer_answers() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let released = Arc::new(AtomicBool::new(false));
+    let flag = released.clone();
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending = std::thread::spawn(move || {
+        Prompts::default()
+            .send_while(&sessions, &agent, "fix `it`", Manner::Seen, move || Some(PermitFlag(flag.clone())))
+            .map_err(|e| Failure::from(e).message)
+    });
+    let held = held_guarded(&s);
+
+    // When
+    let while_waiting = released.load(Ordering::SeqCst);
+    held.settle();
+    let sent = sending.join().unwrap();
+
+    // Then
+    assert!(while_waiting);
+    assert_eq!(sent, Ok(()));
+    assert_eq!(s.typed(), format!("{TYPED}\r"));
+}
+
+#[test]
+fn given_user_types_while_review_paste_is_written_when_it_settles_then_the_note_is_not_submitted_and_reports_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+    let place = in_worktree(&workspace, app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(b"mine").unwrap();
+    held.settle();
+    let failure = Failure::from(sending.join().unwrap().unwrap_err());
+
+    // Then
+    assert!(failure.message.contains("typed but not submitted"), "{}", failure.message);
+    assert!(failure.message.contains("typing there, too"), "{}", failure.message);
+    assert_eq!(s.typed(), format!("mine{TYPED}"));
+    assert!(s.sessions.has_draft(&session));
+}
+
+#[test]
+fn given_program_that_does_not_take_bracketed_paste_when_sending_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.no_paste.store(true, Ordering::SeqCst);
+    let workspace = WorkspaceId::new("ws_app");
+
+    // When
+    let refused = Prompts::default()
+        .send_review(&s.sessions, &s.agent, "fix `it`", in_worktree(&workspace, app_owner), false)
+        .map_err(|e| Failure::from(e).message)
+        .unwrap_err();
+
+    // Then
+    assert!(refused.contains("bracketed paste"), "{refused}");
+    assert_eq!(s.typed(), "");
 }

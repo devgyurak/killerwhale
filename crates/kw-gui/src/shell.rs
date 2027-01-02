@@ -12,7 +12,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, relative,
 };
-use kw_app::api::{NewAgent, NewSession, Reply, Request};
+use kw_app::api::{Failure, FailureKind, NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
 use kw_core::attendance::Entry;
@@ -21,8 +21,9 @@ use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
 use kw_core::languages::language_id;
 use kw_core::layout::{Content, Edge, Group, GroupId, Layout, Step};
-use kw_core::notes::describe;
+use kw_core::notes::{Note, describe};
 use kw_core::project::{Millis, Project};
+use kw_core::session::Session;
 use kw_core::settings::FILE;
 use kw_core::source_control::Scope;
 use kw_core::ui::{Bounds as WindowPlace, EditStyle, ReviewStyle, Side, TerminalLook};
@@ -55,7 +56,7 @@ use crate::review::{Review, ReviewSignal};
 use crate::settings::Part;
 use crate::sheet::Key;
 use crate::shortcuts::Keys;
-use crate::store::{Connection, Store, Trouble, now, state_of};
+use crate::store::{Connection, HeldNotes, Store, Trouble, now, state_of};
 use crate::terminal;
 use crate::theme::{self, Palette, dp};
 use crate::tour::{Spots, Stop};
@@ -85,7 +86,6 @@ actions!(
         RemoveProject,
         NewTerminal,
         StartAgent,
-        StartWithNotes,
         CloseTab,
         ReopenTab,
         SplitRight,
@@ -160,6 +160,10 @@ actions!(
 
 #[derive(Debug, Clone, PartialEq, Eq, Action)]
 #[action(namespace = killerwhale, no_json)]
+pub struct StartWithNotes(pub WorkspaceId);
+
+#[derive(Debug, Clone, PartialEq, Eq, Action)]
+#[action(namespace = killerwhale, no_json)]
 pub struct SelectWorkspace(pub usize);
 
 #[derive(Debug, Clone, PartialEq, Eq, Action)]
@@ -231,7 +235,7 @@ struct SidebarEdge;
 struct SideEdge;
 
 pub(crate) struct OpenReview {
-    workspace: WorkspaceId,
+    pub(crate) workspace: WorkspaceId,
     scope: Scope,
     pub(crate) view: Entity<Review>,
     _signals: Subscription,
@@ -363,6 +367,34 @@ pub(crate) fn no_dialog(error: &dyn std::fmt::Display) -> String {
     )
 }
 
+/// Shows a terminal the daemon started even when the request failed afterwards. False when it belongs to no workspace.
+fn reveal_session(store: &mut Store, session: Session, edge: Option<Edge>, cx: &mut Context<Store>) -> bool {
+    let (id, workspace) = (session.id.clone(), session.workspace.clone());
+    // The state with the new terminal may arrive after this answer.
+    if !store.state.sessions.iter().any(|s| s.id == id) {
+        store.state.sessions.push(session);
+    }
+    let Some(workspace) = workspace else { return false };
+    store.select(&workspace, cx);
+    store.change_layout(
+        |layout| {
+            let content = Content::Terminal(id.clone());
+            // It may have got a tab already, without being shown.
+            match edge {
+                Some(edge) => {
+                    if let Some(tab) = layout.find(&content) {
+                        layout.close(tab);
+                    }
+                    layout.split(edge, content)
+                }
+                None => layout.open(content),
+            };
+        },
+        cx,
+    );
+    true
+}
+
 impl Shell {
     pub fn new(
         store: Entity<Store>,
@@ -461,6 +493,7 @@ impl Shell {
             cx.on_release(|shell, cx| {
                 shell.keep_held_border(cx);
                 shell.store.update(cx, |store, cx| {
+                    store.cancel_all_start_deliveries();
                     store.watch(false, cx);
                     store.note(Sign::Closed, now(), cx);
                 });
@@ -468,13 +501,12 @@ impl Shell {
             Self::listen_to_keys(window, cx),
             cx.on_app_quit(|shell, cx| {
                 shell.keep_held_border(cx);
-                for open in &shell.reviews {
-                    open.view.update(cx, Review::keep_draft);
-                }
+                shell.keep_review_drafts(cx);
                 for open in &shell.files_open {
                     open.view.update(cx, FileView::keep_draft);
                 }
                 shell.store.update(cx, |store, cx| {
+                    store.cancel_all_start_deliveries();
                     store.note(Sign::Closed, now(), cx);
                     store.save_now();
                 });
@@ -604,7 +636,7 @@ impl Shell {
             let tabs = layouts.get(&open.workspace).into_iter().flat_map(Layout::tabs);
             tabs.into_iter().any(|tab| matches!(&tab.content, Content::Review(scope) if *scope == open.scope))
         };
-        self.reviews.retain(has_tab);
+        self.reviews.retain(|open| has_tab(open) || open.view.read(cx).has_held_draft(cx));
         self.forget_files(cx);
         self.reveal_shown(cx);
         if self.store.read(cx).is_ready() {
@@ -866,8 +898,10 @@ impl Shell {
             }
         });
         self.reviews.push(OpenReview { workspace, scope: scope.clone(), view: view.clone(), _signals: signals });
-        if self.reviews.len() > MOST_REVIEWS {
-            self.reviews.remove(0);
+        if self.reviews.len() > MOST_REVIEWS
+            && let Some(at) = self.reviews.iter().position(|open| !open.view.read(cx).has_held_draft(cx))
+        {
+            self.reviews.remove(at);
         }
         self.follow_tree(cx);
         Some(view)
@@ -999,6 +1033,25 @@ impl Shell {
         if known == self.stamps.0 {
             let touched = touched(&old, &self.stamps.1);
             self.languages.update(cx, |languages, _| languages.changed_on_disk(root.as_path(), &touched));
+        }
+    }
+
+    /// Saves the notes of the open conflict comparison, marking held ones unverified.
+    pub(crate) fn keep_clash_drafts(&mut self, cx: &mut Context<Self>) {
+        if let Some(clash) = &self.clash {
+            for review in clash.reviews() {
+                review.update(cx, |review, cx| review.keep_draft(cx));
+            }
+        }
+    }
+
+    /// Saves the open notes of one review tab before its tab goes away.
+    pub(crate) fn keep_scope_drafts(&mut self, scope: &Scope, cx: &mut Context<Self>) {
+        let Some(workspace) = self.store.read(cx).selected().map(|workspace| workspace.id.clone()) else { return };
+        for open in &self.reviews {
+            if open.workspace == workspace && open.scope == *scope {
+                open.view.update(cx, |review, cx| review.keep_draft(cx));
+            }
         }
     }
 
@@ -1412,14 +1465,14 @@ impl Shell {
 
     pub(crate) fn new_terminal(&mut self, edge: Option<Edge>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.place(cx) else { return };
-        self.open_new(Request::CreateSession(new), edge, None, window, cx);
+        self.open_new(Request::CreateSession(new), edge, None, None, window, cx);
     }
 
-    fn new_agent(briefing: &Briefing) -> Request {
-        let said = (!briefing.notes.is_empty()).then(|| describe(&briefing.notes));
+    fn new_agent(briefing: &Briefing, notes: &[Note]) -> Request {
+        let said = (!notes.is_empty()).then(|| describe(notes));
         let own = Some(briefing.prompt.clone()).filter(|text| !text.is_empty());
         let prompt = Some(own.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")).filter(|all| !all.is_empty());
-        Request::StartAgent(NewAgent {
+        let new = NewAgent {
             kind: briefing.kind,
             dir: None,
             workspace: Some(briefing.workspace.clone()),
@@ -1428,16 +1481,180 @@ impl Shell {
             resume: None,
             name: None,
             size: None,
-        })
+        };
+        if notes.is_empty() { Request::StartAgent(new) } else { Request::StartAgentForNotes(new) }
     }
 
     pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new(Self::new_agent(&briefing), None, Some(briefing), window, cx);
+        let held = self.store.update(cx, |store, cx| {
+            let held = store.reserve_notes(&briefing.workspace, &briefing.notes);
+            cx.notify();
+            held
+        });
+        let notes: Vec<Note> = held.notes().cloned().collect();
+        let request = Self::new_agent(&briefing, &notes);
+        let held = (!held.is_empty()).then_some(held);
+        match (request, held) {
+            (Request::StartAgentForNotes(new), Some(held)) => {
+                let text = new.prompt.clone().unwrap_or_default();
+                self.start_notes_flow(new, text, Some(briefing), held, window, cx);
+            }
+            (request, held) => self.open_new(request, None, Some(briefing), held, window, cx),
+        }
+    }
+
+    /// Starts an agent for notes, shows its terminal at once, and delivers the notes to that terminal.
+    fn start_notes_flow(
+        &mut self,
+        new: NewAgent,
+        text: String,
+        briefing: Option<Briefing>,
+        held: HeldNotes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (window, shell) = (window.window_handle(), cx.weak_entity());
+        let unsent = briefing;
+        let owner = shell.clone();
+        let kind = new.kind;
+        self.store.update(cx, |store, cx| {
+            let saved = store.saved_ack(cx);
+            let taken_back = store.starts_taken_back();
+            let done_held = held.clone();
+            let fail_held = held.clone();
+            let typed = unsent.as_ref().filter(|briefing| !briefing.prompt.is_empty());
+            let kept_prompt =
+                typed.map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
+            let otherwise = move |cx: &mut Context<Store>| {
+                let Some(unsent) = unsent else { return };
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        owner.update(cx, |shell, cx| shell.offer_again(unsent, window, cx))
+                    });
+                });
+            };
+            cx.spawn(async move |store, cx| {
+                let mut again = Some(otherwise);
+                // The window may close while the daemon has not answered. Then nobody waits for that agent any more.
+                let is_wanted = |store: &mut Store, cx: &mut Context<Store>| {
+                    let is_wanted = store.starts_taken_back() == taken_back;
+                    if !is_wanted {
+                        store.finish_notes(&fail_held, false, cx);
+                    }
+                    is_wanted
+                };
+                let reply = match saved.await {
+                    Ok(()) => {
+                        let asked = store.update(cx, |store, cx| {
+                            is_wanted(store, cx).then(|| store.request(Request::StartAgentForNotes(new), cx))
+                        });
+                        let Ok(Some(task)) = asked else { return };
+                        task.await
+                    }
+                    Err(failure) => Err(failure),
+                };
+                if !matches!(store.update(cx, is_wanted), Ok(true)) {
+                    return;
+                }
+                let first = match reply {
+                    Ok(Reply::Session(session)) => session,
+                    Ok(_) => {
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            cx.emit(Trouble(Failure::new(
+                                FailureKind::Invalid,
+                                t!("the daemon gave another answer").to_owned(),
+                            )));
+                            if let Some(again) = again.take() {
+                                again(cx);
+                            }
+                        });
+                        return;
+                    }
+                    Err(failure) => {
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            cx.emit(Trouble(failure));
+                            if let Some(again) = again.take() {
+                                again(cx);
+                            }
+                        });
+                        return;
+                    }
+                };
+                let session_id = first.id.clone();
+                let focus = shell.clone();
+                let _ = store.update(cx, |store, cx| {
+                    store.track_start_delivery(session_id.clone(), held);
+                    let shown = reveal_session(store, first, None, cx);
+                    if shown {
+                        cx.defer(move |cx| {
+                            let _ = window
+                                .update(cx, |_, window, cx| focus.update(cx, |shell, cx| shell.focus_tab(window, cx)));
+                        });
+                    }
+                });
+                let deliver = store.update(cx, |store, cx| {
+                    store.request(Request::DeliverStartNotes { session: session_id.clone(), kind, text }, cx)
+                });
+                let Ok(deliver) = deliver else { return };
+                match deliver.await {
+                    Ok(_) => {
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&done_held, true, cx);
+                            store.untrack_start_delivery(&session_id);
+                        });
+                    }
+                    Err(failure) => {
+                        let cancelled = failure.cancelled;
+                        let terminal_ended = failure.terminal_ended;
+                        let _ = store.update(cx, |store, cx| {
+                            store.finish_notes(&fail_held, false, cx);
+                            store.untrack_start_delivery(&session_id);
+                            if cancelled {
+                                if let Some((kind, workspace, prompt)) = kept_prompt {
+                                    let _ = window.update(cx, |_, _, cx| {
+                                        let _ = shell.update(cx, |shell, _| {
+                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                        });
+                                    });
+                                }
+                                return;
+                            }
+                            if terminal_ended {
+                                store.change_layout(
+                                    |layout| {
+                                        if let Some(tab) = layout.find(&Content::Terminal(session_id.clone())) {
+                                            layout.close(tab);
+                                        }
+                                    },
+                                    cx,
+                                );
+                                store.state.sessions.retain(|session| session.id != session_id);
+                            }
+                            cx.emit(Trouble(failure));
+                            if terminal_ended {
+                                if let Some(again) = again.take() {
+                                    again(cx);
+                                }
+                            } else if let Some((kind, workspace, prompt)) = kept_prompt {
+                                let _ = window.update(cx, |_, _, cx| {
+                                    let _ = shell.update(cx, |shell, _| {
+                                        shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                    });
+                                });
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        });
     }
 
     /// The user has gone on to something else, and stays there.
     pub(crate) fn start_quietly(&mut self, briefing: Briefing, cx: &mut Context<Self>) {
-        let (request, shell) = (Self::new_agent(&briefing), cx.weak_entity());
+        let (request, shell) = (Self::new_agent(&briefing, &[]), cx.weak_entity());
         self.store.update(cx, |store, cx| {
             store.ask_or(
                 request,
@@ -1462,46 +1679,40 @@ impl Shell {
         request: Request,
         edge: Option<Edge>,
         briefing: Option<Briefing>,
+        held: Option<HeldNotes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
-        let notes = briefing.as_ref().map(|briefing| briefing.notes.clone()).unwrap_or_default();
         let unsent = briefing.filter(|briefing| !briefing.prompt.is_empty());
         let owner = shell.clone();
         self.store.update(cx, |store, cx| {
+            let has_held = held.is_some();
+            let saved = has_held.then(|| store.saved_ack(cx));
+            let done_held = held.clone();
+            let fail_held = held;
+            let (error_window, error_shell) = (window, shell.clone());
+            let kept_prompt =
+                unsent.as_ref().map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
             let then = move |store: &mut Store, reply, cx: &mut Context<Store>| {
-                let Reply::Session(session) = reply else { return };
-                let (id, workspace) = (session.id.clone(), session.workspace.clone());
-                // The state with the new terminal may arrive after this answer.
-                if !store.state.sessions.iter().any(|s| s.id == id) {
-                    store.state.sessions.push(session);
+                let Reply::Session(session) = reply else {
+                    if let Some(held) = &done_held {
+                        store.finish_notes(held, false, cx);
+                    }
+                    return;
+                };
+                let shown = reveal_session(store, session, edge, cx);
+                if let Some(held) = &done_held {
+                    store.finish_notes(held, true, cx);
                 }
-                let Some(workspace) = workspace else { return };
-                store.change_notes(&workspace, |all| all.retain(|note| !notes.contains(note)), cx);
-                store.select(&workspace, cx);
-                store.change_layout(
-                    |layout| {
-                        let content = Content::Terminal(id);
-                        // It may have got a tab already, without being shown.
-                        match edge {
-                            Some(edge) => {
-                                if let Some(tab) = layout.find(&content) {
-                                    layout.close(tab);
-                                }
-                                layout.split(edge, content)
-                            }
-                            None => layout.open(content),
-                        };
-                    },
-                    cx,
-                );
-                cx.defer(move |cx| {
-                    let _ =
-                        window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
-                });
+                if shown {
+                    cx.defer(move |cx| {
+                        let _ = window
+                            .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.focus_tab(window, cx)));
+                    });
+                }
             };
-            store.ask_or(request, cx, then, move |cx| {
+            let otherwise = move |cx: &mut Context<Store>| {
                 let Some(unsent) = unsent else { return };
                 cx.defer(move |cx| {
                     // Nothing is left to keep the text for when the window is gone.
@@ -1509,7 +1720,51 @@ impl Shell {
                         owner.update(cx, |shell, cx| shell.offer_again(unsent, window, cx))
                     });
                 });
-            });
+            };
+            if let Some(saved) = saved {
+                cx.spawn(async move |store, cx| {
+                    let reply = match saved.await {
+                        Ok(()) => {
+                            let Ok(task) = store.update(cx, |store, cx| store.request(request, cx)) else { return };
+                            task.await
+                        }
+                        Err(failure) => Err(failure),
+                    };
+                    let _ = store.update(cx, |store, cx| match reply {
+                        Ok(reply) => then(store, reply, cx),
+                        Err(mut failure) => {
+                            if let Some(held) = &fail_held {
+                                store.finish_notes(held, false, cx);
+                            }
+                            let started = failure.session.take();
+                            cx.emit(Trouble(failure));
+                            if let Some(session) = started {
+                                let shown = reveal_session(store, *session, edge, cx);
+                                if let Some((kind, workspace, prompt)) = kept_prompt {
+                                    let _ = error_window.update(cx, |_, _, cx| {
+                                        let _ = error_shell.update(cx, |shell, _| {
+                                            shell.kept.prompts.insert(workspace, (Some(kind), prompt));
+                                        });
+                                    });
+                                }
+                                if shown {
+                                    let focus_shell = error_shell.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = error_window.update(cx, |_, window, cx| {
+                                            focus_shell.update(cx, |shell, cx| shell.focus_tab(window, cx))
+                                        });
+                                    });
+                                }
+                            } else {
+                                otherwise(cx);
+                            }
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                store.ask_or(request, cx, then, otherwise);
+            }
         });
     }
 
@@ -1916,10 +2171,10 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &StartAgent, window, cx| {
                 shell.ask_agent(Vec::new(), window, cx)
             }))
-            .on_action(Self::unless_asked(cx, |shell, _: &StartWithNotes, window, cx| {
-                let store = shell.store.read(cx);
-                let notes = store.selected().map(|workspace| store.notes(&workspace.id).to_vec()).unwrap_or_default();
-                shell.ask_agent(notes, window, cx);
+            .on_action(Self::unless_asked(cx, |shell, action: &StartWithNotes, window, cx| {
+                let workspace = action.0.clone();
+                let notes = shell.store.read(cx).unsent_note_ids(&workspace);
+                shell.ask_agent_in(workspace, notes, window, cx);
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &CloseTab, window, cx| {
                 let current = shell.store.read(cx).layout().and_then(|l| l.current()).map(|tab| tab.id);

@@ -4,10 +4,13 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use kw_app::ports::{Attachment, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals};
+use kw_app::ports::{
+    Attachment, Delivered, Delivery, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+};
 use kw_core::agent::{Need, Signal};
 use kw_core::session::GridSize;
 use kw_term::PtyTerminals;
@@ -159,6 +162,150 @@ fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_
     // Then
     assert!(matches!(refused, Some(TerminalError::InputFull)));
     assert!(terminal.text().unwrap().contains("ready"));
+}
+
+struct Always;
+
+impl Delivery for Always {
+    fn allowed(&self) -> bool {
+        true
+    }
+}
+
+struct Once(AtomicBool);
+
+impl Delivery for Once {
+    fn allowed(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn given_guard_that_refuses_after_first_chunk_when_writing_bracketed_paste_then_program_gets_closed_prefix() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("got");
+    let script =
+        format!("stty raw -echo; echo ready; sleep 0.3; dd bs=1 of={} 2>/dev/null", quoted(out.to_str().unwrap()));
+    let (terminal, _notices) = start(&script);
+    shows(&*terminal, "ready");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x1b[200~");
+    bytes.extend(std::iter::repeat_n(b'x', 200_000));
+    bytes.extend_from_slice(b"\x1b[201~");
+    let delivery: Arc<dyn Delivery> = Arc::new(Once(AtomicBool::new(false)));
+
+    // When
+    let receipt = terminal.write_guarded(&bytes, delivery).unwrap();
+    let outcome = receipt.wait(Duration::from_secs(10)).unwrap().unwrap();
+    terminal.write(b"AFTER").unwrap();
+    eventually("the closing marker and later input reach the program", || {
+        std::fs::read(&out).is_ok_and(|got| got.ends_with(b"\x1b[201~AFTER"))
+    });
+    let got = std::fs::read(&out).unwrap();
+
+    // Then
+    assert_eq!(outcome, Delivered::Partial);
+    assert!(got.starts_with(b"\x1b[200~"));
+    let before_close = &got[..got.len() - 6 - 5];
+    assert!(bytes.starts_with(before_close));
+    assert_eq!(&got[before_close.len()..], b"\x1b[201~AFTER");
+    assert!(got.len() < bytes.len());
+}
+
+/// The program takes nothing until it is told to, and what was typed before fills what the system holds for it.
+#[test]
+fn given_guarded_paste_behind_other_input_when_taking_it_back_then_the_program_never_gets_it() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (go, out) = (dir.path().join("go"), dir.path().join("got"));
+    let (go_name, out_name) = (quoted(go.to_str().unwrap()), quoted(out.to_str().unwrap()));
+    let script = format!("stty raw -echo; echo ready; while [ ! -f {go_name} ]; do sleep 0.05; done; cat > {out_name}");
+    let (terminal, _notices) = start(&script);
+    shows(&*terminal, "ready");
+    terminal.write(&[b'x'; 200_000]).unwrap();
+    let delivery: Arc<dyn Delivery> = Arc::new(Always);
+
+    // When
+    let receipt = terminal.write_guarded(b"\x1b[200~note\x1b[201~", delivery).unwrap();
+    let was_in_time = receipt.cancel();
+    std::fs::write(&go, b"").unwrap();
+    terminal.write(b"AFTER").unwrap();
+
+    // Then
+    assert!(was_in_time);
+    eventually("the later input reaches the program", || {
+        std::fs::read(&out).is_ok_and(|got| got.len() == 200_005 && got.ends_with(b"xxAFTER"))
+    });
+}
+
+/// Counts how often the writer asked, which it does before each piece.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Delivery for Counted {
+    fn allowed(&self) -> bool {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+}
+
+/// A program that reads only once the file `go` is there, and then all of it into `got`.
+fn late_reader(dir: &Path) -> Arc<dyn Terminal> {
+    let (go, out) = (quoted(dir.join("go").to_str().unwrap()), quoted(dir.join("got").to_str().unwrap()));
+    let script = format!("stty raw -echo; echo ready; while [ ! -f {go} ]; do sleep 0.05; done; cat > {out}");
+    let (terminal, _notices) = start(&script);
+    shows(&*terminal, "ready");
+    terminal
+}
+
+#[test]
+fn given_guarded_paste_whose_first_byte_does_not_fit_when_taking_it_back_then_the_program_never_gets_it() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let terminal = late_reader(dir.path());
+    let typed = (0..).take_while(|_| terminal.press(b'x').is_ok()).count();
+    let delivery = Arc::new(Counted::default());
+    let receipt = terminal.write_guarded(b"\x1b[200~note\x1b[201~", delivery.clone()).unwrap();
+    eventually("the writer tries", || delivery.0.load(Ordering::SeqCst) > 0);
+
+    // When
+    let outcome = receipt.wait(Duration::from_millis(300));
+    let was_in_time = receipt.cancel();
+    std::fs::write(dir.path().join("go"), b"").unwrap();
+    terminal.write(b"AFTER").unwrap();
+
+    // Then
+    assert!(outcome.is_none());
+    assert!(was_in_time);
+    eventually("the later input reaches the program", || {
+        std::fs::read(dir.path().join("got")).is_ok_and(|got| got.len() == typed + 5 && got.ends_with(b"xAFTER"))
+    });
+}
+
+#[test]
+fn given_guarded_paste_that_was_written_in_part_when_taking_it_back_then_it_says_so_and_the_paste_is_closed() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let terminal = late_reader(dir.path());
+    let bytes = [b"\x1b[200~".as_slice(), &[b'x'; 200_000], b"\x1b[201~"].concat();
+    let delivery = Arc::new(Counted::default());
+    let receipt = terminal.write_guarded(&bytes, delivery.clone()).unwrap();
+    eventually("the writer goes on after the first piece", || delivery.0.load(Ordering::SeqCst) > 1);
+
+    // When
+    let was_in_time = receipt.cancel();
+    std::fs::write(dir.path().join("go"), b"").unwrap();
+    let outcome = receipt.wait(PATIENCE).unwrap().unwrap();
+    terminal.write(b"AFTER").unwrap();
+
+    // Then
+    assert!(!was_in_time);
+    assert_eq!(outcome, Delivered::Partial);
+    eventually("the closing marker and later input reach the program", || {
+        std::fs::read(dir.path().join("got")).is_ok_and(|got| got.ends_with(b"x\x1b[201~AFTER"))
+    });
+    assert!(std::fs::read(dir.path().join("got")).unwrap().len() < bytes.len());
 }
 
 #[test]

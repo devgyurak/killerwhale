@@ -92,7 +92,9 @@ fn with_long_texts(action: &dyn Action) -> Desk {
     let mut desk = desk(selected("ws_2"), busy());
     desk.opened("se_1");
     desk.answers(|request| match request {
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex])))
+        }
         Request::PlanRemoval { .. } => Some(Ok(Reply::Plan { facts: Box::new(facts()), blockers: Vec::new() })),
         _ => None,
     });

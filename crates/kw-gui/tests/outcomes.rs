@@ -543,7 +543,9 @@ fn makes(request: &Request) -> Answer {
     let new: Session = serde_json::from_value(session("se_9", "ws_9", "/code/new", "claude")).unwrap();
     let branch = |name: &str| Branch { name: name.to_owned(), time: 1_780_000_000 };
     match request {
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex])))
+        }
         Request::Look { look: Look::Branches, .. } => {
             let all = ["refs/heads/fix-login", "refs/remotes/origin/main", "refs/remotes/origin/release"];
             Some(Ok(Reply::Branches(all.map(branch).to_vec())))

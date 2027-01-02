@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -119,14 +119,14 @@ impl Programs {
     }
 }
 
-impl AgentPrograms for Programs {
-    fn installed(&self) -> Vec<AgentKind> {
+impl Programs {
+    fn installed_from(&self, dir: &Path) -> Vec<AgentKind> {
         let script = format!(
             r#"for name in "$@"; do command -v -- "$name" >/dev/null 2>&1 && printf '{FOUND}%s\n' "$name"; done; echo {FOUND}"#
         );
         let fish = format!("for name in $argv; command -q $name; and echo {FOUND}$name; end; echo {FOUND}");
         let programs = AgentKind::ALL.map(AgentKind::program);
-        let output = run(&mut self.shell.script(&script, &fish, &programs), b"", SHELL_TIMEOUT);
+        let output = run(&mut self.shell.script_in(dir, &script, &fish, &programs), b"", SHELL_TIMEOUT);
         let output = output.unwrap_or_default();
         let output = String::from_utf8_lossy(&output);
         let found: Vec<_> = output.lines().filter_map(|line| line.trim().strip_prefix(FOUND)).collect();
@@ -136,6 +136,16 @@ impl AgentPrograms for Programs {
             if is_complete { found.contains(&kind.program()) } else { self.is_in_a_usual_folder(kind.program()) }
         };
         AgentKind::ALL.into_iter().filter(is_there).collect()
+    }
+}
+
+impl AgentPrograms for Programs {
+    fn installed(&self) -> Vec<AgentKind> {
+        self.installed_from(self.shell.home())
+    }
+
+    fn installed_in(&self, dir: &Path) -> Vec<AgentKind> {
+        self.installed_from(dir)
     }
 
     fn hooks(&self) -> Vec<AgentHooks> {

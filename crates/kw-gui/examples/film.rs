@@ -506,6 +506,9 @@ fn returns(folder: PathBuf) {
     film.desk.press("cmd-shift-a", "ctrl-alt-a");
     film.take("note");
     film.types(NOTE, "note");
+    // Enter sends at once now; "Collect" leaves the note in the picture that follows.
+    film.desk.press("tab", "tab");
+    film.desk.press("tab", "tab");
     film.desk.press("enter", "enter");
     film.desk.settle();
     film.take("noted");

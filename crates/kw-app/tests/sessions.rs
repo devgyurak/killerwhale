@@ -12,7 +12,7 @@ use kw_app::agents::AgentPorts;
 use kw_app::api::FailureKind;
 use kw_app::changes::Changes;
 use kw_app::ports::{LiveSessions, Processes, TerminalNotice};
-use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions};
+use kw_app::sessions::{Move, NewTerminal, SessionPorts, Sessions, Target};
 use kw_core::agent::{Activity, Need, Outcome, Signal};
 use kw_core::id::{ProjectId, WorkspaceId};
 use kw_core::path::CanonicalPath;
@@ -1173,4 +1173,125 @@ fn given_unstable_program_report_when_the_after_group_is_the_agents_then_it_rece
     // Then
     let after = s.sessions.agents().get(&agent.id).unwrap();
     assert_eq!(after.status.activity, Activity::NeedsYou(Need::Permission));
+}
+
+fn agent_in_front(s: &Setup) -> (kw_core::id::SessionId, kw_core::agent::Agent) {
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages");
+    s.terminals.front.store(200, Ordering::SeqCst);
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.agents().scan(&|| s.sessions.places(), &|_| Some(Some(WorkspaceId::new("ws_app"))));
+    let agent = s.sessions.agents().all().remove(0);
+    (session.id, agent)
+}
+
+#[test]
+fn given_foreground_changed_before_paste_when_pasting_a_review_note_then_nothing_is_typed() {
+    // Given
+    let s = setup();
+    let (session, agent) = agent_in_front(&s);
+    let input = s.sessions.input(&session).unwrap();
+    let front = input.foreground().unwrap();
+    let typed = input.typing_count();
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false, needs_paste: false };
+
+    // When
+    let pasted = input.paste_untouched(&target, typed, b"review").unwrap();
+
+    // Then
+    assert!(!pasted);
+    assert!(s.terminals.typed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn given_foreground_changed_before_submit_when_submitting_a_review_note_then_no_enter_is_pressed() {
+    // Given
+    let s = setup();
+    let (session, agent) = agent_in_front(&s);
+    let input = s.sessions.input(&session).unwrap();
+    let front = input.foreground().unwrap();
+    let untouched = input.typing_count() + 1;
+    let target = Target { agent: &agent.id, front, worktree: None, checks_asking: false, needs_paste: false };
+    assert!(input.paste_untouched(&target, untouched - 1, b"review").unwrap());
+    s.terminals.front.store(LEADER, Ordering::SeqCst);
+    let before = s.terminals.typed.lock().unwrap().clone();
+
+    // When
+    let submitted = input.submit_untouched(&target, untouched, |line| line.len() == Some(b"review".len())).unwrap();
+
+    // Then
+    assert!(!submitted);
+    assert_eq!(*s.terminals.typed.lock().unwrap(), before);
+}
+
+#[test]
+fn given_shell_with_typed_text_when_closing_it_untouched_then_it_is_refused() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    s.sessions.write(&session.id, b"mine").unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+/// A shell can begin something by itself, and then it is no longer in front.
+#[test]
+fn given_idle_shell_when_something_begins_at_the_last_moment_then_it_is_not_ended() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    let front = s.terminals.front.clone();
+    *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || front.store(102, Ordering::SeqCst)));
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+/// Whoever wants the first run to end does not know of the second.
+#[test]
+fn given_shell_that_was_started_again_when_closing_the_first_run_untouched_then_the_second_goes_on() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let first = s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(0), screen: None });
+    s.clock.0.fetch_add(1_000, Ordering::SeqCst);
+    s.sessions.restart(&first.id, "/w/app".into(), None, None, None).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&first.id, first.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+    assert!(s.sessions.get(&first.id).unwrap().is_running());
+}
+
+#[test]
+fn given_shell_that_ended_by_itself_when_closing_it_untouched_then_it_stays_with_its_last_output() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(1), screen: None });
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert!(s.sessions.get(&session.id).is_ok());
 }

@@ -32,7 +32,10 @@ fn with_screen(value: Value) -> Desk {
 fn with_agents(value: Value, agents: &'static [AgentKind]) -> Desk {
     let mut desk = desk(selected("ws_2"), value);
     desk.opened("se_1");
-    desk.answers(|request| matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(agents.to_vec()))));
+    desk.answers(|request| {
+        matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+            .then(|| Ok(Reply::Installed(agents.to_vec())))
+    });
     desk.does(ShowSettings);
     desk.settle();
     desk

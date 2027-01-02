@@ -614,7 +614,7 @@ fn given_unsaved_text_when_the_daemon_does_not_take_it_then_the_window_asks_befo
 #[rstest]
 #[case::commit_message(|ui: &mut Ui, id| drop(ui.messages.insert(id, "fix: it".into())))]
 #[case::remark(|ui: &mut Ui, id| {
-    let note = Note { path: "a.rs".into(), first: 1, last: 1, text: "why?".into() };
+    let note = Note { path: "a.rs".into(), first: 1, last: 1, text: "why?".into(), unverified: false };
     ui.notes.insert(id, vec![note]);
 })]
 fn given_words_that_the_daemon_does_not_take_when_the_window_goes_then_it_asks_only_until_they_are_kept(

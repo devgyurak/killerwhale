@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Agent, AgentHooks, AgentKind, HookWord, LaunchOptions};
+use kw_core::agent::{Agent, AgentHooks, AgentKind, HookState, HookWord, LaunchOptions, has_settled};
 use kw_core::archive::Archive;
-use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::id::{AgentId, ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Turns;
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
@@ -46,10 +46,10 @@ use crate::ledger::Ledger;
 use crate::ports::{
     AgentPrograms, Attachment, ComputerUse, Files, Git, GitError, WatchError, WatchPaths, Watched, Watches,
 };
-use crate::prompts::{Manner, Prompts};
+use crate::prompts::{Manner, Prompts, Where};
 use crate::radar::Radar;
 use crate::rewinds::Rewinds;
-use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput};
+use crate::sessions::{Move, NewTerminal, Sessions, TerminalInput, WorkspaceOracle};
 use crate::settings::Preferences;
 use crate::teams::Teams;
 use crate::ui::Window;
@@ -61,6 +61,8 @@ const END_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the end of the daemon waits for a last look at the agents. It takes milliseconds, except on a computer with
 /// far too much to do.
 const LAST_LOOK: Duration = Duration::from_secs(10);
+/// The shortest time between two looks for a new agent that waits for the user before it can take notes.
+const START_LOOK: Duration = Duration::from_millis(500);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -68,6 +70,114 @@ struct View {
     projects: Vec<Project>,
     workspaces: Vec<Workspace>,
     archives: Vec<Archive>,
+}
+
+/// Read-only, git-aware live-folder ownership bound to the engine's current workspace list.
+struct LiveOwner {
+    view: Arc<RwLock<Arc<View>>>,
+    git: Arc<dyn Git>,
+    files: Arc<dyn Files>,
+}
+
+/// Deepest workspace holding `real`, with present workspaces winning a tie.
+fn owner_in(workspaces: &[Workspace], files: &dyn Files, real: &CanonicalPath) -> Option<Workspace> {
+    let is_respelled = |workspace: &&Workspace| {
+        workspace.present
+            && !workspace.path.contains(real)
+            && workspace.path.may_have_contained(real, workspace.ignores_case)
+            && files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now.contains(real))
+    };
+    let found = workspaces.iter().filter(is_respelled).chain(project::owner(real, workspaces));
+    found.max_by_key(|workspace| (workspace.present, workspace.path.as_path().components().count())).cloned()
+}
+
+/// The workspace id when its folder is present and still has the recorded identity.
+fn verified_owner(workspace: Option<&Workspace>, files: &dyn Files) -> Option<WorkspaceId> {
+    let workspace = workspace?;
+    if !workspace.present {
+        return None;
+    }
+    let was = workspace.identity.as_deref()?;
+    let now = files.identity(workspace.path.as_path())?;
+    (now == was).then(|| workspace.id.clone())
+}
+
+/// Cheap ownership from the cached workspace list, with no git command, for the terminal writer.
+fn cached_owner_in(view: &View, files: &dyn Files, dir: &Path) -> Option<WorkspaceId> {
+    let real = files.canonicalize_lossy(dir).ok()?;
+    let owner = owner_in(&view.workspaces, files, &real)?;
+    verified_owner(Some(&owner), files)
+}
+
+/// A fresh agent can report that it is not asking only when its hooks or injected reporting extension can tell.
+/// OpenCode does not report from its home screen before a conversation exists. Codex shows it with its title.
+fn reports_idle_at_start(kind: AgentKind, reporting: bool, hooked: bool) -> bool {
+    kind == AgentKind::Codex || kind != AgentKind::Opencode && (reporting || hooked)
+}
+
+impl WorkspaceOracle for LiveOwner {
+    fn owner(&self, dir: &Path) -> Option<WorkspaceId> {
+        let real = self.files.canonicalize_lossy(dir).ok()?;
+        let view = self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let known = owner_in(&view.workspaces, &*self.files, &real);
+        let is_plain = |workspace: &Workspace| {
+            view.projects.iter().any(|p| p.id == workspace.project && p.kind != ProjectKind::Git)
+        };
+        let place = match self.git.locate(&real) {
+            Ok(place) => place,
+            Err(GitError::NotARepository(_)) => {
+                return verified_owner(known.as_ref().filter(|workspace| is_plain(workspace)), &*self.files);
+            }
+            Err(_) => return None,
+        };
+        let Some(top) = place.toplevel.clone() else {
+            return verified_owner(known.as_ref(), &*self.files);
+        };
+        let is_git = |id: &ProjectId| view.projects.iter().any(|p| p.id == *id && p.kind == ProjectKind::Git);
+        let found_project = project_of(&*self.git, &*self.files, &view.projects, &place);
+        let is_other_folder = |workspace: &Workspace| {
+            let now = self.files.identity(workspace.path.as_path());
+            now.is_some() && workspace.identity.is_some() && now != workspace.identity
+        };
+        let is_of_other = |workspace: &Workspace| found_project.is_some_and(|project| project.id != workspace.project);
+        let is_replaced = |workspace: &Workspace| {
+            workspace.path.may_have_been(&top, workspace.ignores_case)
+                && (is_of_other(workspace) || is_other_folder(workspace))
+        };
+        let is_part = |workspace: &Workspace| {
+            top.may_have_contained(&workspace.path, workspace.ignores_case)
+                && !workspace.path.may_have_been(&top, workspace.ignores_case)
+        };
+        let is_stale = |workspace: &&Workspace| {
+            workspace.present && is_git(&workspace.project) && (is_part(workspace) || is_replaced(workspace))
+        };
+        let stale: Vec<_> = view
+            .workspaces
+            .iter()
+            .filter(|workspace| workspace.path.may_have_contained(&real, workspace.ignores_case))
+            .filter(is_stale)
+            .collect();
+        // Also when only the letter case of a name on the way was changed since the last look.
+        let is_top = |workspace: &Workspace| {
+            workspace.path == top
+                || workspace.path.may_have_been(&top, workspace.ignores_case)
+                    && self.files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now == top)
+        };
+        let is_listed = |id: &ProjectId| {
+            view.workspaces.iter().any(|workspace| workspace.present && workspace.project == *id && is_top(workspace))
+        };
+        let unlisted = found_project.map(|project| &project.id).is_some_and(|id| !is_listed(id));
+        if !stale.is_empty() || unlisted {
+            return None;
+        }
+        let workspace = owner_in(&view.workspaces, &*self.files, &real)?;
+        verified_owner(Some(&workspace), &*self.files)
+    }
+
+    fn still_owner(&self, workspace: &WorkspaceId, dir: &Path) -> bool {
+        let view = self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
+        cached_owner_in(&view, &*self.files, dir).as_ref() == Some(workspace)
+    }
 }
 
 /// A program that may not keep the computer awake has ended by then.
@@ -102,10 +212,22 @@ pub struct Parts {
     pub version: String,
 }
 
+/// Notes on their way to the agent of a terminal.
+#[derive(Debug, Clone, Copy, Default)]
+struct NoteStart {
+    /// The terminal was started for them, so without its agent it is of no use.
+    is_for_notes: bool,
+    is_cancelled: bool,
+    /// Those that wait now. Two clients may have some for the same terminal.
+    deliveries: usize,
+}
+
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
-    view: RwLock<Arc<View>>,
+    /// New-agent note deliveries that the user took back.
+    note_starts: Mutex<HashMap<SessionId, NoteStart>>,
+    view: Arc<RwLock<Arc<View>>>,
     sessions: Arc<Sessions>,
     prompts: Prompts,
     teams: Teams,
@@ -157,7 +279,16 @@ impl From<WorkspaceError> for Failure {
         };
         let message = e.to_string();
         let blockers = if let WorkspaceError::Blocked(blockers) = e { blockers } else { Vec::new() };
-        Self { kind, message, blockers }
+        Self {
+            kind,
+            message,
+            blockers,
+            session: None,
+            terminal_ended: false,
+            cancelled: false,
+            retryable: false,
+            waiting_for_activity: false,
+        }
     }
 }
 
@@ -210,7 +341,8 @@ impl Engine {
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
-            view: RwLock::new(Arc::new(stored)),
+            note_starts: Mutex::default(),
+            view: Arc::new(RwLock::new(Arc::new(stored))),
             sessions,
             prompts: Prompts::default(),
             teams,
@@ -438,6 +570,11 @@ impl Engine {
         self.sure_owner_of(dir)?.map_or_else(|| self.owner_of(dir), Ok)
     }
 
+    /// Read-only live-folder ownership oracle bound to the current workspace list.
+    fn live_owner(&self) -> Arc<dyn WorkspaceOracle> {
+        Arc::new(LiveOwner { view: self.view.clone(), git: self.git.clone(), files: self.files.clone() })
+    }
+
     /// None when git fails, which tells nothing about the folder.
     fn sure_owner_of(&self, dir: &Path) -> Result<Option<Option<Workspace>>, Failure> {
         let known = self.owner_of(dir)?;
@@ -560,16 +697,15 @@ impl Engine {
         )
     }
 
-    /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
-    fn create_session(
+    /// Folder and owning workspace where a terminal of `caller` would start.
+    fn launch_place(
         &self,
         caller: &Caller,
-        new: NewSession,
-        first: Option<Vec<String>>,
-        id: Option<SessionId>,
-    ) -> Result<Session, Failure> {
-        let given = new.workspace.as_ref().map(|id| self.workspace(id)).transpose()?;
-        let dir = match (new.dir, &given) {
+        dir: Option<PathBuf>,
+        workspace: Option<&WorkspaceId>,
+    ) -> Result<(PathBuf, Option<Workspace>), Failure> {
+        let given = workspace.map(|id| self.workspace(id)).transpose()?;
+        let dir = match (dir, &given) {
             (Some(dir), _) if dir.is_absolute() => dir,
             (Some(dir), _) => caller.cwd.as_ref().map(|cwd| cwd.join(&dir)).ok_or_else(|| {
                 Failure::new(FailureKind::Invalid, format!("not an absolute path: {}", dir.display()))
@@ -586,6 +722,18 @@ impl Engine {
             let message = format!("{} is not in the workspace {}", dir.as_path().display(), given.path);
             return Err(Failure::new(FailureKind::Conflict, message));
         }
+        Ok((dir, workspace))
+    }
+
+    /// `first` runs in the login shell once. `id` is a name from `Sessions::fresh_id`.
+    fn create_session(
+        &self,
+        caller: &Caller,
+        new: NewSession,
+        first: Option<Vec<String>>,
+        id: Option<SessionId>,
+    ) -> Result<Session, Failure> {
+        let (dir, workspace) = self.launch_place(caller, new.dir, new.workspace.as_ref())?;
         let session = self.sessions.create(NewTerminal {
             id,
             workspace: workspace.as_ref(),
@@ -611,23 +759,294 @@ impl Engine {
     }
 
     fn start_agent(&self, caller: &Caller, new: NewAgent, id: Option<SessionId>) -> Result<Session, Failure> {
+        self.prepare_agent(caller, new, id, false)
+    }
+
+    /// Checks and starts the terminal for an agent. Notes are delivered separately once the live harness is verified.
+    fn prepare_agent(
+        &self,
+        caller: &Caller,
+        new: NewAgent,
+        id: Option<SessionId>,
+        notes: bool,
+    ) -> Result<Session, Failure> {
         // Two would work on the same files and in the same conversation.
         let left = new.resume.as_ref().and_then(|talk| self.sessions.agents().outlived_with(new.kind, talk));
         if let Some(left) = left {
             return Err(still_runs(left));
         }
+        let kind = new.kind;
+        if notes {
+            if new.prompt.as_deref().is_none_or(|text| text.trim().is_empty()) {
+                return Err(Failure::new(FailureKind::Invalid, "there are no notes to send"));
+            }
+            let (dir, workspace) = self.launch_place(caller, new.dir.clone(), new.workspace.as_ref())?;
+            if workspace.is_none() {
+                return Err(Failure::new(
+                    FailureKind::Conflict,
+                    format!("{} is not in a workspace, so no notes can be sent there", dir.display()),
+                ));
+            }
+            if !self.programs.installed_in(&dir).contains(&kind) {
+                return Err(Failure::new(
+                    FailureKind::Unavailable,
+                    format!("{} is not installed, or cannot be found in the shell", kind.label()),
+                ));
+            }
+            let reporting = !self.programs.reporting(kind).is_empty();
+            let hooked = self
+                .programs
+                .hooks()
+                .iter()
+                .any(|hooks| hooks.kind == kind && matches!(hooks.state, Ok(HookState::Installed)));
+            if !reports_idle_at_start(kind, reporting, hooked) {
+                let message = if kind == AgentKind::Opencode {
+                    format!("{} cannot tell when it is ready for notes, so start it without notes", kind.label())
+                } else {
+                    format!(
+                        "{} needs killerwhale hooks to be told when it is ready for notes; add hooks or start it \
+                         without notes",
+                        kind.label()
+                    )
+                };
+                return Err(Failure::new(FailureKind::Unavailable, message));
+            }
+        }
         let options = LaunchOptions {
-            prompt: new.prompt,
+            // Notes are delivered only after the live harness is verified in its worktree, through the guarded path.
+            prompt: if notes { None } else { new.prompt },
             model: new.model,
             resume: new.resume,
-            extra: self.programs.reporting(new.kind),
+            extra: self.programs.reporting(kind),
         };
-        let command = new.kind.launch(&options);
-        let command = command
+        let command = kind
+            .launch(&options)
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
-        self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
+        let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
+        if notes {
+            let mut starts = self.note_starts();
+            // Whoever started these has gone before the notes were to be delivered.
+            starts.retain(|id, _| self.sessions.get(id).is_ok_and(|session| session.is_running()));
+            starts.insert(session.id.clone(), NoteStart { is_for_notes: true, ..NoteStart::default() });
+        }
+        Ok(session)
+    }
+
+    fn note_starts(&self) -> MutexGuard<'_, HashMap<SessionId, NoteStart>> {
+        self.note_starts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes back notes that have not been typed yet, and wakes a delivery waiting for its agent. One that is over is
+    /// none any more.
+    pub fn cancel_start_delivery(&self, session: &SessionId) {
+        if let Some(start) = self.note_starts().get_mut(session) {
+            start.is_cancelled = true;
+        }
+        self.changes.announce();
+    }
+
+    pub fn is_start_cancelled(&self, session: &SessionId) -> bool {
+        self.note_starts().get(session).is_some_and(|start| start.is_cancelled)
+    }
+
+    /// Delivers notes to a newly started agent, also stopping when `gone` says the requester has left.
+    pub fn start_notes_delivery(
+        &self,
+        session: SessionId,
+        kind: AgentKind,
+        text: String,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        self.note_starts().entry(session.clone()).or_default().deliveries += 1;
+        let result = match self.sessions.get(&session) {
+            Ok(found) => self.deliver_start_notes(&found, kind, &text, gone),
+            Err(failure) => Err(failure),
+        };
+        let mut starts = self.note_starts();
+        if let Some(start) = starts.get_mut(&session) {
+            start.deliveries -= 1;
+            if start.deliveries == 0 {
+                starts.remove(&session);
+            }
+        }
+        drop(starts);
+        result
+    }
+
+    /// Types review notes for an agent. Nothing is typed any more once `gone` says that whoever sent them has left, because
+    /// they still have the notes then.
+    pub fn review_agent(
+        &self,
+        agent: &AgentId,
+        text: &str,
+        unsure: bool,
+        workspace: Option<WorkspaceId>,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let Some(workspace) = workspace else {
+            return Err(Failure::new(FailureKind::Invalid, "a review note needs its worktree"));
+        };
+        let place = Where { workspace, owner: self.live_owner() };
+        self.prompts.send_review_when(&self.sessions, agent, text, Some(place), unsure, gone)?;
+        self.note_review(agent);
+        Ok(())
+    }
+
+    /// Shows a new-agent note delivery waiting for its harness and delivers through the guarded review path.
+    fn deliver_start_notes(
+        &self,
+        session: &Session,
+        kind: AgentKind,
+        text: &str,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        if text.trim().is_empty() {
+            return Err(Failure::new(FailureKind::Invalid, "there are no notes to send"));
+        }
+        let with_session = |failure: Failure| Failure { session: Some(Box::new(session.clone())), ..failure };
+        let expected = session.workspace.clone();
+        let mut until = Instant::now() + Duration::from_secs(10);
+        let mut waited_for_activity = false;
+        let cancelled = || self.is_start_cancelled(&session.id) || gone();
+        loop {
+            if cancelled() {
+                return Err(with_session(Failure::new(FailureKind::Conflict, "the notes were taken back").cancelled()));
+            }
+            let version = self.changes.version();
+            self.find_agents();
+            let verified = self.sessions.agents().verified();
+            let agents = self.sessions.agents().all();
+            // Looked at after the agents, so they are those of this run and not of one that the user has started since.
+            let now = self.sessions.get(&session.id).ok().filter(Session::is_running);
+            if now.as_ref().is_some_and(|now| now.started_at != session.started_at) {
+                return Err(with_session(Failure::new(
+                    FailureKind::Conflict,
+                    format!("the terminal of {} was started again, so the notes were kept", kind.label()),
+                )));
+            }
+            let was_in_session =
+                |agent: &Agent| agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at;
+            let in_session = |agent: &Agent| agent.is_alive() && was_in_session(agent);
+            if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
+                if agent.workspace.is_none() && Instant::now() < until {
+                    self.changes.wait(version, Duration::from_millis(200));
+                    continue;
+                }
+                if agent.workspace != expected {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Conflict,
+                        format!("{} started in another worktree, so the notes were kept", kind.label()),
+                    )));
+                }
+                let Some(workspace) = expected.as_ref() else {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Conflict,
+                        format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
+                    )));
+                };
+                if !has_settled(agent) {
+                    waited_for_activity = true;
+                    self.wait_for_a_sign(version);
+                    continue;
+                }
+                let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
+                let stop = || cancelled();
+                match self.prompts.send_review_when(&self.sessions, &agent.id, text, Some(place), false, stop) {
+                    Ok(()) => return Ok(()),
+                    Err(unsent) if cancelled() && !unsent.is_typed() => {
+                        return Err(with_session(
+                            Failure::new(FailureKind::Conflict, "the notes were taken back").cancelled(),
+                        ));
+                    }
+                    Err(unsent) if !unsent.is_typed() && unsent.failure.retryable => {
+                        if unsent.failure.waiting_for_activity {
+                            waited_for_activity = true;
+                            self.wait_for_a_sign(version);
+                            continue;
+                        }
+                        if waited_for_activity {
+                            waited_for_activity = false;
+                            until = Instant::now() + Duration::from_secs(10);
+                        }
+                        if Instant::now() < until {
+                            self.changes.wait(version, Duration::from_millis(100));
+                            continue;
+                        }
+                        return Err(with_session(unsent.into()));
+                    }
+                    Err(unsent) => return Err(with_session(unsent.into())),
+                }
+            }
+            if agents.iter().any(in_session) {
+                return Err(with_session(Failure::new(
+                    FailureKind::Conflict,
+                    format!("{} started as another agent, so the notes were kept", kind.label()),
+                )));
+            }
+            if now.is_none() {
+                return Err(with_session(Failure::new(
+                    FailureKind::Unavailable,
+                    format!("{} did not start in its terminal, so the notes were kept", kind.label()),
+                )));
+            }
+            if Instant::now() >= until {
+                if waited_for_activity {
+                    // It may only start itself again, as after an update.
+                    waited_for_activity = false;
+                    until = Instant::now() + Duration::from_secs(10);
+                    continue;
+                }
+                if agents.iter().any(was_in_session) {
+                    // What it has printed tells why.
+                    return Err(with_session(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} has ended again; the notes and terminal were kept", kind.label()),
+                    )));
+                }
+                if !verified {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("could not verify whether {} started; the notes and terminal were kept", kind.label()),
+                    )));
+                }
+                let is_for_notes = self.note_starts().get(&session.id).is_some_and(|start| start.is_for_notes);
+                if !is_for_notes {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} did not appear in that terminal, so the notes were kept", kind.label()),
+                    )));
+                }
+                match self.sessions.close_terminal_untouched(&session.id, session.started_at) {
+                    Ok(()) => {
+                        return Err(Failure::new(
+                            FailureKind::Unavailable,
+                            format!("{} did not appear in its terminal, so the notes were kept", kind.label()),
+                        )
+                        .terminal_ended());
+                    }
+                    Err(_) => {
+                        return Err(with_session(Failure::new(
+                            FailureKind::Unavailable,
+                            format!(
+                                "{} did not appear in its terminal within ten seconds, and something runs or was \
+                                 typed there; the notes and terminal were kept",
+                                kind.label()
+                            ),
+                        )));
+                    }
+                }
+            }
+            self.changes.wait(version, Duration::from_millis(200));
+        }
+    }
+
+    /// Others change something all the time, and a look at all processes is expensive.
+    fn wait_for_a_sign(&self, version: u64) {
+        let pause = Instant::now() + START_LOOK;
+        self.changes.wait(version, Duration::from_secs(2));
+        std::thread::sleep(pause.saturating_duration_since(Instant::now()));
     }
 
     fn check_task(&self, caller: &Caller, task: &TaskId) -> Result<(), Failure> {
@@ -1238,11 +1657,27 @@ impl Engine {
                 Reply::Done
             }
             Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
+            Request::StartAgentForNotes(new) => Reply::Session(self.prepare_agent(caller, new, None, true)?),
+            Request::DeliverStartNotes { session, kind, text } => {
+                self.start_notes_delivery(session, kind, text, &|| false)?;
+                Reply::Done
+            }
+            Request::CancelStartNotes { session } => {
+                self.cancel_start_delivery(&session);
+                Reply::Done
+            }
             Request::PromptAgent { agent, text, unsure, is_review } => {
-                self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
                 if is_review {
-                    self.note_review(&agent);
+                    return Err(Failure::new(
+                        FailureKind::Invalid,
+                        "this is from an older killerwhale; open its window again, or use the `kw` of this version",
+                    ));
                 }
+                self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
+                Reply::Done
+            }
+            Request::ReviewAgent { agent, text, unsure, workspace } => {
+                self.review_agent(&agent, &text, unsure, workspace, &|| false)?;
                 Reply::Done
             }
             Request::SeeAgent { agent } => {
@@ -1254,6 +1689,11 @@ impl Engine {
                 Reply::Done
             }
             Request::InstalledAgents => Reply::Installed(self.programs.installed()),
+            Request::InstalledAgentsIn { workspace } => {
+                let workspace = self.workspace(&workspace)?;
+                let dir = self.real(&self.start_dir(&workspace))?;
+                Reply::Installed(self.programs.installed_in(&dir))
+            }
             Request::Hooks => Reply::Hooks(self.programs.hooks()),
             Request::SetHooks { kind, installed } => {
                 self.check_user(caller, "change the settings of agents")?;
@@ -1433,5 +1873,238 @@ impl Engine {
                 ));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{GitError, HeldFolder, NewWorktree, RepoLocation, Retired, WorktreeInspection};
+    use kw_core::archive::Snapshot;
+    use kw_core::forge::Remote;
+    use kw_core::git::{ListedWorktree, Status};
+    use kw_core::removal::Known;
+
+    struct TestFiles(Arc<Mutex<HashMap<PathBuf, String>>>);
+
+    fn canonical(path: &Path) -> std::io::Result<CanonicalPath> {
+        CanonicalPath::new(path).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not canonical"))
+    }
+
+    impl Files for TestFiles {
+        fn canonicalize(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+            canonical(path)
+        }
+        fn canonicalize_lossy(&self, path: &Path) -> std::io::Result<CanonicalPath> {
+            canonical(path)
+        }
+        fn ignores_case(&self, _: &Path) -> bool {
+            false
+        }
+        fn identity(&self, path: &Path) -> Option<String> {
+            self.0.lock().unwrap().get(path).cloned()
+        }
+        fn is_dir(&self, _: &Path) -> bool {
+            true
+        }
+        fn may_exist(&self, _: &Path) -> bool {
+            true
+        }
+        fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn hold(&self, path: &Path) -> std::io::Result<Box<dyn HeldFolder>> {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, path.display().to_string()))
+        }
+    }
+
+    struct TestGit;
+
+    impl Git for TestGit {
+        fn locate(&self, dir: &CanonicalPath) -> Result<RepoLocation, GitError> {
+            Err(GitError::NotARepository(dir.as_path().to_path_buf()))
+        }
+        fn worktrees(&self, _: &CanonicalPath) -> Result<Vec<ListedWorktree>, GitError> {
+            unreachable!()
+        }
+        fn stamp(&self, _: &CanonicalPath) -> Option<u64> {
+            unreachable!()
+        }
+        fn status(&self, _: &CanonicalPath) -> Result<Status, GitError> {
+            unreachable!()
+        }
+        fn default_base(&self, _: &CanonicalPath) -> Result<String, GitError> {
+            unreachable!()
+        }
+        fn remotes(&self, _: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
+            unreachable!()
+        }
+        fn branch_exists(&self, _: &CanonicalPath, _: &str) -> Result<bool, GitError> {
+            unreachable!()
+        }
+        fn add_worktree(&self, _: &NewWorktree<'_>) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn inspect(&self, _: &CanonicalPath) -> WorktreeInspection {
+            unreachable!()
+        }
+        fn snapshot(&self, _: &CanonicalPath, _: &str) -> Result<Snapshot, GitError> {
+            unreachable!()
+        }
+        fn remove_snapshotted(
+            &self,
+            _: &CanonicalPath,
+            _: &CanonicalPath,
+            _: &Snapshot,
+            _: bool,
+            _: &dyn Fn(&CanonicalPath) -> bool,
+        ) -> Result<Retired, GitError> {
+            unreachable!()
+        }
+        fn has_left_submodules(&self, _: &CanonicalPath, _: &CanonicalPath, _: bool) -> Known<bool> {
+            unreachable!()
+        }
+        fn remove(
+            &self,
+            _: &CanonicalPath,
+            _: &CanonicalPath,
+            _: bool,
+            _: &WorktreeInspection,
+            _: &dyn Fn(&CanonicalPath) -> bool,
+        ) -> Result<Retired, GitError> {
+            unreachable!()
+        }
+        fn restore(&self, _: &CanonicalPath, _: &Path, _: Option<&str>, _: &Snapshot) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn delete_ref(&self, _: &CanonicalPath, _: &str) -> Result<(), GitError> {
+            unreachable!()
+        }
+        fn discard_kept(&self, _: &CanonicalPath, _: &Snapshot) -> Result<(), GitError> {
+            unreachable!()
+        }
+    }
+
+    fn project(id: &str, kind: ProjectKind, root: &str) -> Project {
+        Project {
+            id: ProjectId::new(id),
+            name: id.to_owned(),
+            kind,
+            root: CanonicalPath::new(root).unwrap(),
+            start_dir: None,
+            base_ref: None,
+            branch_prefix: None,
+            group: None,
+            forge: None,
+            added_at: 0,
+        }
+    }
+
+    fn workspace(id: &str, project: &str, path: &str, identity: Option<&str>, present: bool) -> Workspace {
+        Workspace {
+            id: WorkspaceId::new(id),
+            project: ProjectId::new(project),
+            name: id.to_owned(),
+            path: CanonicalPath::new(path).unwrap(),
+            branch: None,
+            head: None,
+            is_main: true,
+            locked: false,
+            present,
+            ignores_case: false,
+            identity: identity.map(str::to_owned),
+            created_by_us: false,
+            base_ref: None,
+            port_base: None,
+            pinned: false,
+            note: String::new(),
+            created_at: 0,
+        }
+    }
+
+    fn owner_of(view: View, identities: &[(&str, &str)]) -> Arc<dyn WorkspaceOracle> {
+        let files: Arc<dyn Files> = Arc::new(TestFiles(Arc::new(Mutex::new(
+            identities.iter().map(|(path, id)| (PathBuf::from(path), (*id).to_owned())).collect(),
+        ))));
+        Arc::new(LiveOwner { view: Arc::new(RwLock::new(Arc::new(view))), git: Arc::new(TestGit), files })
+    }
+
+    fn plain_view(workspace: Workspace) -> View {
+        View {
+            projects: vec![project("plain", ProjectKind::Folder, "/w/notes")],
+            workspaces: vec![workspace],
+            ..View::default()
+        }
+    }
+
+    #[test]
+    fn given_plain_folder_workspace_when_asking_owner_then_present_and_current_identity_are_required() {
+        // Given
+        let present = plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true));
+        let gone_view = plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), false));
+
+        // When
+        let kept = owner_of(present, &[("/w/notes", "old")]).owner(Path::new("/w/notes/sub"));
+        let replaced =
+            owner_of(plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true)), &[("/w/notes", "new")])
+                .owner(Path::new("/w/notes/sub"));
+        let unknown = owner_of(plain_view(workspace("ws_notes", "plain", "/w/notes", Some("old"), true)), &[])
+            .owner(Path::new("/w/notes/sub"));
+        let gone = owner_of(gone_view, &[("/w/notes", "old")]).owner(Path::new("/w/notes/sub"));
+
+        // Then
+        assert_eq!(kept, Some(WorkspaceId::new("ws_notes")));
+        assert_eq!(replaced, None);
+        assert_eq!(unknown, None);
+        assert_eq!(gone, None);
+    }
+
+    #[test]
+    fn given_nested_registered_workspace_when_rechecking_cached_writer_owner_then_deeper_workspace_wins() {
+        // Given
+        let view = View {
+            projects: vec![
+                project("outer", ProjectKind::Folder, "/w/app"),
+                project("inner", ProjectKind::Folder, "/w/app/web"),
+            ],
+            workspaces: vec![
+                workspace("ws_outer", "outer", "/w/app", Some("outer_id"), true),
+                workspace("ws_inner", "inner", "/w/app/web", Some("inner_id"), true),
+            ],
+            ..View::default()
+        };
+        let oracle = owner_of(view, &[("/w/app", "outer_id"), ("/w/app/web", "inner_id")]);
+        let outer = WorkspaceId::new("ws_outer");
+        let inner = WorkspaceId::new("ws_inner");
+
+        // When
+        let outer_elsewhere = oracle.still_owner(&outer, Path::new("/w/app/src"));
+        let outer_nested = oracle.still_owner(&outer, Path::new("/w/app/web/src"));
+        let inner_nested = oracle.still_owner(&inner, Path::new("/w/app/web/src"));
+
+        // Then
+        assert!(outer_elsewhere);
+        assert!(!outer_nested);
+        assert!(inner_nested);
+    }
+
+    #[test]
+    fn given_harness_kinds_when_checking_idle_reporting_then_only_codex_needs_no_hooks() {
+        // Given
+        let cases = [
+            (AgentKind::Claude, true, false),
+            (AgentKind::Claude, false, true),
+            (AgentKind::Grok, false, false),
+            (AgentKind::Grok, false, true),
+            (AgentKind::Opencode, true, true),
+            (AgentKind::Codex, false, false),
+        ];
+
+        // When
+        let allowed: Vec<bool> =
+            cases.iter().map(|(kind, reporting, hooked)| reports_idle_at_start(*kind, *reporting, *hooked)).collect();
+
+        // Then
+        assert_eq!(allowed, [true, true, false, true, false, true]);
     }
 }

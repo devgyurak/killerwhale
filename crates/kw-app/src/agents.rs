@@ -2557,6 +2557,45 @@ impl Agents {
         }
     }
 
+    /// Live process of the agent and its start time, or None when the recorded process or its child cannot be verified.
+    pub fn live_process(&self, agent: &Agent) -> Option<(u32, Option<u64>)> {
+        let processes = self.ports.processes.as_ref();
+        let (root, root_since, body) = {
+            let table = self.table();
+            let known = table.records.get(&agent.id)?;
+            if !known.is_alive() {
+                return None;
+            }
+            let root = known.pid?;
+            (root, known.pid_since?, table.itself.get(&root).copied())
+        };
+        if processes.started(root) != Some(root_since) {
+            return None;
+        }
+        match body {
+            Some(body) => {
+                if !body.is_there(processes) {
+                    return None;
+                }
+                let started = processes.started(body.pid)?;
+                if body.started != Some(started) {
+                    return None;
+                }
+                Some((body.pid, Some(started)))
+            }
+            None => {
+                let started = processes.started(root)?;
+                Some((root, Some(started)))
+            }
+        }
+    }
+
+    /// Current folder of the agent's live process, or None when its process or folder cannot be read.
+    pub fn live_cwd(&self, agent: &Agent) -> Option<PathBuf> {
+        let (pid, _) = self.live_process(agent)?;
+        self.ports.processes.cwd(pid)
+    }
+
     /// Is this agent in front in a terminal whose foreground group is `front`? Not when it was suspended or has started
     /// something that took over the terminal.
     pub fn is_in_front(&self, agent: &Agent, front: Option<u32>) -> bool {
@@ -2643,6 +2682,11 @@ impl Agents {
             self.ports.clock.wait(BETWEEN_LOOKS);
         }
         left()
+    }
+
+    /// Whether the last process look could read the processes.
+    pub fn verified(&self) -> bool {
+        !self.table().unverified
     }
 
     /// Living agents of a workspace, wherever they are now.
