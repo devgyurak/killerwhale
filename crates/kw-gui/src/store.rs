@@ -118,6 +118,8 @@ pub struct Store {
     pub(crate) connection_epoch: u64,
     /// Worktrees whose saved look is on its way before the daemon is told that they were seen.
     pub(crate) pending_seen: HashSet<WorkspaceId>,
+    /// Handled walk steps the daemon has not accepted as seen yet.
+    pending_handled: Vec<Event>,
     /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
     pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
@@ -290,6 +292,7 @@ impl Store {
             closed_reminder: None,
             connection_epoch: 0,
             pending_seen: HashSet::new(),
+            pending_handled: Vec::new(),
             awaiting_front: false,
             put_off: None,
             version_check: None,
@@ -674,7 +677,7 @@ impl Store {
         seen: kw_core::absence::LookedAt,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_ready || self.connection != Connection::Live {
+        if !self.is_ready {
             self.request(Request::SeeNews { seen }, cx).detach();
             return;
         }
@@ -687,7 +690,7 @@ impl Store {
             if !stored.recv().await.unwrap_or(false) {
                 loop {
                     let state = store.update(cx, |store, _| {
-                        if store.kept.load(Ordering::SeqCst) >= wanted {
+                        if store.connection == Connection::Live && store.kept.load(Ordering::SeqCst) >= wanted {
                             2
                         } else if store.connection == Connection::Live {
                             1
@@ -734,10 +737,31 @@ impl Store {
             let decisions = &self.state.teams.decisions;
             self.attendance.restore_with(saved, events, agents, decisions, now)
         };
-        if !handled.is_empty() {
-            self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
-        }
+        self.queue_handled(handled);
+        self.send_pending_handled(cx);
         dropped
+    }
+
+    fn queue_handled(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            if !self.pending_handled.iter().any(|own| own.same_result(&event)) {
+                self.pending_handled.push(event);
+            }
+        }
+    }
+
+    fn send_pending_handled(&mut self, cx: &mut Context<Self>) {
+        if self.pending_handled.is_empty() || self.connection != Connection::Live {
+            return;
+        }
+        let events = std::mem::take(&mut self.pending_handled);
+        let reply = self.request(Request::SeeNews { seen: LookedAt::These(events.clone()) }, cx);
+        cx.spawn(async move |store, cx| {
+            if reply.await.is_err() {
+                let _ = store.update(cx, |store, _| store.queue_handled(events));
+            }
+        })
+        .detach();
     }
 
     /// Tells the daemon again about handled walk steps it still lists, after a lost connection or a restore.
@@ -757,9 +781,8 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default();
-        if !handled.is_empty() {
-            self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
-        }
+        self.queue_handled(handled);
+        self.send_pending_handled(cx);
     }
 
     /// Stores what has not been stored yet, before the application ends.

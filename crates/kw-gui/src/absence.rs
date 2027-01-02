@@ -290,8 +290,8 @@ impl Store {
         // The daemon may drop the other news of this worktree, so save a walk that still has steps there first.
         let has_steps = self.attendance.going().is_some_and(|going| {
             going
-                .left()
-                .chain(going.skipped())
+                .entries()
+                .iter()
                 .any(|entry| self.attendance.entry_workspace(entry, &self.state.news.events, &agents) == *workspace)
         });
         if has_steps {

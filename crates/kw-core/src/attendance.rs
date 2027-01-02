@@ -720,7 +720,10 @@ impl Attendance {
                 let superseded = |event: &Event| {
                     matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
                         && snapshot_entries.iter().any(|entry| {
-                            matches!(entry, Entry::Event(own) if own.subject == event.subject && own.at >= event.at)
+                            matches!(entry, Entry::Event(own)
+                                if own.subject == event.subject
+                                    && own.at >= event.at
+                                    && !Self::is_same(own, event))
                         })
                 };
                 let carried: Vec<_> = saved
@@ -3370,5 +3373,23 @@ mod tests {
 
         // Then
         assert_eq!((user.stage(), user.reminder().told.len()), (Stage::Idle, 0));
+    }
+    #[test]
+    fn given_saved_unfinished_walk_with_a_skipped_agent_step_when_restored_then_it_is_still_told() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let other = check("ws_2", 5);
+        let mut going = Going::new(vec![Entry::Event(old.clone()), Entry::Event(other)]);
+        going.skip();
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+
+        // Then
+        assert_eq!(opened.reminder().told, vec![old]);
     }
 }

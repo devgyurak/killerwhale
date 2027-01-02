@@ -1084,6 +1084,19 @@ fn tells_handled_check(request: &Request) -> bool {
     )
 }
 
+fn fails_first_handled_seen(
+    failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| {
+        if matches!(request, Request::SeeNews { seen: LookedAt::These(_) })
+            && failures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            return Some(Err(Failure::new(FailureKind::Unavailable, "the daemon is restarting")));
+        }
+        None
+    }
+}
+
 fn fails_first_save(
     failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
@@ -4381,4 +4394,101 @@ fn given_first_save_fails_and_another_save_succeeds_when_retry_checks_then_seen_
     assert!(failures.load(std::sync::atomic::Ordering::SeqCst) >= 2);
     let requests = desk.daemon.requests.lock().unwrap();
     assert!(requests.iter().any(saves_walk_with_two_steps), "{requests:?}");
+}
+
+#[test]
+fn given_only_a_handled_step_in_a_worktree_when_selecting_it_then_the_walk_is_saved_before_seen() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let handled = serde_json::from_value(event_at("ws_2", json!("check"), json!("check_failed"), at)).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_failed"), at)).unwrap();
+    let mut going = Going::new(vec![Entry::Event(handled), Entry::Event(other)]);
+    going.advance();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rposition(saves_walk_with_two_steps);
+    let seen = requests.iter().position(sees_worktree_ws2);
+    assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
+}
+
+#[test]
+fn given_lost_connection_when_opening_a_walk_worktree_then_seen_waits_for_reconnect_and_saved_look() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let first = serde_json::from_value(event_at("ws_2", json!("check"), json!("check_failed"), at)).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_failed"), at)).unwrap();
+    let mut going = Going::new(vec![Entry::Event(first), Entry::Event(other)]);
+    going.skip();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let value = busy();
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+    let daemon = desk.daemon.clone();
+    daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.states.send(state(value.clone())).unwrap();
+    wait_for(&mut desk.cx, "the lost connection", |cx| {
+        desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    wait_for(&mut desk.cx, "the save on its way", |_| daemon.asked(saves_skipped_step));
+    desk.cx.run_until_parked();
+    let before = daemon.count(sees_worktree_ws2);
+    desk.states.send(state(value)).unwrap();
+    wait_for(&mut desk.cx, "the new connection", |cx| {
+        desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
+    });
+    desk.pass(1_000);
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.count(sees_worktree_ws2) > before);
+
+    // Then
+    assert_eq!(before, 0);
+    assert!(daemon.asked(saves_skipped_step));
+}
+
+#[test]
+fn given_restored_finished_walk_when_seen_fails_and_daemon_reconnects_then_handled_step_is_told_again() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old_json = event_at("ws_2", json!("check"), json!("check_failed"), at);
+    let old = serde_json::from_value(old_json.clone()).unwrap();
+    let mut going = Going::new(vec![Entry::Event(old)]);
+    going.advance();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [old_json]});
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(ui, value.clone(), fails_first_handled_seen(failures.clone()));
+    desk.settle();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed seen", |_| daemon.count(tells_handled_check) >= 1);
+    assert_eq!(failures.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // When
+    daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.states.send(state(value.clone())).unwrap();
+    wait_for(&mut desk.cx, "the lost connection", |cx| {
+        desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+    desk.states.send(state(value)).unwrap();
+    wait_for(&mut desk.cx, "the new connection", |cx| {
+        desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
+    });
+    wait_for(&mut desk.cx, "the seen told again", |_| daemon.count(tells_handled_check) >= 2);
+
+    // Then
+    assert_eq!(daemon.count(tells_handled_check), 2);
 }
