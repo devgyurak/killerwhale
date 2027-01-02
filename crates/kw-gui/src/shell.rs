@@ -1482,7 +1482,7 @@ impl Shell {
             name: None,
             size: None,
         };
-        if notes.is_empty() { Request::StartAgent(new) } else { Request::StartAgentWithNotes(new) }
+        if notes.is_empty() { Request::StartAgent(new) } else { Request::StartAgentForNotes(new) }
     }
 
     pub(crate) fn start_agent(&mut self, briefing: Briefing, window: &mut Window, cx: &mut Context<Self>) {
@@ -1495,7 +1495,7 @@ impl Shell {
         let request = Self::new_agent(&briefing, &notes);
         let held = (!held.is_empty()).then_some(held);
         match (request, held) {
-            (Request::StartAgentWithNotes(new), Some(held)) => {
+            (Request::StartAgentForNotes(new), Some(held)) => {
                 let text = new.prompt.clone().unwrap_or_default();
                 self.start_notes_flow(new, text, Some(briefing), held, window, cx);
             }

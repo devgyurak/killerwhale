@@ -579,8 +579,6 @@ pub enum Request {
     },
     /// Starts an agent in a new terminal.
     StartAgent(NewAgent),
-    /// Starts an agent with notes from a review, waiting until the harness appears before the notes count as given.
-    StartAgentWithNotes(NewAgent),
     /// Starts an agent for notes and returns its terminal before the notes are delivered.
     StartAgentForNotes(NewAgent),
     /// Delivers notes to a new agent's verified terminal.

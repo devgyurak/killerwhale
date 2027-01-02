@@ -116,6 +116,16 @@ pub fn may_be_asking(agent: &Agent) -> bool {
     }
 }
 
+/// Has a new agent shown that it is past what it asks at its first start, such as whether it may trust the folder?
+///
+/// A title alone does not say that, because most write one beside such a question, too. Codex does not: it writes its title
+/// only when those are over, and its hooks say nothing before the first turn. Source: `tui/src/lib.rs` and
+/// `core/src/session/turn.rs` of Codex.
+pub fn has_settled(agent: &Agent) -> bool {
+    let rests = matches!(agent.status.activity, Activity::Idle | Activity::Done(_));
+    agent.status.hooked || agent.kind == AgentKind::Codex && agent.status.source == Source::Title && rests
+}
+
 /// The agent to go on with in a terminal that the end of the daemon has cut off. When there were several, for example one
 /// that waited in the background, it is the one the user has started last. What an agent has started is part of it.
 pub fn cut_off_in<'a>(agents: impl IntoIterator<Item = &'a Agent>, session: &SessionId) -> Option<&'a Agent> {
@@ -129,6 +139,32 @@ mod tests {
 
     use super::*;
     use crate::id::AgentId;
+
+    #[rstest]
+    #[case::told_by_a_hook(Source::Hook, Activity::Idle, true, AgentKind::Claude, true)]
+    #[case::title_after_a_hook(Source::Title, Activity::Idle, true, AgentKind::Gemini, true)]
+    #[case::codex_that_rests(Source::Title, Activity::Idle, false, AgentKind::Codex, true)]
+    #[case::codex_that_starts(Source::Title, Activity::Working, false, AgentKind::Codex, false)]
+    #[case::codex_that_is_only_there(Source::Process, Activity::Unknown, false, AgentKind::Codex, false)]
+    #[case::title_of_gemini(Source::Title, Activity::Idle, false, AgentKind::Gemini, false)]
+    #[case::title_of_claude(Source::Title, Activity::Idle, false, AgentKind::Claude, false)]
+    #[case::what_any_output_can_say(Source::Program, Activity::Idle, false, AgentKind::Codex, false)]
+    fn given_new_agent_when_asking_whether_its_start_is_over_then_only_what_cannot_stand_beside_a_question_counts(
+        #[case] source: Source,
+        #[case] activity: Activity,
+        #[case] hooked: bool,
+        #[case] kind: AgentKind,
+        #[case] expected: bool,
+    ) {
+        // Given
+        let agent = agent(source, activity, hooked, kind);
+
+        // When
+        let is_over = has_settled(&agent);
+
+        // Then
+        assert_eq!(is_over, expected);
+    }
 
     fn agent(source: Source, activity: Activity, hooked: bool, kind: AgentKind) -> Agent {
         let mut status = Status::found(0);

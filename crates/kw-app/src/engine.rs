@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
-use kw_core::agent::{Agent, AgentHooks, AgentKind, HookState, HookWord, LaunchOptions};
+use kw_core::agent::{Agent, AgentHooks, AgentKind, HookState, HookWord, LaunchOptions, has_settled};
 use kw_core::archive::Archive;
-use kw_core::id::{ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
+use kw_core::id::{AgentId, ProjectId, SessionId, TaskId, WorkerId, WorkspaceId};
 use kw_core::limits::Turns;
 use kw_core::orchestration::{Address, Charge, Hired, Mail, Reported, Worker, brief};
 use kw_core::path::CanonicalPath;
@@ -754,20 +754,8 @@ impl Engine {
         agent.kind.launch(&options).map(|command| self.programs.in_shell(&command))
     }
 
-    fn start_agent(
-        &self,
-        caller: &Caller,
-        new: NewAgent,
-        id: Option<SessionId>,
-        notes: bool,
-    ) -> Result<Session, Failure> {
-        let kind = new.kind;
-        let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
-        let session = self.prepare_agent(caller, new, id, notes)?;
-        if let Some(text) = notes_text {
-            self.start_notes_delivery(session.id.clone(), kind, text, &|| false)?;
-        }
-        Ok(session)
+    fn start_agent(&self, caller: &Caller, new: NewAgent, id: Option<SessionId>) -> Result<Session, Failure> {
+        self.prepare_agent(caller, new, id, false)
     }
 
     /// Checks and starts the terminal for an agent. Notes are delivered separately once the live harness is verified.
@@ -883,6 +871,25 @@ impl Engine {
         result
     }
 
+    /// Types review notes for an agent. Nothing is typed any more once `gone` says that whoever sent them has left, because
+    /// they still have the notes then.
+    pub fn review_agent(
+        &self,
+        agent: &AgentId,
+        text: &str,
+        unsure: bool,
+        workspace: Option<WorkspaceId>,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let Some(workspace) = workspace else {
+            return Err(Failure::new(FailureKind::Invalid, "a review note needs its worktree"));
+        };
+        let place = Where { workspace, owner: self.live_owner() };
+        self.prompts.send_review_when(&self.sessions, agent, text, Some(place), unsure, gone)?;
+        self.note_review(agent);
+        Ok(())
+    }
+
     /// Shows a new-agent note delivery waiting for its harness and delivers through the guarded review path.
     fn deliver_start_notes(
         &self,
@@ -907,11 +914,9 @@ impl Engine {
             self.find_agents();
             let verified = self.sessions.agents().verified();
             let agents = self.sessions.agents().all();
-            let in_session = |agent: &Agent| {
-                agent.is_alive()
-                    && agent.session.as_ref() == Some(&session.id)
-                    && agent.started_at >= session.started_at
-            };
+            let was_in_session =
+                |agent: &Agent| agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at;
+            let in_session = |agent: &Agent| agent.is_alive() && was_in_session(agent);
             if let Some(agent) = agents.iter().find(|agent| in_session(agent) && agent.kind == kind) {
                 if agent.workspace.is_none() && Instant::now() < until {
                     self.changes.wait(version, Duration::from_millis(200));
@@ -929,6 +934,11 @@ impl Engine {
                         format!("{} started in a folder in no worktree, so the notes were kept", kind.label()),
                     )));
                 };
+                if !has_settled(agent) {
+                    waited_for_activity = true;
+                    self.wait_for_a_sign(version);
+                    continue;
+                }
                 let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
                 let stop = || cancelled();
                 match self.prompts.send_review_when(&self.sessions, &agent.id, text, Some(place), false, stop) {
@@ -941,10 +951,7 @@ impl Engine {
                     Err(unsent) if !unsent.is_typed() && unsent.failure.retryable => {
                         if unsent.failure.waiting_for_activity {
                             waited_for_activity = true;
-                            let pause = Instant::now() + START_LOOK;
-                            self.changes.wait(version, Duration::from_secs(2));
-                            // Others change something all the time, and a look at all processes is expensive.
-                            std::thread::sleep(pause.saturating_duration_since(Instant::now()));
+                            self.wait_for_a_sign(version);
                             continue;
                         }
                         if waited_for_activity {
@@ -974,6 +981,19 @@ impl Engine {
                 )));
             }
             if Instant::now() >= until {
+                if waited_for_activity {
+                    // It may only start itself again, as after an update.
+                    waited_for_activity = false;
+                    until = Instant::now() + Duration::from_secs(10);
+                    continue;
+                }
+                if agents.iter().any(was_in_session) {
+                    // What it has printed tells why.
+                    return Err(with_session(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} has ended again; the notes and terminal were kept", kind.label()),
+                    )));
+                }
                 if !verified {
                     return Err(with_session(Failure::new(
                         FailureKind::Unavailable,
@@ -999,8 +1019,8 @@ impl Engine {
                         return Err(with_session(Failure::new(
                             FailureKind::Unavailable,
                             format!(
-                                "{} did not appear in its terminal and the terminal was used; the notes and \
-                                 terminal were kept",
+                                "{} did not appear in its terminal within ten seconds, and something runs or was \
+                                 typed there; the notes and terminal were kept",
                                 kind.label()
                             ),
                         )));
@@ -1009,6 +1029,13 @@ impl Engine {
             }
             self.changes.wait(version, Duration::from_millis(200));
         }
+    }
+
+    /// Others change something all the time, and a look at all processes is expensive.
+    fn wait_for_a_sign(&self, version: u64) {
+        let pause = Instant::now() + START_LOOK;
+        self.changes.wait(version, Duration::from_secs(2));
+        std::thread::sleep(pause.saturating_duration_since(Instant::now()));
     }
 
     fn check_task(&self, caller: &Caller, task: &TaskId) -> Result<(), Failure> {
@@ -1112,7 +1139,7 @@ impl Engine {
             name: Some(self.teams.board().task(&self.teams.worker(id)?.task)?.title.clone()),
             size: None,
         };
-        let opened = self.start_agent(caller, new, Some(session), false)?;
+        let opened = self.start_agent(caller, new, Some(session))?;
         let wanted = self.teams.change(|board, now| Ok(board.opened(id, opened.workspace, now.time)));
         if !matches!(wanted, Ok(true)) {
             // It was stopped or given up before it had a terminal, so nobody else ends this one. An error means that it
@@ -1618,8 +1645,7 @@ impl Engine {
                 self.sessions.resize(&session, size)?;
                 Reply::Done
             }
-            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None, false)?),
-            Request::StartAgentWithNotes(new) => Reply::Session(self.start_agent(caller, new, None, true)?),
+            Request::StartAgent(new) => Reply::Session(self.start_agent(caller, new, None)?),
             Request::StartAgentForNotes(new) => Reply::Session(self.prepare_agent(caller, new, None, true)?),
             Request::DeliverStartNotes { session, kind, text } => {
                 self.start_notes_delivery(session, kind, text, &|| false)?;
@@ -1633,19 +1659,14 @@ impl Engine {
                 if is_review {
                     return Err(Failure::new(
                         FailureKind::Invalid,
-                        "a review note needs its worktree; use ReviewAgent",
+                        "this is from an older killerwhale; open its window again, or use the `kw` of this version",
                     ));
                 }
                 self.prompts.send(&self.sessions, &agent, &text, manner(unsure))?;
                 Reply::Done
             }
             Request::ReviewAgent { agent, text, unsure, workspace } => {
-                let Some(workspace) = workspace.as_ref() else {
-                    return Err(Failure::new(FailureKind::Invalid, "a review note needs its worktree"));
-                };
-                let place = Where { workspace: workspace.clone(), owner: self.live_owner() };
-                self.prompts.send_review(&self.sessions, &agent, &text, Some(place), unsure)?;
-                self.note_review(&agent);
+                self.review_agent(&agent, &text, unsure, workspace, &|| false)?;
                 Reply::Done
             }
             Request::SeeAgent { agent } => {

@@ -129,11 +129,11 @@ fn saves_note(request: &Request, text: &str) -> bool {
 }
 
 fn launches_note(request: &Request, wanted: &str) -> bool {
-    matches!(request, Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) if new.prompt.as_deref() == Some(wanted))
+    matches!(request, Request::StartAgentForNotes(new) if new.prompt.as_deref() == Some(wanted))
 }
 
 fn starts_agent(request: &Request) -> bool {
-    matches!(request, Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_))
+    matches!(request, Request::StartAgentForNotes(_))
 }
 
 fn asks_installed_in(request: &Request) -> bool {
@@ -150,9 +150,7 @@ fn sends_note(request: &Request) -> bool {
 
 fn first_launch_prompt(requests: &[Request]) -> Option<String> {
     requests.iter().find_map(|request| match request {
-        Request::StartAgent(new) | Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) => {
-            new.prompt.clone()
-        }
+        Request::StartAgent(new) | Request::StartAgentForNotes(new) => new.prompt.clone(),
         _ => None,
     })
 }
@@ -164,7 +162,7 @@ fn agent_start_answers(
 ) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
+        Request::StartAgent(_) | Request::StartAgentForNotes(_) => {
             gate.lock().unwrap().recv().unwrap();
             Some(Ok(Reply::Session(new.clone())))
         }
@@ -181,9 +179,7 @@ fn sending_and_starting_answers(
     match request {
         Request::PromptAgent { .. } | Request::ReviewAgent { .. } => held_prompt_answer(request, gate),
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
-            Some(Ok(Reply::Session(new.clone())))
-        }
+        Request::StartAgent(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
@@ -209,9 +205,7 @@ fn refuses_saving_note(request: &Request, text: &str) -> Option<Result<Reply, Fa
 fn starting_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
-        Request::StartAgent(_) | Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => {
-            Some(Ok(Reply::Session(new.clone())))
-        }
+        Request::StartAgent(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         other => standard_answers(other),
     }
@@ -414,7 +408,7 @@ fn emptying_versions_fn(flag: Arc<AtomicBool>) -> impl Fn(&Path) -> Versions + S
 }
 
 fn starts_in_workspace_with(request: &Request, workspace: &WorkspaceId, prompt: &str) -> bool {
-    matches!(request, Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
+    matches!(request, Request::StartAgentForNotes(new) if new.workspace.as_ref() == Some(workspace) && new.prompt.as_deref() == Some(prompt))
 }
 
 const GAP: &str = "docs/gap.md";
@@ -1484,7 +1478,7 @@ fn start_folder_answers(request: &Request, asked: &WorkspaceId, new: &Session) -
             Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
         }
         Request::InstalledAgents => Some(Ok(Reply::Installed(Vec::new()))),
-        Request::StartAgentWithNotes(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
+        Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,
     }
@@ -1534,7 +1528,7 @@ fn start_notes_prompts(desk: &Desk) -> Vec<String> {
     requests
         .iter()
         .filter_map(|request| match request {
-            Request::StartAgentWithNotes(new) | Request::StartAgentForNotes(new) => new.prompt.clone(),
+            Request::StartAgentForNotes(new) => new.prompt.clone(),
             _ => None,
         })
         .collect()

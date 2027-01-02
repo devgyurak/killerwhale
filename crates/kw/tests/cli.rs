@@ -16,6 +16,7 @@ use kw_app::api::{Caller, NewAgent, NewSession, Reply, Request, StreamEvent};
 use kw_core::agent::AgentKind;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
+use kw_core::session::Session;
 use kw_ipc::{Client, ClientError, Endpoint, StateStream, TerminalMessage, TerminalStream};
 use support::{World, isolated, write_program};
 
@@ -815,6 +816,16 @@ fn given_suspended_agent_when_prompting_it_then_the_shell_in_front_does_not_get_
     assert!(!world.kw("", &["terminal", "read", &terminal]).contains("hacked"));
 }
 
+/// As the window does it: first the terminal, then the notes.
+fn start_with_notes(world: &World, new: NewAgent) -> Result<Session, ClientError> {
+    let (kind, text) = (new.kind, new.prompt.clone().unwrap_or_default());
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new))? else {
+        panic!("no terminal");
+    };
+    world.client().request(&Request::DeliverStartNotes { session: session.id.clone(), kind, text })?;
+    Ok(session)
+}
+
 #[test]
 fn given_notes_for_agent_that_is_not_installed_when_starting_it_then_it_is_refused_and_no_terminal_starts() {
     // Given
@@ -833,7 +844,7 @@ fn given_notes_for_agent_that_is_not_installed_when_starting_it_then_it_is_refus
     };
 
     // When
-    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
 
     // Then
     assert!(refused.contains("not installed"), "{refused}");
@@ -859,7 +870,7 @@ fn given_notes_for_opencode_when_starting_it_then_it_is_refused_before_a_termina
     };
 
     // When
-    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
 
     // Then
     assert!(refused.contains("cannot tell when it is ready"), "{refused}");
@@ -886,7 +897,7 @@ fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal
     };
 
     // When
-    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
 
     // Then
     assert!(refused.contains("did not appear"), "{refused}");
@@ -912,7 +923,7 @@ fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_termi
     };
 
     // When
-    let refused = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
+    let refused = start_with_notes(&world, new).unwrap_err().to_string();
 
     // Then
     assert!(refused.contains("kept"), "{refused}");
@@ -1002,7 +1013,7 @@ done
     assert!(before.contains("worktree"), "{before}");
     assert!(after.contains("worktree"), "{after}");
     assert!(missing.contains("needs its worktree"), "{missing}");
-    assert!(old.contains("needs its worktree"), "{old}");
+    assert!(old.contains("older killerwhale"), "{old}");
     assert!(cli.contains("worktree"), "{cli}");
     assert!(sibling.contains("worktree"), "{sibling}");
     let screen = world.kw("", &["terminal", "read", &terminal]);
@@ -1077,6 +1088,7 @@ fn given_split_start_requests_when_agent_reports_late_then_notes_arrive_after_re
 tell() { printf '{"hook_event_name":"%s","session_id":"talk-split","prompt":"p"}' "$1" | "$KILLERWHALE_CLI" hook claude >/dev/null; }
 printf '\033[?2004h'
 sleep 0.4
+echo reports
 tell SessionStart
 while read -r line; do echo "heard $line"; done
 "#,
@@ -1094,17 +1106,70 @@ while read -r line; do echo "heard $line"; done
     };
 
     // When
-    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(new)).unwrap() else {
-        panic!("no terminal");
-    };
-    let delivered = world.client().request(&Request::DeliverStartNotes {
-        session: session.id.clone(),
-        kind: AgentKind::Claude,
-        text: "fix it".into(),
-    });
+    let session = start_with_notes(&world, new).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
 
     // Then
-    delivered.unwrap();
+    let shown = world.kw("", &["terminal", "read", session.id.as_str()]);
+    let (reports, note) = (shown.find("reports").unwrap(), shown.find("fix it").unwrap());
+    assert!(reports < note, "{shown}");
+}
+
+fn notes_for(world: &World, kind: AgentKind) -> NewAgent {
+    NewAgent {
+        kind,
+        dir: Some(world.path("app/packages/web")),
+        workspace: None,
+        prompt: Some("fix it".into()),
+        model: None,
+        resume: None,
+        name: None,
+        size: None,
+    }
+}
+
+/// Codex tells nothing by its hooks before the first turn, and writes its title only after the questions of its start.
+#[test]
+fn given_codex_that_only_has_a_title_when_starting_with_notes_then_they_wait_until_it_rests() {
+    // Given
+    let world = World::new();
+    let script = r#"#!/bin/sh
+printf '\033[?2004h\033]0;Starting | app\007'
+sleep 2
+echo begins
+printf '\033]0;Ready | app\007'
+while read -r line; do echo "heard $line"; done
+"#;
+    world.tool("codex", script);
+    world.kw("", &["hooks", "install", "codex"]);
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let session = start_with_notes(&world, notes_for(&world, AgentKind::Codex)).unwrap();
+    world.until_shown(session.id.as_str(), "heard");
+
+    // Then
+    let shown = world.kw("", &["terminal", "read", session.id.as_str()]);
+    let (begins, note) = (shown.find("begins").unwrap(), shown.find("fix it").unwrap());
+    assert!(begins < note, "{shown}");
+}
+
+#[test]
+fn given_agent_that_ends_at_once_when_starting_with_notes_then_its_terminal_stays_with_the_reason() {
+    // Given
+    let world = World::new();
+    world.starts_with_shell("/bin/bash");
+    world.tool("claude", "#!/bin/sh\necho 'settings rejected'\nsleep 2\nexit 1\n");
+    world.kw("app", &["project", "add"]);
+
+    // When
+    let refused = start_with_notes(&world, notes_for(&world, AgentKind::Claude)).unwrap_err().to_string();
+
+    // Then
+    assert!(refused.contains("has ended again"), "{refused}");
+    let state: serde_json::Value = serde_json::from_str(&world.kw("", &["--json", "status"])).unwrap();
+    let terminal = state["sessions"][0]["id"].as_str().unwrap();
+    assert!(world.kw("", &["terminal", "read", terminal]).contains("settings rejected"));
 }
 
 /// Nobody has typed there, but the user has opened it, and not for the notes.
@@ -1137,7 +1202,7 @@ fn given_split_start_requests_when_notes_are_taken_back_before_report_then_deliv
         "claude",
         r#"#!/bin/sh
 printf '\033[?2004h'
-while read -r line; do :; done
+while read -r line; do echo "heard $line"; done
 "#,
     );
     world.kw("app", &["project", "add"]);
@@ -1166,6 +1231,7 @@ while read -r line; do :; done
 
     // Then
     assert!(refused.contains("taken back"), "{refused}");
+    assert!(!world.kw("", &["terminal", "read", session.id.as_str()]).contains("fix it"));
 }
 
 #[test]
@@ -1243,8 +1309,8 @@ fn given_notes_outside_a_workspace_or_empty_when_starting_with_notes_then_refuse
     let empty = NewAgent { dir: Some(world.path("app")), prompt: Some("   ".into()), ..new.clone() };
 
     // When
-    let no_workspace = world.client().request(&Request::StartAgentWithNotes(new)).unwrap_err().to_string();
-    let no_text = world.client().request(&Request::StartAgentWithNotes(empty)).unwrap_err().to_string();
+    let no_workspace = start_with_notes(&world, new).unwrap_err().to_string();
+    let no_text = start_with_notes(&world, empty).unwrap_err().to_string();
 
     // Then
     assert!(no_workspace.contains("not in a workspace"), "{no_workspace}");
@@ -1307,8 +1373,7 @@ User comment: "fix it""#
     };
 
     // When
-    let reply = world.client().request(&Request::StartAgentWithNotes(new)).unwrap();
-    let kw_app::api::Reply::Session(session) = reply else { panic!("unexpected answer: {reply:?}") };
+    let session = start_with_notes(&world, new).unwrap();
 
     // Then
     world.until_shown(session.id.as_str(), "whole note:");

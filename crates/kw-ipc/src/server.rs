@@ -11,8 +11,6 @@ use kw_app::api::{Caller, Failure, FailureKind, PROTOCOL, Reply, Request, Stream
 use kw_app::engine::Engine;
 use kw_app::ports::{Attachment, TerminalEvent, Watched};
 use kw_app::sessions::TerminalInput;
-use kw_core::agent::AgentKind;
-use kw_core::id::SessionId;
 
 use crate::endpoint::is_own;
 use crate::frame::{self, Kind};
@@ -115,8 +113,10 @@ impl Connection {
                 },
                 Request::Subscribe => return self.stream_state(engine),
                 Request::DeliverStartNotes { session, kind, text } => {
-                    return self.deliver_start_notes(engine, session, kind, text);
+                    self.deliver(engine, move |engine, gone| engine.start_notes_delivery(session, kind, text, gone))?;
                 }
+                Request::ReviewAgent { agent, text, unsure, workspace } => self
+                    .deliver(engine, move |engine, gone| engine.review_agent(&agent, &text, unsure, workspace, gone))?,
                 Request::Shutdown { force } => {
                     if let Err(running) = engine.shut(force) {
                         let message = format!("{running} terminals are still running and would end");
@@ -136,24 +136,20 @@ impl Connection {
         Ok(())
     }
 
-    /// Waits for the notes to be delivered, and takes them back when the client leaves first.
-    fn deliver_start_notes(
+    /// Waits for notes to be typed, and takes them back when the client leaves first.
+    fn deliver(
         &mut self,
         engine: &Arc<Engine>,
-        session: SessionId,
-        kind: AgentKind,
-        text: String,
+        notes: impl FnOnce(&Engine, &dyn Fn() -> bool) -> Result<(), Failure> + Send + 'static,
     ) -> io::Result<()> {
         if is_gone(self.input.get_ref()) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         let socket = self.input.get_ref().try_clone()?;
         let worker = engine.clone();
-        let request_session = session.clone();
         let (done, result) = mpsc::channel();
-        std::thread::Builder::new().name("start-notes".into()).spawn(move || {
-            let gone = || is_gone(&socket);
-            let reply = worker.start_notes_delivery(request_session, kind, text, &gone).map(|()| Reply::Done);
+        std::thread::Builder::new().name("notes".into()).spawn(move || {
+            let reply = notes(&worker, &|| is_gone(&socket)).map(|()| Reply::Done);
             let _ = done.send(reply);
         })?;
         let mut cancelled = false;
