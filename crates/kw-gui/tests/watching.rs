@@ -222,6 +222,11 @@ fn given_tab_of_a_subagent_when_typing_and_pasting_then_it_stays_and_can_be_sear
     assert_eq!(copied(&mut desk), before);
 }
 
+/// The answers come from real threads, so each one is waited for before the tab can look again.
+fn look_times(desk: &mut Desk, times: usize) {
+    (0..times).for_each(|_| desk.pass(5_100));
+}
+
 #[rstest]
 #[case::done(Ending::Completed, "It is done.")]
 #[case::failed(Ending::Failed, "It has failed.")]
@@ -286,7 +291,7 @@ fn given_subagent_whose_end_nobody_notes_when_time_passes_then_it_is_not_asked_f
     let mut desk = watching(value, &Record::of([story(1, vec![said("one")])]));
 
     // When
-    desk.pass(60_000);
+    look_times(&mut desk, 10);
 
     // Then
     assert_eq!(desk.daemon.count(|request| matches!(request, Request::ReadSubagent { asks_end: true, .. })), 5);
@@ -304,13 +309,13 @@ fn given_subagent_that_has_ended_when_its_agent_notes_that_late_then_the_tab_sti
     desk.answers(|request| matches!(request, Request::ReadSubagent { .. }).then(|| Ok(Reply::Story(Story::default()))));
     desk.click(MouseButton::Left, SUBAGENT.0, SUBAGENT.1);
     desk.settle();
-    desk.pass(20_000);
+    look_times(&mut desk, 8);
     let before = end(&desk, "a");
 
     // When
     desk.answers(only_failed);
     desk.learns(turned);
-    desk.pass(6_200);
+    look_times(&mut desk, 3);
 
     // Then
     assert_eq!((before, end(&desk, "a")), (Some("It has ended. Nobody has noted how."), Some("It has failed.")));
