@@ -104,7 +104,7 @@ impl Engine {
         }
     }
 
-    /// It is asked for again and again while somebody watches, so nobody looks for new agents first.
+    /// The window asks again and again while somebody watches, and nobody looks for new agents for it.
     pub(super) fn read_subagent(
         &self,
         caller: &Caller,
@@ -112,6 +112,9 @@ impl Engine {
         from: Option<Stop>,
         asks_end: bool,
     ) -> Result<Story, Failure> {
+        if caller.session.is_some() {
+            self.find_agents();
+        }
         if self.speaker(caller) != Address::User {
             return Err(Failure::new(FailureKind::Conflict, "only the user can see what a subagent does"));
         }

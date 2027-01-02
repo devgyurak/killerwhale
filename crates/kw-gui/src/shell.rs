@@ -1118,7 +1118,9 @@ impl Shell {
     /// Only what somebody sees is read, and only some of what they have seen is kept. The rest is read again.
     fn watch_subagents(&mut self, cx: &mut Context<Self>) {
         let layout = self.store.read(cx).layout();
-        let shown = layout.into_iter().flat_map(Layout::groups).filter_map(Group::visible);
+        let hides = |group: &&Group| self.is_zoomed && layout.is_some_and(|layout| layout.focus != group.id);
+        let groups = layout.into_iter().flat_map(Layout::groups).filter(|group| !hides(group));
+        let shown = groups.filter_map(Group::visible);
         let shown: HashSet<_> = shown
             .filter_map(|tab| match &tab.content {
                 Content::Subagent(member) => Some(member.clone()),

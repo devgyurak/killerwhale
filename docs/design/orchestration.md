@@ -106,4 +106,8 @@ The daemon reads it from what the agent writes down by itself, and stores nothin
 - A place in the record is given back with each part, and the next question goes on from there. A file that was replaced or shortened since is told from the start. <!-- sync: crates/kw-core/src/story.rs::Place -->
 - Only whole lines are read, 512 KiB at a time. Of a longer file than 4 MiB the task and the end are shown, and that something is left out. <!-- sync: crates/kw-agents/src/stories.rs::PAGE -->
 - A long answer keeps its beginning and its end. <!-- sync: crates/kw-core/src/story.rs::Entry -->
+- Only a file is read, and neither a pipe nor a link that stands in its place. <!-- sync: crates/kw-agents/src/stories.rs::is_record -->
+- The task is shown however it begins, because another agent has written it.
+- A message of OpenCode is over when it says so, or when a later one of the subagent shows it. Then also a command counts as over that OpenCode was ended in, and what follows is told. <!-- sync: crates/kw-core/src/story.rs::told -->
+- What the agent has noted about an end is looked for in its whole conversation. A note from before the last words of the subagent is about an earlier end, and does not count. <!-- sync: crates/kw-agents/src/stories.rs::noted -->
 - Only the user can ask for it. An agent does not get to read what the subagents of others were told. <!-- sync: crates/kw-app/src/engine/ledger.rs::read_subagent -->

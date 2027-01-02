@@ -271,6 +271,17 @@ impl Teller {
         }
     }
 
+    /// The same for the first record of a file. That is the task, and the agent that has written it may begin it as programs
+    /// begin what they add by themselves.
+    pub fn begin(&self, record: &Value) -> Vec<Entry> {
+        let told = self.read(record);
+        if !told.is_empty() || self.kind != AgentKind::Claude || text(record, "/type") != Some("user") {
+            return told;
+        }
+        let words_of = |content| words(typed(&blocks(content, &["text"]))).map(Entry::Asked);
+        claude_words(record).and_then(|content| words_of(Some(content))).into_iter().collect()
+    }
+
     fn codex(&self, record: &Value) -> Vec<Entry> {
         let Some(payload) = record.get("payload") else { return Vec::new() };
         let call = text(payload, "/call_id");
@@ -283,7 +294,9 @@ impl Teller {
             ("event_msg", "user_message") if !self.is_paginated => one(text(payload, "/message").and_then(asked)),
             ("event_msg", "agent_message") if !self.is_paginated => one(text(payload, "/message").and_then(said)),
             // Its task, and what other agents tell it.
-            ("response_item", "agent_message") => one(asked(&blocks(payload.get("content"), &["text", "input_text"]))),
+            ("response_item", "agent_message") => {
+                one(words(typed(&blocks(payload.get("content"), &["text", "input_text"]))).map(Entry::Asked))
+            }
             ("response_item", "reasoning") if !self.is_paginated => {
                 one(thought(&blocks(payload.get("summary"), &["summary_text", "text"])))
             }
@@ -363,10 +376,19 @@ fn codex_item(item: &Value) -> Vec<Entry> {
 /// With this tool a subagent gives its last words to its agent, and then it is over. What the tool answers comes after that.
 const HAND_BACK: &str = "SubagentHandback";
 
+fn is_set(record: &Value, name: &str) -> bool {
+    record.get(name).and_then(Value::as_bool) == Some(true)
+}
+
+/// The content of a message of the user, unless Claude Code says that it has added it by itself.
+fn claude_words(record: &Value) -> Option<&Value> {
+    let is_own = ["isMeta", "isSynthetic", "isCompactSummary"].iter().any(|name| is_set(record, name));
+    record.pointer("/message/content").filter(|_| !is_own)
+}
+
 fn claude(record: &Value) -> Vec<Entry> {
     let message = &record["message"];
     let content = message.get("content");
-    let is = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
     match text(record, "/type").unwrap_or_default() {
         "system" if text(record, "/subtype") == Some("compact_boundary") => vec![Entry::Summed],
         "user" => {
@@ -379,9 +401,7 @@ fn claude(record: &Value) -> Vec<Entry> {
             let results = parts.into_iter().flatten().filter(|part| part["type"] == "tool_result");
             let results: Vec<_> = results.collect();
             if results.is_empty() {
-                let is_own = is("isMeta") || is("isSynthetic") || is("isCompactSummary");
-                let words = blocks(content.filter(|_| !is_own), &["text"]);
-                return asked(&words).into_iter().collect();
+                return asked(&blocks(claude_words(record), &["text"])).into_iter().collect();
             }
             claude_answers(&results, &record["toolUseResult"])
         }
@@ -391,7 +411,7 @@ fn claude(record: &Value) -> Vec<Entry> {
             asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
         }
         "assistant" => {
-            let has_failed = is("isApiErrorMessage");
+            let has_failed = is_set(record, "isApiErrorMessage");
             let part = |part: &Value| match text(part, "/type").unwrap_or_default() {
                 "text" => text(part, "/text").and_then(said),
                 "thinking" => text(part, "/thinking").and_then(thought),
@@ -503,16 +523,17 @@ pub struct Message {
 }
 
 impl Message {
-    /// What will not change any more, and whether that is all. `is_last` when none follows it yet.
+    /// What will not change any more, and whether that is all. `is_passed` when a later one shows that it is over, also when
+    /// OpenCode was ended before it could note that.
     ///
     /// Something new is only ever added at the end, so that whoever has read some of it knows where to go on.
-    pub fn told(&self, is_last: bool) -> (Vec<Vec<Entry>>, bool) {
+    pub fn told(&self, is_passed: bool) -> (Vec<Vec<Entry>>, bool) {
         let data = &self.data;
-        let is_over = !is_last || self.kind != "assistant" || data.pointer("/time/completed").is_some();
+        let is_over = is_passed || self.kind != "assistant" || data.pointer("/time/completed").is_some();
         let mut told = Vec::new();
         for (at, part) in self.parts.iter().enumerate() {
             let is_settled = is_over || at + 1 < self.parts.len();
-            let (steps, is_whole) = opencode_part(&self.kind, part, is_settled);
+            let (steps, is_whole) = opencode_part(&self.kind, part, is_settled, is_over);
             told.extend(steps);
             if !is_whole {
                 return (told, false);
@@ -549,8 +570,9 @@ impl Message {
     }
 }
 
-/// The steps of a part that are known, and whether there will be no others.
-fn opencode_part(kind: &str, part: &Value, is_settled: bool) -> (Vec<Vec<Entry>>, bool) {
+/// The steps of a part that are known, and whether there will be no others. `is_settled` when another part follows, and
+/// `is_over` when the whole message is over. Only the second ends a call, because several can run at once.
+fn opencode_part(kind: &str, part: &Value, is_settled: bool, is_over: bool) -> (Vec<Vec<Entry>>, bool) {
     let words = text(part, "/text").unwrap_or_default();
     let one = |entry: Option<Entry>| (entry.into_iter().map(|entry| vec![entry]).collect(), true);
     match text(part, "/type").unwrap_or_default() {
@@ -566,13 +588,13 @@ fn opencode_part(kind: &str, part: &Value, is_settled: bool) -> (Vec<Vec<Entry>>
             let is_done = matches!(status, "completed" | "error");
             if !is_done && status != "running" {
                 // A message that is over starts nothing any more.
-                return (Vec::new(), is_settled && status != "streaming" && status != "pending");
+                return (Vec::new(), is_over || is_settled && status != "streaming" && status != "pending");
             }
             let id = text(part, "/callID").or_else(|| text(part, "/id"));
             let name = text(part, "/name").or_else(|| text(part, "/tool")).unwrap_or("tool");
             let call = vec![called(id, name, &state["input"])];
             if !is_done {
-                return (vec![call], false);
+                return (vec![call], is_over);
             }
             (vec![call, opencode_answer(id, state, status == "error")], true)
         }
@@ -908,6 +930,26 @@ mod tests {
             "content": [{"type": "text", "text": "a.rs"}]}})
     }
 
+    #[rstest]
+    #[case::tag_of_a_program("<system-reminder>\nFind it", json!({}), &[asked("<system-reminder>\nFind it")])]
+    #[case::added_by_the_program("Find it", json!({"isMeta": true}), &[])]
+    fn given_first_record_of_a_subagent_when_reading_then_its_task_is_told_however_it_begins(
+        #[case] words: &str,
+        #[case] more: Value,
+        #[case] expected: &[Entry],
+    ) {
+        // Given
+        let mut record = json!({"type": "user", "message": {"content": words}});
+        record.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let teller = Teller::new(AgentKind::Claude, Some(&record));
+
+        // When
+        let told = teller.begin(&record);
+
+        // Then
+        assert_eq!(told, expected);
+    }
+
     /// Whoever has read some steps goes on after them, so none may change or come before another one later.
     #[test]
     fn given_message_of_opencode_that_grows_when_reading_it_again_then_steps_are_only_added() {
@@ -923,7 +965,7 @@ mod tests {
         ];
 
         // When
-        let told = grows.map(|(data, parts)| of_assistant(data, &parts).told(true));
+        let told = grows.map(|(data, parts)| of_assistant(data, &parts).told(false));
 
         // Then
         let (words, call) = (vec![said("I look.")], vec![command("s1", "rg it")]);
@@ -936,6 +978,25 @@ mod tests {
             (all, true),
         ];
         assert_eq!(told, expected);
+    }
+
+    #[rstest]
+    #[case::running("running", vec![vec![command("s1", "rg it")], vec![said("On.")]])]
+    #[case::pending("pending", vec![vec![said("On.")]])]
+    fn given_call_that_was_cut_off_when_its_message_is_over_then_what_comes_after_it_is_told(
+        #[case] status: &str,
+        #[case] expected: Vec<Vec<Entry>>,
+    ) {
+        // Given
+        let parts = [shell(status), json!({"type": "text", "text": "On."})];
+        let message = of_assistant(json!({"time": {}}), &parts);
+
+        // When
+        let (waiting, passed) = (message.told(false), message.told(true));
+
+        // Then
+        assert!(!waiting.1);
+        assert_eq!(passed, (expected, true));
     }
 
     #[rstest]

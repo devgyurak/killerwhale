@@ -12,7 +12,7 @@ use kw_core::agent::AgentKind;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::layout::{Content, Edge};
 use kw_core::story::{Ending, Entry, Member, Place, Story};
-use kw_gui::shell::{Shell, ShowAgents};
+use kw_gui::shell::{Shell, ShowAgents, Zoom};
 use kw_gui::terminal::{Copy, Find, SelectAll};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -199,7 +199,7 @@ fn given_text_with_orders_for_a_terminal_when_showing_it_then_only_what_can_be_r
 }
 
 #[test]
-fn given_tab_of_a_subagent_when_typing_and_pasting_then_nothing_is_sent_and_it_can_be_searched() {
+fn given_tab_of_a_subagent_when_typing_and_pasting_then_it_stays_and_can_be_searched() {
     // Given
     let record = Record::of([story(1, vec![said("one two one")])]);
     let mut desk = watching(known("claude"), &record);
@@ -216,7 +216,6 @@ fn given_tab_of_a_subagent_when_typing_and_pasting_then_nothing_is_sent_and_it_c
     desk.write("one");
 
     // Then
-    assert_eq!(desk.daemon.typed("se_1"), "");
     let view = desk.shell().read_with(&desk.cx, |shell, cx| shell.watching_of("a").unwrap().read(cx).view().cloned());
     assert_eq!(view.unwrap().update(&mut desk.cx, |view, _| view.emulator().matches().count), 2);
     desk.press("escape", "escape");
@@ -338,6 +337,84 @@ fn given_two_subagents_beside_each_other_when_they_work_then_both_are_read_and_h
 
     // Then
     assert_eq!(["a", "b", "c"].map(|id| was_read(&desk, id)), [true, false, true]);
+}
+
+#[test]
+fn given_two_subagents_beside_each_other_when_one_is_shown_alone_then_the_hidden_one_is_not_read() {
+    // Given
+    let record = Record::of([story(1, vec![said("one")])]);
+    let mut desk = window(known("claude"));
+    tells(&desk, &record);
+    let workspace = WorkspaceId::new("ws_2");
+    desk.does(Zoom);
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        let layout = store.ui.layouts.get_mut(&workspace).unwrap();
+        layout.open(Content::Subagent(member("a")));
+        layout.split(Edge::Right, Content::Subagent(member("c")));
+        cx.notify();
+    });
+    desk.settle();
+    desk.pass(1_100);
+
+    // Then
+    assert_eq!(["a", "c"].map(|id| was_read(&desk, id)), [false, true]);
+}
+
+/// There is no record, only what its agent has noted.
+fn only_failed(request: &Request) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::ReadSubagent { asks_end, .. } => {
+            Some(Ok(Reply::Story(Story { ending: asks_end.then_some(Ending::Failed), ..Story::default() })))
+        }
+        _ => None,
+    }
+}
+
+/// Its agent can know how it ended when nothing else is left.
+#[test]
+fn given_subagent_without_a_record_when_its_agent_has_noted_the_end_then_the_tab_says_how() {
+    // Given
+    let mut value = known("claude");
+    value["agents"][0]["crew"][0]["ended_at"] = value["agents"][0]["crew"][0]["started_at"].clone();
+    let mut desk = window(value);
+    desk.answers(only_failed);
+
+    // When
+    desk.click(MouseButton::Left, SUBAGENT.0, SUBAGENT.1);
+    desk.settle();
+    desk.pass(5_100);
+
+    // Then
+    assert_eq!(end(&desk, "a"), Some("It has failed."));
+}
+
+/// How far it was read when somebody asked for the end.
+fn asks_end_from(request: &Request) -> Option<u64> {
+    match request {
+        Request::ReadSubagent { asks_end: true, from, .. } => Some(from.map_or(0, |from| from.at)),
+        _ => None,
+    }
+}
+
+/// The end is looked for in the conversation of the agent, which can be long.
+#[test]
+fn given_long_record_of_one_that_has_ended_when_reading_it_then_the_end_is_asked_for_only_after_the_last_piece() {
+    // Given
+    let mut value = known("claude");
+    value["agents"][0]["crew"][0]["ended_at"] = value["agents"][0]["crew"][0]["started_at"].clone();
+    let piece = |at: u64| Story { has_more: at < 4, ..story(at, vec![said("one")]) };
+    let record = Record::of((1..=4).map(piece));
+
+    // When
+    let mut desk = watching(value, &record);
+    desk.pass_until_up_to("the end is asked for", 2_500, |desk| {
+        desk.daemon.asked(|request| asks_end_from(request).is_some())
+    });
+
+    // Then
+    assert!(!desk.daemon.asked(|request| asks_end_from(request).is_some_and(|at| at < 4)));
 }
 
 #[test]

@@ -24,8 +24,6 @@ const RECENT: u64 = 4 << 20;
 const HEAD: u64 = 64 << 10;
 /// Before the place where somebody has stopped. Source: Orca, `transcript-watching`.
 const MARK: u64 = 64;
-/// The end of a conversation in which its agent notes how a subagent ended.
-const NOTES: u64 = 8 << 20;
 const MESSAGES: u32 = 40;
 const RECENT_MESSAGES: u32 = 200;
 
@@ -122,6 +120,11 @@ fn next_line(file: &mut File, at: u64) -> std::io::Result<u64> {
     Ok(if is_there { at + length } else { at })
 }
 
+/// Nothing else than a file: what is written down cannot be a pipe that nobody writes to, or a link to another place.
+fn is_record(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|about| about.is_file())
+}
+
 fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Result<Story> {
     let mut file = File::open(path)?;
     let about = file.metadata()?;
@@ -142,22 +145,28 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
         None => {
             story.is_anew = from.is_some();
             let recent = about.len().saturating_sub(RECENT);
-            if recent == 0 {
+            let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
+            let (mut task, mut is_first) = (None, true);
+            let after = records(&mut file, 0, HEAD, &mut |record| {
+                let told = if is_first { teller.begin(&record) } else { teller.read(&record) };
+                is_first = false;
+                task = told.into_iter().find(|entry| matches!(entry, Entry::Asked(_)));
+                task.is_none()
+            })?;
+            // A task in what is shown anyway would be there twice.
+            if start < after {
                 0
             } else {
-                let mut task = None;
-                records(&mut file, 0, HEAD, &mut |record| {
-                    task = teller.read(&record).into_iter().find(|entry| matches!(entry, Entry::Asked(_)));
-                    task.is_none()
-                })?;
                 story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
-                next_line(&mut file, recent)?
+                start
             }
         }
     };
     let entries = &mut story.entries;
+    let mut is_first = start == 0;
     let at = records(&mut file, start, PAGE, &mut |record| {
-        entries.extend(teller.read(&record));
+        entries.extend(if is_first { teller.begin(&record) } else { teller.read(&record) });
+        is_first = false;
         true
     })?;
     story.has_more = at - start >= PAGE;
@@ -165,21 +174,47 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     Ok(story)
 }
 
-/// How the agent has noted that it ended. Later words count more, because it can go on after an end.
-fn noted(folders: &Folders<'_>, member: &Member) -> std::io::Result<Option<Ending>> {
+/// When it was written down. All of them are in the same form and time zone, so they can be compared as texts.
+fn time_of(record: &Value) -> Option<&str> {
+    record.get("timestamp").and_then(Value::as_str)
+}
+
+/// When the last record of this file was written down.
+fn last_time(path: &Path) -> std::io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let recent = file.metadata()?.len().saturating_sub(LONGEST_LINE);
+    let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
+    let mut last = None;
+    records(&mut file, start, LONGEST_LINE, &mut |record| {
+        last = time_of(&record).map(str::to_owned).or(last.take());
+        true
+    })?;
+    Ok(last)
+}
+
+/// How the agent has noted that it ended. Later words count more, because it can go on after an end. `own` is what the
+/// subagent has written down itself: when that went on after the note, the note is about an earlier end.
+fn noted(folders: &Folders<'_>, member: &Member, own: Option<&Path>) -> std::io::Result<Option<Ending>> {
     let conversation = member.conversation.as_deref().filter(|id| member.kind == AgentKind::Claude && is_name(id));
     let Some(path) = conversation.and_then(|id| folders.files(member.kind, id).into_iter().next()) else {
         return Ok(None);
     };
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    let start = if length > NOTES { next_line(&mut file, length - NOTES)? } else { 0 };
-    let mut ending = None;
-    records(&mut file, start, NOTES, &mut |record| {
-        ending = verdict(&record, &member.id).or(ending);
-        true
-    })?;
-    Ok(ending)
+    let last = own.map(last_time).transpose()?.flatten();
+    let is_late = |record: &Value| match (time_of(record), &last) {
+        (Some(noted), Some(last)) => noted >= last.as_str(),
+        _ => true,
+    };
+    let finder = memchr::memmem::Finder::new(&member.id);
+    let (mut lines, mut line, mut ending) = (BufReader::new(File::open(path)?), Vec::new(), None);
+    // The note can be anywhere in a conversation that went on for long, and only lines with its id are worth reading.
+    loop {
+        line.clear();
+        if (&mut lines).take(LONGEST_LINE).read_until(b'\n', &mut line)? == 0 {
+            return Ok(ending);
+        }
+        let record = finder.find(&line).and_then(|_| serde_json::from_slice::<Value>(&line).ok());
+        ending = record.and_then(|record| verdict(&record, &member.id).filter(|_| is_late(&record))).or(ending);
+    }
 }
 
 struct Kept {
@@ -199,6 +234,8 @@ struct Questions {
     recent: &'static str,
     /// Where the first one of the user is.
     task: &'static str,
+    /// Where the last one is that shows that what the subagent wrote before is over. What the user says can wait for that.
+    turn: &'static str,
 }
 
 // Nobody writes as much as two million letters into one message, and pictures are not shown.
@@ -210,6 +247,7 @@ const NEW: Questions = Questions {
     ),
     recent: "SELECT seq FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
     task: "SELECT min(seq) FROM session_message WHERE session_id = ?1 AND type = 'user'",
+    turn: "SELECT max(seq) FROM session_message WHERE session_id = ?1 AND type IN ('assistant', 'idle')",
 };
 const OLD: Questions = Questions {
     messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(data) <= 2097152, data, '{}') \
@@ -217,6 +255,7 @@ const OLD: Questions = Questions {
     parts: Some("SELECT iif(length(data) <= 2097152, data, '{}') FROM part WHERE message_id = ?1 ORDER BY id"),
     recent: "SELECT rowid FROM message WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
     task: "SELECT min(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
+    turn: "SELECT max(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'assistant'",
 };
 
 fn kept(row: &Row<'_>) -> rusqlite::Result<Kept> {
@@ -279,14 +318,16 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
             start = recent;
             let task: Option<i64> = database.query_row(questions.task, [id], |row| row.get(0))?;
             let task = task.map(|task| messages(&database, &questions, id, task, 1)).transpose()?.unwrap_or_default();
-            let task = task.iter().flat_map(|task| task.message.told(false).0).flatten();
+            let task = task.iter().flat_map(|task| task.message.told(true).0).flatten();
             story.entries.extend(task.take(1).chain([Entry::LeftOut]));
         }
         page = messages(&database, &questions, id, start, MESSAGES + 1)?;
     }
-    let mut place = None;
+    let turn: Option<i64> = database.query_row(questions.turn, [id], |row| row.get(0))?;
+    let (mut place, mut is_whole) = (None, true);
     for (at, one) in page.iter().take(MESSAGES as usize).enumerate() {
-        let (steps, is_whole) = one.message.told(at + 1 == page.len());
+        let steps;
+        (steps, is_whole) = one.message.told(turn.is_some_and(|turn| one.at < turn));
         let before = if at == 0 { told } else { 0 };
         place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len().max(before) as u64 });
         story.entries.extend(steps.into_iter().skip(before).flatten());
@@ -294,7 +335,8 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
             break;
         }
     }
-    story.has_more = page.len() > MESSAGES as usize;
+    // Behind one that still grows nothing is told, so whoever comes back at once would get the same again.
+    story.has_more = page.len() > MESSAGES as usize && (is_whole || place != from);
     story.place = place;
     Ok(Some(story))
 }
@@ -320,10 +362,11 @@ pub(crate) fn read(
         }
         return Ok(Story::default());
     }
-    let Some(path) = file_of(folders, member) else { return Ok(Story::default()) };
-    let mut story = read_file(&path, member.kind, from).map_err(|e| unread(&e))?;
+    let path = file_of(folders, member).filter(|path| is_record(path));
+    let story = path.as_deref().map(|path| read_file(path, member.kind, from)).transpose();
+    let mut story = story.map_err(|e| unread(&e))?.unwrap_or_default();
     if asks_end {
-        story.ending = noted(folders, member).map_err(|e| unread(&e))?;
+        story.ending = noted(folders, member, path.as_deref()).map_err(|e| unread(&e))?;
     }
     Ok(story)
 }
@@ -535,6 +578,82 @@ mod tests {
         assert_eq!((usual.ending, asking.ending), (None, Some(Ending::Stopped)));
     }
 
+    fn at(time: &str, line: &str) -> String {
+        line.replacen('{', &format!("{{\"timestamp\":\"2027-01-02T10:00:{time}.000Z\","), 1)
+    }
+
+    const DONE: &str = "{\"toolUseResult\":{\"agentId\":\"a1\",\"status\":\"completed\"}}\n";
+
+    #[rstest]
+    #[case::after_all_it_did("09", Some(Ending::Completed))]
+    #[case::before_it_went_on("05", None)]
+    fn given_note_about_an_end_when_the_subagent_went_on_after_it_then_it_does_not_count(
+        #[case] noted: &str,
+        #[case] expected: Option<Ending>,
+    ) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &(at("01", &asked("find it")) + &at("07", &said("more"))));
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &at(noted, DONE));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, expected);
+    }
+
+    #[test]
+    fn given_subagent_without_a_record_when_its_agent_noted_its_end_long_ago_then_that_is_found() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let later = said(&"x".repeat(1_000_000)).repeat(9);
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &(DONE.to_owned() + &later));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!((story.place, story.ending), (None, Some(Ending::Completed)));
+    }
+
+    /// Reading a pipe would wait for somebody who writes, and a link could lead to anything.
+    #[rstest]
+    #[case::pipe("mkfifo", &[])]
+    #[case::link("ln", &["-s", "other"])]
+    fn given_something_else_than_a_file_when_reading_then_nothing_is_found(
+        #[case] program: &str,
+        #[case] words: &[&str],
+    ) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), ".claude/projects/-w-app/talk-1/subagents/other", TALK);
+        let made = std::process::Command::new(program).args(words).arg(home.path().join(CHILD)).status().unwrap();
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert!(made.success());
+        assert_eq!(story, Story::default());
+    }
+
+    #[test]
+    fn given_long_first_line_when_the_recent_part_begins_in_it_then_the_task_is_told_once() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let first = json!({"type": "session_meta", "x": "x".repeat(20_000)}).to_string() + "\n";
+        let rest = (4 << 20) - 5_000;
+        write(home.path(), CHILD, &(first + &asked("find it") + &said(&"y".repeat(rest / 4)).repeat(4)));
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries[0], Entry::Asked("find it".into()));
+        assert!(!story.entries[1..].iter().any(|entry| matches!(entry, Entry::Asked(_) | Entry::LeftOut)));
+    }
+
     /// As OpenCode writes it today.
     fn database(home: &Path) -> Connection {
         let path = write(home, ".local/share/opencode/opencode.db", "");
@@ -601,6 +720,58 @@ mod tests {
         assert_eq!(words(&first)[..3], ["asked 1", "LeftOut", "asked 100"]);
         assert_eq!((words(&first).len(), first.has_more), (42, true));
         assert_eq!(words(&second)[0], "asked 140");
+    }
+
+    /// OpenCode was ended while a command ran, and the session went on later.
+    #[test]
+    fn given_call_that_was_cut_off_when_many_messages_follow_then_all_of_them_are_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        add(&database, 2, "assistant", &json!({"time": {"created": 1}}));
+        add_part(
+            &database,
+            2,
+            0,
+            &json!({"type": "tool", "id": "s1", "state": {"status": "running", "input": {"command": "rg"}}}),
+        );
+        (3..60).for_each(|seq| add(&database, seq, "user", &json!({"text": format!("more {seq}")})));
+
+        // When
+        let waiting = read_session(home.path(), None);
+        let still = read_session(home.path(), waiting.place);
+        add(&database, 60, "idle", &json!({"outcome": "succeeded"}));
+        let on = read_session(home.path(), still.place);
+        let last = read_session(home.path(), on.place);
+
+        // Then
+        assert_eq!((waiting.entries.len(), still.entries.len(), still.has_more), (2, 0, false));
+        assert_eq!((on.has_more, last.has_more), (true, false));
+        assert_eq!(last.entries.last(), Some(&Entry::Over(Ending::Completed)));
+    }
+
+    /// What the user says meanwhile waits for it.
+    #[test]
+    fn given_message_that_still_grows_when_the_user_has_said_more_then_it_is_told_to_its_end() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        add(&database, 2, "assistant", &json!({"time": {}, "content": [{"type": "text", "text": "I lo"}]}));
+        add(&database, 3, "user", &json!({"text": "and that"}));
+
+        // When
+        let first = read_session(home.path(), None);
+        let whole = json!({"time": {"completed": 2}, "content": [{"type": "text", "text": "I look."}]});
+        add(&database, 2, "assistant", &whole);
+        let second = read_session(home.path(), first.place);
+
+        // Then
+        assert_eq!(
+            (words(&first), words(&second)),
+            (vec!["asked find it".into()], vec!["said I look.".into(), "asked and that".into()])
+        );
     }
 
     #[test]

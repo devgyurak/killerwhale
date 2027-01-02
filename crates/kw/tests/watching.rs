@@ -5,6 +5,7 @@
 mod support;
 
 use kw_app::api::{Caller, Reply, Request};
+use kw_core::agent::Agent;
 use kw_core::id::{AgentId, SessionId};
 use kw_core::story::{Entry, Member, Place, Story};
 use kw_ipc::{Client, Endpoint};
@@ -32,8 +33,9 @@ fn read(client: &mut Client, member: &Member, from: Option<Place>) -> Result<Sto
 /// The only subagent, as the window knows it.
 fn member(world: &World) -> Member {
     let Ok(Reply::State(state)) = world.client().request(&Request::State) else { panic!("no state") };
-    let agent = state.agents.iter().find(|agent| !agent.crew.members().is_empty()).unwrap();
-    let subagent = &agent.crew.members()[0];
+    // Agents of whoever runs the tests may have subagents, too.
+    let of = |agent: &Agent| agent.crew.members().iter().find(|member| member.id == "a1").cloned();
+    let (agent, subagent) = state.agents.iter().find_map(|agent| Some((agent, of(agent)?))).unwrap();
     let (agent, kind) = (agent.id.clone(), agent.kind);
     Member { agent, kind, conversation: subagent.conversation.clone(), id: subagent.id.clone() }
 }

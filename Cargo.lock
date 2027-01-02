@@ -3766,6 +3766,7 @@ dependencies = [
  "indexmap",
  "kw-app",
  "kw-core",
+ "memchr",
  "rstest",
  "rusqlite",
  "rustix",

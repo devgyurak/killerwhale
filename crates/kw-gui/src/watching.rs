@@ -251,6 +251,10 @@ pub struct Watching {
     ending: Option<Ending>,
     tries: u8,
     has_looked: bool,
+    /// Nothing more was to be read the last time.
+    is_read: bool,
+    /// Something of it is in the view.
+    has_shown: bool,
     trouble: Option<String>,
     focus: FocusHandle,
     /// Only while somebody sees it.
@@ -296,6 +300,8 @@ impl Watching {
             ending: None,
             tries: 0,
             has_looked: false,
+            is_read: false,
+            has_shown: false,
             trouble,
             focus: cx.focus_handle(),
             reading: None,
@@ -343,7 +349,7 @@ impl Watching {
     }
 
     fn ask(&self, cx: &App) -> (bool, Task<Result<Reply, kw_app::api::Failure>>) {
-        let asks_end = self.place.is_some() && self.ending.is_none() && self.tries < TRIES && !self.is_alive(cx);
+        let asks_end = self.is_read && self.ending.is_none() && self.tries < TRIES && !self.is_alive(cx);
         let request = Request::ReadSubagent { member: self.member.clone(), from: self.place, asks_end };
         (asks_end, self.store.read(cx).request(request, cx))
     }
@@ -364,17 +370,20 @@ impl Watching {
         if is_alive {
             self.tries = 0;
         }
+        self.is_read = !story.has_more;
         // It was there before, and what it said stays. Something else has to be there for it to be replaced.
         if story.place.is_none() {
-            return if is_alive { PULSE } else { REST };
+            return self.rest(asks_end, story.ending, is_alive);
         }
         let mut shown = if story.is_anew { self.script.begins_anew() } else { String::new() };
-        if (self.place.is_none() || story.is_anew) && !self.member.keeps_answers() {
+        self.has_shown &= !story.is_anew;
+        if !self.has_shown && !story.entries.is_empty() && !self.member.keeps_answers() {
             let note =
                 t!("{agent} writes down what it does, but not what comes back.", agent = self.member.kind.label());
             self.script.part(&mut shown);
             Script::line(&mut shown, DIM, &note);
         }
+        self.has_shown |= !story.entries.is_empty();
         shown.push_str(&self.script.draw(&story.entries));
         if let Some(view) = self.view.as_ref().filter(|_| !shown.is_empty()) {
             view.update(cx, |view, cx| view.feed(shown.as_bytes(), cx));
@@ -391,9 +400,14 @@ impl Watching {
         if story.has_more {
             return BREATH;
         }
+        self.rest(asks_end, story.ending, is_alive)
+    }
+
+    /// Takes what its agent has noted about the end. Returns how long to wait.
+    fn rest(&mut self, asks_end: bool, noted: Option<Ending>, is_alive: bool) -> Duration {
         if asks_end {
             self.tries += 1;
-            self.ending = self.ending.or(story.ending);
+            self.ending = self.ending.or(noted);
         }
         if is_alive || (self.ending.is_none() && self.tries < TRIES) { PULSE } else { REST }
     }
@@ -434,8 +448,8 @@ impl Watching {
 impl Render for Watching {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let waits = match (&self.view, self.place) {
-            (Some(_), Some(_)) => None,
+        let waits = match &self.view {
+            Some(_) if self.has_shown => None,
             _ if !self.has_looked => Some(""),
             _ if self.is_alive(cx) => Some(t!("It has not written down anything yet.")),
             _ => Some(t!("Nothing that it has written down was found.")),
