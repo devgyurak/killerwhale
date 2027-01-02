@@ -918,6 +918,14 @@ impl Engine {
             self.find_agents();
             let verified = self.sessions.agents().verified();
             let agents = self.sessions.agents().all();
+            // Looked at after the agents, so they are those of this run and not of one that the user has started since.
+            let now = self.sessions.get(&session.id).ok().filter(Session::is_running);
+            if now.as_ref().is_some_and(|now| now.started_at != session.started_at) {
+                return Err(with_session(Failure::new(
+                    FailureKind::Conflict,
+                    format!("the terminal of {} was started again, so the notes were kept", kind.label()),
+                )));
+            }
             let was_in_session =
                 |agent: &Agent| agent.session.as_ref() == Some(&session.id) && agent.started_at >= session.started_at;
             let in_session = |agent: &Agent| agent.is_alive() && was_in_session(agent);
@@ -977,8 +985,7 @@ impl Engine {
                     format!("{} started as another agent, so the notes were kept", kind.label()),
                 )));
             }
-            let running = self.sessions.get(&session.id).is_ok_and(|now| now.is_running());
-            if !running {
+            if now.is_none() {
                 return Err(with_session(Failure::new(
                     FailureKind::Unavailable,
                     format!("{} did not start in its terminal, so the notes were kept", kind.label()),
@@ -1011,7 +1018,7 @@ impl Engine {
                         format!("{} did not appear in that terminal, so the notes were kept", kind.label()),
                     )));
                 }
-                match self.sessions.close_terminal_untouched(&session.id) {
+                match self.sessions.close_terminal_untouched(&session.id, session.started_at) {
                     Ok(()) => {
                         return Err(Failure::new(
                             FailureKind::Unavailable,

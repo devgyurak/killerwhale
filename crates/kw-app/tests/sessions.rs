@@ -1235,7 +1235,7 @@ fn given_shell_with_typed_text_when_closing_it_untouched_then_it_is_refused() {
     s.sessions.write(&session.id, b"mine").unwrap();
 
     // When
-    let refused = s.sessions.close_terminal_untouched(&session.id).unwrap_err();
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
 
     // Then
     assert_eq!(refused.kind, FailureKind::Conflict);
@@ -1253,9 +1253,45 @@ fn given_idle_shell_when_something_begins_at_the_last_moment_then_it_is_not_ende
     *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || front.store(102, Ordering::SeqCst)));
 
     // When
-    let refused = s.sessions.close_terminal_untouched(&session.id).unwrap_err();
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
 
     // Then
     assert_eq!(refused.kind, FailureKind::Conflict);
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}
+
+/// Whoever wants the first run to end does not know of the second.
+#[test]
+fn given_shell_that_was_started_again_when_closing_the_first_run_untouched_then_the_second_goes_on() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let first = s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(0), screen: None });
+    s.clock.0.fetch_add(1_000, Ordering::SeqCst);
+    s.sessions.restart(&first.id, "/w/app".into(), None, None, None).unwrap();
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&first.id, first.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+    assert!(s.sessions.get(&first.id).unwrap().is_running());
+}
+
+#[test]
+fn given_shell_that_ended_by_itself_when_closing_it_untouched_then_it_stays_with_its_last_output() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    send_terminal_notice(&s, TerminalNotice::Exited { code: Some(1), screen: None });
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id, session.started_at).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert!(s.sessions.get(&session.id).is_ok());
 }

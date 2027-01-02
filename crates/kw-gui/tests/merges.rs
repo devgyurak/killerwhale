@@ -171,7 +171,9 @@ fn compares(request: &Request) -> Option<Result<Reply, Failure>> {
             let before = Content::Text("export const next = \"/\";\n".into());
             Some(Ok(Reply::Versions(Box::new(Versions { before, after }))))
         }
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
         _ => answer(request),
     }
 }

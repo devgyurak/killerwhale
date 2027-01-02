@@ -13,7 +13,8 @@ use support::shot;
 
 fn known(request: &Request) -> Option<Result<Reply, Failure>> {
     let kinds = [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok];
-    matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(kinds.to_vec())))
+    matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+        .then(|| Ok(Reply::Installed(kinds.to_vec())))
 }
 
 const CUT_OFF: &str = "Claude Code works, and its turn would be cut off";

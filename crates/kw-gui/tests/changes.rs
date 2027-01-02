@@ -472,7 +472,9 @@ fn given_note_when_starting_an_agent_for_it_then_it_is_told_and_the_note_is_gone
 
 fn starting(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude]))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
         Request::StartAgent(_) | Request::StartAgentForNotes(_) => Some(Ok(Reply::Session(new.clone()))),
         Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
         _ => None,

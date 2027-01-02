@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use kw_core::agent::{Agent, may_be_asking};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::path::CanonicalPath;
-use kw_core::project::Workspace;
+use kw_core::project::{Millis, Workspace};
 use kw_core::removal::{Known, Working};
 use kw_core::session::{
     Draft, GridSize, Session, SessionState, clears_line, is_bystander, is_ctrl_c, is_helper, is_interrupt, is_ours,
@@ -922,13 +922,14 @@ impl Sessions {
     }
 
     /// Ends a terminal only when its shell is idle and nobody has typed in it, for automatic launch cleanup. The input
-    /// guard is held through the final check and termination so typing started meanwhile is not cut off.
-    pub fn close_terminal_untouched(&self, id: &SessionId) -> Result<(), Failure> {
+    /// guard is held through the final check and termination so typing started meanwhile is not cut off. One that has
+    /// ended by itself stays with its last output, and so does one that was started again since `started_at`.
+    pub fn close_terminal_untouched(&self, id: &SessionId, started_at: Millis) -> Result<(), Failure> {
         let (terminal, typed) = {
             let table = self.table();
-            let Some(live) = table.live.get(id) else {
-                drop(table);
-                return self.close_terminal(id, false);
+            let is_same = table.records.get(id).is_some_and(|session| session.started_at == started_at);
+            let Some(live) = table.live.get(id).filter(|_| is_same) else {
+                return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has ended by itself")));
             };
             let typed = live.typed > 0 || table.drafts.get(id).is_some_and(|draft| !draft.is_empty());
             (live.terminal.clone(), typed)

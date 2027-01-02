@@ -217,11 +217,11 @@ fn kitty_key(typed: &[u8]) -> Option<(u32, u32)> {
     Some((code, (modifier.saturating_sub(1) & !LOCKS) + 1))
 }
 
-/// A key that clears the input line: Enter, Ctrl-U or Ctrl-C, also in the kitty keyboard encoding.
+/// A key that clears the input line: Enter, that of the number pad, Ctrl-U or Ctrl-C, also in the kitty keyboard encoding.
 pub fn clears_line(typed: &[u8]) -> bool {
     matches!(typed, b"\r" | b"\x03" | b"\x15")
         || is_ctrl_c(typed)
-        || matches!(kitty_key(typed), Some((13, 1) | (117, 5)))
+        || matches!(kitty_key(typed), Some((13 | 57414, 1) | (117, 5)))
 }
 
 /// Length of the escape sequence at the beginning of `typed`: keys, reports of the mouse, answers to questions of the
@@ -563,6 +563,7 @@ mod tests {
     #[case::escape_after_text("fix|\x1b", true)]
     #[case::cleared("fix|\x15", false)]
     #[case::submitted_with_caps_lock("fix|\x1b[13;65u", false)]
+    #[case::submitted_with_the_number_pad("fix|\x1b[57414;129u", false)]
     #[case::cleared_with_num_lock("fix|\x1b[117;133u", false)]
     #[case::enter_let_go_after_the_next_letter("\x1b[13;1:1uf\x1b[13;1:3u", true)]
     #[case::new_line_with_shift_and_caps_lock("fix|\x1b[13;66u", true)]

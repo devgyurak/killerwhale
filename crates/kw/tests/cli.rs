@@ -1241,6 +1241,47 @@ while read -r line; do echo "heard $line"; done
     assert!(!world.kw("", &["terminal", "read", session.id.as_str()]).contains("fix it"));
 }
 
+/// Ends what runs in a terminal, and starts it again as soon as that has ended.
+fn start_again(world: &World, session: &SessionId) {
+    world.client().request(&Request::StopSession { session: session.clone() }).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while world.client().request(&Request::RestartSession { session: session.clone(), size: None }).is_err() {
+        assert!(Instant::now() < until, "it does not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The agent has not reported anything yet, as at a question when it runs for the first time.
+#[test]
+fn given_notes_that_wait_when_the_user_starts_the_terminal_again_then_it_is_neither_ended_nor_told() {
+    // Given
+    let world = World::new();
+    world.tool(
+        "claude",
+        "#!/bin/sh\nprintf '\\033[?2004h'\necho started\nwhile read -r line; do echo \"heard $line\"; done\n",
+    );
+    world.kw("app", &["project", "add"]);
+    let notes = notes_for(&world, AgentKind::Claude);
+    let Reply::Session(session) = world.client().request(&Request::StartAgentForNotes(notes)).unwrap() else {
+        panic!("no terminal");
+    };
+    let mut waiting = world.client();
+    let request =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+    let delivering = std::thread::spawn(move || waiting.request(&request));
+    world.until_shown(session.id.as_str(), "started");
+
+    // When
+    start_again(&world, &session.id);
+    let refused = delivering.join().unwrap().unwrap_err().to_string();
+
+    // Then
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    assert!(refused.contains("the notes were kept"), "{refused}");
+    assert!(state.sessions.iter().any(|own| own.id == session.id && own.is_running()));
+    assert!(!world.kw("", &["terminal", "read", session.id.as_str()]).contains("fix it"));
+}
+
 #[test]
 fn given_delivery_client_gone_before_agent_reports_when_notes_wait_then_they_are_taken_back_and_can_send_later() {
     // Given
@@ -1316,7 +1357,7 @@ fn waiting_alone(world: &World, request: &Request) -> UnixStream {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let mut socket = asked(world, request);
-        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
         if socket.read(&mut [0; 1]).is_err() {
             return socket;
         }

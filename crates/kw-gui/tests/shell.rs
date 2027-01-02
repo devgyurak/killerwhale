@@ -2237,7 +2237,8 @@ fn given_workspace_that_goes_away_when_starting_an_agent_then_it_starts_where_th
     let kinds = json!(["claude", "codex", "grok", "pi", "gemini", "opencode", "copilot"]);
     let kinds: Vec<AgentKind> = serde_json::from_value(kinds).unwrap();
     desk.answers(move |request| {
-        matches!(request, Request::InstalledAgents).then(|| Ok(Reply::Installed(kinds.clone())))
+        matches!(request, Request::InstalledAgents | Request::InstalledAgentsIn { .. })
+            .then(|| Ok(Reply::Installed(kinds.clone())))
     });
     desk.press("cmd-alt-t", "ctrl-alt-t");
     desk.is_asked();
@@ -2405,7 +2406,9 @@ fn newcomer(ui: Ui, value: Value) -> Desk {
     let project: Project = serde_json::from_value(busy()["projects"][0].clone()).unwrap();
     let new: Session = serde_json::from_value(session("se_9", "ws_1", "/code/shop", "claude")).unwrap();
     desk_with(ui, value, move |request| match request {
-        Request::InstalledAgents => Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex]))),
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude, AgentKind::Codex])))
+        }
         Request::AddProject { path, as_folder: false, .. } if !path.ends_with("shop") => {
             Some(Err(Failure::new(FailureKind::Invalid, "not in a git repository")))
         }
