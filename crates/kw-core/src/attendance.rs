@@ -977,12 +977,14 @@ impl Attendance {
         let is_it =
             |event: &&Event| event.subject == *subject && (self.is_unseen(event) || Self::has_same(&self.kept, event));
         let looked = self.know(events.iter().filter(is_it).cloned().collect());
-        if let Some(at) = events.iter().filter(|event| event.subject == *subject).map(|event| event.at).max() {
-            let before = self.reminder.told.len();
-            self.reminder.told.retain(|own| !(own.subject == *subject && own.at <= at));
-            if self.reminder.told.len() != before {
-                self.settle_put_off();
-            }
+        let newest = events.iter().filter(|event| event.subject == *subject).map(|event| event.at).max();
+        let before = self.reminder.told.len();
+        match newest {
+            Some(at) => self.reminder.told.retain(|own| !(own.subject == *subject && own.at <= at)),
+            None => self.reminder.told.retain(|own| own.subject != *subject),
+        }
+        if self.reminder.told.len() != before {
+            self.settle_put_off();
         }
         looked
     }
@@ -3393,5 +3395,20 @@ mod tests {
 
         // Then
         assert_eq!(opened.reminder().told, vec![old]);
+    }
+    #[test]
+    fn given_put_off_completion_when_going_to_its_agent_with_no_live_event_then_the_old_one_does_not_count() {
+        // Given
+        let id = AgentId::new("ag_1");
+        let old = event("ws_1", Subject::Agent(id.clone()), What::Done(AgentKind::Claude), 10);
+        let mut user = back();
+        user.put_off(&[old], &[]);
+
+        // When
+        let looked = user.look_at(&Subject::Agent(id), &[]);
+
+        // Then
+        assert!(looked.is_none());
+        assert_eq!((user.stage(), user.news(&[])), (Stage::Idle, Vec::new()));
     }
 }
