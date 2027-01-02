@@ -3,6 +3,8 @@
 //! What the records mean was taken from Orca, `src/main/native-chat/transcript-decoding` and
 //! `src/main/native-chat/transcript-history/opencode`. The rest was seen in what the agents write today.
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,8 +22,9 @@ const LONGEST_CALL: usize = 2000;
 const MOST_HUNKS: usize = 40;
 const MOST_LINES: usize = 400;
 
-/// A subagent, and where its agent has written down what it does.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A subagent, and where its agent has written down what it does. The conversation can become known later, and it is still
+/// the same subagent then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
     /// The agent that started it, or for which it was started.
     pub agent: AgentId,
@@ -30,6 +33,20 @@ pub struct Member {
     pub conversation: Option<String>,
     /// The agent's own id for it.
     pub id: String,
+}
+
+impl PartialEq for Member {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.agent, &self.id) == (&other.agent, &other.id)
+    }
+}
+
+impl Eq for Member {}
+
+impl Hash for Member {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.agent, &self.id).hash(state);
+    }
 }
 
 /// Why nobody can watch it.
@@ -415,6 +432,26 @@ fn is_set(record: &Value, name: &str) -> bool {
     record.get(name).and_then(Value::as_bool) == Some(true)
 }
 
+/// Source: Orca, `claude-synthetic-message.ts`.
+fn is_claude_error(record: &Value) -> bool {
+    let is_told = |name: &&str| match record.get(name) {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::String(words)) => !words.trim().is_empty(),
+        Some(_) => true,
+    };
+    [
+        "isApiErrorMessage",
+        "is_api_error_message",
+        "error",
+        "apiError",
+        "api_error",
+        "apiErrorStatus",
+        "api_error_status",
+    ]
+    .iter()
+    .any(is_told)
+}
+
 /// The content of a message of the user, unless Claude Code says that it has added it by itself.
 fn claude_words(record: &Value) -> Option<&Value> {
     let is_own = ["isMeta", "isSynthetic", "isCompactSummary"].iter().any(|name| is_set(record, name));
@@ -452,7 +489,7 @@ fn claude(record: &Value) -> Vec<Entry> {
             asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
         }
         "assistant" => {
-            let has_failed = is_set(record, "isApiErrorMessage");
+            let has_failed = is_claude_error(record);
             let part = |part: &Value| match text(part, "/type").unwrap_or_default() {
                 "text" => text(part, "/text").and_then(said),
                 "thinking" => text(part, "/thinking").and_then(thought),
@@ -468,12 +505,14 @@ fn claude(record: &Value) -> Vec<Entry> {
             };
             let is_last = matches!(text(message, "/stop_reason"), Some("end_turn" | "stop_sequence" | "max_tokens"));
             let parts = content.and_then(Value::as_array).into_iter().flatten();
+            // One that calls something goes on, whatever it says about its end.
+            let has_called = parts.clone().any(|part| text(part, "/type") == Some("tool_use"));
             let is_handed_back = parts.clone().filter_map(|part| text(part, "/name")).any(|name| name == HAND_BACK);
             // Most thoughts are written down without their text.
             let has_thought = parts.filter_map(|part| text(part, "/type")).any(|kind| kind == "thinking");
             if has_failed {
                 entries.push(Entry::Over(Ending::Failed));
-            } else if is_handed_back || is_last && !has_thought {
+            } else if is_handed_back || is_last && !has_thought && !has_called {
                 // Each part of an answer is a record of its own, and all of them say how it ended.
                 entries.push(Entry::Over(Ending::Completed));
             }
@@ -1162,6 +1201,27 @@ mod tests {
 
         // Then
         assert_eq!(told.concat(), [Entry::Said("Done.".into()), Entry::Over(Ending::Completed)]);
+    }
+
+    #[rstest]
+    #[case::call(json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}), json!({}), None)]
+    #[case::words(json!({"type": "text", "text": "Done."}), json!({}), Some(Ending::Completed))]
+    #[case::error(json!({"type": "text", "text": "No."}), json!({"error": "rate_limit"}), Some(Ending::Failed))]
+    #[case::no_error(json!({"type": "text", "text": "Done."}), json!({"error": null}), Some(Ending::Completed))]
+    fn given_last_record_of_claude_when_reading_then_it_is_over_unless_it_calls_something(
+        #[case] part: Value,
+        #[case] more: Value,
+        #[case] expected: Option<Ending>,
+    ) {
+        // Given
+        let mut record = json!({"type": "assistant", "message": {"stop_reason": "stop_sequence", "content": [part]}});
+        record.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+
+        // When
+        let told = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(told.get(1), expected.map(Entry::Over).as_ref());
     }
 
     #[test]

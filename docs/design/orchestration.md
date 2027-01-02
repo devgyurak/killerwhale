@@ -103,6 +103,7 @@ The daemon reads it from what the agent writes down by itself, and stores nothin
 | Gemini, Copilot, Pi | Nothing that could be told apart for one subagent |
 | Programs | It is not known which conversation is theirs |
 
+- An agent can tell later in which conversation a subagent began. It is still the same subagent then, so an open tab reads on with that. <!-- sync: crates/kw-core/src/story.rs::Member -->
 - A place in the record is given back with each part, and the next question goes on from there. A file that was replaced, shortened, or changed in place since is told from the start. One that also grew is not noticed when what stands right before the place is the same. <!-- sync: crates/kw-core/src/story.rs::Place -->
 - Only whole lines are read, 512 KiB at a time. Of a longer file than 4 MiB only the task and the end are shown, and that something is left out, unless the end begins before the task is over. The task is looked for in the first 2 MiB, and that of a fork in all of the file. <!-- sync: crates/kw-agents/src/stories.rs::PAGE -->
 - A long answer keeps its beginning and its end. <!-- sync: crates/kw-core/src/story.rs::Entry -->

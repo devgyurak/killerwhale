@@ -128,9 +128,10 @@ fn is_record(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|about| about.is_file())
 }
 
-/// Of when it was written to last. Somebody can set that time back, but not the other one.
-fn version(about: &std::fs::Metadata) -> i64 {
-    hashed((about.mtime(), about.mtime_nsec(), about.ctime(), about.ctime_nsec())).cast_signed()
+/// When it was written to last. When something else about the file has changed does not count: that happens to many of
+/// Claude Code without a change in what they say.
+fn nanos(about: &std::fs::Metadata) -> i64 {
+    about.mtime().wrapping_mul(1_000_000_000).wrapping_add(about.mtime_nsec())
 }
 
 fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Result<Story> {
@@ -144,7 +145,7 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     })?;
     let teller = Teller::new(kind, first.as_ref());
     let mut story = Story::default();
-    let changed = version(&about);
+    let changed = nanos(&about);
     // Nothing is ever taken out of it. Nothing was added to one that is as long as before, so another time means that it
     // was written anew.
     let is_rewritten = |from: Place| {
@@ -335,7 +336,12 @@ fn messages(
             read += 1;
             if one.message.parts.is_empty() {
                 let rows = parts.query_map([&one.id], |row| row.get::<_, String>(0))?;
-                let rows: Vec<_> = rows.flatten().collect();
+                // One that is no text is left out. When the database cannot be read, the message is asked for again.
+                let readable = |row: rusqlite::Result<String>| match row {
+                    Err(error @ rusqlite::Error::SqliteFailure(..)) => Some(Err(error)),
+                    row => row.ok().map(Ok),
+                };
+                let rows: Vec<_> = rows.filter_map(readable).collect::<rusqlite::Result<_>>()?;
                 size += rows.iter().map(String::len).sum::<usize>();
                 one.message.parts = rows.iter().filter_map(|part| serde_json::from_str(part).ok()).collect();
             }
@@ -707,6 +713,22 @@ mod tests {
 
         // Then
         assert_eq!((words(&story), story.ending), (vec!["asked find it".to_owned()], None));
+    }
+
+    #[test]
+    fn given_conversation_that_cannot_be_read_when_another_subagent_has_the_note_then_the_end_is_known() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &asked("find it"));
+        let talk = write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &asked("mend it"));
+        std::fs::set_permissions(&talk, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        write(home.path(), ".claude/projects/-w-app/talk-1/subagents/agent-a0.jsonl", DONE);
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, Some(Ending::Completed));
     }
 
     #[test]

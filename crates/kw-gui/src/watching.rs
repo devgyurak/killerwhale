@@ -354,7 +354,11 @@ impl Watching {
 
     fn ask(&self, cx: &App) -> (bool, Task<Result<Reply, kw_app::api::Failure>>) {
         let asks_end = self.is_read && self.ending.is_none() && self.tries < TRIES && !self.is_alive(cx);
-        let request = Request::ReadSubagent { member: self.member.clone(), from: self.place, asks_end };
+        let mut member = self.member.clone();
+        // It can have become known since the tab was opened.
+        let known = self.store.read(cx).last_known(&self.member).and_then(|known| known.conversation.clone());
+        member.conversation = known.or(member.conversation);
+        let request = Request::ReadSubagent { member, from: self.place, asks_end };
         (asks_end, self.store.read(cx).request(request, cx))
     }
 

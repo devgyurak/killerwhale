@@ -392,6 +392,33 @@ fn given_grok_when_showing_its_subagent_then_it_is_said_that_answers_are_missing
     assert_eq!(copied(&mut desk).trim_end(), "Grok writes down what it does, but not what comes back.\n\none");
 }
 
+fn asks_in_conversation(request: &Request) -> bool {
+    matches!(request, Request::ReadSubagent { member, .. } if member.conversation.as_deref() == Some("talk-1"))
+}
+
+/// Its agent tells only with a later event in which conversation it is.
+#[test]
+fn given_open_subagent_when_its_conversation_becomes_known_then_the_same_tab_reads_it() {
+    // Given
+    let mut value = busy();
+    value["agents"][0]["kind"] = json!("grok");
+    let mut desk = watching(value, &Record::default());
+    let before = desk.daemon.count(asks_in_conversation);
+
+    // When
+    desk.learns(known("grok"));
+    desk.pass(1_100);
+    let after = desk.daemon.count(asks_in_conversation);
+    desk.does(ShowAgents);
+    desk.settle();
+    desk.click(MouseButton::Left, SUBAGENT.0, SUBAGENT.1);
+    desk.settle();
+
+    // Then
+    assert_eq!((before, after > 0), (0, true));
+    assert_eq!(desk.tabs(), ["agents", "se_1", "se_2", "subagent a"]);
+}
+
 #[test]
 fn given_two_subagents_beside_each_other_when_they_work_then_both_are_read_and_hidden_ones_are_not() {
     // Given
