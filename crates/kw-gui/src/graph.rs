@@ -23,8 +23,6 @@ const HEIGHT: f32 = 44.0;
 const ACROSS: f32 = 44.0;
 const BETWEEN: f32 = 10.0;
 const MARGIN: f32 = 24.0;
-/// A hand that clicks is not quite still.
-const STILL: Pixels = px(4.0);
 
 /// A node and where it is, counted in columns and rows.
 #[derive(Debug, Clone, Copy)]
@@ -99,13 +97,6 @@ fn took(node: &Node, now: Millis) -> String {
             time => t!("up {time}", time = time),
         },
     }
-}
-
-/// The box comes along when somebody pulls the diagram, so the button is let go of above it all the same.
-fn was_pulled(click: &ClickEvent) -> bool {
-    let ClickEvent::Mouse(click) = click else { return false };
-    let way = click.up.position - click.down.position;
-    way.x.abs().max(way.y.abs()) > STILL
 }
 
 impl Shell {
@@ -192,7 +183,8 @@ impl Shell {
             .when(session.is_some() || member.is_some(), |node| {
                 node.cursor_pointer().hover(|style| style.bg(palette.hover)).on_click(cx.listener(
                     move |shell, click: &ClickEvent, window, cx| {
-                        if !was_pulled(click) {
+                        // The box comes along, so the button is let go of above it all the same.
+                        if !shell.agents_ground.was_pulled(click) {
                             shell.open_node(session.as_ref(), member.as_ref(), window, cx);
                         }
                     },

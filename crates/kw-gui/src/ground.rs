@@ -23,6 +23,13 @@ const REACH: f32 = 250.0;
 /// Every size of a letter is drawn once and then kept until the window is closed, so there are only so many of them.
 const SIZES_IN_ONE: f32 = 20.0;
 
+/// A hand that clicks is not quite still.
+const STILL: Pixels = px(4.0);
+
+fn is_far(way: Point<Pixels>) -> bool {
+    way.x.abs().max(way.y.abs()) > STILL
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
     Pull,
@@ -49,6 +56,9 @@ pub struct Ground {
     held: Rc<Cell<Option<Held>>>,
     /// The button was pressed on something that stands here, and not on the ground.
     is_taken: Rc<Cell<bool>>,
+    /// Where the button was pressed last, and whether the mouse was away from there since, also when it came back.
+    pressed: Rc<Cell<Point<Pixels>>>,
+    was_away: Rc<Cell<bool>>,
     /// The fingers began to scroll without a key. What comes until they begin again belongs to that, also when a key is
     /// pressed while it still coasts.
     is_plain: Rc<Cell<bool>>,
@@ -62,6 +72,8 @@ impl Default for Ground {
             size: Rc::default(),
             held: Rc::default(),
             is_taken: Rc::default(),
+            pressed: Rc::default(),
+            was_away: Rc::default(),
             is_plain: Rc::default(),
         }
     }
@@ -83,6 +95,12 @@ impl Ground {
     pub fn stands<E: InteractiveElement + Styled>(&self, thing: E) -> E {
         let is_taken = self.is_taken.clone();
         thing.cursor_default().on_mouse_down(MouseButton::Left, move |_, _, _| is_taken.set(true))
+    }
+
+    /// Somebody who pulls the ground by something on it does not click on that.
+    pub fn was_pulled(&self, click: &ClickEvent) -> bool {
+        let ClickEvent::Mouse(click) = click else { return false };
+        self.was_away.get() || is_far(click.up.position - click.down.position)
     }
 
     fn can_move(&self) -> bool {
@@ -160,6 +178,10 @@ impl Ground {
         }
         let (own, on) = (self.clone(), place.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                own.pressed.set(event.position);
+                own.was_away.set(false);
+            }
             // Also on what stands on the ground.
             if phase == DispatchPhase::Capture && on.should_handle_scroll(window) {
                 own.press(event, window, cx);
@@ -168,6 +190,9 @@ impl Ground {
         let own = self.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
+                if event.pressed_button.is_some() && is_far(event.position - own.pressed.get()) {
+                    own.was_away.set(true);
+                }
                 own.drag(event, window, cx);
             }
         });

@@ -301,8 +301,8 @@ const OLD: Questions = Questions {
     messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(CAST(data AS BLOB)) <= 2097152, data, '{}') \
         FROM message WHERE session_id = ?1 AND rowid >= ?2 ORDER BY rowid LIMIT ?3",
     parts: Some(
-        "SELECT iif(length(CAST(data AS BLOB)) <= 2097152 AND sum(length(CAST(data AS BLOB))) OVER (ORDER BY id) <= 16777216, data, '{}') \
-            FROM part WHERE message_id = ?1 ORDER BY id",
+        "SELECT iif(length(CAST(data AS BLOB)) <= 2097152 AND sum(length(CAST(data AS BLOB))) OVER (ORDER BY rowid) <= 16777216, data, '{}') \
+            FROM part WHERE message_id = ?1 ORDER BY rowid",
     ),
     recent: "SELECT rowid FROM message WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
     task: "SELECT min(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
@@ -505,8 +505,10 @@ mod tests {
         json!({"type": "user", "message": {"content": text}}).to_string() + "\n"
     }
 
+    /// Each part of a message says how all of it ended, and this one goes on with a call.
     fn said(text: &str) -> String {
-        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string() + "\n"
+        let message = json!({"stop_reason": "tool_use", "content": [{"type": "text", "text": text}]});
+        json!({"type": "assistant", "message": message}).to_string() + "\n"
     }
 
     fn words(story: &Story) -> Vec<String> {
@@ -1253,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn given_subagent_of_an_older_opencode_when_reading_then_its_messages_are_told() {
+    fn given_subagent_of_an_older_opencode_when_reading_then_its_messages_are_told_as_they_were_written() {
         // Given
         let home = tempfile::tempdir().unwrap();
         let path = write(home.path(), ".local/share/opencode/opencode.db", "");
@@ -1261,13 +1263,14 @@ mod tests {
         let rows = r#"CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
             CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, data TEXT);
             INSERT INTO message VALUES ('m1', 'ses_2', 1, '{"role":"user"}'), ('m2', 'ses_2', 2, '{"role":"assistant","finish":"stop","time":{"completed":3}}');
-            INSERT INTO part VALUES ('p1', 'm1', '{"type":"text","text":"find it"}'), ('p2', 'm2', '{"type":"text","text":"done"}');"#;
+            INSERT INTO part VALUES ('p1', 'm1', '{"type":"text","text":"find it"}'), ('p3', 'm2', '{"type":"text","text":"first"}'),
+                ('p2', 'm2', '{"type":"text","text":"done"}');"#;
         database.execute_batch(rows).unwrap();
 
         // When
         let story = read_session(home.path(), None);
 
         // Then
-        assert_eq!(words(&story), ["asked find it", "said done", "Over(Completed)"]);
+        assert_eq!(words(&story), ["asked find it", "said first", "said done", "Over(Completed)"]);
     }
 }

@@ -452,6 +452,30 @@ fn is_claude_error(record: &Value) -> bool {
     .any(is_told)
 }
 
+/// Claude Code closes a turn that nobody has answered with words of its own, which are no part of the conversation.
+fn is_claude_repair(record: &Value) -> bool {
+    let message = &record["message"];
+    let is_absent = |value: Option<&Value>| value.is_none_or(Value::is_null);
+    let is_stop = matches!(text(message, "/stop_reason"), Some("stop_sequence" | "end_turn"))
+        || is_absent(message.get("stop_reason"));
+    let has_sequence = !is_absent(message.get("stop_sequence")) && message["stop_sequence"] != "";
+    let is_command = text(record, "/subtype") == Some("local_command")
+        || ["local_command_source", "local_command_run", "commandRun"].iter().any(|name| !is_absent(record.get(name)));
+    let has_cost = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+        .iter()
+        .any(|name| {
+            let tokens = message.pointer("/usage").and_then(|usage| usage.get(name));
+            !is_absent(tokens) && tokens.and_then(Value::as_f64) != Some(0.0)
+        });
+    if text(message, "/model") != Some("<synthetic>") || !is_stop || has_sequence || is_command || has_cost {
+        return false;
+    }
+    let words = blocks(message.get("content"), &["text"]);
+    !is_claude_error(record)
+        && (words.trim() == "No response requested."
+            || record.get("closesQuietTurn") == Some(&Value::Bool(true)) && words.trim().is_empty())
+}
+
 /// The content of a message of the user, unless Claude Code says that it has added it by itself.
 fn claude_words(record: &Value) -> Option<&Value> {
     let is_own = ["isMeta", "isSynthetic", "isCompactSummary"].iter().any(|name| is_set(record, name));
@@ -488,6 +512,7 @@ fn claude(record: &Value) -> Vec<Entry> {
                 };
             asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
         }
+        "assistant" if is_claude_repair(record) => Vec::new(),
         "assistant" => {
             let has_failed = is_claude_error(record);
             let part = |part: &Value| match text(part, "/type").unwrap_or_default() {
@@ -503,7 +528,13 @@ fn claude(record: &Value) -> Vec<Entry> {
                 Some(Value::String(words)) => said(words).into_iter().collect(),
                 _ => content.and_then(Value::as_array).into_iter().flatten().filter_map(part).collect(),
             };
-            let is_last = matches!(text(message, "/stop_reason"), Some("end_turn" | "stop_sequence" | "max_tokens"));
+            let is_last = match message.get("stop_reason").filter(|reason| !reason.is_null()) {
+                Some(reason) => {
+                    matches!(reason.as_str(), Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal"))
+                }
+                // Older ones do not say it.
+                None => entries.iter().any(|entry| matches!(entry, Entry::Said(_))),
+            };
             let parts = content.and_then(Value::as_array).into_iter().flatten();
             // One that calls something goes on, whatever it says about its end.
             let has_called = parts.clone().any(|part| text(part, "/type") == Some("tool_use"));
@@ -616,10 +647,12 @@ impl Message {
     /// Something new is only ever added at the end, so that whoever has read some of it knows where to go on.
     pub fn told(&self, is_passed: bool) -> (Vec<Vec<Entry>>, bool) {
         let data = &self.data;
+        // The others are for the model, such as its instructions, or sum up what was said.
+        let parts = if matches!(self.kind.as_str(), "user" | "assistant") { self.parts.as_slice() } else { &[] };
         let is_over = is_passed || self.kind != "assistant" || data.pointer("/time/completed").is_some();
         let mut told = Vec::new();
-        for (at, part) in self.parts.iter().enumerate() {
-            let is_settled = is_over || at + 1 < self.parts.len();
+        for (at, part) in parts.iter().enumerate() {
+            let is_settled = is_over || at + 1 < parts.len();
             let (steps, is_whole) = opencode_part(&self.kind, part, is_settled, is_over);
             told.extend(steps);
             if !is_whole {
@@ -1171,6 +1204,53 @@ mod tests {
         // Then
         assert!(!waiting.1);
         assert_eq!(passed, (expected, true));
+    }
+
+    #[rstest]
+    #[case::instructions("system", vec![])]
+    #[case::summary("compaction", vec![vec![Entry::Summed]])]
+    fn given_message_of_opencode_for_the_model_when_reading_then_nobody_is_told_to_have_said_it(
+        #[case] kind: &str,
+        #[case] expected: Vec<Vec<Entry>>,
+    ) {
+        // Given
+        let parts = vec![json!({"type": "text", "text": "You are a helpful agent."})];
+        let message = Message { kind: kind.to_owned(), data: json!({}), parts };
+
+        // When
+        let told = message.told(false);
+
+        // Then
+        assert_eq!(told, (expected, true));
+    }
+
+    #[rstest]
+    #[case::refused(
+        json!({"stop_reason": "refusal", "content": [{"type": "text", "text": "I cannot."}]}),
+        &[Entry::Said("I cannot.".into()), Entry::Over(Ending::Completed)])]
+    #[case::without_a_reason(
+        json!({"stop_reason": null, "content": [{"type": "text", "text": "Done."}]}),
+        &[Entry::Said("Done.".into()), Entry::Over(Ending::Completed)])]
+    #[case::repaired(
+        json!({"model": "<synthetic>", "stop_reason": "stop_sequence", "stop_sequence": "", "usage": {"output_tokens": 0},
+            "content": [{"type": "text", "text": "No response requested."}]}),
+        &[])]
+    #[case::same_words_of_a_model(
+        json!({"model": "claude-opus-5-6", "stop_reason": "end_turn", "usage": {"output_tokens": 4},
+            "content": [{"type": "text", "text": "No response requested."}]}),
+        &[Entry::Said("No response requested.".into()), Entry::Over(Ending::Completed)])]
+    fn given_last_message_of_claude_when_reading_then_its_end_is_told_as_orca_knows_it(
+        #[case] message: Value,
+        #[case] expected: &[Entry],
+    ) {
+        // Given
+        let record = json!({"type": "assistant", "message": message});
+
+        // When
+        let entries = told(AgentKind::Claude, &[record]);
+
+        // Then
+        assert_eq!(entries, expected);
     }
 
     #[rstest]

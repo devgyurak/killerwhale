@@ -6,11 +6,11 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, ClipboardItem, MouseButton};
+use gpui::{App, ClipboardItem, Entity, EntityId, MouseButton};
 use kw_app::api::{Failure, FailureKind, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
-use kw_core::layout::{Content, Edge};
+use kw_core::layout::{Content, Edge, Layout};
 use kw_core::story::{Ending, Entry, Member, Place, Story};
 use kw_gui::shell::{Shell, ShowAgents, Zoom};
 use kw_gui::terminal::{Copy, Find, SelectAll};
@@ -441,6 +441,47 @@ fn given_two_subagents_beside_each_other_when_they_work_then_both_are_read_and_h
 
     // Then
     assert_eq!(["a", "b", "c"].map(|id| was_read(&desk, id)), [true, false, true]);
+}
+
+/// Nothing else is open afterwards than these, beside each other.
+fn shows(desk: &mut Desk, left: &str, right: Option<&str>) {
+    let workspace = WorkspaceId::new("ws_2");
+    desk.store.update(&mut desk.cx, |store, cx| {
+        let mut layout = Layout::default();
+        layout.open(Content::Subagent(member(left)));
+        if let Some(right) = right {
+            layout.split(Edge::Right, Content::Subagent(member(right)));
+        }
+        store.ui.layouts.insert(workspace, layout);
+        cx.notify();
+    });
+    desk.settle();
+}
+
+fn view_of(desk: &Desk, id: &str) -> Option<EntityId> {
+    desk.shell().read_with(&desk.cx, |shell, _| shell.watching_of(id).map(Entity::entity_id))
+}
+
+#[test]
+fn given_subagent_seen_longest_ago_of_those_kept_when_it_is_shown_alone_then_it_goes_on_where_it_was() {
+    // Given
+    let record = Record::of([story(1, vec![said("one")])]);
+    let mut desk = window(known("claude"));
+    tells(&desk, &record);
+    shows(&mut desk, "a", Some("b"));
+    shows(&mut desk, "c", Some("b"));
+    shows(&mut desk, "d", Some("b"));
+    shows(&mut desk, "e", Some("b"));
+    shows(&mut desk, "f", Some("b"));
+    let before = view_of(&desk, "a");
+
+    // When
+    shows(&mut desk, "a", None);
+
+    // Then
+    assert!(before.is_some());
+    assert_eq!(view_of(&desk, "a"), before);
+    assert_eq!(view_of(&desk, "c"), None);
 }
 
 #[test]

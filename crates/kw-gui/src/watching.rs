@@ -363,16 +363,23 @@ impl Watching {
     }
 
     /// Returns how long to wait until there may be more.
+    /// Without a terminal there is nothing to show it in, and that stays what is wrong.
+    fn trouble_with(&mut self, trouble: Option<String>) {
+        if self.view.is_some() {
+            self.trouble = trouble;
+        }
+    }
+
     fn take(&mut self, reply: Result<Reply, String>, asks_end: bool, cx: &mut Context<Self>) -> Duration {
         let story = match reply {
             Ok(Reply::Story(story)) => story,
             Ok(_) => Story::default(),
             Err(why) => {
-                self.trouble = Some(why);
+                self.trouble_with(Some(why));
                 return REST;
             }
         };
-        self.trouble = None;
+        self.trouble_with(None);
         self.has_looked = true;
         let is_alive = self.is_alive(cx);
         // Its agent notes an end at the latest when it does something else. The whole conversation is read for that.

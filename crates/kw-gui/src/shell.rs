@@ -1131,6 +1131,7 @@ impl Shell {
             let is_seen = shown.contains(member);
             view.update(cx, |view, cx| view.is_seen(is_seen, cx));
         }
+        // Those that are shown were drawn just now, and so they are the last ones.
         while self.watched.len() > shown.len() + MOST_WATCHED {
             self.watched.pop_front();
         }

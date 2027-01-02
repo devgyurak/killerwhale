@@ -9,7 +9,7 @@ use gpui::{
     ScrollEvent, TouchPhase, point, px,
 };
 use image::RgbaImage;
-use kw_core::layout::Node;
+use kw_core::layout::{Content, Node};
 use kw_gui::shell::{ShowAgents, SplitRight};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ fn many() -> Value {
     let mut value = busy();
     let member = |id: usize, parent: Value| {
         json!({
-            "id": format!("m{id}"), "parent": parent, "kind": "Explore", "task": format!("Step {id}"),
+            "id": format!("m{id}"), "parent": parent, "kind": "Explore", "task": format!("Step {id}"), "conversation": "talk-1",
             "workspace": null, "cwd": null, "started_at": value["agents"][0]["started_at"], "ended_at": null,
         })
     };
@@ -130,6 +130,10 @@ fn given_agents_when_pulling_beyond_the_first_then_they_stay() {
     assert!(went(&before, &picture(&mut desk, "ground-stays"), 0, 0));
 }
 
+fn in_front(desk: &Desk) -> Option<Content> {
+    desk.store.read_with(&desk.cx, |store, _| store.layout()?.current().map(|tab| tab.content.clone()))
+}
+
 /// Boxes fill most of the picture, so it has to be possible to pull it by one.
 #[rstest]
 #[case::agent(AGENT)]
@@ -137,7 +141,7 @@ fn given_agents_when_pulling_beyond_the_first_then_they_stay() {
 fn given_agents_when_pulling_one_of_them_then_all_move_and_nothing_opens(#[case] from: (f32, f32)) {
     // Given
     let mut desk = window(many());
-    let (before, tabs) = (picture(&mut desk, "ground"), desk.tabs());
+    let (before, open) = (picture(&mut desk, "ground"), (desk.tabs(), in_front(&desk)));
 
     // When
     presses(&mut desk, from);
@@ -147,7 +151,26 @@ fn given_agents_when_pulling_one_of_them_then_all_move_and_nothing_opens(#[case]
 
     // Then
     assert!(went(&before, &picture(&mut desk, "ground-by-a-box"), 100, 50));
-    assert_eq!(desk.tabs(), tabs);
+    assert_eq!((desk.tabs(), in_front(&desk)), open);
+}
+
+#[rstest]
+#[case::agent(AGENT)]
+#[case::subagent(SUBAGENT)]
+fn given_agents_when_pulling_one_of_them_there_and_back_then_nothing_opens(#[case] from: (f32, f32)) {
+    // Given
+    let mut desk = window(many());
+    picture(&mut desk, "ground");
+    let open = (desk.tabs(), in_front(&desk));
+
+    // When
+    presses(&mut desk, from);
+    moves(&mut desk, (from.0 - 100.0, from.1 - 50.0), Some(MouseButton::Left));
+    moves(&mut desk, from, Some(MouseButton::Left));
+    lets_go(&mut desk, from);
+
+    // Then
+    assert_eq!((desk.tabs(), in_front(&desk)), open);
 }
 
 const SUBAGENT: (f32, f32) = (640.0, 96.0);
