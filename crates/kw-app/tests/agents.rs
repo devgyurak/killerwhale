@@ -389,6 +389,67 @@ fn given_grok_with_nested_subagents_when_they_report_then_the_agent_keeps_its_co
     assert_eq!(crew, [("a1", &Parent::Agent, true), ("a2", &Parent::Subagent("a1".into()), false)]);
 }
 
+/// What a subagent does is written down beside the conversation in which it began.
+#[test]
+fn given_agent_that_begins_another_conversation_when_it_starts_subagents_then_each_keeps_its_own() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "grok", "/w/app/packages/web");
+    s.scan();
+    let starts = |by: &str, id: &str| json!({"hookEventName": "subagent_start", "sessionId": by, "subagentId": id, "subagentType": "explore"});
+    let asks = |talk: &str| json!({"hookEventName": "user_prompt_submit", "sessionId": talk, "prompt": "Fix it"});
+    s.report(200, &asks("talk-1"));
+    s.report(200, &starts("talk-1", "a1"));
+
+    // When
+    s.report(200, &asks("talk-2"));
+    s.report(200, &starts("talk-2", "a2"));
+
+    // Then
+    let agent = s.only();
+    let began: Vec<_> = agent.crew.members().iter().map(|one| (one.id.as_str(), one.conversation.as_deref())).collect();
+    assert_eq!(began, [("a1", Some("talk-1")), ("a2", Some("talk-2"))]);
+}
+
+/// The next event of the agent can be from another conversation.
+#[test]
+fn given_subagent_of_an_agent_whose_conversation_is_unknown_when_it_begins_then_it_gets_the_one_it_tells() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
+    s.scan();
+
+    // When
+    s.report(
+        200,
+        &json!({"hook_event_name": "SubagentStart", "session_id": "talk-1", "agent_id": "a1", "agent_type": "Explore"}),
+    );
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-2", "prompt": "Fix it"}));
+
+    // Then
+    assert_eq!(s.only().crew.members()[0].conversation.as_deref(), Some("talk-1"));
+}
+
+/// Events of a subagent of Codex do not tell the conversation of its agent, and the next one of the agent is about a tool.
+#[test]
+fn given_subagent_that_began_before_the_conversation_was_known_when_its_agent_uses_a_tool_then_it_gets_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages/web");
+    s.scan();
+    let start =
+        json!({"hook_event_name": "SubagentStart", "session_id": "a1", "agent_id": "a1", "agent_type": "Explore"});
+    s.agents.report(AgentKind::Codex, 200, &start, &places, &owner);
+    let before = s.only().crew.members()[0].conversation.clone();
+
+    // When
+    let tool = json!({"hook_event_name": "PostToolUse", "session_id": "talk-1", "tool_name": "Read"});
+    s.agents.report(AgentKind::Codex, 200, &tool, &places, &owner);
+
+    // Then
+    assert_eq!((before, s.only().crew.members()[0].conversation.as_deref()), (None, Some("talk-1")));
+}
+
 /// Installed with npm it is a launcher and the program.
 #[rstest]
 #[case::reports_after_a_look(true)]

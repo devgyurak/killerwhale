@@ -121,6 +121,9 @@ impl Shell {
         for pane in self.all_panes() {
             pane.update(cx, |pane, cx| pane.set_look(self.settings.clone(), cx));
         }
+        for (_, view) in &self.watched {
+            view.update(cx, |view, cx| view.set_look(&self.settings, cx));
+        }
         cx.notify();
     }
 

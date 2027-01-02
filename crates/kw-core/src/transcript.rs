@@ -114,7 +114,7 @@ pub struct Reader {
     is_paginated: bool,
 }
 
-fn text<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
     value.pointer(path)?.as_str().filter(|text| !text.is_empty())
 }
 
@@ -150,7 +150,7 @@ fn time(record: &Value) -> Option<Millis> {
 }
 
 /// The blocks with text in `content`, which can be a text itself.
-fn blocks(content: Option<&Value>, kinds: &[&str]) -> String {
+pub(crate) fn blocks(content: Option<&Value>, kinds: &[&str]) -> String {
     let Some(content) = content else { return String::new() };
     if let Some(text) = content.as_str() {
         return text.to_owned();
@@ -162,7 +162,7 @@ fn blocks(content: Option<&Value>, kinds: &[&str]) -> String {
 }
 
 /// Written down as if the user had said it, by the agent program itself.
-fn is_injected(text: &str) -> bool {
+pub(crate) fn is_injected(text: &str) -> bool {
     const TAGS: &[&str] = &[
         "agent-message",
         "bash-input",
@@ -211,7 +211,7 @@ fn is_injected(text: &str) -> bool {
 }
 
 /// Without what the agent program puts around the words of the user.
-fn typed(text: &str) -> &str {
+pub(crate) fn typed(text: &str) -> &str {
     const HEADINGS: &[&str] = &["\n## My request:\n", "\n## My request for Codex:\n"];
     let text = text.trim();
     let body = |text: &'_ str| -> Option<std::ops::Range<usize>> {

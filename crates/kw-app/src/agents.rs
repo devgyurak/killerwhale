@@ -1311,7 +1311,10 @@ impl Agents {
                 changed |= agent.status.subagents_ended(now);
             }
         }
-        let update = record(agent).filter(|_| moved);
+        // Also when this event is not about one: it can be the first that tells the conversation.
+        let has_noted = agent.crew.began_in(report.began_in.as_deref().or(agent.conversation.as_deref()));
+        changed |= has_noted;
+        let update = record(agent).filter(|_| moved || has_noted);
         let now_known = agent.clone();
         self.save(update);
         drop(table);

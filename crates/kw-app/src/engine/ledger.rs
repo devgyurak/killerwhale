@@ -6,10 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use kw_core::agent::Agent;
 use kw_core::id::{AgentId, ProjectId};
 use kw_core::ledger::{Meter, Report, Stint};
+use kw_core::orchestration::Address;
 use kw_core::project::Workspace;
+use kw_core::story::{Member, Place as Stop, Story};
 
 use super::Engine;
-use crate::api::Failure;
+use crate::api::{Caller, Failure, FailureKind};
 use crate::ledger::Place;
 
 struct Read {
@@ -100,6 +102,25 @@ impl Engine {
             // The remarks have arrived, and only the statistics do not know it.
             let _ = self.ledger.change(&agent, &Place::of(workspace), |entry| entry.course.review(now));
         }
+    }
+
+    /// An agent that nobody has found yet is not taken for the user, so agents are looked for when somebody asks from a
+    /// terminal. The window asks again and again while somebody watches, and is in none.
+    pub(super) fn read_subagent(
+        &self,
+        caller: &Caller,
+        member: &Member,
+        from: Option<Stop>,
+        asks_end: bool,
+    ) -> Result<Story, Failure> {
+        let is_user = || self.speaker(caller) == Address::User;
+        if is_user() && caller.session.is_some() {
+            self.find_agents();
+        }
+        if !is_user() {
+            return Err(Failure::new(FailureKind::Conflict, "only the user can see what a subagent does"));
+        }
+        self.programs.story(member, from, asks_end).map_err(|why| Failure::new(FailureKind::Unavailable, why))
     }
 
     pub(super) fn show_ledger(&self, project: Option<&ProjectId>) -> Report {

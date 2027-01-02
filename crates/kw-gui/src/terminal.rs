@@ -473,6 +473,8 @@ pub struct TerminalView {
     told: Option<Bounds<Pixels>>,
     /// The user has typed or pasted something here.
     pub was_typed_into: bool,
+    /// Nobody would get what is typed here.
+    is_read_only: bool,
 }
 
 impl EventEmitter<TerminalSignal> for TerminalView {}
@@ -531,7 +533,15 @@ impl TerminalView {
             copy_on_select: settings.copy_on_select,
             told: None,
             was_typed_into: false,
+            is_read_only: false,
         }
+    }
+
+    /// It can be read, searched, and copied, and takes no text.
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.is_read_only = true;
+        self
     }
 
     pub fn set_look(&mut self, settings: &Settings, cx: &mut Context<Self>) {
@@ -598,12 +608,18 @@ impl TerminalView {
 
     /// Sends what the user has typed or pasted.
     fn type_in(&mut self, bytes: Vec<u8>) {
+        if self.is_read_only {
+            return;
+        }
         self.blink = Blink::default();
         self.was_typed_into |= !bytes.is_empty();
         self.send(bytes);
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.is_read_only {
+            return self.leaf(event, cx);
+        }
         let is_alt = self.emulator.is_alt(keys::mods(event.keystroke.modifiers));
         // The input method may be in the middle of a word, and then needs also Enter and the arrows.
         let is_korean = event.keystroke.key_char.as_deref().is_some_and(|text| text.chars().any(hangul::is_letter));
@@ -634,6 +650,38 @@ impl TerminalView {
         self.writing.forget();
         let bytes = or_nothing(self.emulator.press(&keys::press(event, is_alt)));
         self.type_in(bytes);
+    }
+
+    /// Keys that nobody else wants go through the text.
+    fn leaf(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let is_plain = event.keystroke.modifiers == Modifiers::default();
+        let line = match event.keystroke.key.as_str() {
+            "up" if is_plain => -1,
+            "down" if is_plain => 1,
+            _ => 0,
+        };
+        if line != 0 {
+            cx.stop_propagation();
+            or_nothing(self.emulator.scroll_lines(line));
+            return cx.notify();
+        }
+        let plain = match event.keystroke.key.as_str() {
+            "pageup" => Some(Scroll::Pages(-1)),
+            "pagedown" => Some(Scroll::Pages(1)),
+            "home" => Some(Scroll::Top),
+            "end" => Some(Scroll::Bottom),
+            _ => None,
+        };
+        let plain = plain.filter(|_| is_plain);
+        let known = plain.or(match keys::shortcut(&event.keystroke, cfg!(target_os = "macos")) {
+            Some(keys::Shortcut::Scroll(to)) => Some(to),
+            _ => None,
+        });
+        if let Some(to) = known {
+            cx.stop_propagation();
+            or_nothing(self.emulator.scroll(to));
+            cx.notify();
+        }
     }
 
     fn take_shortcut(&mut self, shortcut: keys::Shortcut, cx: &mut Context<Self>) {
@@ -693,6 +741,9 @@ impl TerminalView {
 
     /// Files that were dropped here are typed as a shell reads them.
     pub fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_read_only {
+            return;
+        }
         let names: Vec<_> = files.paths().iter().map(|path| path.to_string_lossy()).collect();
         let text = names.iter().map(|name| escaped(name)).collect::<Vec<_>>().join(" ");
         window.focus(&self.focus, cx);
@@ -764,6 +815,9 @@ impl TerminalView {
 
     /// Types text somebody copied. Unless they have confirmed it, not when it could run commands.
     pub fn paste(&mut self, text: &str, is_confirmed: bool, cx: &mut Context<Self>) {
+        if self.is_read_only {
+            return;
+        }
         self.finish(cx);
         self.writing.forget();
         match self.emulator.paste(text, is_confirmed) {
@@ -1317,12 +1371,12 @@ impl Render for TerminalView {
         let has_menu = !self.emulator.follows_mouse();
         let target = self.focus.clone();
         let terminal = if has_menu {
-            let has_selection = self.emulator.has_selection();
+            let (has_selection, is_read_only) = (self.emulator.has_selection(), self.is_read_only);
             let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-                menu.action_context(target.clone())
-                    .menu_with_disabled(t!("Copy"), Box::new(Copy), !has_selection)
-                    .menu(t!("Paste"), Box::new(Paste))
-                    .menu(t!("Select all"), Box::new(SelectAll))
+                let menu = menu.action_context(target.clone());
+                let menu = menu.menu_with_disabled(t!("Copy"), Box::new(Copy), !has_selection);
+                let menu = if is_read_only { menu } else { menu.menu(t!("Paste"), Box::new(Paste)) };
+                menu.menu(t!("Select all"), Box::new(SelectAll))
                     .menu(t!("Find\u{2026}"), Box::new(Find))
                     .separator()
                     .menu(t!("Split right"), Box::new(shell::SplitRight))
@@ -1453,7 +1507,9 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let view = self.0.clone();
-        window.handle_input(&view.read(cx).focus.clone(), ElementInputHandler::new(bounds, view.clone()), cx);
+        if !view.read(cx).is_read_only {
+            window.handle_input(&view.read(cx).focus.clone(), ElementInputHandler::new(bounds, view.clone()), cx);
+        }
         let over = view.read(cx);
         window.set_cursor_style(
             if over.link.is_some() {

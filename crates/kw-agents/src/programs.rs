@@ -10,11 +10,13 @@ use kw_app::ports::AgentPrograms;
 use kw_core::agent::{AgentHooks, AgentKind};
 use kw_core::limits::Limits;
 use kw_core::project::Millis;
+use kw_core::story::{Member, Place, Story};
 use kw_core::transcript::Record;
 use serde_json::json;
 
 use crate::hooks::{EVENTS, HookError, Hooks, hook_command, pi_extension, resolved, status_command, write_file};
 use crate::shell::{LoginShell, run};
+use crate::stories;
 use crate::transcripts::{self, Folders};
 use crate::usage;
 use crate::{claude, codex};
@@ -265,6 +267,22 @@ impl AgentPrograms for Programs {
         let own = |name: &str| std::env::var_os(name);
         Ok(transcripts::read(&Folders { home, variable: &own }, kind, conversation, whole, each)?
             || transcripts::read(&Folders { home, variable: &self.theirs() }, kind, conversation, whole, each)?)
+    }
+
+    fn story(&self, member: &Member, from: Option<Place>, asks_end: bool) -> Result<Story, String> {
+        let home = self.shell.home();
+        let own = |name: &str| std::env::var_os(name);
+        let ours = stories::read(&Folders { home, variable: &own }, member, from, asks_end);
+        if ours.as_ref().is_ok_and(|story| story.place.is_some()) {
+            return ours;
+        }
+        let theirs = stories::read(&Folders { home, variable: &self.theirs() }, member, from, asks_end)?;
+        if theirs.place.is_some() && ours.is_err() {
+            return Ok(theirs);
+        }
+        // The record of the agent can be there when that of the subagent is not.
+        let noted = ours?.ending;
+        Ok(Story { ending: theirs.ending.or(noted), ..theirs })
     }
 
     fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64> {

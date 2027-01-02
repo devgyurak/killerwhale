@@ -8,6 +8,7 @@ use crate::agent::{Activity, Agent, AgentKind, Outcome, Parent, Subagent};
 use crate::id::{RunId, SessionId, WorkerId, WorkspaceId};
 use crate::orchestration::{Overview, Run, Task, Worker, WorkerState};
 use crate::project::Millis;
+use crate::story::Member;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +50,9 @@ pub struct Node {
     pub state: NodeState,
     pub workspace: Option<WorkspaceId>,
     pub session: Option<SessionId>,
+    /// The subagent, for those who want to see what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Member>,
     pub started_at: Millis,
     pub ended_at: Option<Millis>,
     /// False when it is not known who started it. It is shown below its agent then.
@@ -96,6 +100,12 @@ fn crew_node(agent: &Agent, member: &Subagent, below: &HashMap<&str, Vec<&Subage
         state: if member.is_alive() { NodeState::Working } else { NodeState::Done },
         workspace: if member.cwd.is_some() { &member.workspace } else { &agent.workspace }.clone(),
         session: agent.session.clone(),
+        member: Some(Member {
+            agent: agent.id.clone(),
+            kind: agent.kind,
+            conversation: member.conversation.clone(),
+            id: member.id.clone(),
+        }),
         started_at: member.started_at,
         ended_at: member.ended_at,
         has_known_parent: member.parent != Parent::Unknown,
@@ -131,6 +141,7 @@ fn agent_node(agent: &Agent) -> Node {
         state: state_of(agent),
         workspace: agent.workspace.clone(),
         session: agent.session.clone(),
+        member: None,
         started_at: agent.started_at,
         ended_at: agent.ended_at,
         has_known_parent: true,
@@ -183,6 +194,7 @@ impl<'a> Forest<'a> {
             state,
             workspace: worker.workspace.clone(),
             session: Some(worker.session.clone()),
+            member: None,
             started_at: worker.started_at,
             ended_at: worker.ended_at,
             has_known_parent: true,
@@ -225,6 +237,7 @@ impl<'a> Forest<'a> {
             state,
             workspace: run.workspace.clone(),
             session: run.coordinator.clone(),
+            member: None,
             started_at: run.created_at,
             ended_at: run.closed_at,
             has_known_parent: true,

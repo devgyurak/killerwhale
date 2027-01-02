@@ -8,6 +8,7 @@ mod programs;
 mod rpc;
 mod shell;
 mod status_line;
+mod stories;
 mod transcripts;
 mod usage;
 

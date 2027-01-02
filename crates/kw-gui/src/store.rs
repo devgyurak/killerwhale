@@ -9,18 +9,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
 use kw_core::absence::{Event, LookedAt, Subject};
-use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
+use kw_core::agent::{Activity, Agent, AgentKind, Outcome, Subagent, cut_off_in};
 use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
-use kw_core::layout::{Border, Layout};
+use kw_core::layout::{Border, Content, Layout};
 use kw_core::limits::Limits;
 use kw_core::notes::Note;
 use kw_core::order::{Place, put_at};
 use kw_core::project::{Millis, Project, Workspace};
 use kw_core::session::Session;
 use kw_core::settings::Settings;
+use kw_core::story::Member;
 use kw_core::ui::{StartsWith, TestsQuestion, Ui};
 
 use crate::link::{Shared, off_thread};
@@ -100,6 +101,8 @@ pub struct Store {
     is_ready: bool,
     is_loading: bool,
     history: HashMap<AgentId, VecDeque<(Millis, NodeState)>>,
+    /// Those with a tab, as they were known last. An agent forgets the ones that have ended.
+    subagents: HashMap<Member, Subagent>,
     /// Repository roots of folders outside every workspace, looked up off the window thread.
     repo_roots: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
     repo_pending: HashSet<PathBuf>,
@@ -286,6 +289,7 @@ impl Store {
             is_ready: false,
             is_loading: false,
             history: HashMap::new(),
+            subagents: HashMap::new(),
             repo_roots: HashMap::new(),
             repo_pending: HashSet::new(),
             may_start,
@@ -344,6 +348,7 @@ impl Store {
     fn receive(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::State(state) => {
+                self.note_subagents();
                 let known = std::mem::take(&mut self.state.settings);
                 let projects = std::mem::take(&mut self.state.projects);
                 self.state = *state;
@@ -995,6 +1000,33 @@ impl Store {
     /// Asks for something and tells the user when it fails.
     pub fn ask(&self, request: Request, cx: &mut Context<Self>) {
         self.ask_then(request, cx, |_, _, _| {});
+    }
+
+    /// What is known about a subagent. None when its agent is gone, or the daemon was started again.
+    pub fn subagent(&self, member: &Member) -> Option<&Subagent> {
+        let agent = self.state.agents.iter().find(|agent| agent.id == member.agent)?;
+        agent.crew.members().iter().find(|own| own.id == member.id)
+    }
+
+    /// As it was when somebody knew it, for one that has a tab.
+    pub fn last_known(&self, member: &Member) -> Option<&Subagent> {
+        self.subagent(member).or_else(|| self.subagents.get(member))
+    }
+
+    /// Keeps what is known about those with a tab, before the next state may not have them any more.
+    fn note_subagents(&mut self) {
+        let contents = self.ui.layouts.values().flat_map(Layout::tabs).map(|tab| &tab.content);
+        let members = contents.filter_map(|content| match content {
+            Content::Subagent(member) => Some(member),
+            _ => None,
+        });
+        let known = members.filter_map(|member| Some((member.clone(), self.last_known(member)?.clone())));
+        self.subagents = known.collect();
+    }
+
+    pub(crate) fn subagent_name(&self, member: &Member) -> String {
+        let kind = self.last_known(member).and_then(|known| known.kind.clone());
+        kind.unwrap_or_else(|| t!("Subagent").to_owned())
     }
 
     /// Asks the daemon. Whoever asks deals with a failure.

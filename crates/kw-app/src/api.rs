@@ -28,6 +28,7 @@ use kw_core::settings::Settings;
 use kw_core::source_control::{
     Branch, ChangeSet, Commit, Comparison, Digest, Discard, Exchange, Scope, Versions, WorkingTree,
 };
+use kw_core::story::{Member, Place, Story};
 use kw_core::text::{Document, Form};
 use kw_core::ui::Ui;
 use serde::{Deserialize, Serialize};
@@ -501,6 +502,14 @@ pub enum Request {
     ShowTurns {
         workspace: WorkspaceId,
     },
+    /// Goes on reading what a subagent has written down, from where this was answered before. Only for the user.
+    ReadSubagent {
+        member: Member,
+        from: Option<Place>,
+        /// Also looks for what its agent has noted about its end.
+        #[serde(default)]
+        asks_end: bool,
+    },
     /// Which files would be different after going back.
     PreviewRewind {
         workspace: WorkspaceId,
@@ -928,6 +937,7 @@ pub enum Reply {
     /// None when nothing tells it, or more than one thing does.
     Suggestion(Option<String>),
     Turns(History),
+    Story(Story),
     /// `undo` is the checkpoint with what was there before. None when nothing was done.
     Rewound {
         undo: Option<u32>,

@@ -48,6 +48,8 @@ pub struct AgentHooks {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookReport {
     pub conversation: Option<String>,
+    /// The conversation of the agent when this is about one of its subagents, as far as that is told.
+    pub began_in: Option<String>,
     pub cwd: Option<PathBuf>,
     /// Beginning of a new prompt.
     pub task: Option<String>,
@@ -928,8 +930,11 @@ pub fn read_hook(kind: AgentKind, payload: &Value, origin: Origin<'_>) -> Option
         AgentKind::Copilot => matches!(event.as_str(), "sessionstart" | "userpromptsubmit"),
         _ => call.agent.is_none(),
     };
+    let session = text(payload, &["session_id", "sessionId"]);
     Some(HookReport {
-        conversation: text(payload, &["session_id", "sessionId"]).filter(|_| is_own).map(str::to_owned),
+        conversation: session.filter(|_| is_own).map(str::to_owned),
+        // A subagent of the others can have one of its own.
+        began_in: session.filter(|_| !is_own && kind == AgentKind::Claude).map(str::to_owned),
         cwd: text(payload, &["cwd", "workspaceRoot"]).filter(|dir| dir.starts_with('/')).map(PathBuf::from),
         task: prompt.and_then(task),
         signal,

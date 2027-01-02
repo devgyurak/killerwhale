@@ -1145,6 +1145,9 @@ impl Engine {
                 Reply::Done
             }
             Request::ShowTurns { workspace } => Reply::Turns(self.show_turns(&workspace)?),
+            Request::ReadSubagent { member, from, asks_end } => {
+                Reply::Story(self.read_subagent(caller, &member, from, asks_end)?)
+            }
             Request::PreviewRewind { workspace, to } => {
                 let changes = self.preview_rewind(&workspace, to)?;
                 Reply::rewound(None, changes)

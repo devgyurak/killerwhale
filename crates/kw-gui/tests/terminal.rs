@@ -624,6 +624,34 @@ fn given_selection_when_the_pointer_is_held_above_then_older_lines_go_by_until_i
     assert_eq!(offset(&mut cx, window), passed);
 }
 
+/// Behind it is no terminal that could be meant.
+#[test]
+fn given_view_that_only_shows_when_typing_pasting_and_dropping_then_nothing_is_sent() {
+    // Given
+    let mut cx = application();
+    let sent = Sent::default();
+    let (settings, wire) = (Settings::default(), sent.clone());
+    let shown = emulator("one", &settings);
+    let window = cx.open_window(size(px(520.0), px(240.0)), move |window, cx| {
+        let view: Entity<TerminalView> = cx.new(|cx| TerminalView::new(shown, &settings, wire, cx).read_only());
+        window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+        view
+    });
+    let window = window.unwrap();
+    cx.run_until_parked();
+
+    // When
+    type_keys(&mut cx, window, &[("x", Some("x")), ("enter", None), ("up", None), ("ctrl-c", None)]);
+    compose(&mut cx, window, "\u{ac00}", true);
+    let files = ExternalPaths(["/a".into()].into_iter().collect());
+    window.update(&mut cx, |view, _, cx| view.paste("y", true, cx)).unwrap();
+    window.update(&mut cx, |view, window, cx| view.drop_files(&files, window, cx)).unwrap();
+    cx.run_until_parked();
+
+    // Then
+    assert_eq!(sent.text(), "");
+}
+
 #[test]
 fn given_names_with_blanks_and_signs_when_files_are_dropped_then_a_shell_reads_each_as_one_word() {
     // Given

@@ -19,7 +19,7 @@ const LONGEST_FILE: u64 = 256 << 20;
 type Each<'a> = &'a mut dyn FnMut(Record);
 
 /// It becomes a part of paths.
-fn is_name(id: &str) -> bool {
+pub(crate) fn is_name(id: &str) -> bool {
     let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
     !id.is_empty() && id.len() <= 128 && !id.starts_with('-') && id.bytes().all(is_plain)
 }
@@ -30,7 +30,7 @@ pub(crate) struct Folders<'a> {
     pub variable: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
-fn entries(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+pub(crate) fn entries(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
@@ -38,7 +38,7 @@ fn extension_is(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|own| own == extension)
 }
 
-fn stem(path: &Path) -> &str {
+pub(crate) fn stem(path: &Path) -> &str {
     path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default()
 }
 
@@ -50,7 +50,7 @@ fn below(folder: &Path, depth: usize, is_it: &dyn Fn(&Path) -> bool) -> Option<P
 }
 
 /// Subagents of a workflow are in folders of their own.
-fn lines_below(folder: &Path, depth: usize) -> Vec<PathBuf> {
+pub(crate) fn lines_below(folder: &Path, depth: usize) -> Vec<PathBuf> {
     let deeper = |path: PathBuf| match path.is_dir() {
         true if depth > 0 => lines_below(&path, depth - 1),
         false if extension_is(&path, "jsonl") => vec![path],
@@ -77,8 +77,17 @@ impl Folders<'_> {
         self.own("CLAUDE_CONFIG_DIR", ".claude")
     }
 
+    /// Where the host that runs Grok today keeps its projects.
+    pub fn grok_hosts(&self) -> [PathBuf; 3] {
+        [
+            self.own("GROK_HOME", ".grok").join("agent-host/projects"),
+            self.home.join(".grok/agent-host-daemon/projects"),
+            self.home.join(".cursor/projects"),
+        ]
+    }
+
     /// The conversation itself, and then what its subagents have written for themselves.
-    fn files(&self, kind: AgentKind, id: &str) -> Vec<PathBuf> {
+    pub fn files(&self, kind: AgentKind, id: &str) -> Vec<PathBuf> {
         let line = format!("{id}.jsonl");
         let (ending, last) = (format!("-{id}"), format!("_{id}"));
         let there = |path: PathBuf| path.is_file().then_some(path);
@@ -114,27 +123,23 @@ impl Folders<'_> {
             }
             AgentKind::Grok => {
                 let grok = self.own("GROK_HOME", ".grok");
-                let hosts = [
-                    grok.join("agent-host/projects"),
-                    self.home.join(".grok/agent-host-daemon/projects"),
-                    self.home.join(".cursor/projects"),
-                ];
                 let first = in_each(grok.join("sessions"), Path::new(id).join("chat_history.jsonl"));
                 let names = [agent.join(id).join(&line), agent.join(&line)];
                 let host = |folder: &PathBuf| names.iter().find_map(|name| in_each(folder.clone(), name.clone()));
-                first.or_else(|| hosts.iter().find_map(host))
+                first.or_else(|| self.grok_hosts().iter().find_map(host))
             }
             AgentKind::Opencode => None,
         };
         found.into_iter().collect()
     }
 
-    fn databases(&self) -> Vec<PathBuf> {
+    pub fn databases(&self) -> Vec<PathBuf> {
         let folder = self.own("XDG_DATA_HOME", ".local/share").join("opencode");
         if let Some(set) = (self.variable)("OPENCODE_DB").filter(|path| !path.is_empty()) {
-            return vec![folder.join(set)];
+            return [folder.join(set)].into_iter().filter(|path| path.is_file()).collect();
         }
-        let is_it = |path: &PathBuf| extension_is(path, "db") && stem(path).starts_with("opencode");
+        // Opening a pipe would wait for somebody who writes to it.
+        let is_it = |path: &PathBuf| extension_is(path, "db") && stem(path).starts_with("opencode") && path.is_file();
         let mut all: Vec<_> = entries(&folder).filter(is_it).collect();
         all.sort_by_key(|path| (stem(path) != "opencode", path.clone()));
         all
@@ -190,11 +195,16 @@ fn texts(parts: &[Value]) -> Vec<&str> {
     parts.iter().filter(is_text).filter_map(|part| part["text"].as_str()).collect()
 }
 
-/// True when the conversation is in this database.
-fn read_database(path: &Path, id: &str, reader: &mut Reader, each: Each<'_>) -> rusqlite::Result<bool> {
+pub(crate) fn opened(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let database = Connection::open_with_flags(path, flags)?;
     database.busy_timeout(std::time::Duration::from_secs(2))?;
+    Ok(database)
+}
+
+/// True when the conversation is in this database.
+fn read_database(path: &Path, id: &str, reader: &mut Reader, each: Each<'_>) -> rusqlite::Result<bool> {
+    let database = opened(path)?;
     let has = |table: &str| database.table_exists(None, table);
     let mut found = false;
     if has("session_message")? {

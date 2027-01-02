@@ -72,6 +72,8 @@ A new entry gets one row: what was chosen, and the reason, in at most three sent
 | Mail | Agents are only told that there is mail, and fetch it with `kw mail check` |
 | Who may decide | Workers only about what is below their own task, and nobody in a run answers a question for the user. Names of terminals are believed, because programs of the same user can do everything the user can |
 | Graph of agents and subagents | A tab with one tree for each agent the user started, for the whole project. A line means that one was told to have started the other |
+| Tab of a subagent | It is read from what the agent writes down by itself, every second while somebody sees it. Nothing is stored, and agents cannot ask for it. A subagent of Gemini, Copilot, or Pi, and one that is a program of its own, leads to the terminal of its agent with the reason, because nothing tells its record apart |
+| Pulling the trees of agents | By the boxes as well as by the ground, because boxes fill most of the picture. A click that moved more than 4 pixels opens nothing |
 
 ## Source control and merging
 

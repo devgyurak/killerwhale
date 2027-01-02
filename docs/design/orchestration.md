@@ -89,3 +89,27 @@ Where no event names the parent, it is matched with the tool call of the same ki
 - A subagent that was stopped is known only when the next list of its main agent no longer has it.
 - Agents that an agent starts as programs are found by their processes; one of the same kind counts as a program of its own when it leads another process group. Such a program belongs to the workspace of its own folder, which can be another project.
 - The subagents are kept in memory only: they end with the daemon.
+
+### What a subagent has done
+
+The daemon reads it from what the agent writes down by itself, and stores nothing of it. <!-- sync: crates/kw-agents/src/stories.rs::read -->
+
+| Agent | Where, and what is missing |
+| --- | --- |
+| Claude Code | A file for each subagent below the conversation in which it began, so that conversation is kept with the subagent. How it ended stands in the conversation of the agent, or in the file of the subagent that started it, when its own file does not tell |
+| Codex | The conversation of the thread with its id |
+| Grok | A file below the conversation of the agent. It has no answers of tools so far, and the tab says so as long as there are none |
+| OpenCode 2 | The session with its id in the database, which is opened for reading only |
+| Gemini, Copilot, Pi | Nothing that could be told apart for one subagent |
+| Programs | It is not known which conversation is theirs |
+
+- An agent can tell later in which conversation a subagent began. It is still the same subagent then, so an open tab reads on with that. <!-- sync: crates/kw-core/src/story.rs::Member -->
+- A place in the record is given back with each part, and the next question goes on from there. A file that was replaced, shortened, or changed in place since is told from the start. One that also grew is not noticed when what stands right before the place is the same. <!-- sync: crates/kw-core/src/story.rs::Place -->
+- Only whole lines are read, 512 KiB at a time. Of a longer file than 4 MiB only the task and the end are shown, and that something is left out, unless the end begins before the task is over. The task is looked for in the first 2 MiB, and that of a fork in all of the file. <!-- sync: crates/kw-agents/src/stories.rs::PAGE -->
+- A long answer keeps its beginning and its end. <!-- sync: crates/kw-core/src/story.rs::Entry -->
+- Only a file is read, and neither a pipe nor a link that stands in its place. The database of OpenCode can be a link, because the user may keep it elsewhere. <!-- sync: crates/kw-agents/src/stories.rs::is_record -->
+- The task in a file of Claude Code is shown however it begins, because another agent has written it. Before the task of a fork stands the last turn of its agent, which is left out.
+- What an agent keeps for its model only, such as instructions of OpenCode, or what Claude Code writes to close a turn that nobody has answered, is not told.
+- A message of OpenCode is over when it says so, or when a later one of the subagent shows it. Then also a command counts as over that OpenCode was ended in, and what follows is told. When its last message that was told has changed, the session is told from the start; a change of an older message is not noticed. Of one message 16 MiB are read, and no more messages at once than that. <!-- sync: crates/kw-core/src/story.rs::told -->
+- What the agent has noted about an end is looked for in its whole conversation, and then in the files of its other subagents. A note from before the last thing the subagent did is about an earlier end, and does not count. It is looked for five times, and again when the agent begins or ends something, because it can note an end late. When the subagent ended with a line of more than 2 MiB no note counts, because nobody knows which was first. <!-- sync: crates/kw-agents/src/stories.rs::noted -->
+- Only the user can ask for it. An agent does not get to read what the subagents of others were told. <!-- sync: crates/kw-app/src/engine/ledger.rs::read_subagent -->

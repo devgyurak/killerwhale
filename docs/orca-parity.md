@@ -210,6 +210,7 @@ We checked in a temporary repository whether an agent started in `packages/app` 
 | Ten reserved ports per worktree | Dev servers of parallel worktrees do not collide | done |
 | VSCode-style code editor, with language servers and linters | User decision. Orca has only colors and its own search for definitions | done |
 | Tree of agents, workers, and their subagents per project | User decision. `kw agent tree`, and the Agents tab of the window | done |
+| What a subagent does, in a tab of its own | The user, issue #23. A click in the Agents tab opens it for Claude Code, Codex, Grok, and OpenCode 2. Elsewhere the terminal of the agent is shown with the reason | done |
 | Class diagram that shows a diff class by class | User decision, ported from the user's `draftsman`. `kw classes`, and "Classes" in the review of changes | done |
 | Changes of all worktrees in one view, by file and by class | User decision. `kw changes --all`, `kw classes --all`, and "All changes" in the title bar | done |
 | Worktrees that would conflict, with what is not committed, a line about it for the agents in them, both sides next to each other, and an agent that solves it | User decision. `kw conflicts`, and the sidebar | done |

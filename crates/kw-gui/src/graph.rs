@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
+    AnyElement, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
+    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
 use gpui_component::tooltip::Tooltip;
 use kw_core::graph::{Node, NodeKind, NodeState, forest};
@@ -155,11 +155,13 @@ impl Shell {
         let cost = worker.and_then(|worker| state.task_costs.iter().find(|cost| cost.task == worker.task));
         let cost = cost.map(|cost| div().flex_none().child(cost.bill.label()));
         let detail = node.task.clone().or(workspace).unwrap_or_default();
-        let session = node.session.clone();
+        let (session, member) = (node.session.clone(), node.member.clone());
         let hint = theme::name(node.state);
         let border = if node.state == NodeState::NeedsYou { palette.signal } else { palette.line };
-        self.agents_ground
-            .stands(div().id(SharedString::from(format!("node-{}", node.id))))
+        // It can be pulled like the ground it stands on, so it does not say that it stands there.
+        div()
+            .id(SharedString::from(format!("node-{}", node.id)))
+            .cursor_default()
             .absolute()
             .left(at.x)
             .top(at.y)
@@ -178,10 +180,15 @@ impl Shell {
             .when(node.kind == NodeKind::Run, |node| node.border_l_4())
             .when(is_over, |node| node.opacity(0.6))
             .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
-            .when_some(session, |node, session| {
-                node.cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .on_click(cx.listener(move |shell, _, window, cx| shell.show_session(&session, window, cx)))
+            .when(session.is_some() || member.is_some(), |node| {
+                node.cursor_pointer().hover(|style| style.bg(palette.hover)).on_click(cx.listener(
+                    move |shell, click: &ClickEvent, window, cx| {
+                        // The box comes along, so the button is let go of above it all the same.
+                        if !shell.agents_ground.was_pulled(click) {
+                            shell.open_node(session.as_ref(), member.as_ref(), window, cx);
+                        }
+                    },
+                ))
             })
             .child(
                 div()
@@ -220,6 +227,7 @@ mod tests {
             state: NodeState::Working,
             workspace: None,
             session: None,
+            member: None,
             started_at: 0,
             ended_at: None,
             has_known_parent: true,

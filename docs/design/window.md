@@ -179,11 +179,22 @@ What the user has chosen is in `~/.killerwhale/settings.toml`: the [language](la
 
 - Trees of who works for whom in the project, with subagents below who started them.
 - A dashed line means that nobody has told who did. <!-- sync: crates/kw-gui/src/graph.rs::place -->
+- A click on an agent goes to its terminal, and one on a subagent opens [what it does](#what-a-subagent-does) in a tab of its own.
 - The trees and the diagram of classes are moved and magnified in the same way. <!-- sync: crates/kw-gui/src/ground.rs::Ground -->
-  - A picture that is larger than its place is pulled by the ground between its boxes, scrolled in both directions, or moved with the bars at its edges.
+  - A picture that is larger than its place is pulled by its ground, scrolled in both directions, or moved with the bars at its edges.
+  - The trees can be pulled by a box as well, because boxes fill most of the picture. The mouse has to stay within 4 pixels for a click. <!-- sync: crates/kw-gui/src/graph.rs::STILL=4 -->
   - Holding Control and dragging magnifies, on boxes as well: up or to the right makes it larger, and what was below the mouse stays there. The wheel with Control or Cmd, and two fingers on a trackpad, do the same.
   - The magnifiers below the picture go from 25% to 200% in steps, and a click on the number between them goes back to 100%.
   - The size of the trees is forgotten when the window is closed, and that of a diagram when its tab is.
+
+### What a subagent does
+
+- The tab looks like a terminal and can be scrolled, searched, selected, copied, split, and put beside others. Nothing can be typed or pasted there, because nobody would read it. <!-- sync: crates/kw-gui/src/watching.rs::Watching -->
+- It shows the task, what the subagent says and thinks, its commands with what they answer, and the lines it changes in files. An answer that comes after something else has the name of its call above it.
+- Above the text are the kind, the task, and a button to the terminal of the agent. Below it stands how the subagent ended, or that nobody has noted how. Nothing is shown as at work or as ended when it is not known. An agent forgets the subagents that have ended with its next turn, but their tabs keep what was known until the window closes.
+- Text of agents and of their commands is cleaned first, so it cannot move the cursor, change the title, or fill the clipboard. <!-- sync: crates/kw-gui/src/watching.rs::harmless -->
+- While somebody sees the tab it is read on every second, and every five once the subagent is over, or when nobody knows whether it works and nothing new has come five times. A hidden one is not read, also when another part is shown alone. The four that were seen last go on where they were, and others are read again. <!-- sync: crates/kw-gui/src/watching.rs::PULSE -->
+- Where nothing is written down about one subagent, a click goes to the terminal of its agent and says why. What each agent writes down: [Orchestration](orchestration.md#what-a-subagent-has-done).
 
 ### Questions of a run
 
