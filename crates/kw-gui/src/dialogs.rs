@@ -618,6 +618,7 @@ impl Shell {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
+        let own = prompt.input.entity_id();
         self.show(
             Modal::Agent { workspace: workspace.clone(), kinds: Vec::new(), chosen: 0, prompt, notes, offered: None },
             window,
@@ -628,7 +629,6 @@ impl Shell {
         let backend = self.store.read(cx).backend().clone();
         let scoped = backend.clone();
         let asked = workspace.clone();
-        let about = workspace.clone();
         let installed = off_thread(move || scoped.request(Request::InstalledAgentsIn { workspace: asked }));
         cx.spawn(async move |shell, cx| {
             let found = match installed.recv().await {
@@ -641,9 +641,9 @@ impl Shell {
             };
             let _ = shell.update(cx, |shell, cx| {
                 let usual = before.map(StartsWith::Agent).or(shell.store.read(cx).settings.starts_with);
-                // The dialog can be about another worktree by now, where other programs are found.
-                if let Some(Modal::Agent { workspace, kinds, chosen, .. }) = &mut shell.modal
-                    && *workspace == about
+                // It can be another dialog by now, also about another worktree, where other programs are found.
+                if let Some(Modal::Agent { prompt, kinds, chosen, .. }) = &mut shell.modal
+                    && prompt.input.entity_id() == own
                 {
                     // Whoever was quicker with the arrows has nothing to choose from yet.
                     *chosen = found.iter().position(|kind| usual == Some(StartsWith::Agent(*kind))).unwrap_or(0);

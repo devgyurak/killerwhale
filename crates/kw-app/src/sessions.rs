@@ -950,7 +950,8 @@ impl Sessions {
         }
         {
             let table = self.table();
-            if !is_untouched(&table, &terminal) {
+            // Something can have begun since the processes were looked at, and this takes no time.
+            if !is_untouched(&table, &terminal) || terminal.foreground() != Some(leader) {
                 return Err(Failure::new(FailureKind::Conflict, format!("terminal {id} has work or typed input")));
             }
             terminal.terminate();

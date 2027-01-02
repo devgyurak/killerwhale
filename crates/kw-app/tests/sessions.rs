@@ -1241,3 +1241,21 @@ fn given_shell_with_typed_text_when_closing_it_untouched_then_it_is_refused() {
     assert_eq!(refused.kind, FailureKind::Conflict);
     assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
 }
+
+/// A shell can begin something by itself, and then it is no longer in front.
+#[test]
+fn given_idle_shell_when_something_begins_at_the_last_moment_then_it_is_not_ended() {
+    // Given
+    let s = setup();
+    s.processes.run(LEADER, 1, LEADER, "-zsh", "/w/app");
+    let session = s.sessions.create(terminal()).unwrap();
+    let front = s.terminals.front.clone();
+    *s.terminals.while_looking.lock().unwrap() = Some(Box::new(move || front.store(102, Ordering::SeqCst)));
+
+    // When
+    let refused = s.sessions.close_terminal_untouched(&session.id).unwrap_err();
+
+    // Then
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(s.terminals.terminated.load(Ordering::SeqCst), 0);
+}

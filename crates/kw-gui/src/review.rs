@@ -174,8 +174,8 @@ pub struct Review {
     refocus_home: bool,
     /// Rows came or went, which can push the open note out of sight.
     draft_moves: bool,
-    /// The field that the user types into, and how many rows below the first one in sight it is.
-    draft_place: Option<(gpui::EntityId, usize)>,
+    /// The field that the user types into, how many rows below the first one in sight it is, and which one that was.
+    draft_place: Option<(gpui::EntityId, usize, usize)>,
     /// The line under the mouse, whose number shows the button for a new note.
     hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
@@ -1238,7 +1238,7 @@ impl Review {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
         let own = self.cursor.and_then(|at| self.sheet.place_of(at));
-        self.draft_moves = true;
+        self.rows_change();
         change(&mut self.sheet);
         self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
@@ -2076,12 +2076,23 @@ impl Review {
             self.draft_place = None;
             return;
         };
-        let now = (field.entity_id(), below);
-        let before = self.draft_place.filter(|(known, _)| moves && *known == now.0).unwrap_or(now);
-        if before != now {
-            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(before.1), ..top });
+        let known = self.draft_place.filter(|(known, ..)| moves && *known == field.entity_id());
+        let before = known.map_or(below, |(_, before, _)| before);
+        let first = at.saturating_sub(before);
+        if before != below {
+            self.list.scroll_to(ListOffset { item_ix: first, ..top });
         }
-        self.draft_place = Some(before);
+        self.draft_place = Some((field.entity_id(), before, first));
+    }
+
+    /// Before rows come or go. What the user has scrolled since the last drawing stays.
+    fn rows_change(&mut self) {
+        if !std::mem::replace(&mut self.draft_moves, true) {
+            let first = self.list.logical_scroll_top().item_ix;
+            let now =
+                |(field, below, known): (_, usize, usize)| Some((field, (known + below).checked_sub(first)?, first));
+            self.draft_place = self.draft_place.and_then(now);
+        }
     }
 
     /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
@@ -2223,7 +2234,7 @@ impl Review {
 
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         self.commentable.clear();
-        self.draft_moves = true;
+        self.rows_change();
         let (before, now) = change(&mut self.sheet);
         // The line it is at may have moved with what is above.
         self.cursor = self.cursor.and_then(|at| match at {
