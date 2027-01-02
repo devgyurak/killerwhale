@@ -1002,10 +1002,12 @@ impl Sessions {
                 true => is_shell(&process.arguments),
                 false => match processes.session_of(process.pid) {
                     Some(other) => other != leader,
-                    // A program without a terminal cannot be in ours; one that has a terminal but whose session is
-                    // unknown might be, unless it has already gone since the list was taken, and then it keeps the
-                    // terminal from being idle.
-                    None => !process.interactive || processes.started(process.pid).is_none(),
+                    // A program without a terminal cannot be in ours. One that has a terminal might be, unless it has
+                    // gone since the list was taken.
+                    None => {
+                        let has_gone = |now: Vec<Process>| now.iter().all(|other| other.pid != process.pid);
+                        !process.interactive || processes.list().is_ok_and(has_gone)
+                    }
                 },
             })
         };

@@ -871,6 +871,8 @@ fn given_notes_for_opencode_when_starting_it_then_it_is_refused_before_a_termina
 fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal_ends_and_notes_are_kept() {
     // Given
     let world = World::new();
+    // `/bin/sh` of Ubuntu edits no lines, so nobody can tell that it waits.
+    world.starts_with_shell("/bin/bash");
     world.kw("app", &["project", "add"]);
     let new = NewAgent {
         kind: AgentKind::Claude,
@@ -1203,7 +1205,7 @@ while read -r line; do echo "heard $line"; done
     world.until_shown(session.id.as_str(), "started");
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     receive(&mut socket);
-    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
     send(&mut socket, serde_json::to_string(&request).unwrap().as_bytes());
 
     // When

@@ -7,6 +7,7 @@ mod support;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use kw_app::agents::AgentPorts;
 use kw_app::api::Failure;
@@ -865,10 +866,13 @@ fn given_review_note_that_waits_to_be_written_when_it_is_taken_back_then_it_is_n
 
     // When
     is_unwanted.store(true, Ordering::SeqCst);
+    let since = Instant::now();
     let unsent = sending.join().unwrap().unwrap_err();
+    let took = since.elapsed();
     held.settle();
 
     // Then
+    assert!(took < Duration::from_secs(5), "it waited for as long as the program may take to read: {took:?}");
     assert!(!unsent.is_typed());
     assert_eq!(s.typed(), "");
     assert!(!s.sessions.input_unknown(&s.sessions.all()[0].id));

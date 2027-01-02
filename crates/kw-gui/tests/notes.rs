@@ -1697,6 +1697,55 @@ fn given_two_new_agents_that_wait_when_taking_back_the_notes_of_the_first_then_t
     gate.send(()).unwrap();
 }
 
+fn late_start_answers(
+    request: &Request,
+    gate: &Mutex<std::sync::mpsc::Receiver<()>>,
+    new: &Session,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::StartAgentForNotes(_) => {
+            gate.lock().unwrap().recv().unwrap();
+            Some(Ok(Reply::Session(new.clone())))
+        }
+        Request::DeliverStartNotes { .. } => Some(Ok(Reply::Done)),
+        _ => None,
+    }
+}
+
+#[test]
+fn given_agent_being_started_for_notes_when_the_window_closes_then_they_are_kept_and_not_delivered() {
+    // Given
+    let (gate, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let new: Session = serde_json::from_value(session("se_9", "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    let answers = Arc::new(move |request: &Request| late_start_answers(request, &blocked, &new));
+    let mut desk = changed_with(selected("ws_2"), several(), versions, answers);
+    let workspace = WorkspaceId::new("ws_2");
+    let id = desk.store.update(&mut desk.cx, |store, cx| store.add_note(&workspace, note(1, 1, "One"), cx));
+    desk.does(StartWithNotes(workspace.clone()));
+    desk.settle();
+    desk.press("enter", "enter");
+    desk.asked("the launch", |request| matches!(request, Request::StartAgentForNotes(_)));
+
+    // When
+    let window = desk.window;
+    desk.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+    desk.cx.run_until_parked();
+    gate.send(()).unwrap();
+    let store = desk.store.clone();
+    wait_for(&mut desk.cx, "the note to be free again", |cx| {
+        store.read_with(cx, |store, _| !store.is_note_sending(&WorkspaceId::new("ws_2"), id))
+    });
+    desk.settle();
+
+    // Then
+    assert_eq!(notes(&desk), [note(1, 1, "One")]);
+    assert_eq!(desk.daemon.count(|request| matches!(request, Request::DeliverStartNotes { .. })), 0);
+}
+
 fn cut_off_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
     match request {
         Request::InstalledAgents | Request::InstalledAgentsIn { .. } => {
@@ -2689,6 +2738,75 @@ fn given_failed_recheck_with_held_note_when_its_row_disappears_then_the_note_is_
 
     // Then
     assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Keep".into(), unverified: true }]);
+}
+
+#[test]
+fn given_held_note_of_a_worktree_that_is_gone_when_its_review_closes_then_the_note_is_still_there() {
+    // Given
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut desk = capped_staged_with(Arc::new(AtomicBool::new(false)), fail.clone());
+    review(&mut desk);
+    wait_for_exact_entries(&mut desk);
+    let one = place_staged_when_ready(&mut desk, CAPPED, 1);
+    click_at(&mut desk, one, false);
+    desk.write("Keep");
+    let view = shown(&mut desk);
+    fail.store(true, Ordering::SeqCst);
+    let before = desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. }));
+    view.update(&mut desk.cx, |review, cx| review.poll_pinned(cx));
+    wait_for(&mut desk.cx, "the failed recheck", |_| {
+        desk.daemon.count(|request| matches!(request, Request::Look { look: Look::ChangesAtMany { .. }, .. })) > before
+    });
+    desk.settle();
+    let mut without = busy();
+    without["workspaces"].as_array_mut().unwrap().retain(|workspace| workspace["id"] != "ws_2");
+    desk.learns(without);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.keep_draft(cx));
+
+    // Then
+    assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Keep".into(), unverified: true }]);
+}
+
+fn unreadable_answers(request: &Request, listed: &WorkingTree, fails: &AtomicBool) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::Look { look: Look::Changes, .. } => Some(Ok(Reply::WorkingTree(Box::new(listed.clone())))),
+        Request::Look { look: Look::Versions { .. }, .. } if fails.load(Ordering::SeqCst) => {
+            Some(Err(Failure::new(FailureKind::Unavailable, "the file cannot be read")))
+        }
+        Request::Look { look: Look::Versions { path, .. }, .. } => Some(Ok(Reply::Versions(Box::new(versions(path))))),
+        _ => None,
+    }
+}
+
+#[test]
+fn given_open_note_when_its_file_cannot_be_read_again_then_it_is_kept_as_not_checked() {
+    // Given
+    let fails = Arc::new(AtomicBool::new(false));
+    let (listed, fails_now) = (tree(several()), fails.clone());
+    let ui = Ui { side: Some(Side::Changes), ..selected("ws_2") };
+    let mut desk = desk_with(ui, busy(), move |request| unreadable_answers(request, &listed, &fails_now));
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("Kept");
+    let view = shown(&mut desk);
+    let before = desk.daemon.count(|request| asked_versions_of(request, PATH));
+    fails.store(true, Ordering::SeqCst);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| {
+        review.style(|style| style.shows_whitespace = !style.shows_whitespace, cx);
+    });
+    shot(&mut desk.cx, desk.window.into(), "note-unreadable");
+    wait_for_versions(&mut desk, view.clone(), PATH, before);
+    desk.cx.run_until_parked();
+
+    // Then
+    assert_eq!(notes(&desk), [Note { unverified: true, ..note(3, 3, "Kept") }]);
 }
 
 #[test]

@@ -1519,6 +1519,7 @@ impl Shell {
         let kind = new.kind;
         self.store.update(cx, |store, cx| {
             let saved = store.saved_ack(cx);
+            let taken_back = store.starts_taken_back();
             let done_held = held.clone();
             let fail_held = held.clone();
             let kept_prompt =
@@ -1533,17 +1534,27 @@ impl Shell {
             };
             cx.spawn(async move |store, cx| {
                 let mut again = Some(otherwise);
+                // The window may close while the daemon has not answered. Then nobody waits for that agent any more.
+                let is_wanted = |store: &mut Store, cx: &mut Context<Store>| {
+                    let is_wanted = store.starts_taken_back() == taken_back;
+                    if !is_wanted {
+                        store.finish_notes(&fail_held, false, cx);
+                    }
+                    is_wanted
+                };
                 let reply = match saved.await {
                     Ok(()) => {
-                        let Ok(task) =
-                            store.update(cx, |store, cx| store.request(Request::StartAgentForNotes(new), cx))
-                        else {
-                            return;
-                        };
+                        let asked = store.update(cx, |store, cx| {
+                            is_wanted(store, cx).then(|| store.request(Request::StartAgentForNotes(new), cx))
+                        });
+                        let Ok(Some(task)) = asked else { return };
                         task.await
                     }
                     Err(failure) => Err(failure),
                 };
+                if !matches!(store.update(cx, is_wanted), Ok(true)) {
+                    return;
+                }
                 let first = match reply {
                     Ok(Reply::Session(session)) => session,
                     Ok(_) => {

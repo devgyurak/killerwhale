@@ -164,7 +164,8 @@ impl Connection {
                 Err(RecvTimeoutError::Timeout) => {
                     if !cancelled && is_gone(self.input.get_ref()) {
                         cancelled = true;
-                        engine.cancel_start_delivery(&session);
+                        // `gone` ends this one. Another client may have notes for the same terminal.
+                        engine.changes().announce();
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

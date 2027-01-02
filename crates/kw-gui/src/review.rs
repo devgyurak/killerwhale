@@ -2070,6 +2070,14 @@ impl Review {
         })
     }
 
+    /// Could the lines of `path` that take notes not be read?
+    fn has_failed(&self, path: &Path) -> bool {
+        (0..self.sheet.sections().len()).any(|section| {
+            let own = &self.sheet.sections()[section];
+            own.file.path == path && self.takes_notes(section) && matches!(own.load, Load::Failed(_))
+        })
+    }
+
     /// Starts loading the note-taking body of `path` even when the review is hidden or the section folded.
     fn start_note_body_load(&mut self, path: &Path, cx: &mut Context<Self>) {
         let section = (0..self.sheet.sections().len()).find(|section| {
@@ -2110,7 +2118,8 @@ impl Review {
         }
         let available = self.commentable_lines(&path);
         if !available.contains_range(first, last) {
-            let unverified = self.hold_unverified.as_ref() == Some(&path);
+            let was_waiting = self.notes.read(cx).is_holding_draft() && self.has_failed(&path);
+            let unverified = was_waiting || self.hold_unverified.as_ref() == Some(&path);
             self.draft_base = None;
             self.notes.update(cx, |notes, cx| notes.keep_draft_as(unverified, cx));
             self.hold_unverified = None;

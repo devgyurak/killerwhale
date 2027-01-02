@@ -153,7 +153,7 @@ In short:
 - Two views of a worktree see the same sending state, so a note is not sent twice. Notes with the same words keep their own identity. One that is edited on its way keeps the new text.
 - Start an agent belongs to the worktree of the note, even when a conflict comparison shows another one selected. Its terminal is shown as soon as it exists, and the notes offer Cancel until they are delivered. What is refused, and what becomes of the notes when they cannot be delivered: `docs/design/agents.md`.
 - A finished note is quieter than the field and shows its text, its lines, Edit, and Remove; with the mouse on it its lines stand out, and while it is sent it says so. All notes of a worktree go to one of its agents, or to a new one, as text in Orca's form. <!-- sync: crates/kw-core/src/notes.rs::describe --> They are gone once the agent has them, and stay when it refused.
-- The bar with all notes above the changes has the same buttons, with sending as its main action, and still copies, clears, starts an agent, folds, and goes to a note's line. Its agent choice closes when fewer than two agents remain, or none can take text, so the reason Send is off is never hidden.
+- The bar with all notes above the changes has the same buttons, with sending as its main action, and still copies, clears, starts an agent, folds, and goes to a note's line. Its agent choice closes when fewer than two agents remain, or none can take text, so the reason Send is off is never hidden. While one of the notes is on its way, it does not offer to start an agent.
 
 ### Colors of code
 

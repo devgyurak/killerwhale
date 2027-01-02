@@ -145,6 +145,12 @@ impl World {
         Client::connect(&Endpoint::new(self.path("kw")), Caller { session: None, cwd: None }).unwrap()
     }
 
+    /// Starts the daemon as somebody with this shell would.
+    pub fn starts_with_shell(&self, shell: &str) {
+        let mut first = self.command(&self.path(""), &["status"]);
+        assert!(first.env("SHELL", shell).output().unwrap().status.success());
+    }
+
     pub fn daemon_pid(&self) -> i32 {
         let text = self.kw("", &["daemon", "status"]);
         text.rsplit(' ').next().unwrap().parse().unwrap()

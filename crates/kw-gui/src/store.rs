@@ -133,6 +133,8 @@ pub struct Store {
     sending_notes: HashMap<WorkspaceId, Vec<(NoteId, u64)>>,
     /// New agents still receiving their launch notes, by workspace.
     start_deliveries: HashMap<SessionId, HeldNotes>,
+    /// How often all of them were taken back. An agent that was being started before has no terminal in the list yet.
+    starts_taken_back: u64,
     /// Why the last note could not be sent, and what was typed without being submitted.
     note_errors: HashMap<WorkspaceId, String>,
     /// Review drafts held for staged-row or body verification, by workspace and review token.
@@ -334,6 +336,7 @@ impl Store {
             note_revisions: HashMap::new(),
             sending_notes: HashMap::new(),
             start_deliveries: HashMap::new(),
+            starts_taken_back: 0,
             note_errors: HashMap::new(),
             held_reviews: HashMap::new(),
             settings: Settings::default(),
@@ -865,11 +868,16 @@ impl Store {
 
     /// Cancels all waiting launch deliveries before the window ends, synchronously so they do not outlive it.
     pub fn cancel_all_start_deliveries(&mut self) {
+        self.starts_taken_back += 1;
         let backend = self.backend.clone();
         for session in self.start_deliveries.keys() {
             let _ = backend.request(Request::CancelStartNotes { session: session.clone() });
         }
         self.start_deliveries.clear();
+    }
+
+    pub(crate) fn starts_taken_back(&self) -> u64 {
+        self.starts_taken_back
     }
 
     pub fn is_note_sending(&self, workspace: &WorkspaceId, id: NoteId) -> bool {
@@ -1016,21 +1024,14 @@ impl Store {
 
     /// Keeps or releases one review of a workspace while it holds a draft waiting for verification.
     pub fn hold_review(&mut self, workspace: &WorkspaceId, token: u64, held: bool) {
-        let mut emptied = false;
         if held {
             self.held_reviews.entry(workspace.clone()).or_default().insert(token);
         } else if let Some(tokens) = self.held_reviews.get_mut(workspace) {
             tokens.remove(&token);
             if tokens.is_empty() {
+                // What is left of a workspace that has gone goes with the next state, and not with the note just saved.
                 self.held_reviews.remove(workspace);
-                emptied = true;
             }
-        }
-        if emptied {
-            let archived = self.state.archives.iter().map(|archive| archive.workspace.id.clone());
-            let mut known: BTreeSet<_> = self.state.workspaces.iter().map(|w| w.id.clone()).chain(archived).collect();
-            known.extend(self.held_reviews.keys().cloned());
-            self.ui.keep(&known);
         }
     }
 

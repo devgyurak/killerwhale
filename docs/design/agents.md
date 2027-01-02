@@ -103,8 +103,10 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 - It starts without the notes as its launch argument. The daemon waits up to ten seconds for a live instance of the harness in the expected worktree, and sends the notes as review notes.
 - While the harness is alive but has not reported what it does, as at a first-run dialog, the wait goes on until it reports or ends. Then the ten seconds start again. Temporary refusals, such as an agent that is not in front yet, are tried again within them.
 - The window offers Cancel on the notes that a new agent waits for. Each terminal that waits has its own notes, so taking back those of one leaves the others on their way. Closing the window, quitting, and losing the connection take back all of them.
+- A window that closes before the agent has its terminal delivers nothing either: the agent starts, and the notes stay.
+- Two clients may send notes to the same new terminal. One that leaves takes back only its own.
 - Notes that are taken back while they wait behind other input are never written. Once some of them were written, the failure says that the text is in the terminal.
-- Another worktree, another harness, a harness that may be asking something, and a look that cannot be verified keep both the notes and the terminal. Only a verified absence ends the terminal, and only one that was started for the notes, is idle, and was never typed in.
+- Another worktree, another harness, a harness that may be asking something, and a look that cannot be verified keep both the notes and the terminal. Only a verified absence ends the terminal, and only one that was started for the notes, waits at its prompt with nothing else in it, and was never typed in. That is looked at once more right before it ends. A shell that edits no lines, such as `dash`, never counts as waiting, so its terminal stays.
 - A failure after the harness has started carries the terminal, so the window keeps it, the notes, and the typed task. Only one that says the daemon ended the terminal closes its tab and offers the start dialog again. A terminal that ended at once stays with its last output.
 - The prompt is an argument and never part of a script.
 - The shell gets the command with `-lic`, so a startup file that replaces the shell (`exec tmux`) loses the agent.
@@ -171,7 +173,7 @@ Claude Code gets its hooks and status line with `--settings`, Pi an extension wi
 - Nothing may be written on the input line, so a note is never joined with somebody's unfinished prompt. The program must take bracketed paste, so that a line break in the note does not submit it.
 - The live folder, the process, the one in front, whether it may be asking something, and the line are checked under the lock that queues the paste, and again before Enter. The writer of the terminal checks them once more: `docs/design/daemon.md`.
 - A recorded harness whose process or start time cannot be read is refused, rather than taking the folder of a wrapper. Ordinary prompts need no start time.
-- After a paste that was written in part, or whose outcome is unknown, nothing is sent there automatically until the user clears the line with Enter, Ctrl-U, or Ctrl-C, or restarts the terminal.
+- After a paste that was written in part, or whose outcome is unknown, nothing is sent there automatically until the user clears the line with Enter, Ctrl-U, or Ctrl-C, or restarts the terminal. Such a key counts also while the paste is being written, and with Caps Lock or Num Lock on.
 - `--unsure` allows an agent whose question cannot be ruled out, and keeps all other checks. `kw agent send --review` takes the workspace the agent is in now, and is refused when there is none.
 - The picker of a worktree offers the agents that the login shell finds in its start folder, as the launch does.
 - Both are checked again between the paste and Enter, and both go to the same run of the terminal and the same foreground process: when it was restarted or another process came in front in between, Enter is not pressed and the later keys are not typed.

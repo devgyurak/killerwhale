@@ -194,25 +194,27 @@ pub fn is_helper<'a>(has_terminal: bool, line: impl IntoIterator<Item = &'a [Str
 /// Is this a key with which a user interrupts a program or closes its question: Escape or Ctrl-C, plain or as the
 /// keyboard protocol of kitty sends them?
 pub fn is_interrupt(typed: &[u8]) -> bool {
-    is_ctrl_c(typed) || matches!(typed, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u")
+    is_ctrl_c(typed) || typed == b"\x1b" || kitty_key(typed) == Some((27, 1))
 }
 
 /// Ctrl-C, which ends a background wait, unlike Escape which only closes what is open.
 pub fn is_ctrl_c(typed: &[u8]) -> bool {
-    matches!(typed, b"\x03" | b"\x1b[99;5u" | b"\x1b[99;5:1u")
+    typed == b"\x03" || kitty_key(typed) == Some((99, 5))
 }
 
-/// A kitty keyboard protocol key with its code point and modifier bits.
+/// A kitty keyboard protocol key with its code point and the keys held with it, one more than a bit for each. Locks are
+/// not held. None for a key that is let go.
 fn kitty_key(typed: &[u8]) -> Option<(u32, u32)> {
     let body = typed.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
     let body = std::str::from_utf8(body).ok()?;
     let mut parts = body.split(';');
     let code = parts.next()?.split(':').next()?.parse().ok()?;
-    let modifier = match parts.next() {
-        Some(part) => part.split(':').next()?.parse().ok()?,
-        None => 1,
-    };
-    Some((code, modifier))
+    let mut held = parts.next().unwrap_or("1").split(':');
+    let modifier: u32 = held.next()?.parse().ok()?;
+    if held.next() == Some("3") {
+        return None;
+    }
+    Some((code, (modifier.saturating_sub(1) & !LOCKS) + 1))
 }
 
 /// A key that clears the input line: Enter, Ctrl-U or Ctrl-C, also in the kitty keyboard encoding.
@@ -506,6 +508,10 @@ mod tests {
     #[case(b"\x1b", true)]
     #[case(b"\x03", true)]
     #[case(b"\x1b[27u", true)]
+    #[case::ctrl_c_with_caps_lock(b"\x1b[99;69u", true)]
+    #[case::ctrl_c_that_is_pressed(b"\x1b[99;5:1u", true)]
+    #[case::ctrl_c_that_is_let_go(b"\x1b[99;5:3u", false)]
+    #[case::escape_with_num_lock(b"\x1b[27;129u", true)]
     #[case::arrow_key(b"\x1b[A", false)]
     #[case::pasted_text(b"\x1b[200~x\x1b[201~", false)]
     #[case(b"y", false)]
@@ -556,6 +562,10 @@ mod tests {
     #[case::answer_to_the_program("\x1b]11;rgb:00/00/00\x07\x1b[?62c", false)]
     #[case::escape_after_text("fix|\x1b", true)]
     #[case::cleared("fix|\x15", false)]
+    #[case::submitted_with_caps_lock("fix|\x1b[13;65u", false)]
+    #[case::cleared_with_num_lock("fix|\x1b[117;133u", false)]
+    #[case::enter_let_go_after_the_next_letter("\x1b[13;1:1uf\x1b[13;1:3u", true)]
+    #[case::new_line_with_shift_and_caps_lock("fix|\x1b[13;66u", true)]
     #[case::erased("wait|\x7f\x7f\x7f\x7f", false)]
     #[case::erased_in_part("wait|\x7f", true)]
     #[case::words_erased("wait for me |\x17\x17\x1b\x7f", false)]

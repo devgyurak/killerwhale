@@ -214,6 +214,8 @@ struct NoteStart {
     /// The terminal was started for them, so without its agent it is of no use.
     is_for_notes: bool,
     is_cancelled: bool,
+    /// Those that wait now. Two clients may have some for the same terminal.
+    deliveries: usize,
 }
 
 pub struct Engine {
@@ -835,7 +837,7 @@ impl Engine {
             let mut starts = self.note_starts();
             // Whoever started these has gone before the notes were to be delivered.
             starts.retain(|id, _| self.sessions.get(id).is_ok_and(|session| session.is_running()));
-            starts.insert(session.id.clone(), NoteStart { is_for_notes: true, is_cancelled: false });
+            starts.insert(session.id.clone(), NoteStart { is_for_notes: true, ..NoteStart::default() });
         }
         Ok(session)
     }
@@ -865,12 +867,19 @@ impl Engine {
         text: String,
         gone: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
-        self.note_starts().entry(session.clone()).or_default();
+        self.note_starts().entry(session.clone()).or_default().deliveries += 1;
         let result = match self.sessions.get(&session) {
             Ok(found) => self.deliver_start_notes(&found, kind, &text, gone),
             Err(failure) => Err(failure),
         };
-        self.note_starts().remove(&session);
+        let mut starts = self.note_starts();
+        if let Some(start) = starts.get_mut(&session) {
+            start.deliveries -= 1;
+            if start.deliveries == 0 {
+                starts.remove(&session);
+            }
+        }
+        drop(starts);
         result
     }
 
