@@ -110,7 +110,7 @@ pub struct Place {
     pub at: u64,
     /// What was there just before, or how much of what follows was told already.
     pub mark: u64,
-    /// When a file was written to last, when all of it was read.
+    /// When a file was written to last, when all of it was read. For a database, what was told of its last message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<i64>,
 }
@@ -143,10 +143,9 @@ fn thought(text: &str) -> Option<Entry> {
 }
 
 fn asked(text: &str) -> Option<Entry> {
-    if is_injected(text) {
-        return None;
-    }
-    words(typed(text)).map(Entry::Asked)
+    // What the agent program puts before the words of the user does not make them its own.
+    let text = typed(text);
+    if is_injected(text) { None } else { words(text).map(Entry::Asked) }
 }
 
 fn answered(call: Option<&str>, text: &str, has_failed: bool) -> Entry {
@@ -662,6 +661,10 @@ pub fn verdict(record: &Value, id: &str) -> Option<Ending> {
     if text(result, "/agentId") == Some(id) {
         return ending(text(result, "/status")?);
     }
+    // An agent can write about a notice, too.
+    if text(record, "/type") == Some("assistant") {
+        return None;
+    }
     // The notice waits in a queue first.
     let places = ["/message/content", "/attachment/prompt", "/content"];
     let content = places.iter().find_map(|place| record.pointer(place));
@@ -963,7 +966,7 @@ mod tests {
     fn given_subagent_of_grok_when_reading_then_what_it_did_and_how_it_ended_is_told() {
         // Given
         let records = [
-            json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nFind it\n</user_query>"}]}}),
+            json!({"role": "user", "message": {"content": [{"type": "text", "text": "<user_info>OS</user_info>\n<user_query>\nFind it\n</user_query>"}]}}),
             json!({"role": "assistant", "message": {"content": [
                 {"type": "text", "text": "I look."}, {"type": "tool_use", "name": "Shell", "input": {"command": "rg it"}}]}}),
             json!({"type": "turn_ended", "status": "error"}),
@@ -1171,6 +1174,11 @@ mod tests {
         None
     )]
     #[case::quoted_by_the_user(note("see <task-notification><task-id>a1</task-id><status>failed</status>"), None)]
+    #[case::written_by_the_agent(
+        json!({"type": "assistant", "message": {"content": [{"type": "text",
+            "text": "<task-notification><task-id>a1</task-id><status>failed</status></task-notification>"}]}}),
+        None
+    )]
     fn given_note_of_an_agent_when_looking_for_an_end_then_only_that_of_the_subagent_counts(
         #[case] record: Value,
         #[case] expected: Option<Ending>,

@@ -114,11 +114,13 @@ fn pass(lines: &mut impl BufRead, mut read: u64) -> std::io::Result<(bool, u64)>
     }
 }
 
-/// The beginning of the first whole line after this place.
+/// The beginning of the first whole line from this place on.
 fn next_line(file: &mut File, at: u64) -> std::io::Result<u64> {
-    file.seek(SeekFrom::Start(at))?;
+    // A line that begins right here is whole.
+    let Some(before) = at.checked_sub(1) else { return Ok(0) };
+    file.seek(SeekFrom::Start(before))?;
     let (is_there, length) = pass(&mut BufReader::new(&mut *file), 0)?;
-    Ok(if is_there { at + length } else { at })
+    Ok(if is_there { before + length } else { at })
 }
 
 /// Nothing else than a file: what is written down cannot be a pipe that nobody writes to, or a link to another place.
@@ -169,8 +171,8 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
                 }
                 task.is_none()
             })?;
-            // A task in what is shown anyway would be there twice.
-            if start == 0 || start < after {
+            // A task in what is shown anyway would be there twice. Without one, all of a fork was looked through.
+            if start == 0 || (task.is_some() && start < after) {
                 first
             } else {
                 story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
@@ -317,6 +319,12 @@ fn messages(
     Ok(all)
 }
 
+/// Tells whether the first steps of a message are the ones that were told.
+fn digest(steps: &[Vec<Entry>], told: usize) -> i64 {
+    let told: Vec<_> = steps.iter().take(told).collect();
+    hashed((told.len(), format!("{told:?}"))).cast_signed()
+}
+
 /// None when the conversation is not in this database.
 fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result<Option<Story>> {
     let database = opened(path)?;
@@ -344,8 +352,13 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         page = messages(&database, &questions, id, start, MESSAGES + 1)?;
         told = usize::try_from(from.mark).unwrap_or(usize::MAX);
     }
-    // The user can take messages back.
-    if page.first().is_none_or(|first| first.at != start) {
+    let turn: Option<i64> = database.query_row(questions.turn, [id], |row| row.get(0))?;
+    let steps_of = |one: &Kept| one.message.told(turn.is_some_and(|turn| one.at < turn));
+    // The user can take messages back, and OpenCode can write one anew.
+    let is_same = page.first().is_some_and(|first| {
+        first.at == start && from.and_then(|from| from.changed) == Some(digest(&steps_of(first).0, told))
+    });
+    if !is_same {
         story.is_anew = from.is_some();
         (start, told) = (i64::MIN, 0);
         let recent = database.query_row(questions.recent, (id, RECENT_MESSAGES), |row| row.get(0)).optional()?;
@@ -366,13 +379,13 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         }
         page = messages(&database, &questions, id, start, MESSAGES + 1)?;
     }
-    let turn: Option<i64> = database.query_row(questions.turn, [id], |row| row.get(0))?;
     let (mut place, mut is_whole) = (None, true);
     for (at, one) in page.iter().take(MESSAGES as usize).enumerate() {
         let steps;
-        (steps, is_whole) = one.message.told(turn.is_some_and(|turn| one.at < turn));
+        (steps, is_whole) = steps_of(one);
         let before = if at == 0 { told } else { 0 };
-        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len().max(before) as u64, changed: None });
+        let changed = Some(digest(&steps, steps.len()));
+        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len() as u64, changed });
         story.entries.extend(steps.into_iter().skip(before).flatten());
         if !is_whole {
             break;
@@ -750,6 +763,41 @@ mod tests {
         assert_eq!(words(&story), ["asked find it", "said here"]);
     }
 
+    /// The task is missing, or Claude Code words it in another way.
+    #[test]
+    fn given_long_fork_without_a_task_when_reading_then_only_the_end_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let fork = json!({"type": "fork-context-ref"}).to_string() + "\n";
+        write(home.path(), CHILD, &(fork + &said(&"x".repeat(500_000)).repeat(10)));
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries[0], Entry::LeftOut);
+    }
+
+    #[rstest]
+    #[case::beginning_of_a_line(4, 4)]
+    #[case::in_a_line(2, 4)]
+    #[case::beginning_of_the_file(0, 0)]
+    #[case::last_line_without_an_end(5, 5)]
+    fn given_place_in_a_file_when_looking_for_a_whole_line_then_one_that_begins_there_counts(
+        #[case] at: u64,
+        #[case] expected: u64,
+    ) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let mut file = File::open(write(home.path(), "a", "one\ntwo")).unwrap();
+
+        // When
+        let found = next_line(&mut file, at).unwrap();
+
+        // Then
+        assert_eq!(found, expected);
+    }
+
     #[test]
     fn given_long_record_whose_task_comes_late_when_reading_then_the_task_is_told() {
         // Given
@@ -980,6 +1028,33 @@ mod tests {
 
         // Then
         assert_eq!((words(&story), story.is_anew), (vec!["asked a".to_owned()], true));
+    }
+
+    #[rstest]
+    #[case::written_anew("UPDATE session_part SET data = '{\"type\":\"text\",\"text\":\"a b\"}' WHERE ordinal = 0", &["asked find it", "said a b", "said b"])]
+    #[case::taken_out("DELETE FROM session_part WHERE ordinal = 0", &["asked find it", "said b"])]
+    fn given_step_that_was_told_when_opencode_changes_it_then_all_is_told_again(
+        #[case] change: &str,
+        #[case] expected: &[&str],
+    ) {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        add(&database, 2, "assistant", &json!({"time": {"created": 1}}));
+        ["a", "b", "c"]
+            .into_iter()
+            .zip(0..)
+            .for_each(|(text, at)| add_part(&database, 2, at, &json!({"type": "text", "text": text})));
+        let first = read_session(home.path(), None);
+        database.execute(change, []).unwrap();
+
+        // When
+        let story = read_session(home.path(), first.place);
+
+        // Then
+        assert_eq!(words(&first), ["asked find it", "said a", "said b"]);
+        assert_eq!((words(&story), story.is_anew), (expected.iter().map(|word| (*word).to_owned()).collect(), true));
     }
 
     #[test]
