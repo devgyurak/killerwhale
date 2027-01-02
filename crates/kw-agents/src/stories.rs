@@ -138,15 +138,15 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     let about = file.metadata()?;
     let source = hashed((path, about.dev(), about.ino()));
     let mut first = None;
-    records(&mut file, 0, 1, &mut |_, record| {
+    records(&mut file, 0, LONGEST_LINE, &mut |_, record| {
         first = Some(record);
         false
     })?;
     let teller = Teller::new(kind, first.as_ref());
     let mut story = Story::default();
     let changed = nanos(&about);
-    // Nothing was added to one that is as long as what was read of it, so another time means that it was written anew.
-    let is_rewritten = |from: Place| from.at == about.len() && from.changed.is_some_and(|known| known != changed);
+    // Nothing was added to one that is as long as before, so another time means that it was written anew.
+    let is_rewritten = |from: Place| from.length == Some(about.len()) && from.changed != Some(changed);
     let is_same = match from {
         Some(from) if from.source == source && from.at <= about.len() && !is_rewritten(from) => {
             mark(&mut file, from.at)? == from.mark
@@ -188,8 +188,8 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
         true
     })?;
     story.has_more = at - start >= PAGE;
-    let changed = (at == about.len()).then_some(changed);
-    story.place = Some(Place { source, at, mark: mark(&mut file, at)?, changed });
+    let (changed, length) = (Some(changed), Some(about.len()));
+    story.place = Some(Place { source, at, mark: mark(&mut file, at)?, changed, length });
     Ok(story)
 }
 
@@ -197,6 +197,9 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
 fn time_of(record: &Value) -> Option<&str> {
     record.get("timestamp").and_then(Value::as_str)
 }
+
+/// Later than every time that is written down.
+const UNKNOWN: &str = "\u{10ffff}";
 
 /// When the subagent has last done something. Claude Code writes down more behind that, such as what it has reminded it of.
 fn last_time(path: &Path) -> std::io::Result<Option<String>> {
@@ -210,7 +213,8 @@ fn last_time(path: &Path) -> std::io::Result<Option<String>> {
         last = time.map(str::to_owned).or(last.take());
         true
     })?;
-    Ok(last)
+    // It ends with something that is too long to be read, and nobody can tell whether a note came after that.
+    Ok(last.or((recent > 0).then(|| UNKNOWN.to_owned())))
 }
 
 /// How the agent has noted that it ended. Later words count more, because it can go on after an end. `own` is what the
@@ -273,12 +277,16 @@ struct Questions {
     turn: &'static str,
 }
 
-// Nobody writes as much as two million letters into one message, and pictures are not shown.
+/// So much is taken into memory of the parts of several messages, and at most as much again of the last of them.
+const MOST_PARTS: usize = 16 << 20;
+
+// Nobody writes as much as two million letters into one part, and pictures are not shown.
 const NEW: Questions = Questions {
     messages: "SELECT seq, id, type, iif(length(data) <= 2097152, data, '{}') FROM session_message \
         WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
     parts: Some(
-        "SELECT iif(length(data) <= 2097152, data, '{}') FROM session_part WHERE message_id = ?1 ORDER BY ordinal",
+        "SELECT iif(length(data) <= 2097152 AND sum(length(data)) OVER (ORDER BY ordinal) <= 16777216, data, '{}') \
+            FROM session_part WHERE message_id = ?1 ORDER BY ordinal",
     ),
     recent: "SELECT seq FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
     task: "SELECT min(seq) FROM session_message WHERE session_id = ?1 AND type = 'user'",
@@ -287,7 +295,10 @@ const NEW: Questions = Questions {
 const OLD: Questions = Questions {
     messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(data) <= 2097152, data, '{}') \
         FROM message WHERE session_id = ?1 AND rowid >= ?2 ORDER BY rowid LIMIT ?3",
-    parts: Some("SELECT iif(length(data) <= 2097152, data, '{}') FROM part WHERE message_id = ?1 ORDER BY id"),
+    parts: Some(
+        "SELECT iif(length(data) <= 2097152 AND sum(length(data)) OVER (ORDER BY id) <= 16777216, data, '{}') \
+            FROM part WHERE message_id = ?1 ORDER BY id",
+    ),
     recent: "SELECT rowid FROM message WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
     task: "SELECT min(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
     turn: "SELECT max(rowid) FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'assistant'",
@@ -311,10 +322,21 @@ fn messages(
     let mut all = found.query_map((id, from, most), kept)?.collect::<rusqlite::Result<Vec<_>>>()?;
     if let Some(parts) = questions.parts {
         let mut parts = database.prepare(parts)?;
-        for one in all.iter_mut().filter(|one| one.message.parts.is_empty()) {
-            let rows = parts.query_map([&one.id], |row| row.get::<_, String>(0))?;
-            one.message.parts = rows.flatten().filter_map(|part| serde_json::from_str(&part).ok()).collect();
+        let (mut size, mut read) = (0, 0);
+        for one in &mut all {
+            // The first was told before, so without a second one nobody would get on.
+            if size > MOST_PARTS && read > 1 {
+                break;
+            }
+            read += 1;
+            if one.message.parts.is_empty() {
+                let rows = parts.query_map([&one.id], |row| row.get::<_, String>(0))?;
+                let rows: Vec<_> = rows.flatten().collect();
+                size += rows.iter().map(String::len).sum::<usize>();
+                one.message.parts = rows.iter().filter_map(|part| serde_json::from_str(part).ok()).collect();
+            }
         }
+        all.truncate(read);
     }
     Ok(all)
 }
@@ -385,7 +407,7 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         (steps, is_whole) = steps_of(one);
         let before = if at == 0 { told } else { 0 };
         let changed = Some(digest(&steps, steps.len()));
-        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len() as u64, changed });
+        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len() as u64, changed, length: None });
         story.entries.extend(steps.into_iter().skip(before).flatten());
         if !is_whole {
             break;
@@ -411,18 +433,23 @@ pub(crate) fn read(
         format!("cannot read what a subagent of {} has written down: {error}", member.kind.label())
     };
     if member.kind == AgentKind::Opencode {
+        let mut failed = None;
         for path in folders.databases() {
-            if let Some(story) = read_database(&path, &member.id, from).map_err(|e| unread(&e))? {
-                return Ok(story);
+            match read_database(&path, &member.id, from) {
+                Ok(Some(story)) => return Ok(story),
+                Ok(None) => {}
+                // It can be in another one.
+                Err(error) => failed = failed.or(Some(unread(&error))),
             }
         }
-        return Ok(Story::default());
+        return failed.map_or_else(|| Ok(Story::default()), Err);
     }
     let path = file_of(folders, member).filter(|path| is_record(path));
     let story = path.as_deref().map(|path| read_file(path, member.kind, from)).transpose();
     let mut story = story.map_err(|e| unread(&e))?.unwrap_or_default();
     if asks_end {
-        story.ending = noted(folders, member, path.as_deref()).map_err(|e| unread(&e))?;
+        // What the subagent did is worth showing also when its agent has nothing that can be read.
+        story.ending = noted(folders, member, path.as_deref()).unwrap_or_default();
     }
     Ok(story)
 }
@@ -591,6 +618,70 @@ mod tests {
 
         // Then
         assert_eq!((words(&story)[0].as_str(), story.is_anew), ("asked look at me", true));
+    }
+
+    #[test]
+    fn given_record_that_was_written_anew_while_it_was_read_in_pieces_when_going_on_then_all_of_it_is_told_again() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let rest = said(&"x".repeat(10_000)).repeat(100);
+        let path = write(home.path(), CHILD, &(asked("look at it") + &rest));
+        let first = read_child(home.path(), None);
+        std::fs::write(&path, asked("look at me") + &rest).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+
+        // When
+        let story = read_child(home.path(), first.place);
+
+        // Then
+        assert!(first.has_more);
+        assert_eq!((words(&story)[0].as_str(), story.is_anew), ("asked look at me", true));
+    }
+
+    #[test]
+    fn given_fork_with_an_empty_line_first_when_reading_then_it_is_still_known_as_one() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let fork = json!({"type": "fork-context-ref"}).to_string() + "\n";
+        let task = asked("<fork-boilerplate>x</fork-boilerplate>\n\nYour directive: find it");
+        write(home.path(), CHILD, &("\n".to_owned() + &fork + &said("I send one.") + &task + &said("here")));
+
+        // When
+        let story = read_child(home.path(), None);
+
+        // Then
+        assert_eq!(words(&story), ["asked find it", "said here"]);
+    }
+
+    /// It is not known when that was written down.
+    #[test]
+    fn given_note_about_an_end_when_the_subagent_ends_with_something_too_long_then_it_does_not_count() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let long = at("09", &said(&"x".repeat(2_500_000)));
+        write(home.path(), CHILD, &(at("01", &asked("find it")) + &long));
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &at("05", DONE));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, None);
+    }
+
+    #[test]
+    fn given_conversation_that_cannot_be_read_when_looking_for_an_end_then_the_rest_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &asked("find it"));
+        let talk = write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", DONE);
+        std::fs::set_permissions(&talk, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!((words(&story), story.ending), (vec!["asked find it".to_owned()], None));
     }
 
     #[test]
@@ -1055,6 +1146,46 @@ mod tests {
         // Then
         assert_eq!(words(&first), ["asked find it", "said a", "said b"]);
         assert_eq!((words(&story), story.is_anew), (expected.iter().map(|word| (*word).to_owned()).collect(), true));
+    }
+
+    #[test]
+    fn given_messages_with_very_much_in_them_when_going_on_then_the_last_one_is_reached() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        let long = json!({"type": "text", "text": "\u{e9}".repeat(1_900_000)});
+        add(&database, 1, "user", &json!({"text": "find it"}));
+        add(&database, 2, "assistant", &json!({"time": {"completed": 1}}));
+        (0..8).for_each(|at| add_part(&database, 2, at, &long));
+        add(&database, 3, "user", &json!({"text": "go on"}));
+        add(&database, 4, "user", &json!({"text": "and on"}));
+
+        // When
+        let first = read_session(home.path(), None);
+        let second = read_session(home.path(), first.place);
+        let third = read_session(home.path(), second.place);
+
+        // Then
+        assert_eq!(first.entries.len(), 9);
+        assert_eq!([words(&second), words(&third)].concat(), ["asked go on", "asked and on"]);
+    }
+
+    #[test]
+    fn given_database_that_cannot_be_read_when_the_session_is_in_another_one_then_it_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let other = database(home.path());
+        add(&other, 1, "user", &json!({"text": "find it"}));
+        drop(other);
+        let folder = home.path().join(".local/share/opencode");
+        std::fs::rename(folder.join("opencode.db"), folder.join("opencode-work.db")).unwrap();
+        std::fs::write(folder.join("opencode.db"), "no database at all, and long enough to be one".repeat(30)).unwrap();
+
+        // When
+        let story = read_session(home.path(), None);
+
+        // Then
+        assert_eq!(words(&story), ["asked find it"]);
     }
 
     #[test]

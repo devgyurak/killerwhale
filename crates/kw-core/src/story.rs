@@ -110,9 +110,12 @@ pub struct Place {
     pub at: u64,
     /// What was there just before, or how much of what follows was told already.
     pub mark: u64,
-    /// When a file was written to last, when all of it was read. For a database, what was told of its last message.
+    /// When a file was written to last. For a database, what was told of its last message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<i64>,
+    /// How long a file was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
 }
 
 /// A part of what a subagent has written down.
@@ -428,7 +431,8 @@ fn claude(record: &Value) -> Vec<Entry> {
         }
         "attachment" => {
             let attachment = &record["attachment"];
-            let is_prompt = attachment["type"] == "queued_command" && attachment["commandMode"] == "prompt";
+            let is_human = text(attachment, "/origin/kind").is_none_or(|kind| kind == "human");
+            let is_prompt = attachment["type"] == "queued_command" && attachment["commandMode"] == "prompt" && is_human;
             asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
         }
         "assistant" => {
@@ -1130,6 +1134,24 @@ mod tests {
 
         // Then
         assert_eq!(told[1], [changed("a.rs", &["-x", "+y", "+z"])]);
+    }
+
+    #[rstest]
+    #[case::of_the_user(json!({"kind": "human"}), &[asked("stop")])]
+    #[case::from_before_that_was_noted(Value::Null, &[asked("stop")])]
+    #[case::of_something_else(json!({"kind": "channel"}), &[])]
+    fn given_prompt_that_waited_when_reading_then_only_that_of_the_user_is_told(
+        #[case] origin: Value,
+        #[case] expected: &[Entry],
+    ) {
+        // Given
+        let waited = json!({"type": "queued_command", "commandMode": "prompt", "prompt": "stop", "origin": origin});
+
+        // When
+        let entries = told(AgentKind::Claude, &[json!({"type": "attachment", "attachment": waited})]);
+
+        // Then
+        assert_eq!(entries, expected);
     }
 
     fn note(text: &str) -> Value {

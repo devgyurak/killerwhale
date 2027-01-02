@@ -272,14 +272,17 @@ impl AgentPrograms for Programs {
     fn story(&self, member: &Member, from: Option<Place>, asks_end: bool) -> Result<Story, String> {
         let home = self.shell.home();
         let own = |name: &str| std::env::var_os(name);
-        let story = stories::read(&Folders { home, variable: &own }, member, from, asks_end)?;
-        if story.place.is_some() {
-            return Ok(story);
+        let ours = stories::read(&Folders { home, variable: &own }, member, from, asks_end);
+        if ours.as_ref().is_ok_and(|story| story.place.is_some()) {
+            return ours;
         }
-        // The one of the agent can be there when that of the subagent is not.
-        let noted = story.ending;
-        let story = stories::read(&Folders { home, variable: &self.theirs() }, member, from, asks_end)?;
-        Ok(Story { ending: story.ending.or(noted), ..story })
+        let theirs = stories::read(&Folders { home, variable: &self.theirs() }, member, from, asks_end)?;
+        if theirs.place.is_some() && ours.is_err() {
+            return Ok(theirs);
+        }
+        // The record of the agent can be there when that of the subagent is not.
+        let noted = ours?.ending;
+        Ok(Story { ending: theirs.ending.or(noted), ..theirs })
     }
 
     fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64> {

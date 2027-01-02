@@ -411,21 +411,40 @@ fn given_agent_that_begins_another_conversation_when_it_starts_subagents_then_ea
     assert_eq!(began, [("a1", Some("talk-1")), ("a2", Some("talk-2"))]);
 }
 
-/// Events of a subagent do not tell the conversation of its agent, and the next one of the agent is about a tool.
+/// The next event of the agent can be from another conversation.
 #[test]
-fn given_subagent_that_began_before_the_conversation_was_known_when_its_agent_uses_a_tool_then_it_gets_it() {
+fn given_subagent_of_an_agent_whose_conversation_is_unknown_when_it_begins_then_it_gets_the_one_it_tells() {
     // Given
     let s = setup();
     s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
     s.scan();
+
+    // When
     s.report(
         200,
         &json!({"hook_event_name": "SubagentStart", "session_id": "talk-1", "agent_id": "a1", "agent_type": "Explore"}),
     );
+    s.report(200, &json!({"hook_event_name": "UserPromptSubmit", "session_id": "talk-2", "prompt": "Fix it"}));
+
+    // Then
+    assert_eq!(s.only().crew.members()[0].conversation.as_deref(), Some("talk-1"));
+}
+
+/// Events of a subagent of Codex do not tell the conversation of its agent, and the next one of the agent is about a tool.
+#[test]
+fn given_subagent_that_began_before_the_conversation_was_known_when_its_agent_uses_a_tool_then_it_gets_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "codex", "/w/app/packages/web");
+    s.scan();
+    let start =
+        json!({"hook_event_name": "SubagentStart", "session_id": "a1", "agent_id": "a1", "agent_type": "Explore"});
+    s.agents.report(AgentKind::Codex, 200, &start, &places, &owner);
     let before = s.only().crew.members()[0].conversation.clone();
 
     // When
-    s.report(200, &json!({"hook_event_name": "PostToolUse", "session_id": "talk-1", "tool_name": "Read"}));
+    let tool = json!({"hook_event_name": "PostToolUse", "session_id": "talk-1", "tool_name": "Read"});
+    s.agents.report(AgentKind::Codex, 200, &tool, &places, &owner);
 
     // Then
     assert_eq!((before, s.only().crew.members()[0].conversation.as_deref()), (None, Some("talk-1")));

@@ -38,7 +38,7 @@ fn member(id: &str) -> Member {
 }
 
 fn place(at: u64) -> Option<Place> {
-    Some(Place { source: 1, at, mark: 0, changed: None })
+    Some(Place { source: 1, at, mark: 0, changed: None, length: None })
 }
 
 fn story(at: u64, entries: Vec<Entry>) -> Story {
