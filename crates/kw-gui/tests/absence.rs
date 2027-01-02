@@ -4860,6 +4860,51 @@ fn given_closed_window_drained_idle_when_an_open_pull_is_unheard_then_the_card_s
     // When
     note(&mut desk, Sign::Front, 3);
 
-    // Then
+    // Then it waits idle until the pull answer brings news, which shows the card:
+    assert_eq!(stage(&desk), Stage::Idle);
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"pull": 7}), json!({"pull": "merged"}), 0),
+    ], "open_pulls": []});
+    desk.learns(value);
     assert_eq!(stage(&desk), Stage::Card);
+    assert!(
+        listed(&desk).iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout")
+    );
+}
+
+#[test]
+fn given_closed_idle_pending_when_a_later_return_is_put_off_then_new_state_keeps_it_put_off() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_3"), cx));
+    desk.settle();
+    note(&mut desk, Sign::Front, 3);
+    assert_eq!(stage(&desk), Stage::Idle);
+
+    // When a later absence shows news, the user puts it off, and another state arrives:
+    note(&mut desk, Sign::Locked, 4);
+    note(&mut desk, Sign::Unlocked, 5);
+    value["news"] = json!({"events": [event("ws_2", json!("check"), json!("check_failed"), 3)]});
+    desk.learns(value.clone());
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::PutOff);
+    let mut more = value;
+    more["news"] = json!({"events": [
+        event("ws_2", json!("check"), json!("check_failed"), 3),
+        event("ws_1", json!("check"), json!("check_failed"), 2),
+    ]});
+    desk.learns(more);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::PutOff);
 }

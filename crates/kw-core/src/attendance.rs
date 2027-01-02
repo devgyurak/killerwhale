@@ -1207,21 +1207,24 @@ impl Attendance {
         &self.reminder.told_unknown
     }
 
-    /// After a closed return that had nothing left, shows a card if unseen news or an unheard open pull has arrived.
+    /// After a closed return that had nothing left, shows a card if unseen news has arrived. An unheard open pull
+    /// keeps the return waiting without an empty card until its news arrives.
     pub fn show_return_card(&mut self, events: &[Event], open_pulls: &[WorkspaceId], now: Millis) -> bool {
-        self.ensure_home(now);
-        let has_news = !self.news(events).is_empty() || !self.unheard(open_pulls).is_empty();
-        if has_news {
-            if self.reminder.stage == Stage::Idle {
-                self.reminder.stage = Stage::Card;
-            }
-            true
-        } else {
-            if self.reminder.stage == Stage::Idle {
-                self.home = None;
-            }
-            false
+        if !matches!(self.reminder.stage, Stage::Idle | Stage::Card) {
+            return false;
         }
+        if self.home.is_none() {
+            self.ensure_home(now);
+        }
+        if !self.news(events).is_empty() {
+            self.reminder.stage = Stage::Card;
+            return true;
+        }
+        self.reminder.stage = Stage::Idle;
+        if self.unheard(open_pulls).is_empty() {
+            self.home = None;
+        }
+        false
     }
 
     /// Shows the card again when a put-off return is still there and new hinted news arrives, such as a pull request

@@ -217,7 +217,11 @@ impl Store {
         });
         let was_front = self.attendance.is_front();
         let preserve_background = self.awaiting_front && (sign == Sign::Front || sign == Sign::Input && !was_front);
+        let had_closed = self.closed_reminder.is_some();
         let returned = self.attendance.note(sign, now);
+        if returned && !had_closed {
+            self.closed_idle_return = false;
+        }
         let mut restored_closed = false;
         if sign == Sign::Closed {
             self.closed_reminder = saved_closed;
@@ -225,10 +229,8 @@ impl Store {
         } else if returned && self.closed_reminder.take().is_some() {
             restored_closed = true;
             if before.stage == Stage::Idle {
-                let has_news = !self.attendance.news(&self.state.news.events).is_empty()
-                    || !self.attendance.unheard(&self.state.news.open_pulls).is_empty();
-                if !has_news {
-                    self.attendance.put_off(&[], &[]);
+                let shown = self.attendance.show_return_card(&self.state.news.events, &self.state.news.open_pulls, now);
+                if !shown {
                     self.closed_idle_return = true;
                     self.save(cx);
                 }
