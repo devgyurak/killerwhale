@@ -276,7 +276,7 @@ Commit, push, and open the pull request from the window. It uses your own `gh`, 
 
 ### An editor with language servers
 
-Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview with its contents, search, and Mermaid diagrams, and its source is one key away.
+Open, search, and edit files beside your terminals. Files are checked, completed, and formatted by the language servers you have installed. Nothing is downloaded. Markdown opens as a preview with its contents, search, and Mermaid diagrams, and its source is one key away. The outline lists a file's classes, functions, and other declarations nested as written, and <kbd>⌘ ⇧ O</kbd> (<kbd>Ctrl Shift O</kbd> on Linux) jumps to one by name; the names around the cursor stand above the text.
 
 </td>
 <td width="55%">
@@ -359,6 +359,7 @@ kw worktree rm fix-login                  # archives it, once nothing runs in it
 | Split right, split down | <kbd>⌘ D</kbd>, <kbd>⌘ ⇧ D</kbd> | <kbd>Ctrl Shift D</kbd>, <kbd>Ctrl Alt D</kbd> |
 | Review changes | <kbd>⌘ ⌥ G</kbd> | <kbd>Ctrl Alt G</kbd> |
 | Open a file by name | <kbd>⌘ P</kbd> | <kbd>Ctrl Shift P</kbd> |
+| Go to a declaration in the file | <kbd>⌘ ⇧ O</kbd> | <kbd>Ctrl Shift O</kbd> |
 
 The settings (<kbd>⌘ ,</kbd> or <kbd>Ctrl ,</kbd>) list all of them and change them. What you choose is in `~/.killerwhale/settings.toml`, together with the other settings. You can edit that file, too: a change counts as soon as you save it.
 

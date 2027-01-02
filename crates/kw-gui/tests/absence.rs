@@ -2399,7 +2399,8 @@ fn given_line_when_clicking_later_then_the_sidebar_count_comes() {
     assert_eq!(stage(&desk), Stage::Line);
 
     // When
-    desk.click(MouseButton::Left, 1029.0, 46.0);
+    // The button stands left of a longer one, so it is further left where the letters are wider.
+    desk.click(MouseButton::Left, 1000.0, 46.0);
     desk.settle();
 
     // Then
