@@ -90,7 +90,16 @@ impl Going {
     pub fn new(entries: Vec<Entry>) -> Self {
         let done = vec![false; entries.len()];
         let skipped = vec![false; entries.len()];
-        Self { entries, done, skipped, is_over: false }
+        let mut going = Self { entries, done, skipped, is_over: false };
+        going.cap();
+        going
+    }
+
+    fn cap(&mut self) {
+        self.fit();
+        self.entries.truncate(MOST_STEPS);
+        self.done.truncate(MOST_STEPS);
+        self.skipped.truncate(MOST_STEPS);
     }
 
     fn fit(&mut self) {
@@ -417,8 +426,8 @@ pub struct Attendance {
     /// Which live results were in the state when a worktree was opened, to tell a moved result from one seen there.
     seen_events: BTreeMap<WorkspaceId, Vec<Event>>,
     /// Put-off unknown pull requests that GitHub answered before the daemon's state arrived, with the needed state
-    /// revision, or none when the reply does not say one and the next state settles it.
-    answered_pulls: Vec<(WorkspaceId, Option<u64>)>,
+    /// revision.
+    answered_pulls: Vec<(WorkspaceId, u64)>,
     reminder: Reminder,
 }
 
@@ -553,11 +562,15 @@ impl Attendance {
                 if saved.told.is_empty() && saved.told_unknown.is_empty() {
                     return;
                 }
+                let going = saved.going.map(|mut going| {
+                    going.cap();
+                    going
+                });
                 self.reminder = Reminder {
                     stage: Stage::PutOff,
                     told: saved.told,
                     told_unknown: saved.told_unknown,
-                    going: saved.going,
+                    going,
                     over: saved.over,
                 };
                 // A window opened again is a return: GitHub is asked with priority while the list stays put off.
@@ -588,6 +601,7 @@ impl Attendance {
                     }
                     return;
                 };
+                going.cap();
                 if going.is_empty() {
                     let carried = !saved.told.is_empty() || !saved.told_unknown.is_empty();
                     self.carry(saved.told, saved.told_unknown);
@@ -1174,8 +1188,9 @@ impl Attendance {
         changed
     }
 
-    /// GitHub has answered about a worktree; a put-off unknown entry becomes the pull request news it brought, or
-    /// waits for the next state when the reply arrives before the daemon's news or carries no state revision.
+    /// GitHub has answered about a worktree; a put-off unknown entry waits for a state with at least this revision
+    /// before it becomes the pull request news it brought. Without a revision the caller resolves it against a fresh
+    /// state after the answer, while this only marks the worktree heard.
     pub fn hear_pull(&mut self, workspace: &WorkspaceId, revision: Option<u64>, now: Millis) -> bool {
         let was_put_off =
             self.reminder.stage == Stage::PutOff && self.reminder.told_unknown.iter().any(|id| id == workspace);
@@ -1183,10 +1198,9 @@ impl Attendance {
         if !was_put_off {
             return changed;
         }
+        let Some(revision) = revision else { return changed };
         if let Some((_, needed)) = self.answered_pulls.iter_mut().find(|(id, _)| id == workspace) {
-            if let Some(revision) = revision {
-                *needed = Some(needed.map_or(revision, |needed| needed.max(revision)));
-            }
+            *needed = (*needed).max(revision);
         } else {
             self.answered_pulls.push((workspace.clone(), revision));
         }
@@ -1202,7 +1216,7 @@ impl Attendance {
         let mut waiting = Vec::new();
         let mut changed = false;
         for (workspace, needed) in pending {
-            if needed.is_some_and(|needed| needed > revision) {
+            if needed > revision {
                 waiting.push((workspace, needed));
                 continue;
             }
@@ -1226,9 +1240,18 @@ impl Attendance {
                 .cloned()
                 .collect();
             if !fresh.is_empty() || had_unknown {
+                let promotes = self.home.as_ref().is_some_and(|home| {
+                    fresh.iter().any(|event| {
+                        self.is_unseen(event) && home.is_about(event) && !Self::has_same(&self.known, event)
+                    })
+                });
                 self.reminder.told_unknown.retain(|id| *id != workspace);
                 self.reminder.told.extend(fresh);
                 self.reminder.told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+                if promotes {
+                    self.reminder.stage = Stage::Card;
+                    self.drop_answered_questions(events);
+                }
                 self.settle_put_off();
                 changed = true;
             }
@@ -2773,7 +2796,7 @@ mod tests {
         with_news.put_off(&[], std::slice::from_ref(&pull));
 
         // When the answer arrives before the state:
-        assert!(!with_news.hear_pull(&pull, None, 40 * MINUTE));
+        assert!(!with_news.hear_pull(&pull, Some(0), 40 * MINUTE));
         assert_eq!(with_news.put_off_unknown(), &[pull.clone()][..]);
         assert!(with_news.resolve_answered_pulls(std::slice::from_ref(&merged), 0));
 
@@ -2785,7 +2808,7 @@ mod tests {
 
         let mut without_news = back();
         without_news.put_off(&[], std::slice::from_ref(&pull));
-        assert!(!without_news.hear_pull(&pull, None, 40 * MINUTE));
+        assert!(!without_news.hear_pull(&pull, Some(0), 40 * MINUTE));
         assert!(without_news.resolve_answered_pulls(&[], 0));
         assert_eq!((without_news.stage(), without_news.put_off_unknown()), (Stage::Idle, &[][..]));
     }
@@ -2882,22 +2905,25 @@ mod tests {
         assert_eq!(user.news(&[]), Vec::new());
     }
     #[test]
-    fn given_put_off_unknown_pull_when_reply_has_no_revision_then_next_state_resolves_it() {
+    fn given_put_off_unknown_pull_when_reply_has_no_revision_then_an_older_state_does_not_settle_it() {
         // Given
         let pull = WorkspaceId::new("ws_2");
         let merged = event("ws_2", Subject::Pull(7), What::Pull(PullNews::Merged), 20);
         let mut user = back();
         user.put_off(&[], std::slice::from_ref(&pull));
 
-        // When
+        // When the reply carries no revision, an old state cannot settle it, and a fresh state can:
         let heard = user.hear_pull(&pull, None, 40 * MINUTE);
+        let stale = user.resolve_answered_pulls(std::slice::from_ref(&merged), 0);
         let while_waiting = (user.stage(), user.put_off_unknown().to_vec());
-        let resolved = user.resolve_answered_pulls(std::slice::from_ref(&merged), 0);
+        user.hear_pull(&pull, Some(0), 41 * MINUTE);
+        let fresh = user.resolve_answered_pulls(std::slice::from_ref(&merged), 0);
 
         // Then
         assert!(!heard);
+        assert!(!stale);
         assert_eq!(while_waiting, (Stage::PutOff, vec![pull]));
-        assert!(resolved);
+        assert!(fresh);
         assert_eq!(
             (user.stage(), user.news(std::slice::from_ref(&merged)), user.put_off_unknown()),
             (Stage::PutOff, vec![merged], &[][..])
@@ -3010,5 +3036,58 @@ mod tests {
         assert!(!changed);
         assert_eq!(going.len(), MOST_STEPS);
         assert!(going.entries().last().is_some_and(|entry| !entry.same(&Entry::Event(newer))));
+    }
+    #[test]
+    fn given_put_off_unknown_pull_when_answer_brings_news_then_it_becomes_a_card() {
+        // Given
+        let pull = WorkspaceId::new("ws_2");
+        let merged = event("ws_2", Subject::Pull(7), What::Pull(PullNews::Merged), 20);
+        let saved = Reminder { stage: Stage::PutOff, told_unknown: vec![pull.clone()], ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, &[], 31 * MINUTE);
+        opened.hear_pull(&pull, Some(1), 32 * MINUTE);
+
+        // When
+        let resolved = opened.resolve_answered_pulls(std::slice::from_ref(&merged), 1);
+
+        // Then
+        assert!(resolved);
+        assert_eq!(opened.stage(), Stage::Card);
+        assert_eq!(opened.news(std::slice::from_ref(&merged)), vec![merged]);
+        assert_eq!(opened.put_off_unknown(), &[][..]);
+    }
+
+    #[test]
+    fn given_walk_constructor_when_too_many_steps_then_it_keeps_the_limit() {
+        // Given
+        let entries: Vec<Entry> =
+            (0..MOST_STEPS + 50).map(|at| Entry::Event(check("ws_1", at as Millis + 1))).collect();
+
+        // When
+        let going = Going::new(entries);
+
+        // Then
+        assert_eq!(going.len(), MOST_STEPS);
+    }
+
+    #[test]
+    fn given_legacy_saved_walk_when_restored_then_it_keeps_the_limit() {
+        // Given
+        let entries: Vec<Entry> =
+            (0..MOST_STEPS + 50).map(|at| Entry::Event(check("ws_1", at as Millis + 1))).collect();
+        let len = entries.len();
+        let going = Going { entries, done: vec![false; len], skipped: vec![false; len], is_over: false };
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        assert_eq!(opened.going().map(Going::len), Some(MOST_STEPS));
     }
 }

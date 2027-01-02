@@ -275,6 +275,11 @@ impl Store {
         let now = now();
         let agents = self.agent_workspaces();
         self.attendance.open_with(workspace, &self.state.news.events, &agents, now);
+        // The daemon may drop the other news of this worktree, so save a walk that still has steps there first.
+        if self.attendance.going().is_some_and(|going| going.left().any(|entry| entry.workspace() == workspace)) {
+            self.save(cx);
+            self.save_now();
+        }
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
         self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
     }
@@ -841,12 +846,19 @@ impl Shell {
         match entry {
             Entry::Unknown(workspace) => store.state.workspaces.iter().any(|own| own.id == *workspace),
             Entry::Event(event) => match &event.subject {
-                Subject::Agent(id) => store
-                    .state
-                    .agents
-                    .iter()
-                    .find(|agent| agent.id == *id)
-                    .is_some_and(|agent| agent_matches_event(agent, event)),
+                Subject::Agent(id) => {
+                    let agent = store.state.agents.iter().find(|agent| agent.id == *id);
+                    if matches!(event.what, What::Done(_) | What::Failed(_)) {
+                        // A finished turn can still be reviewed while the agent works on its next one.
+                        let superseded = store.state.news.events.iter().any(|live| {
+                            live.subject == event.subject && live.at >= event.at && !live.same_result(event)
+                        });
+                        let has_destination = agent.is_some()
+                            || store.state.workspaces.iter().any(|own| own.id == event.workspace && own.present);
+                        return has_destination && !superseded;
+                    }
+                    agent.is_some_and(|agent| agent_matches_event(agent, event))
+                }
                 Subject::Decision(id) => store.state.teams.decisions.iter().any(|decision| decision.id == *id),
                 Subject::Check => {
                     let matches = |card: &kw_core::evidence::Card| {

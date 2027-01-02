@@ -1007,6 +1007,32 @@ fn is_digest_for(request: &Request, workspace: &str) -> bool {
     matches!(request, Request::Look { look: Look::Digest, workspace: own } if own.as_str() == workspace)
 }
 
+fn answers_old_pull_until_released(
+    fresh: kw_app::api::State,
+    held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| {
+        if is_about_pull(request) {
+            if let Some(held) = held.lock().unwrap().take() {
+                let _ = held.recv();
+            }
+            Some(Ok(Reply::PullRequest(PullAnswer::None)))
+        } else if matches!(request, Request::State) {
+            Some(Ok(Reply::State(Box::new(fresh.clone()))))
+        } else {
+            None
+        }
+    }
+}
+
+fn saves_walk_with_two_steps(request: &Request) -> bool {
+    matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.entries().len() == 2))
+}
+
+fn sees_worktree_ws2(request: &Request) -> bool {
+    matches!(request, Request::SeeNews { seen: LookedAt::Worktree { workspace, .. } } if workspace.as_str() == "ws_2")
+}
+
 #[test]
 fn given_finished_agent_with_changes_when_opened_then_its_changes_are_reviewed() {
     // Given
@@ -3691,12 +3717,15 @@ fn given_put_off_unknown_pull_when_reply_precedes_state_then_a_stale_state_keeps
     value["revision"] = json!(5);
     value["news"] = json!({"events": [merged], "open_pulls": []});
     desk.learns(value);
-    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
-    let rows = listed(&desk);
-    assert!(
-        rows.iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout"),
-        "{rows:?}"
-    );
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the merged news", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            let rows = shell.news_listed(cx);
+            rows.iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout")
+                && !rows.iter().any(|(what, _)| what.starts_with("Pull request not known"))
+        })
+    });
+    assert_eq!(stage(&desk), Stage::Card);
 }
 
 #[test]
@@ -3767,35 +3796,133 @@ fn given_saved_put_off_with_a_stale_question_when_new_news_promotes_it_then_the_
 }
 
 #[test]
-fn given_put_off_unknown_pull_when_an_old_reply_has_no_revision_then_the_next_state_settles_it() {
+fn given_put_off_unknown_pull_when_an_old_reply_has_no_revision_then_a_fresh_state_settles_it() {
     // Given
     let pull = WorkspaceId::new("ws_3");
     let mut ui = left(42);
     ui.reminder = Reminder { stage: Stage::PutOff, told_unknown: vec![pull], ..Reminder::default() };
     let mut value = with_pull();
+    value["revision"] = json!(1);
     value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
-    let mut desk = desk_with(ui, value.clone(), |request| {
-        is_about_pull(request).then_some(Ok(Reply::PullRequest(PullAnswer::None)))
-    });
-    front(&mut desk);
+    let merged = event("ws_3", json!({"pull": 1}), json!({"pull": "merged"}), 1);
+    let mut fresh = with_pull();
+    fresh["revision"] = json!(5);
+    fresh["news"] = json!({"events": [merged], "open_pulls": []});
+    let fresh = state(fresh);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let mut desk = desk_with(ui, value, answers_old_pull_until_released(fresh, held));
+    desk.pass(100);
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
-    desk.pass(100);
+    drop(release);
 
-    // When
-    let while_waiting = (stage(&desk), unlooked(&desk), listed(&desk));
-    let merged = event("ws_3", json!({"pull": 1}), json!({"pull": "merged"}), 1);
-    value["news"] = json!({"events": [merged], "open_pulls": []});
-    desk.learns(value);
+    // When the old reply asks for a state built after its answer:
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the merged news", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .news_listed(cx)
+                .iter()
+                .any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout")
+        })
+    });
 
     // Then
-    assert_eq!(
-        while_waiting,
-        (Stage::PutOff, Some(1), vec![("Pull request not known".to_owned(), "shop / checkout".to_owned())])
-    );
-    let rows = listed(&desk);
-    assert!(
-        rows.iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout"),
-        "{rows:?}"
-    );
+    assert_eq!(stage(&desk), Stage::Card);
+}
+
+#[test]
+fn given_finished_agent_step_after_its_worktree_was_opened_when_next_then_git_is_asked_for_review() {
+    // Given
+    let at = now();
+    let failed_at = at - 25 * MINUTE;
+    let mut value = busy();
+    value["agents"][0]["status"] = json!({
+        "activity": "working", "source": "hook", "since": at - 5 * MINUTE, "seen": false, "updated": at,
+    });
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event_at("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), at - 20 * MINUTE),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_2", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk =
+        desk_with(left(42), value.clone(), answers_any_digest(Digest { uncommitted: 2, ..Digest::default() }));
+    front(&mut desk);
+
+    // When the first step opens the shared worktree and the daemon drops its news, then Next opens the done step:
+    next(&mut desk);
+    value["news"] = json!({"events": []});
+    desk.learns(value);
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_2");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+}
+
+#[test]
+fn given_folded_project_with_a_put_off_unknown_pull_when_network_returns_then_github_is_asked_again() {
+    // Given
+    let ui = Ui { collapsed: [kw_core::id::ProjectId::new("pr_1")].into(), ..left(42) };
+    let mut desk = desk_with(ui, with_pull(), |request| {
+        let is_about_any = matches!(request, Request::Look { look: Look::PullRequest, .. });
+        is_about_any.then_some(Err(Failure::new(FailureKind::Unavailable, "no network")))
+    });
+    front(&mut desk);
+    desk.pass(70_000);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    let before = desk.daemon.count(is_about_pull);
+
+    // When the network works again and time passes:
+    desk.answers(|request| {
+        is_about_pull(request).then_some(Ok(Reply::PullRequestAt { answer: PullAnswer::None, revision: 5 }))
+    });
+    desk.pass(600_000);
+
+    // Then
+    assert!(desk.daemon.count(is_about_pull) > before);
+}
+
+#[test]
+fn given_two_steps_in_one_worktree_when_next_opens_it_then_the_walk_is_saved_before_the_daemon_hears_it() {
+    // Given
+    let failed_at = now() - 25 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), 20),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_2", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rposition(saves_walk_with_two_steps);
+    let seen = requests.iter().position(sees_worktree_ws2);
+    assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
 }

@@ -32,6 +32,9 @@ const OTHERS: Duration = Duration::from_secs(120);
 /// For those that rarely change, and the longest rest after failures.
 const RARELY: Duration = Duration::from_secs(15 * 60);
 
+type PullEvents = (Vec<kw_core::absence::Event>, u64);
+type PullReply = (PullAnswer, Option<u64>, Option<PullEvents>);
+
 struct Pull {
     /// None when it could not be read yet.
     answer: Option<PullAnswer>,
@@ -352,8 +355,19 @@ impl Outcomes {
                     return;
                 };
                 let answer = match reply.await {
-                    Ok(Reply::PullRequest(answer)) => Ok((answer, None)),
-                    Ok(Reply::PullRequestAt { answer, revision }) => Ok((answer, Some(revision))),
+                    Ok(Reply::PullRequest(answer)) => {
+                        let fresh =
+                            outcomes.update(cx, |outcomes, cx| outcomes.store.read(cx).request(Request::State, cx));
+                        let fresh = match fresh {
+                            Ok(request) => match request.await {
+                                Ok(Reply::State(state)) => Some((state.news.events.clone(), state.revision)),
+                                _ => None,
+                            },
+                            Err(_) => None,
+                        };
+                        Ok((answer, None, fresh))
+                    }
+                    Ok(Reply::PullRequestAt { answer, revision }) => Ok((answer, Some(revision), None)),
                     Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                     Err(failure) => Err(failure.message),
                 };
@@ -400,15 +414,31 @@ impl Outcomes {
         let shown = self.shown(cx);
         // Also those that nobody can see, as long as the user is told what has become of them.
         let hidden = self.unheard(&shown, cx);
-        let own: Vec<_> = shown
+        let mut own: Vec<WorkspaceId> = shown
             .iter()
             .chain(&hidden)
             .filter(|(workspace, project)| {
                 workspace.branch.is_some() && project.forge.as_ref().is_some_and(Forge::is_github)
             })
-            .map(|(workspace, _)| &workspace.id)
+            .map(|(workspace, _)| workspace.id.clone())
             .collect();
-        if let Some(urgent) = self.urgent.take().filter(|urgent| own.contains(&urgent)) {
+        // Saved unknown pull requests are asked at the usual rests even when their project is folded.
+        for id in self.store.read(cx).attendance.put_off_unknown() {
+            if own.contains(id) {
+                continue;
+            }
+            let works_in_github = self.store.read(cx).state.workspaces.iter().any(|workspace| {
+                workspace.id == *id
+                    && workspace.branch.is_some()
+                    && self.store.read(cx).state.projects.iter().any(|project| {
+                        project.id == workspace.project && project.forge.as_ref().is_some_and(Forge::is_github)
+                    })
+            });
+            if works_in_github {
+                own.push(id.clone());
+            }
+        }
+        if let Some(urgent) = self.urgent.take().filter(|urgent| own.contains(urgent)) {
             return Next::Ask(urgent);
         }
         let rest = self.rests_until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
@@ -428,7 +458,7 @@ impl Outcomes {
         // When several are due, first those that the user is told about, and then the one they look at.
         let next = own
             .iter()
-            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), *id))
+            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), id))
             .min_by_key(|(wait, turn, _)| (*wait, *turn));
         match next {
             Some((Duration::ZERO, _, id)) => Next::Ask(id.clone()),
@@ -441,7 +471,7 @@ impl Outcomes {
     fn receive(
         &mut self,
         workspace: WorkspaceId,
-        answer: Result<(PullAnswer, Option<u64>), String>,
+        answer: Result<PullReply, String>,
         back: Option<Millis>,
         cx: &mut Context<Self>,
     ) {
@@ -460,15 +490,24 @@ impl Outcomes {
         let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
         let has_changed = had != known.refused;
         let rest = match answer {
-            Ok((answer, revision)) => {
+            Ok((answer, revision, fresh)) => {
                 if is_since {
                     let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
                         let seen = store.state.revision;
-                        let mut changed = store.attendance.hear_pull(&workspace, revision, now());
-                        // A reply without a revision waits for the next state, which follows after the answer.
-                        if revision.is_some() {
-                            changed |= store.attendance.resolve_answered_pulls(&events, seen);
+                        let (mut changed, resolve) = match (revision, fresh) {
+                            (Some(revision), _) => {
+                                (store.attendance.hear_pull(&workspace, Some(revision), now()), Some((events, seen)))
+                            }
+                            // An old daemon does not give a revision, so ask for a state built after its answer.
+                            (None, Some((fresh_events, fresh_revision))) => (
+                                store.attendance.hear_pull(&workspace, Some(fresh_revision), now()),
+                                Some((fresh_events, fresh_revision)),
+                            ),
+                            (None, None) => (store.attendance.hear_pull(&workspace, None, now()), None),
+                        };
+                        if let Some((events, revision)) = resolve {
+                            changed |= store.attendance.resolve_answered_pulls(&events, revision);
                         }
                         if changed {
                             store.save(cx);

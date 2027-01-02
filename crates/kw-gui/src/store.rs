@@ -58,6 +58,24 @@ enum Update {
     Lost(Failure),
 }
 
+/// What the background connection has ready for the window. A loss stays before a later state, so a restart is never
+/// missed while the window was busy.
+#[derive(Default)]
+struct Inbox {
+    state: Option<Box<State>>,
+    lost: Option<Failure>,
+}
+
+fn absorb(inbox: &mut Inbox, update: Update) {
+    match update {
+        Update::State(state) => inbox.state = Some(state),
+        Update::Lost(why) => {
+            inbox.lost = Some(why);
+            inbox.state = None;
+        }
+    }
+}
+
 /// Something went wrong that the user asked for.
 pub struct Trouble(pub Failure);
 
@@ -194,14 +212,16 @@ fn top_folder<'a>(path: &'a Path, root: &'a Path) -> Option<&'a Path> {
 
 impl Store {
     pub fn new(backend: Shared, cx: &mut Context<Self>) -> Self {
-        // Only the newest state matters, so a slow window never falls behind.
-        let newest = Arc::new(Mutex::new(None));
+        // Only the newest state matters, so a slow window never falls behind. A loss stays before any later state.
+        let newest = Arc::new(Mutex::new(Inbox::default()));
         let (wake, woken) = async_channel::bounded(1);
         let may_start = Arc::new(AtomicBool::new(true));
         let (slot, following, start) = (newest.clone(), backend.clone(), may_start.clone());
         std::thread::spawn(move || {
             let tell = |update| {
-                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
+                let mut inbox = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                absorb(&mut inbox, update);
+                drop(inbox);
                 !matches!(wake.try_send(()), Err(async_channel::TrySendError::Closed(())))
             };
             loop {
@@ -218,9 +238,18 @@ impl Store {
         let saver = save_looks(backend.clone(), kept.clone());
         let following = cx.spawn(async move |store, cx| {
             while woken.recv().await.is_ok() {
-                let update = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
-                let Some(update) = update else { continue };
-                if store.update(cx, |store, cx| store.receive(update, cx)).is_err() {
+                let (lost, state) = {
+                    let mut inbox = newest.lock().unwrap_or_else(PoisonError::into_inner);
+                    (inbox.lost.take(), inbox.state.take())
+                };
+                if let Some(why) = lost
+                    && store.update(cx, |store, cx| store.receive(Update::Lost(why), cx)).is_err()
+                {
+                    return;
+                }
+                if let Some(state) = state
+                    && store.update(cx, |store, cx| store.receive(Update::State(state), cx)).is_err()
+                {
                     return;
                 }
             }
@@ -1184,5 +1213,36 @@ impl Store {
         waiting.sort_by_key(|agent| (!matches!(agent.status.activity, Activity::NeedsYou(_)), agent.status.since));
         let at = waiting.iter().position(|agent| agent.session.as_ref() == shown).map_or(0, |at| at + 1);
         waiting.get(at).or(waiting.first()).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_lost_before_a_new_state_when_the_inbox_is_read_then_both_stay() {
+        // Given
+        let mut inbox = Inbox::default();
+
+        // When
+        absorb(&mut inbox, Update::Lost(Failure::new(FailureKind::Unavailable, "gone")));
+        absorb(&mut inbox, Update::State(Box::default()));
+
+        // Then
+        assert!(inbox.lost.is_some() && inbox.state.is_some());
+    }
+
+    #[test]
+    fn given_a_queued_state_when_lost_then_the_old_state_is_dropped() {
+        // Given
+        let mut inbox = Inbox::default();
+        absorb(&mut inbox, Update::State(Box::default()));
+
+        // When
+        absorb(&mut inbox, Update::Lost(Failure::new(FailureKind::Unavailable, "gone")));
+
+        // Then
+        assert!(inbox.lost.is_some() && inbox.state.is_none());
     }
 }
