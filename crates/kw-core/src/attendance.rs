@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::absence::{Event, LookedAt, Presence, Sign, Subject};
+use crate::absence::{Event, LookedAt, Presence, Sign, Subject, What};
 use crate::id::{AgentId, WorkspaceId};
 use crate::project::Millis;
 
@@ -340,6 +340,8 @@ pub struct Attendance {
     seen: BTreeMap<WorkspaceId, Millis>,
     /// Which live results were in the state when a worktree was opened, to tell a moved result from one seen there.
     seen_events: BTreeMap<WorkspaceId, Vec<Event>>,
+    /// Put-off unknown pull requests that GitHub answered before the daemon's state arrived.
+    answered_pulls: Vec<WorkspaceId>,
     reminder: Reminder,
 }
 
@@ -1084,7 +1086,7 @@ impl Attendance {
     }
 
     /// GitHub has answered about a worktree; a put-off unknown entry becomes the pull request news it brought, or
-    /// drops when it brought none.
+    /// waits for the next state when the reply arrives before the daemon's news.
     pub fn hear_pull(&mut self, workspace: &WorkspaceId, events: &[Event], now: Millis) -> bool {
         let was_put_off =
             self.reminder.stage == Stage::PutOff && self.reminder.told_unknown.iter().any(|id| id == workspace);
@@ -1092,21 +1094,87 @@ impl Attendance {
         if !was_put_off {
             return changed;
         }
-        self.reminder.told_unknown.retain(|id| id != workspace);
-        for event in events {
-            let is_pull = event.workspace == *workspace && matches!(event.subject, Subject::Pull(_));
-            if is_pull
-                && self.is_unseen(event)
-                && !Self::has_same(&self.reminder.told, event)
-                && !Self::has_same(&self.known, event)
-            {
-                self.reminder.told.push(event.clone());
+        let fresh: Vec<Event> = events
+            .iter()
+            .filter(|event| {
+                event.workspace == *workspace
+                    && matches!(event.subject, Subject::Pull(_))
+                    && self.is_unseen(event)
+                    && !Self::has_same(&self.reminder.told, event)
+                    && !Self::has_same(&self.known, event)
+            })
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            if !self.answered_pulls.contains(workspace) {
+                self.answered_pulls.push(workspace.clone());
             }
+            return changed;
         }
+        self.reminder.told_unknown.retain(|id| id != workspace);
+        self.reminder.told.extend(fresh);
         self.reminder.told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
         self.settle_put_off();
         changed = true;
         changed
+    }
+
+    /// Resolves put-off unknown pulls whose answers arrived before the daemon state that contains their news.
+    pub fn resolve_answered_pulls(&mut self, events: &[Event]) -> bool {
+        if self.answered_pulls.is_empty() {
+            return false;
+        }
+        let pending = std::mem::take(&mut self.answered_pulls);
+        let mut changed = false;
+        for workspace in pending {
+            let had_unknown = self.reminder.told_unknown.contains(&workspace);
+            if self.reminder.stage != Stage::PutOff {
+                if had_unknown {
+                    self.reminder.told_unknown.retain(|id| *id != workspace);
+                    changed = true;
+                }
+                continue;
+            }
+            let fresh: Vec<Event> = events
+                .iter()
+                .filter(|event| {
+                    event.workspace == workspace
+                        && matches!(event.subject, Subject::Pull(_))
+                        && self.is_unseen(event)
+                        && !Self::has_same(&self.reminder.told, event)
+                        && !Self::has_same(&self.known, event)
+                })
+                .cloned()
+                .collect();
+            if !fresh.is_empty() || had_unknown {
+                self.reminder.told_unknown.retain(|id| *id != workspace);
+                self.reminder.told.extend(fresh);
+                self.reminder.told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+                self.settle_put_off();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// When a put-off list becomes a card, questions that the daemon no longer has or replaced do not return.
+    pub fn drop_answered_questions(&mut self, events: &[Event]) -> bool {
+        if self.reminder.stage != Stage::Card {
+            return false;
+        }
+        let before = self.reminder.told.len();
+        self.reminder.told.retain(|event| {
+            let is_question = matches!(
+                (&event.subject, &event.what),
+                (Subject::Agent(_), What::Permission(_) | What::Question(_)) | (Subject::Decision(_), What::Decision)
+            );
+            if !is_question {
+                return true;
+            }
+            let is_current = events.iter().any(|live| live.workspace == event.workspace && live.same_result(event));
+            is_current && !Self::superseded_in(events, event)
+        });
+        self.reminder.told.len() != before
     }
 
     /// The daemon may not have heard what was told last.
@@ -2609,11 +2677,12 @@ mod tests {
         let mut with_news = back();
         with_news.put_off(&[], std::slice::from_ref(&pull));
 
-        // When
-        let changed = with_news.hear_pull(&pull, std::slice::from_ref(&merged), 40 * MINUTE);
+        // When the answer arrives before the state:
+        assert!(!with_news.hear_pull(&pull, &[], 40 * MINUTE));
+        assert_eq!(with_news.put_off_unknown(), &[pull.clone()][..]);
+        assert!(with_news.resolve_answered_pulls(std::slice::from_ref(&merged)));
 
         // Then
-        assert!(changed);
         assert_eq!(
             (with_news.stage(), with_news.news(std::slice::from_ref(&merged)), with_news.put_off_unknown()),
             (Stage::PutOff, vec![merged], &[][..])
@@ -2621,8 +2690,27 @@ mod tests {
 
         let mut without_news = back();
         without_news.put_off(&[], std::slice::from_ref(&pull));
-        assert!(without_news.hear_pull(&pull, &[], 40 * MINUTE));
+        assert!(!without_news.hear_pull(&pull, &[], 40 * MINUTE));
+        assert!(without_news.resolve_answered_pulls(&[]));
         assert_eq!((without_news.stage(), without_news.put_off_unknown()), (Stage::Idle, &[][..]));
+    }
+
+    #[test]
+    fn given_put_off_answered_question_when_new_return_becomes_card_then_it_does_not_come_back() {
+        // Given
+        let asked = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Codex), 10);
+        let done = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Codex), 20);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&asked), &[]);
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // When
+        let changed = user.drop_answered_questions(std::slice::from_ref(&done));
+
+        // Then
+        assert!(changed);
+        assert_eq!((user.stage(), user.news(std::slice::from_ref(&done))), (Stage::Card, vec![done]));
     }
     #[test]
     fn given_skipped_agent_step_when_newer_event_comes_then_it_is_replaced() {

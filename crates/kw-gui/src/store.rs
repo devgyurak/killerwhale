@@ -322,6 +322,9 @@ impl Store {
                 if self.is_ready && self.settle_missing_put_off() {
                     self.save(cx);
                 }
+                if self.is_ready && self.attendance.resolve_answered_pulls(&self.state.news.events) {
+                    self.save(cx);
+                }
                 if self.is_ready && self.attendance.review_put_off(&self.state.news.events) {
                     self.save(cx);
                 }

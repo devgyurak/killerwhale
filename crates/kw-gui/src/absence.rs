@@ -234,6 +234,9 @@ impl Store {
                 self.save(cx);
             }
         }
+        if returned && self.attendance.drop_answered_questions(&self.state.news.events) {
+            self.save(cx);
+        }
         if sign == Sign::Front || (sign == Sign::Input && !was_front) {
             self.awaiting_front = false;
         }
@@ -356,9 +359,7 @@ impl Shell {
     }
 
     fn hear_input(&mut self, window: &mut Window, is_typing: bool, cx: &mut Context<Self>) {
-        if is_typing {
-            self.news_travel = self.news_travel.wrapping_add(1);
-        }
+        self.news_travel = self.news_travel.wrapping_add(1);
         let now = now();
         let was_there = self.store.read(cx).attendance.is_there(now);
         self.store.update(cx, |store, cx| store.note_with(Sign::Input, now, is_typing, cx));
