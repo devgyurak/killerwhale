@@ -969,6 +969,29 @@ fn given_partial_paste_when_user_interrupts_then_another_review_note_can_be_sent
     assert_eq!(s.typed(), expected);
 }
 
+/// Nobody knows how much of it arrived, so nobody can count how much was deleted.
+#[test]
+fn given_partial_paste_when_the_user_deletes_letters_then_the_line_stays_unknown() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let place = in_worktree(&WorkspaceId::new("ws_app"), app_owner);
+    let (sessions, agent) = (s.sessions.clone(), s.agent.clone());
+    let sending =
+        std::thread::spawn(move || Prompts::default().send_review(&sessions, &agent, "fix `it`", place, false));
+    let held = held_guarded(&s);
+    held.settle_partly(6);
+    let _ = sending.join().unwrap();
+    let session = s.sessions.all()[0].id.clone();
+    let input = s.sessions.input(&session).unwrap();
+
+    // When
+    input.write_whole(&[0x7f; 40]).unwrap();
+
+    // Then
+    assert!(s.sessions.input_unknown(&session));
+}
+
 #[test]
 fn given_ctrl_c_during_review_paste_when_it_ends_partial_then_the_line_is_not_unknown() {
     // Given

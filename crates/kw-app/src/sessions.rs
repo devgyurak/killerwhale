@@ -699,7 +699,8 @@ impl Sessions {
         if was_empty && is_answer {
             draft.forget_text();
         }
-        let is_cleared = only_if.is_none() && (clears_line(bytes) || (!was_empty && draft.is_empty()));
+        // A draft that was deleted says nothing: it knows only what arrived for certain, and only the beginning of that.
+        let is_cleared = only_if.is_none() && clears_line(bytes);
         if is_cleared {
             live.unknown = false;
         }

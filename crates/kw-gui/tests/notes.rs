@@ -144,6 +144,10 @@ fn starts_agent_without_notes(request: &Request) -> bool {
     matches!(request, Request::StartAgent(_))
 }
 
+fn starts_codex(request: &Request) -> bool {
+    matches!(request, Request::StartAgent(new) if new.kind == AgentKind::Codex)
+}
+
 fn sends_note(request: &Request) -> bool {
     matches!(request, Request::PromptAgent { .. } | Request::ReviewAgent { .. })
 }
@@ -2983,4 +2987,41 @@ fn given_open_note_when_another_file_is_read_again_first_then_the_note_still_fol
         notes(&desk),
         [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into(), unverified: false }]
     );
+}
+
+/// Where the programs of ws_2 are looked for it takes long.
+fn slow_in_one_worktree(
+    request: &Request,
+    gate: &Mutex<std::sync::mpsc::Receiver<()>>,
+) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::InstalledAgentsIn { workspace } if *workspace == WorkspaceId::new("ws_2") => {
+            let _ = gate.lock().unwrap().recv();
+            Some(Ok(Reply::Installed(vec![AgentKind::Claude])))
+        }
+        Request::InstalledAgentsIn { .. } => Some(Ok(Reply::Installed(vec![AgentKind::Codex]))),
+        _ => None,
+    }
+}
+
+#[test]
+fn given_start_dialog_when_the_agents_of_another_worktree_arrive_late_then_its_own_are_offered() {
+    // Given
+    let (open, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let answers = Arc::new(move |request: &Request| slow_in_one_worktree(request, &gate));
+    let mut desk = changed_with(selected("ws_2"), several(), versions, answers);
+    desk.does(StartWithNotes(WorkspaceId::new("ws_2")));
+    desk.asked("the slow question", asks_installed_in);
+    desk.press("escape", "escape");
+    desk.does(StartWithNotes(WorkspaceId::new("ws_1")));
+    desk.settle();
+
+    // When
+    drop(open);
+    desk.settle();
+    desk.press("enter", "enter");
+
+    // Then
+    desk.asked("the launch", starts_codex);
 }

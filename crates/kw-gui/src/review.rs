@@ -172,7 +172,7 @@ pub struct Review {
     _released: Subscription,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
-    /// The lines around the open note were read again, which can push it out of sight.
+    /// Rows came or went, which can push the open note out of sight.
     draft_moves: bool,
     /// The field that the user types into, and how many rows below the first one in sight it is.
     draft_place: Option<(gpui::EntityId, usize)>,
@@ -1238,6 +1238,7 @@ impl Review {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
         let own = self.cursor.and_then(|at| self.sheet.place_of(at));
+        self.draft_moves = true;
         change(&mut self.sheet);
         self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
@@ -2070,7 +2071,12 @@ impl Review {
         };
         let Some(at) = notes.draft_end().and_then(|(path, line)| self.note_item(&path, line, cx)) else { return };
         let top = self.list.logical_scroll_top();
-        let now = (field.entity_id(), at.saturating_sub(top.item_ix));
+        // The user has scrolled past it.
+        let Some(below) = at.checked_sub(top.item_ix) else {
+            self.draft_place = None;
+            return;
+        };
+        let now = (field.entity_id(), below);
         let before = self.draft_place.filter(|(known, _)| moves && *known == now.0).unwrap_or(now);
         if before != now {
             self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(before.1), ..top });
@@ -2152,7 +2158,6 @@ impl Review {
             self.hold_unverified = None;
             return;
         };
-        self.draft_moves = true;
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
         if pending {
             self.hold_unverified = Some(path.clone());
@@ -2218,6 +2223,7 @@ impl Review {
 
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         self.commentable.clear();
+        self.draft_moves = true;
         let (before, now) = change(&mut self.sheet);
         // The line it is at may have moved with what is above.
         self.cursor = self.cursor.and_then(|at| match at {
