@@ -144,10 +144,20 @@ impl DeliveryReceipt for Waiting {
     }
 }
 
+/// The writer's end of a receipt. What it throws away when it ends was never written, and whoever waits hears it at once.
+struct Promise(Arc<Waiting>);
+
+impl Drop for Promise {
+    fn drop(&mut self) {
+        lock(&self.0.outcome).get_or_insert(Err(TerminalError::Ended));
+        self.0.ready.notify_all();
+    }
+}
+
 struct Queued {
     bytes: Vec<u8>,
     delivery: Option<Arc<dyn Delivery>>,
-    reply: Option<Arc<Waiting>>,
+    reply: Option<Promise>,
     deadline: Option<Instant>,
 }
 
@@ -171,6 +181,7 @@ impl Input {
             return Err(TerminalError::InputFull);
         }
         let queue = lock(&self.queue);
+        let reply = reply.map(Promise);
         let sent = queue.as_ref().and_then(|queue| queue.send(Queued { bytes, delivery, reply, deadline }).ok());
         if sent.is_none() {
             self.pending.fetch_sub(size, Ordering::AcqRel);
@@ -484,13 +495,14 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
         }
         let Ok(queued) = queue.recv() else { break };
         let total = queued.bytes.len();
+        let reply = queued.reply.as_ref().map(|promise| &promise.0);
         let mut rest = queued.bytes.as_slice();
         let mut outcome = Ok(Delivered::All);
         while !rest.is_empty() {
             let timed_out = |reply: Option<&Arc<Waiting>>, deadline: Option<Instant>, remaining: usize| {
                 stopped_timed_out(reply, deadline, Instant::now(), total, remaining)
             };
-            if let Some(stop) = timed_out(queued.reply.as_ref(), queued.deadline, rest.len()) {
+            if let Some(stop) = timed_out(reply, queued.deadline, rest.len()) {
                 outcome = stop;
                 break;
             }
@@ -499,16 +511,16 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
                 break;
             }
             // The guard check may have taken time; a caller that gave up meanwhile must not receive these bytes.
-            if let Some(stop) = timed_out(queued.reply.as_ref(), queued.deadline, rest.len()) {
+            if let Some(stop) = timed_out(reply, queued.deadline, rest.len()) {
                 outcome = stop;
                 break;
             }
-            if queued.reply.as_ref().is_some_and(|reply| !reply.begin()) {
+            if reply.is_some_and(|reply| !reply.begin()) {
                 // The next look says what that means.
                 continue;
             }
             let written = rustix::io::write(&shared.master, rest);
-            if let Some(reply) = queued.reply.as_ref().filter(|_| written.is_err() && rest.len() == total) {
+            if let Some(reply) = reply.filter(|_| written.is_err() && rest.len() == total) {
                 reply.pause();
             }
             match written {
@@ -546,7 +558,7 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
             shared.recovering.store(true, Ordering::Release);
         }
         shared.input.pending.fetch_sub(total, Ordering::AcqRel);
-        if let Some(reply) = queued.reply {
+        if let Some(reply) = reply {
             reply.set(outcome);
             if fatal {
                 shared.recovering.store(false, Ordering::Release);
@@ -1152,6 +1164,21 @@ mod tests {
         // Then
         assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
         assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_guarded_write_behind_another_when_the_writer_ends_then_nobody_waits_for_it() {
+        // Given
+        let (sender, queue) = std::sync::mpsc::channel();
+        let receipt = Arc::new(Waiting::new());
+        let reply = Some(Promise(receipt.clone()));
+        sender.send(Queued { bytes: b"note".to_vec(), delivery: None, reply, deadline: None }).unwrap();
+
+        // When
+        drop(queue);
+
+        // Then
+        assert!(matches!(receipt.wait(std::time::Duration::ZERO), Some(Err(TerminalError::Ended))));
     }
 
     #[test]

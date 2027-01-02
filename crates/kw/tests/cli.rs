@@ -1302,6 +1302,15 @@ fn agent_in(state: &State, terminal: &str) -> AgentId {
     state.agents.iter().find(is_there).unwrap().id.clone()
 }
 
+/// Until the daemon has noticed that the sender before has left, its note is still in the way.
+fn send_behind(world: &World, request: &Request) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while let Err(failure) = world.client().request(request) {
+        assert!(failure.to_string().contains("is busy") && Instant::now() < until, "{failure}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 /// The note waits behind what was typed before and the agent has not read yet.
 #[test]
 fn given_review_note_that_waits_when_its_sender_leaves_then_it_is_never_typed() {
@@ -1344,7 +1353,7 @@ perl -e '$| = 1; while (sysread(STDIN, $b, 4096)) {{ $b =~ tr/x//d; $b =~ s/\r/\
     drop(socket);
     std::fs::write(&go, b"").unwrap();
     world.until_shown(&terminal, "typed before");
-    world.client().request(&note("came after")).unwrap();
+    send_behind(&world, &note("came after"));
     world.until_shown(&terminal, "came after");
 
     // Then

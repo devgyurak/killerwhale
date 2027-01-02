@@ -831,7 +831,11 @@ impl Store {
             .filter(|(_, id)| sending.iter().any(|(own, _)| own == *id))
             .map(|(note, _)| note.clone())
             .collect();
-        let kept_ids: Vec<NoteId> = ids.into_iter().filter(|id| sending.iter().any(|(own, _)| own == id)).collect();
+        let (kept_ids, gone): (Vec<NoteId>, Vec<NoteId>) =
+            ids.into_iter().partition(|id| sending.iter().any(|(own, _)| own == id));
+        for id in gone {
+            self.note_revisions.remove(&id);
+        }
         if kept.is_empty() {
             self.ui.notes.remove(workspace);
             self.note_ids.remove(workspace);

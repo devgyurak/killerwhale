@@ -1338,8 +1338,8 @@ impl Notes {
             send
         };
         controls.push(send.into_any_element());
-        // A new agent would get the notes that are on their way to another one.
-        if !self.store.read(cx).any_note_sending(&self.workspace) {
+        // A new agent would get the notes that are on their way to another one, and would miss one that is held back.
+        if !self.draft_held && !self.store.read(cx).any_note_sending(&self.workspace) {
             let start = Self::chrome_button(
                 "notes-start",
                 t!("Start an agent\u{2026}"),

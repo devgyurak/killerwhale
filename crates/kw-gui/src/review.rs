@@ -1238,13 +1238,14 @@ impl Review {
         let top = self.list.logical_scroll_top();
         let place = self.sheet.place_of(top.item_ix);
         let own = self.cursor.and_then(|at| self.sheet.place_of(at));
-        self.rows_change();
+        self.follow_scroll();
         change(&mut self.sheet);
         self.cursor = own.and_then(|own| self.sheet.at_place(&own));
         self.list.reset(self.sheet.len());
         if let Some(at) = place.and_then(|place| self.sheet.at_place(&place)) {
             self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: top.offset_in_item });
         }
+        self.rows_changed();
     }
 
     /// Shows lines in this view while the setting for how changes open stays as it is.
@@ -2076,6 +2077,9 @@ impl Review {
             self.draft_place = None;
             return;
         };
+        if moves {
+            self.follow_scroll();
+        }
         let known = self.draft_place.filter(|(known, ..)| moves && *known == field.entity_id());
         let before = known.map_or(below, |(_, before, _)| before);
         let first = at.saturating_sub(before);
@@ -2085,14 +2089,18 @@ impl Review {
         self.draft_place = Some((field.entity_id(), before, first));
     }
 
-    /// Before rows come or go. What the user has scrolled since the last drawing stays.
-    fn rows_change(&mut self) {
-        if !std::mem::replace(&mut self.draft_moves, true) {
-            let first = self.list.logical_scroll_top().item_ix;
-            let now =
-                |(field, below, known): (_, usize, usize)| Some((field, (known + below).checked_sub(first)?, first));
-            self.draft_place = self.draft_place.and_then(now);
-        }
+    /// What the user has scrolled since the place was noted stays.
+    fn follow_scroll(&mut self) {
+        let first = self.list.logical_scroll_top().item_ix;
+        let now = |(field, below, known): (_, usize, usize)| Some((field, (known + below).checked_sub(first)?, first));
+        self.draft_place = self.draft_place.and_then(now);
+    }
+
+    /// After rows came or went. That is no scroll of the user.
+    fn rows_changed(&mut self) {
+        self.draft_moves = true;
+        let first = self.list.logical_scroll_top().item_ix;
+        self.draft_place = self.draft_place.map(|(field, below, _)| (field, below, first));
     }
 
     /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
@@ -2234,7 +2242,7 @@ impl Review {
 
     fn splice(&mut self, change: impl FnOnce(&mut Sheet) -> (Range<usize>, usize)) {
         self.commentable.clear();
-        self.rows_change();
+        self.follow_scroll();
         let (before, now) = change(&mut self.sheet);
         // The line it is at may have moved with what is above.
         self.cursor = self.cursor.and_then(|at| match at {
@@ -2243,6 +2251,7 @@ impl Review {
             _ => None,
         });
         self.list.splice(before, now);
+        self.rows_changed();
     }
 
     fn load(&mut self, section: usize, cx: &mut Context<Self>) {
