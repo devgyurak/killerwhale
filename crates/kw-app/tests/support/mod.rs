@@ -291,7 +291,9 @@ impl HeldGuarded {
 
     /// Checks the guard now and writes all or nothing, as the terminal writer does when it reaches the write.
     pub fn settle(&self) {
-        if self.delivery.allowed() {
+        if self.receipt.is_cancelled.load(Ordering::SeqCst) {
+            self.receipt.set(Err(TerminalError::InputFull));
+        } else if self.delivery.allowed() {
             self.typed.lock().unwrap().extend_from_slice(&self.bytes);
             self.receipt.set(Ok(Delivered::All));
         } else {
@@ -315,11 +317,12 @@ impl HeldGuarded {
 struct HeldReceipt {
     outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
     ready: Condvar,
+    is_cancelled: AtomicBool,
 }
 
 impl HeldReceipt {
     fn new(outcome: Option<Result<Delivered, TerminalError>>) -> Self {
-        Self { outcome: Mutex::new(outcome), ready: Condvar::new() }
+        Self { outcome: Mutex::new(outcome), ready: Condvar::new(), is_cancelled: AtomicBool::new(false) }
     }
 
     fn set(&self, outcome: Result<Delivered, TerminalError>) {
@@ -335,7 +338,11 @@ impl DeliveryReceipt for HeldReceipt {
         slot.clone()
     }
 
-    fn cancel(&self) {}
+    fn cancel(&self) -> bool {
+        let outcome = self.outcome.lock().unwrap();
+        self.is_cancelled.store(true, Ordering::SeqCst);
+        outcome.is_none()
+    }
 }
 
 struct FakeTerminal {

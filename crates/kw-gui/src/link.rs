@@ -217,7 +217,8 @@ impl Daemon {
 /// How long an answer may take.
 fn longest(request: &Request) -> Option<Duration> {
     match request {
-        Request::Ui | Request::SaveUi { .. } => Some(LONGEST_LOOK),
+        // A window that closes waits for the last one.
+        Request::Ui | Request::SaveUi { .. } | Request::CancelStartNotes { .. } => Some(LONGEST_LOOK),
         Request::Files { ask: FileAsk::Look { .. }, .. } => Some(LONGEST_READ),
         // Nothing else can be done with the file meanwhile. When it is done after all, the next look finds that out.
         Request::Files {

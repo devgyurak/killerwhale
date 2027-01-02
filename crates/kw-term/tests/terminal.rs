@@ -164,6 +164,14 @@ fn given_program_that_ignores_input_when_flooding_it_then_writer_is_refused_and_
     assert!(terminal.text().unwrap().contains("ready"));
 }
 
+struct Always;
+
+impl Delivery for Always {
+    fn allowed(&self) -> bool {
+        true
+    }
+}
+
 struct Once(AtomicBool);
 
 impl Delivery for Once {
@@ -203,6 +211,32 @@ fn given_guard_that_refuses_after_first_chunk_when_writing_bracketed_paste_then_
     assert!(bytes.starts_with(before_close));
     assert_eq!(&got[before_close.len()..], b"\x1b[201~AFTER");
     assert!(got.len() < bytes.len());
+}
+
+/// The program takes nothing until it is told to, and what was typed before fills what the system holds for it.
+#[test]
+fn given_guarded_paste_behind_other_input_when_taking_it_back_then_the_program_never_gets_it() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (go, out) = (dir.path().join("go"), dir.path().join("got"));
+    let (go_name, out_name) = (quoted(go.to_str().unwrap()), quoted(out.to_str().unwrap()));
+    let script = format!("stty raw -echo; echo ready; while [ ! -f {go_name} ]; do sleep 0.05; done; cat > {out_name}");
+    let (terminal, _notices) = start(&script);
+    shows(&*terminal, "ready");
+    terminal.write(&[b'x'; 200_000]).unwrap();
+    let delivery: Arc<dyn Delivery> = Arc::new(Always);
+
+    // When
+    let receipt = terminal.write_guarded(b"\x1b[200~note\x1b[201~", delivery).unwrap();
+    let was_in_time = receipt.cancel();
+    std::fs::write(&go, b"").unwrap();
+    terminal.write(b"AFTER").unwrap();
+
+    // Then
+    assert!(was_in_time);
+    eventually("the later input reaches the program", || {
+        std::fs::read(&out).is_ok_and(|got| got.len() == 200_005 && got.ends_with(b"xxAFTER"))
+    });
 }
 
 #[test]

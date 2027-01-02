@@ -82,12 +82,22 @@ enum Request {
 struct Waiting {
     outcome: Mutex<Option<Result<Delivered, TerminalError>>>,
     ready: Condvar,
-    cancelled: AtomicBool,
+    progress: Mutex<Progress>,
+}
+
+/// How far a guarded write has come, for somebody who wants to take it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// Nothing was written yet.
+    Queued,
+    /// Some of it was written, or is being written now.
+    Writing,
+    Cancelled,
 }
 
 impl Waiting {
     fn new() -> Self {
-        Self { outcome: Mutex::new(None), ready: Condvar::new(), cancelled: AtomicBool::new(false) }
+        Self { outcome: Mutex::new(None), ready: Condvar::new(), progress: Mutex::new(Progress::Queued) }
     }
 
     fn set(&self, outcome: Result<Delivered, TerminalError>) {
@@ -97,7 +107,25 @@ impl Waiting {
     }
 
     fn cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        *lock(&self.progress) == Progress::Cancelled
+    }
+
+    /// False when somebody has taken it back. From now on they get to know that it may have been written.
+    fn begin(&self) -> bool {
+        let mut progress = lock(&self.progress);
+        if *progress == Progress::Cancelled {
+            return false;
+        }
+        *progress = Progress::Writing;
+        true
+    }
+
+    /// The terminal took none of it, so it can still be taken back.
+    fn pause(&self) {
+        let mut progress = lock(&self.progress);
+        if *progress == Progress::Writing {
+            *progress = Progress::Queued;
+        }
     }
 }
 
@@ -111,8 +139,8 @@ impl DeliveryReceipt for Waiting {
         slot.clone()
     }
 
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+    fn cancel(&self) -> bool {
+        std::mem::replace(&mut *lock(&self.progress), Progress::Cancelled) == Progress::Queued
     }
 }
 
@@ -373,15 +401,19 @@ fn wait_ready_before(shared: &Shared, woken: &UnixStream, interest: PollFlags, u
 const PASTE_OPEN: &[u8] = b"\x1b[200~";
 const PASTE_CLOSE: &[u8] = b"\x1b[201~";
 
-/// Bytes that still close a bracketed paste interrupted after `rest` remained unwritten. None when the opener never
-/// reached the program or the bytes are not a bracketed paste.
+/// Bytes that still close a bracketed paste interrupted after `rest` remained unwritten. An opener that was cut is
+/// finished first, because the program would take the next key for a part of it. None when nothing was written or the
+/// bytes are not a bracketed paste.
 fn paste_close_after(bytes: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
     let written = bytes.len().checked_sub(rest.len())?;
     if rest.is_empty() || !bytes.starts_with(PASTE_OPEN) || !bytes.ends_with(PASTE_CLOSE) {
         return None;
     }
-    if written < PASTE_OPEN.len() {
+    if written == 0 {
         return None;
+    }
+    if let Some(missing) = PASTE_OPEN.get(written..).filter(|missing| !missing.is_empty()) {
+        return Some([missing, PASTE_CLOSE].concat());
     }
     if rest.len() < PASTE_CLOSE.len() { Some(rest.to_vec()) } else { Some(PASTE_CLOSE.to_vec()) }
 }
@@ -471,7 +503,15 @@ fn write_input(shared: &Shared, woken: &UnixStream, queue: &Receiver<Queued>) {
                 outcome = stop;
                 break;
             }
-            match rustix::io::write(&shared.master, rest) {
+            if queued.reply.as_ref().is_some_and(|reply| !reply.begin()) {
+                // The next look says what that means.
+                continue;
+            }
+            let written = rustix::io::write(&shared.master, rest);
+            if let Some(reply) = queued.reply.as_ref().filter(|_| written.is_err() && rest.len() == total) {
+                reply.pause();
+            }
+            match written {
                 Ok(size) => rest = &rest[size..],
                 Err(rustix::io::Errno::AGAIN) => {
                     let waited = match queued.deadline {
@@ -1076,7 +1116,8 @@ mod tests {
         let opener_only = paste_close_after(bytes, after_open);
         let inside = paste_close_after(bytes, inside_text);
         let inside_close = paste_close_after(bytes, partial_close);
-        let before_open = paste_close_after(bytes, &bytes[3..]);
+        let inside_open = paste_close_after(bytes, &bytes[3..]);
+        let before_open = paste_close_after(bytes, bytes);
         let not_paste = paste_close_after(plain, b"te");
         let complete = paste_close_after(bytes, b"");
 
@@ -1084,6 +1125,7 @@ mod tests {
         assert_eq!(opener_only.as_deref(), Some(b"\x1b[201~".as_slice()));
         assert_eq!(inside.as_deref(), Some(b"\x1b[201~".as_slice()));
         assert_eq!(inside_close.as_deref(), Some(b"01~".as_slice()));
+        assert_eq!(inside_open.as_deref(), Some(b"00~\x1b[201~".as_slice()));
         assert_eq!(before_open, None);
         assert_eq!(not_paste, None);
         assert_eq!(complete, None);
@@ -1110,6 +1152,22 @@ mod tests {
         // Then
         assert!(matches!(stop, Some(Err(TerminalError::InputFull))));
         assert!(matches!(part, Some(Ok(Delivered::Partial))));
+    }
+
+    #[test]
+    fn given_guarded_write_when_taking_it_back_then_it_is_told_whether_any_of_it_may_have_been_written() {
+        // Given
+        let (waiting, begun, blocked) = (Waiting::new(), Waiting::new(), Waiting::new());
+        begun.begin();
+        blocked.begin();
+        blocked.pause();
+
+        // When
+        let nothing_written = [&waiting, &begun, &blocked].map(DeliveryReceipt::cancel);
+
+        // Then
+        assert_eq!(nothing_written, [true, false, true]);
+        assert_eq!([&waiting, &begun, &blocked].map(Waiting::begin), [false, false, false]);
     }
 
     #[test]

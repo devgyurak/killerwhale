@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kw_core::agent::{Agent, may_be_asking};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
@@ -18,8 +19,9 @@ use crate::agents::{AgentPorts, Agents, Place, TitleTry};
 use crate::api::{Failure, FailureKind};
 use crate::changes::Changes;
 use crate::ports::{
-    Attachment, Change, Clock, Delivered, Delivery, Files, HeldFolder, Ids, LiveSessions, Process, Processes, Screens,
-    Store, StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec, Terminals,
+    Attachment, Change, Clock, Delivered, Delivery, DeliveryReceipt, Files, HeldFolder, Ids, LiveSessions, Process,
+    Processes, Screens, Store, StoreError, Terminal, TerminalError, TerminalEvent, TerminalNotice, TerminalSpec,
+    Terminals,
 };
 
 const SESSION: &str = "session";
@@ -158,6 +160,10 @@ const INPUT_PIECE: usize = 64 * 1024;
 /// Programs get three seconds before they are killed.
 const LONGEST_END: std::time::Duration = std::time::Duration::from_secs(10);
 const INPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+/// How long a program may take to read what is pasted for somebody else than the user.
+const SETTLING: Duration = Duration::from_secs(10);
+/// How soon a note that was taken back is not written any more.
+const STOP_LOOK: Duration = Duration::from_millis(20);
 
 pub(crate) fn terminal_failure(e: TerminalError) -> Failure {
     let kind = match e {
@@ -733,7 +739,7 @@ impl Sessions {
     /// rejected paste rolls the reservation back.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the sessions lock, terminal, target, verified folder, count, bytes and wake hook"
+        reason = "the sessions lock, terminal, target, verified folder, count, bytes, wake hook and cancellation"
     )]
     pub(crate) fn paste_untouched(
         self: &Arc<Self>,
@@ -744,6 +750,7 @@ impl Sessions {
         typed: u64,
         bytes: &[u8],
         when_queued: impl FnOnce(),
+        stop: &dyn Fn() -> bool,
     ) -> Result<Paste, TerminalError> {
         let receipt = {
             let mut table = self.table();
@@ -778,10 +785,7 @@ impl Sessions {
             receipt
         };
         when_queued();
-        let outcome = receipt.wait(std::time::Duration::from_secs(10));
-        if outcome.is_none() {
-            receipt.cancel();
-        }
+        let outcome = settle(receipt.as_ref(), stop);
         let mut table = self.table();
         let Some(live) = table.live.get_mut(id).filter(|live| Arc::ptr_eq(&live.terminal, terminal)) else {
             return Err(TerminalError::Ended);
@@ -1385,6 +1389,22 @@ struct BoundDelivery {
     needs_paste: bool,
 }
 
+/// Waits for what becomes of a guarded write, and takes it back when nobody wants it any more or the program does not read.
+/// None when it is not known how much was written.
+fn settle(receipt: &dyn DeliveryReceipt, stop: &dyn Fn() -> bool) -> Option<Result<Delivered, TerminalError>> {
+    let until = Instant::now() + SETTLING;
+    loop {
+        if let Some(outcome) = receipt.wait(STOP_LOOK) {
+            return Some(outcome);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop() {
+            // Some of it may have been written, and then the writer still has to close the paste and tell.
+            return if receipt.cancel() { Some(Ok(Delivered::Rejected)) } else { receipt.wait(left) };
+        }
+    }
+}
+
 impl Delivery for BoundDelivery {
     fn allowed(&self) -> bool {
         let agents = self.sessions.agents();
@@ -1440,20 +1460,22 @@ impl TerminalInput {
     /// Puts a prompt on the line only while the target agent, foreground process, and worktree are still there, the line
     /// is still empty, and nobody typed since `typed`, telling whether all, none, or only part may have been written.
     pub fn paste_untouched_status(&self, target: &Target<'_>, typed: u64, bytes: &[u8]) -> Result<Paste, Failure> {
-        self.paste_untouched_status_when(target, typed, bytes, || {})
+        self.paste_untouched_status_when(target, typed, bytes, || {}, &|| false)
     }
 
-    /// The same, calling `when_queued` once the bytes are queued and before waiting for the writer.
+    /// The same, calling `when_queued` once the bytes are queued and before waiting for the writer. What the writer has
+    /// not written when `stop` says so is not written any more.
     pub fn paste_untouched_status_when(
         &self,
         target: &Target<'_>,
         typed: u64,
         bytes: &[u8],
         when_queued: impl FnOnce(),
+        stop: &dyn Fn() -> bool,
     ) -> Result<Paste, Failure> {
         let Some(verified) = self.verified_cwd(target) else { return Ok(Paste::Rejected) };
         self.sessions
-            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes, when_queued)
+            .paste_untouched(&self.id, &self.terminal, target, verified.as_deref(), typed, bytes, when_queued, stop)
             .map_err(terminal_failure)
     }
 

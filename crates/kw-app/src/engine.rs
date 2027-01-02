@@ -11,7 +11,7 @@ mod rewind;
 mod settings;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, mpsc};
@@ -61,6 +61,8 @@ const END_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the end of the daemon waits for a last look at the agents. It takes milliseconds, except on a computer with
 /// far too much to do.
 const LAST_LOOK: Duration = Duration::from_secs(10);
+/// The shortest time between two looks for a new agent that waits for the user before it can take notes.
+const START_LOOK: Duration = Duration::from_millis(500);
 
 /// Workspaces as of the last change. Reading it never waits for a running git command.
 #[derive(Default)]
@@ -206,11 +208,19 @@ pub struct Parts {
     pub version: String,
 }
 
+/// Notes on their way to the agent of a terminal.
+#[derive(Debug, Clone, Copy, Default)]
+struct NoteStart {
+    /// The terminal was started for them, so without its agent it is of no use.
+    is_for_notes: bool,
+    is_cancelled: bool,
+}
+
 pub struct Engine {
     /// Held during git commands, so changes happen one at a time.
     workspaces: Mutex<Workspaces>,
     /// New-agent note deliveries that the user took back.
-    cancelled_starts: Mutex<HashSet<SessionId>>,
+    note_starts: Mutex<HashMap<SessionId, NoteStart>>,
     view: Arc<RwLock<Arc<View>>>,
     sessions: Arc<Sessions>,
     prompts: Prompts,
@@ -325,7 +335,7 @@ impl Engine {
         let stored = View { workspaces: workspaces.all().to_vec(), ..View::default() };
         let engine = Self {
             workspaces: Mutex::new(workspaces),
-            cancelled_starts: Mutex::default(),
+            note_starts: Mutex::default(),
             view: Arc::new(RwLock::new(Arc::new(stored))),
             sessions,
             prompts: Prompts::default(),
@@ -753,7 +763,7 @@ impl Engine {
         let notes_text = if notes { new.prompt.clone().filter(|text| !text.trim().is_empty()) } else { None };
         let session = self.prepare_agent(caller, new, id, notes)?;
         if let Some(text) = notes_text {
-            self.deliver_start_notes(&session, kind, &text, &|| false)?;
+            self.start_notes_delivery(session.id.clone(), kind, text, &|| false)?;
         }
         Ok(session)
     }
@@ -820,17 +830,31 @@ impl Engine {
             .ok_or_else(|| Failure::new(FailureKind::Invalid, "a model or conversation cannot begin with a dash"))?;
         let session =
             NewSession { dir: new.dir, workspace: new.workspace, command: Vec::new(), name: new.name, size: new.size };
-        self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)
+        let session = self.create_session(caller, session, Some(self.programs.in_shell(&command)), id)?;
+        if notes {
+            let mut starts = self.note_starts();
+            // Whoever started these has gone before the notes were to be delivered.
+            starts.retain(|id, _| self.sessions.get(id).is_ok_and(|session| session.is_running()));
+            starts.insert(session.id.clone(), NoteStart { is_for_notes: true, is_cancelled: false });
+        }
+        Ok(session)
     }
 
-    /// Takes back notes that have not been typed yet, and wakes a delivery waiting for its agent.
+    fn note_starts(&self) -> MutexGuard<'_, HashMap<SessionId, NoteStart>> {
+        self.note_starts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes back notes that have not been typed yet, and wakes a delivery waiting for its agent. One that is over is
+    /// none any more.
     pub fn cancel_start_delivery(&self, session: &SessionId) {
-        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone());
+        if let Some(start) = self.note_starts().get_mut(session) {
+            start.is_cancelled = true;
+        }
         self.changes.announce();
     }
 
     pub fn is_start_cancelled(&self, session: &SessionId) -> bool {
-        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).contains(session)
+        self.note_starts().get(session).is_some_and(|start| start.is_cancelled)
     }
 
     /// Delivers notes to a newly started agent, also stopping when `gone` says the requester has left.
@@ -841,11 +865,12 @@ impl Engine {
         text: String,
         gone: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
+        self.note_starts().entry(session.clone()).or_default();
         let result = match self.sessions.get(&session) {
             Ok(found) => self.deliver_start_notes(&found, kind, &text, gone),
             Err(failure) => Err(failure),
         };
-        self.cancelled_starts.lock().unwrap_or_else(PoisonError::into_inner).remove(&session);
+        self.note_starts().remove(&session);
         result
     }
 
@@ -907,7 +932,10 @@ impl Engine {
                     Err(unsent) if !unsent.is_typed() && unsent.failure.retryable => {
                         if unsent.failure.waiting_for_activity {
                             waited_for_activity = true;
+                            let pause = Instant::now() + START_LOOK;
                             self.changes.wait(version, Duration::from_secs(2));
+                            // Others change something all the time, and a look at all processes is expensive.
+                            std::thread::sleep(pause.saturating_duration_since(Instant::now()));
                             continue;
                         }
                         if waited_for_activity {
@@ -941,6 +969,13 @@ impl Engine {
                     return Err(with_session(Failure::new(
                         FailureKind::Unavailable,
                         format!("could not verify whether {} started; the notes and terminal were kept", kind.label()),
+                    )));
+                }
+                let is_for_notes = self.note_starts().get(&session.id).is_some_and(|start| start.is_for_notes);
+                if !is_for_notes {
+                    return Err(with_session(Failure::new(
+                        FailureKind::Unavailable,
+                        format!("{} did not appear in that terminal, so the notes were kept", kind.label()),
                     )));
                 }
                 match self.sessions.close_terminal_untouched(&session.id) {

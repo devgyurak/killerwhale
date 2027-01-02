@@ -997,7 +997,7 @@ impl Notes {
             let note = &self.known[at];
             let id = self.known_ids[at];
             let is_sending = self.store.read(cx).is_note_sending(&self.workspace, id);
-            let can_cancel = is_sending && self.store.read(cx).is_start_delivery(&self.workspace);
+            let waits_for = self.store.read(cx).start_delivery_of(&self.workspace, id).filter(|_| is_sending).cloned();
             let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
             let edit_lines = Lines { path: note.path.clone(), from: note.first, to: note.last };
             let edit_note = note.clone();
@@ -1009,11 +1009,12 @@ impl Notes {
             let state = if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state };
             let foot =
                 foot.child(div().flex_1().min_w_0().truncate().child(state))
-                    .when(can_cancel, |foot| {
-                        foot.child(
-                            Self::text_button(format!("note-cancel-{at}"), t!("Cancel"), palette)
-                                .on_click(cx.listener(|view, _, _, cx| view.cancel_start_delivery(cx))),
-                        )
+                    .when_some(waits_for, |foot, session| {
+                        foot.child(Self::text_button(format!("note-cancel-{at}"), t!("Cancel"), palette).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.store.read(cx).cancel_start_delivery(session.clone());
+                            }),
+                        ))
                     })
                     .when(!is_sending && !actions_locked, |foot| {
                         foot.child(Self::text_button(format!("note-edit-{at}"), t!("Edit"), palette).on_click(edit))
@@ -1278,14 +1279,6 @@ impl Notes {
             store.send_notes(&workspace, &ids, agent, cx);
         });
         cx.notify();
-    }
-
-    fn cancel_start_delivery(&mut self, cx: &mut Context<Self>) {
-        let workspace = self.workspace.clone();
-        self.store.update(cx, |store, cx| {
-            store.cancel_start_delivery(&workspace);
-            cx.notify();
-        });
     }
 
     /// All notes and what can be done with them. None when there are none.

@@ -313,9 +313,9 @@ impl Prompts {
             let status = if place.is_none() {
                 // A prompt without a worktree check lets the user say no while its paste waits for the program.
                 let held = permit.take();
-                input.paste_untouched_status_when(&target, untouched - 1, &bytes, move || drop(held))
+                input.paste_untouched_status_when(&target, untouched - 1, &bytes, move || drop(held), stop)
             } else {
-                input.paste_untouched_status(&target, untouched - 1, &bytes)
+                input.paste_untouched_status_when(&target, untouched - 1, &bytes, || {}, stop)
             };
             match status.map_err(not_typed)? {
                 Paste::All => {}

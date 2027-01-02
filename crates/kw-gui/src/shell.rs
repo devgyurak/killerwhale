@@ -1520,7 +1520,7 @@ impl Shell {
         self.store.update(cx, |store, cx| {
             let saved = store.saved_ack(cx);
             let done_held = held.clone();
-            let fail_held = held;
+            let fail_held = held.clone();
             let kept_prompt =
                 unsent.as_ref().map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
             let otherwise = move |cx: &mut Context<Store>| {
@@ -1571,12 +1571,9 @@ impl Shell {
                     }
                 };
                 let session_id = first.id.clone();
-                let delivery_workspace = first.workspace.clone();
                 let focus = shell.clone();
                 let _ = store.update(cx, |store, cx| {
-                    if let Some(workspace) = &delivery_workspace {
-                        store.track_start_delivery(workspace, session_id.clone());
-                    }
+                    store.track_start_delivery(session_id.clone(), held);
                     let shown = reveal_session(store, first, None, cx);
                     if shown {
                         cx.defer(move |cx| {
@@ -1593,9 +1590,7 @@ impl Shell {
                     Ok(_) => {
                         let _ = store.update(cx, |store, cx| {
                             store.finish_notes(&done_held, true, cx);
-                            if let Some(workspace) = &delivery_workspace {
-                                store.untrack_start_delivery(workspace, &session_id);
-                            }
+                            store.untrack_start_delivery(&session_id);
                         });
                     }
                     Err(failure) => {
@@ -1603,9 +1598,7 @@ impl Shell {
                         let terminal_ended = failure.terminal_ended;
                         let _ = store.update(cx, |store, cx| {
                             store.finish_notes(&fail_held, false, cx);
-                            if let Some(workspace) = &delivery_workspace {
-                                store.untrack_start_delivery(workspace, &session_id);
-                            }
+                            store.untrack_start_delivery(&session_id);
                             if cancelled {
                                 if let Some((kind, workspace, prompt)) = kept_prompt {
                                     let _ = window.update(cx, |_, _, cx| {

@@ -848,6 +848,32 @@ fn given_owner_changed_after_review_paste_was_queued_when_writer_checks_then_not
     assert_eq!(s.typed(), "");
 }
 
+/// The program does not read, so the note waits in the queue of its terminal.
+#[test]
+fn given_review_note_that_waits_to_be_written_when_it_is_taken_back_then_it_is_never_typed() {
+    // Given
+    let s = setup("claude", Some("SessionStart"));
+    s.terminals.defer_guarded.store(true, Ordering::SeqCst);
+    let place = in_worktree(&WorkspaceId::new("ws_app"), app_owner);
+    let is_unwanted = Arc::new(AtomicBool::new(false));
+    let (sessions, agent, stop) = (s.sessions.clone(), s.agent.clone(), is_unwanted.clone());
+    let sending = std::thread::spawn(move || {
+        let stop = || stop.load(Ordering::SeqCst);
+        Prompts::default().send_review_when(&sessions, &agent, "fix `it`", place, false, stop)
+    });
+    let held = held_guarded(&s);
+
+    // When
+    is_unwanted.store(true, Ordering::SeqCst);
+    let unsent = sending.join().unwrap().unwrap_err();
+    held.settle();
+
+    // Then
+    assert!(!unsent.is_typed());
+    assert_eq!(s.typed(), "");
+    assert!(!s.sessions.input_unknown(&s.sessions.all()[0].id));
+}
+
 #[test]
 fn given_guarded_paste_that_times_out_before_writing_when_sending_review_note_then_line_stays_clear() {
     // Given

@@ -1105,6 +1105,28 @@ while read -r line; do echo "heard $line"; done
     delivered.unwrap();
 }
 
+/// Nobody has typed there, but the user has opened it, and not for the notes.
+#[test]
+fn given_terminal_of_the_user_when_notes_are_to_go_to_an_agent_there_then_it_is_not_ended() {
+    // Given
+    let world = World::new();
+    world.kw("app", &["project", "add"]);
+    let new = NewSession { dir: Some(world.path("app")), workspace: None, command: Vec::new(), name: None, size: None };
+    let Reply::Session(session) = world.client().request(&Request::CreateSession(new)).unwrap() else {
+        panic!("no terminal");
+    };
+    let notes =
+        Request::DeliverStartNotes { session: session.id.clone(), kind: AgentKind::Claude, text: "fix it".into() };
+
+    // When
+    let refused = world.client().request(&notes).unwrap_err().to_string();
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+
+    // Then
+    assert!(refused.contains("did not appear in that terminal"), "{refused}");
+    assert!(state.sessions.iter().any(|own| own.id == session.id && own.is_running()));
+}
+
 #[test]
 fn given_split_start_requests_when_notes_are_taken_back_before_report_then_delivery_stops() {
     // Given

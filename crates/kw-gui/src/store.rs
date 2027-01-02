@@ -132,7 +132,7 @@ pub struct Store {
     /// Notes on their way to an agent, with the version that left, so no other view sends them again.
     sending_notes: HashMap<WorkspaceId, Vec<(NoteId, u64)>>,
     /// New agents still receiving their launch notes, by workspace.
-    start_deliveries: HashMap<WorkspaceId, SessionId>,
+    start_deliveries: HashMap<SessionId, HeldNotes>,
     /// Why the last note could not be sent, and what was typed without being submitted.
     note_errors: HashMap<WorkspaceId, String>,
     /// Review drafts held for staged-row or body verification, by workspace and review token.
@@ -841,23 +841,22 @@ impl Store {
     }
 
     /// Remembers the terminal receiving the notes of a new agent.
-    pub fn track_start_delivery(&mut self, workspace: &WorkspaceId, session: SessionId) {
-        self.start_deliveries.insert(workspace.clone(), session);
+    pub fn track_start_delivery(&mut self, session: SessionId, notes: HeldNotes) {
+        self.start_deliveries.insert(session, notes);
     }
 
-    pub fn untrack_start_delivery(&mut self, workspace: &WorkspaceId, session: &SessionId) {
-        if self.start_deliveries.get(workspace) == Some(session) {
-            self.start_deliveries.remove(workspace);
-        }
+    pub fn untrack_start_delivery(&mut self, session: &SessionId) {
+        self.start_deliveries.remove(session);
     }
 
-    pub fn is_start_delivery(&self, workspace: &WorkspaceId) -> bool {
-        self.start_deliveries.contains_key(workspace)
+    /// The terminal of the new agent that this note is for, while it waits for that agent.
+    pub fn start_delivery_of(&self, workspace: &WorkspaceId, note: NoteId) -> Option<&SessionId> {
+        let holds = |held: &HeldNotes| held.workspace == *workspace && held.notes.iter().any(|held| held.id == note);
+        self.start_deliveries.iter().find(|(_, held)| holds(held)).map(|(session, _)| session)
     }
 
     /// Takes back the notes a new agent has not received yet.
-    pub fn cancel_start_delivery(&mut self, workspace: &WorkspaceId) {
-        let Some(session) = self.start_deliveries.get(workspace).cloned() else { return };
+    pub fn cancel_start_delivery(&self, session: SessionId) {
         let backend = self.backend.clone();
         std::thread::spawn(move || {
             let _ = backend.request(Request::CancelStartNotes { session });
@@ -867,7 +866,7 @@ impl Store {
     /// Cancels all waiting launch deliveries before the window ends, synchronously so they do not outlive it.
     pub fn cancel_all_start_deliveries(&mut self) {
         let backend = self.backend.clone();
-        for session in self.start_deliveries.values() {
+        for session in self.start_deliveries.keys() {
             let _ = backend.request(Request::CancelStartNotes { session: session.clone() });
         }
         self.start_deliveries.clear();

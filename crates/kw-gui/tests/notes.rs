@@ -5,7 +5,7 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use gpui::{
 use kw_app::api::{Failure, FailureKind, Look, Reply, Request};
 use kw_core::agent::AgentKind;
 use kw_core::git::ChangeKind;
-use kw_core::id::{AgentId, WorkspaceId};
+use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::notes::Note;
 use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Comparison, Content, LineCount, Versions, WorkingTree};
@@ -1636,6 +1636,65 @@ fn given_started_agent_when_notes_are_not_delivered_yet_then_its_terminal_is_alr
     // Then
     assert!(still_running);
     assert!(notes(&desk).is_empty());
+}
+
+/// The first new agent gets the terminal `se_8`, and the second one `se_9`.
+fn two_starts_answers(
+    request: &Request,
+    gate: &Mutex<std::sync::mpsc::Receiver<()>>,
+    starts: &AtomicUsize,
+) -> Option<Result<Reply, Failure>> {
+    let id = if matches!(request, Request::StartAgentForNotes(_)) && starts.fetch_add(1, Ordering::SeqCst) == 0 {
+        "se_8"
+    } else {
+        "se_9"
+    };
+    let new = serde_json::from_value(session(id, "ws_2", "/code/shop-fix-login", "claude")).unwrap();
+    held_delivery_answers(request, gate, &new)
+}
+
+fn is_for(request: &Request, id: &str) -> bool {
+    matches!(request, Request::DeliverStartNotes { session, .. } if session.as_str() == id)
+}
+
+fn takes_back(request: &Request, id: &str) -> bool {
+    matches!(request, Request::CancelStartNotes { session } if session.as_str() == id)
+}
+
+#[test]
+fn given_two_new_agents_that_wait_when_taking_back_the_notes_of_the_first_then_the_second_still_gets_its_own() {
+    // Given
+    let (gate, blocked) = std::sync::mpsc::channel();
+    let (blocked, starts) = (Mutex::new(blocked), AtomicUsize::new(0));
+    let answers = Arc::new(move |request: &Request| two_starts_answers(request, &blocked, &starts));
+    let mut desk = changed_with(selected("ws_2"), several(), versions, answers);
+    let workspace = WorkspaceId::new("ws_2");
+    let starts_with = |desk: &mut Desk, line: u32, text: &str| {
+        let id = desk.store.update(&mut desk.cx, |store, cx| store.add_note(&workspace, note(line, line, text), cx));
+        desk.does(StartWithNotes(workspace.clone()));
+        desk.settle();
+        desk.press("enter", "enter");
+        id
+    };
+    let first = starts_with(&mut desk, 1, "One");
+    desk.asked("the first delivery", |request| is_for(request, "se_8"));
+    let second = starts_with(&mut desk, 2, "Two");
+    desk.asked("the second delivery", |request| is_for(request, "se_9"));
+    desk.cx.run_until_parked();
+
+    // When
+    let terminal = |desk: &Desk, id| {
+        desk.store.read_with(&desk.cx, |store, _| store.start_delivery_of(&WorkspaceId::new("ws_2"), id).cloned())
+    };
+    let terminals = [terminal(&desk, first), terminal(&desk, second)].map(Option::unwrap);
+    desk.store.read_with(&desk.cx, |store, _| store.cancel_start_delivery(terminals[0].clone()));
+
+    // Then
+    assert_eq!(terminals.each_ref().map(SessionId::as_str), ["se_8", "se_9"]);
+    desk.asked("the notes of the first back", |request| takes_back(request, "se_8"));
+    assert_eq!(desk.daemon.count(|request| matches!(request, Request::CancelStartNotes { .. })), 1);
+    gate.send(()).unwrap();
+    gate.send(()).unwrap();
 }
 
 fn cut_off_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {

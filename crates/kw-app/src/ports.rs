@@ -682,8 +682,9 @@ pub enum Delivered {
 pub trait DeliveryReceipt: Send + Sync {
     /// None when no outcome arrived before the timeout.
     fn wait(&self, timeout: Duration) -> Option<Result<Delivered, TerminalError>>;
-    /// Prevents a queued write that has not started yet from being written after the caller gave up.
-    fn cancel(&self);
+    /// Keeps what has not been written yet from being written. True when that is all of it, so nothing has reached or will
+    /// reach the program. Otherwise the outcome follows.
+    fn cancel(&self) -> bool;
 }
 
 struct Settled(Result<Delivered, TerminalError>);
@@ -696,7 +697,9 @@ impl DeliveryReceipt for Settled {
         })
     }
 
-    fn cancel(&self) {}
+    fn cancel(&self) -> bool {
+        matches!(self.0, Ok(Delivered::Rejected) | Err(_))
+    }
 }
 
 pub trait Terminal: Send + Sync {
