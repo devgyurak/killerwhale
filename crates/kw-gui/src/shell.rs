@@ -134,6 +134,7 @@ actions!(
         ShowFiles,
         SearchFiles,
         OpenFileByName,
+        GoToSymbol,
         SaveAll,
         TogglePreviewFirst,
         ToggleWebPictures,
@@ -1977,6 +1978,7 @@ impl Render for Shell {
                 shell.toggle_side(Side::Search, window, cx)
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenFileByName, window, cx| shell.ask_file(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &GoToSymbol, window, cx| shell.ask_outline(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &editor::Save, window, cx| {
                 shell.save_files(false, window, cx)
             }))
