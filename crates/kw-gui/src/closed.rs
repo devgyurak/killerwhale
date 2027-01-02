@@ -127,6 +127,7 @@ impl Shell {
     pub(crate) fn end_session(&mut self, session: &SessionId, request: Request, cx: &mut Context<Self>) {
         let closed = self.store.read(cx).terminal_to_close(session);
         self.store.update(cx, |store, cx| {
+            store.view_turn = store.view_turn.wrapping_add(1);
             store.ask_or(request, cx, |store, _, _| store.closed.extend(closed), |_| {});
         });
     }
@@ -152,6 +153,7 @@ impl Shell {
             store.closed.extend(closed);
             if let Some(layout) = store.ui.layouts.get_mut(workspace) {
                 layout.close(tab);
+                store.view_turn = store.view_turn.wrapping_add(1);
                 store.save(cx);
             }
         });

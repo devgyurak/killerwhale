@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
@@ -15,7 +16,9 @@ use gpui::{
     px, uniform_list,
 };
 use gpui_component::highlighter::{Diagnostic, DiagnosticSeverity};
-use gpui_component::input::{Editor, EditorState, InputEvent, ShowDocumentHandler, TabSize, highlight_characters};
+use gpui_component::input::{
+    Editor, EditorState, InputEditsEvent, InputEvent, ShowDocumentHandler, TabSize, highlight_characters,
+};
 use gpui_component::{Rope, RopeExt};
 use kw_app::api::{FileAnswer, FileAsk, FileState};
 use kw_core::buffer::{Buffer, News, Next, OnDisk, SaveBy};
@@ -23,6 +26,7 @@ use kw_core::closed::Cursor;
 use kw_core::diff::{Row, Text, Whitespace, compare, rows};
 use kw_core::id::WorkspaceId;
 use kw_core::markdown::{FileLink, Link, is_markdown, link};
+use kw_core::outline::{Identity, Language, Outline};
 use kw_core::path::{FileName, one_line};
 use kw_core::text::Indent;
 use kw_core::ui::Draft;
@@ -34,6 +38,7 @@ use crate::assets::{CLOSE, MINUS, WARNING, icon};
 use crate::files::{FileNews, Files};
 use crate::languages::{Helper, LanguageNews, Languages};
 use crate::links;
+use crate::outline::{Answer, Edit, OutlineReader, Stuck};
 use crate::preview::{self, Checked, Preview, ReaderSignal, Way};
 use crate::reading::Finding;
 use crate::store::{Store, moment};
@@ -108,7 +113,46 @@ struct Open {
     is_dirty: bool,
     /// The letters in the editor are not those of the file, because it was not UTF-8.
     shows_lossy: bool,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
+}
+
+/// How far the outline of a file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlineStatus {
+    Unsupported,
+    Pending,
+    Ready,
+    Timeout,
+    Unavailable,
+}
+
+struct OutlineState {
+    language: Option<Language>,
+    reader: Option<OutlineReader>,
+    /// Tells answers of an older file or an older reading from the current one.
+    generation: u64,
+    /// The version of the text, counted from zero.
+    version: u64,
+    latest: Option<Arc<Outline>>,
+    latest_version: u64,
+    status: OutlineStatus,
+    /// The declaration that waits for the text to be read before the view goes there.
+    pending: Option<Identity>,
+}
+
+impl Default for OutlineState {
+    fn default() -> Self {
+        Self {
+            language: None,
+            reader: None,
+            generation: 0,
+            version: 0,
+            latest: None,
+            latest_version: 0,
+            status: OutlineStatus::Unsupported,
+            pending: None,
+        }
+    }
 }
 
 enum Shown {
@@ -170,6 +214,9 @@ pub struct FileView {
     wanted: Option<Goto>,
     /// The cursor the preview has followed.
     followed: usize,
+    outline: OutlineState,
+    /// How many of the view's own replacements still owe an input edit event, so a waiting outline jump is kept.
+    replacing: usize,
     _events: [Subscription; 3],
 }
 
@@ -267,6 +314,8 @@ impl FileView {
             is_outdated: false,
             wanted: None,
             followed: 0,
+            outline: OutlineState::default(),
+            replacing: 0,
             _events: [news, advice, end],
         };
         if let Some(draft) = draft {
@@ -317,6 +366,196 @@ impl FileView {
         }
     }
 
+    /// The declarations that are known for the text as it is now.
+    pub fn outline(&self) -> Option<&Outline> {
+        if self.outline.latest_version == self.outline.version { self.outline.latest.as_deref() } else { None }
+    }
+
+    /// The last outline that was read, with the generation of the file and the version of the text it belongs to.
+    pub fn outline_snapshot(&self) -> Option<(u64, u64, Arc<Outline>)> {
+        self.outline
+            .latest
+            .as_ref()
+            .map(|outline| (self.outline.generation, self.outline.latest_version, outline.clone()))
+    }
+
+    pub fn outline_status(&self) -> OutlineStatus {
+        if self.is_loading() {
+            return outline_status_while_loading(&self.path);
+        }
+        self.outline.status
+    }
+
+    pub fn outline_language(&self) -> Option<Language> {
+        if self.is_loading() { Language::of(&self.path) } else { self.outline.language }
+    }
+
+    fn forget_outline(&mut self) {
+        let generation = self.outline.generation.wrapping_add(1);
+        self.outline = OutlineState { generation, status: OutlineStatus::Unavailable, ..OutlineState::default() };
+    }
+
+    fn start_outline(&mut self, text: Rope, cx: &mut Context<Self>) {
+        let generation = self.outline.generation.wrapping_add(1);
+        let pending = self.outline.pending.take();
+        let language = Language::of(&self.path);
+        self.outline = OutlineState {
+            language,
+            reader: None,
+            generation,
+            version: 0,
+            latest: None,
+            latest_version: 0,
+            status: if language.is_some() { OutlineStatus::Pending } else { OutlineStatus::Unsupported },
+            pending,
+        };
+        let Some(language) = language else { return };
+        let reader = OutlineReader::start(language, text);
+        let answers = reader.answers();
+        self.outline.reader = Some(reader);
+        cx.spawn(async move |view, cx| {
+            while let Ok(answer) = answers.recv().await {
+                if view.update(cx, |view, cx| view.outline_answer(generation, answer, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn outline_edited(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+        let Some((_, text)) = event.edits().last() else { return };
+        keep_pending_on_edit(&mut self.replacing, &mut self.outline.pending);
+        let Some(reader) = &self.outline.reader else { return };
+        let edits: Vec<Edit> = event.edits().iter().map(|(edit, _)| Edit::from_input(edit)).collect();
+        self.outline.version = self.outline.version.saturating_add(1);
+        self.outline.status = OutlineStatus::Pending;
+        reader.changed(edits, text.clone());
+        cx.notify();
+    }
+
+    fn outline_answer(&mut self, generation: u64, answer: Answer, cx: &mut Context<Self>) {
+        if generation != self.outline.generation {
+            return;
+        }
+        match answer {
+            Answer::Done { version, outline } => {
+                if version != self.outline.version {
+                    return;
+                }
+                self.outline.latest = Some(Arc::new(outline));
+                self.outline.latest_version = version;
+                self.outline.status = OutlineStatus::Ready;
+            }
+            Answer::Stopped { version, why } => {
+                if why == Stuck::Unavailable {
+                    // The worker cannot answer again, so later edits must not wait for it.
+                    self.outline.reader = None;
+                    self.outline.latest = None;
+                    self.outline.status = OutlineStatus::Unavailable;
+                } else {
+                    if version != self.outline.version {
+                        return;
+                    }
+                    self.outline.latest = None;
+                    self.outline.status = match why {
+                        Stuck::Timeout => OutlineStatus::Timeout,
+                        Stuck::Cancelled => return,
+                        Stuck::Unavailable => OutlineStatus::Unavailable,
+                    };
+                }
+            }
+        }
+        self.land_pending(cx);
+        cx.notify();
+    }
+
+    /// Goes to the declaration with this identity, or waits until the text that changed meanwhile has been read.
+    pub fn go_to_outline_identity(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
+        let source_unique =
+            self.outline_snapshot().is_some_and(|(_, _, outline)| outline.find_after_change(&identity).is_some());
+        self.go_to_outline_identity_from(identity, None, source_unique, window, cx);
+    }
+
+    /// Goes to a declaration captured from the outline of `from`, or from an older outline when it is not given.
+    pub(crate) fn go_to_outline_identity_from(
+        &mut self,
+        identity: Identity,
+        from: Option<(u64, u64)>,
+        source_unique: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_source(cx);
+        self.compared = None;
+        let unchanged =
+            from.is_some() && from == self.outline_snapshot().map(|(generation, version, _)| (generation, version));
+        let goal = outline_goal_for(self.outline(), &identity, unchanged, source_unique);
+        if let Some(goal) = goal {
+            self.outline.pending = None;
+            self.select(goal, cx);
+            window.focus(&self.focus_handle(cx), cx);
+            return;
+        }
+        if self.outline().is_some() {
+            self.outline.pending = None;
+            cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if !source_unique {
+            self.outline.pending = None;
+            cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into()));
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if self.outline.language.is_none() {
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if self.outline.status != OutlineStatus::Pending {
+            if let Shown::Text(open) = &self.shown {
+                let text = open.editor.read(cx).text().clone();
+                self.outline.pending = Some(identity);
+                self.start_outline(text, cx);
+            }
+        } else {
+            self.outline.pending = Some(identity);
+        }
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn outline_goal_after_change(&self, identity: &Identity) -> Option<Goal> {
+        let outline = self.outline()?;
+        goal_in(outline, identity, true)
+    }
+
+    fn land_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(identity) = self.outline.pending.clone() else { return };
+        match self.outline.status {
+            OutlineStatus::Ready => {
+                self.outline.pending = None;
+                match self.outline_goal_after_change(&identity) {
+                    Some(goal) => self.select(goal, cx),
+                    None => cx.emit(EditorSignal::Trouble(t!("That declaration is not there any more").into())),
+                }
+            }
+            OutlineStatus::Timeout => {
+                self.outline.pending = None;
+                cx.emit(EditorSignal::Trouble(t!("The outline took too long to read, so it is not shown.").into()));
+            }
+            OutlineStatus::Unavailable => {
+                self.outline.pending = None;
+                cx.emit(EditorSignal::Trouble(t!("The outline of this file cannot be read.").into()));
+            }
+            OutlineStatus::Unsupported | OutlineStatus::Pending => {}
+        }
+    }
+
     fn open(&mut self, buffer: Buffer, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             // There is nothing to read yet.
@@ -352,10 +591,15 @@ impl FileView {
                 view.follow_cursor(cx);
                 cx.notify();
             }),
+            cx.subscribe_in(&editor, window, |view, _, event: &InputEditsEvent, _, cx| {
+                view.outline_edited(event, cx);
+            }),
         ];
         let had_focus = self.focus.is_focused(window);
         let shows_lossy = buffer.is_lossy;
+        let text = editor.read(cx).text().clone();
         self.shown = Shown::Text(Open { editor, buffer, is_dirty: false, shows_lossy, _events: events });
+        self.start_outline(text, cx);
         self.measure(cx);
         self.consult(cx);
         if had_focus {
@@ -439,6 +683,7 @@ impl FileView {
     /// The user does not want what they typed.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         (self.keeping, self.typed_since, self.saving_alone) = (None, None, None);
+        self.outline = OutlineState { generation: self.outline.generation.wrapping_add(1), ..OutlineState::default() };
         // Whoever waits to save finds nothing to save.
         self.shown = Shown::Loading;
         let (workspace, path) = (&self.workspace, &self.path);
@@ -464,6 +709,7 @@ impl FileView {
             FileState::Failed(why) => {
                 if !matches!(self.shown, Shown::Text(_)) {
                     self.shown = Shown::Remark(t!("The file could not be read: {why}", why = why).into());
+                    self.forget_outline();
                     cx.notify();
                 }
                 return;
@@ -472,7 +718,10 @@ impl FileView {
         self.is_gone = matches!(found, OnDisk::Missing);
         let is_dirty = self.is_dirty();
         match (&mut self.shown, found) {
-            (Shown::Text(_), OnDisk::Unreadable(why)) if !is_dirty => self.shown = Shown::Remark(why.into()),
+            (Shown::Text(_), OnDisk::Unreadable(why)) if !is_dirty => {
+                self.shown = Shown::Remark(why.into());
+                self.forget_outline();
+            }
             (Shown::Text(open), found) => {
                 let rope = open.editor.read(cx).text().clone();
                 let next = open.buffer.hear(found, |text| is_text(&rope, text));
@@ -482,8 +731,14 @@ impl FileView {
                 let text = document.text.clone();
                 self.open(Buffer::new(*document), text, window, cx);
             }
-            (_, OnDisk::Unreadable(why)) => self.shown = Shown::Remark(why.into()),
-            (_, OnDisk::Missing) => self.shown = Shown::Remark(t!("This file is not there any more").into()),
+            (_, OnDisk::Unreadable(why)) => {
+                self.shown = Shown::Remark(why.into());
+                self.forget_outline();
+            }
+            (_, OnDisk::Missing) => {
+                self.shown = Shown::Remark(t!("This file is not there any more").into());
+                self.forget_outline();
+            }
         }
         if !matches!(self.news(), Some(News::Changed(_))) {
             self.compared = None;
@@ -505,7 +760,10 @@ impl FileView {
             open.shows_lossy = open.buffer.is_lossy;
             // The editor takes no text while it is only for reading, not even ours.
             open.editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
-            replace(&open.editor, &text, window, cx);
+            if !is_text(open.editor.read(cx).text(), &text) {
+                self.replacing += 1;
+                replace(&open.editor, &text, window, cx);
+            }
             open.editor.update(cx, |editor, cx| editor.set_readonly(open.buffer.is_lossy, cx));
             self.refresh_preview(cx);
             self.consult(cx);
@@ -596,6 +854,8 @@ impl FileView {
             if let Shown::Text(open) = &self.shown {
                 let language = language_of(&self.path, &open.editor.read(cx).value()).unwrap_or("plaintext");
                 open.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
+                let text = open.editor.read(cx).text().clone();
+                self.start_outline(text, cx);
             }
         }
         self.release();
@@ -843,7 +1103,11 @@ impl FileView {
                 (Shown::Text(open), Ok(Ok(edits))) => {
                     let editor = open.editor.clone();
                     if *editor.read(cx).text() == text && !edits.is_empty() {
-                        replace(&editor, &formatted(&text, edits), window, cx);
+                        let formatted = formatted(&text, edits);
+                        if !is_text(editor.read(cx).text(), &formatted) {
+                            view.replacing += 1;
+                            replace(&editor, &formatted, window, cx);
+                        }
                         view.edited(cx);
                     }
                 }
@@ -1347,6 +1611,85 @@ impl FileView {
     }
 }
 
+impl FileView {
+    /// The names of the declarations around the cursor, above the text.
+    fn breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.outline.language?;
+        let palette = Palette::get(cx);
+        let row = |cx: &App| {
+            div()
+                .id("outline-breadcrumb")
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(dp(22.0))
+                .w_full()
+                .overflow_hidden()
+                .px(dp(12.0))
+                .text_size(theme::SMALL)
+                .border_b_1()
+                .border_color(Palette::get(cx).line)
+        };
+        let reason = match self.outline.status {
+            OutlineStatus::Timeout => Some(t!("The outline took too long to read, so it is not shown.")),
+            OutlineStatus::Unavailable => Some(t!("The outline of this file cannot be read.")),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Some(row(cx).text_color(palette.dim).child(reason).into_any_element());
+        }
+        let Some(outline) = self.outline() else {
+            return Some(row(cx).into_any_element());
+        };
+        let offset = match &self.shown {
+            Shown::Text(open) => open.editor.read(cx).cursor(),
+            _ => 0,
+        };
+        let from = self.outline_snapshot().map(|(generation, version, _)| (generation, version));
+        let chain = outline.breadcrumb(offset);
+        let reversed = chain.iter().enumerate().rev();
+        let mut row = row(cx).flex_row_reverse().gap(dp(4.0));
+        let last = chain.len().saturating_sub(1);
+        for (position, &index) in reversed {
+            let Some(symbol) = outline.symbols.get(index) else { continue };
+            let identity = outline.identity(index);
+            let mut segment = div()
+                .id(("crumb", position))
+                .flex_none()
+                .px(dp(2.0))
+                .rounded(theme::ROUND)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .text_color(if position == last { palette.text } else { palette.dim })
+                .child(symbol.name.clone());
+            if let Some(identity) = identity {
+                let source_unique = outline.find_after_change(&identity).is_some();
+                segment = segment.on_click(cx.listener(move |view, _, window, cx| {
+                    view.go_to_outline_identity_from(identity.clone(), from, source_unique, window, cx);
+                }));
+            }
+            row = row.child(segment);
+            if position > 0 {
+                row = row.child(div().flex_none().text_color(palette.faint).child("\u{203a}"));
+            }
+        }
+        Some(row.into_any_element())
+    }
+}
+
+fn outline_status_while_loading(path: &Path) -> OutlineStatus {
+    if Language::of(path).is_some() { OutlineStatus::Pending } else { OutlineStatus::Unsupported }
+}
+
+/// Takes one of the view's own replacements, which keep a waiting outline jump; a user's edit lets the jump go.
+fn keep_pending_on_edit(replacing: &mut usize, pending: &mut Option<Identity>) {
+    if *replacing > 0 {
+        *replacing -= 1;
+    } else {
+        *pending = None;
+    }
+}
+
 /// The text with these edits, whose places are all those of the old text.
 fn formatted(text: &Rope, mut edits: Vec<TextEdit>) -> String {
     // Two at the same place keep their order.
@@ -1414,6 +1757,8 @@ impl Render for FileView {
             }
             _ => (None, None),
         };
+        let breadcrumb =
+            (matches!(self.shown, Shown::Text(_)) && self.compared.is_none()).then(|| self.breadcrumb(cx)).flatten();
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|view, _: &FormatFile, window, cx| view.format(window, cx)))
@@ -1442,10 +1787,33 @@ impl Render for FileView {
             .bg(palette.ground)
             .children(self.banner(cx))
             .children(readings)
+            .children(breadcrumb)
             .child(div().flex_1().min_h_0().child(content))
             .children(advice)
             .children(footer)
     }
+}
+
+fn outline_goal_for(
+    outline: Option<&Outline>,
+    identity: &Identity,
+    unchanged: bool,
+    source_unique: bool,
+) -> Option<Goal> {
+    let outline = outline?;
+    if unchanged {
+        goal_in(outline, identity, false)
+    } else if source_unique {
+        goal_in(outline, identity, true)
+    } else {
+        None
+    }
+}
+
+fn goal_in(outline: &Outline, identity: &Identity, after_change: bool) -> Option<Goal> {
+    let index = if after_change { outline.find_after_change(identity) } else { outline.find(identity) }?;
+    let symbol = outline.symbols.get(index)?;
+    Some(Goal { line: symbol.line, part: Some((symbol.letter, symbol.letter)) })
 }
 
 /// What the tab of a file is called.
@@ -1521,5 +1889,105 @@ mod tests {
 
         // Then
         assert_eq!(cursor, expected);
+    }
+
+    #[test]
+    fn given_two_indistinguishable_declarations_after_change_when_planning_a_pending_jump_then_none_is_chosen() {
+        // Given
+        let outline = kw_core::outline::Outline {
+            symbols: [(1, 0), (2, 10)]
+                .into_iter()
+                .map(|(line, at)| kw_core::outline::Symbol {
+                    name: "run".to_owned(),
+                    signature: "same".to_owned(),
+                    kind: kw_core::outline::Kind::Function,
+                    line,
+                    letter: 0,
+                    letters: 3,
+                    span: at..at + 10,
+                    at,
+                    depth: 0,
+                    parent: None,
+                })
+                .collect(),
+            ..kw_core::outline::Outline::default()
+        };
+        let wanted = outline.identity(0).unwrap();
+
+        // When
+        let after_change = goal_in(&outline, &wanted, true);
+        let current = goal_in(&outline, &wanted, false);
+
+        // Then
+        assert!(after_change.is_none());
+        assert!(current.is_some());
+    }
+
+    #[test]
+    fn given_supported_and_unsupported_paths_when_loading_then_the_outline_status_is_pending_or_unsupported() {
+        // Given
+        let (supported, unsupported) = (Path::new("src/lib.rs"), Path::new("notes.md"));
+
+        // When
+        let statuses = (outline_status_while_loading(supported), outline_status_while_loading(unsupported));
+
+        // Then
+        assert_eq!(statuses, (OutlineStatus::Pending, OutlineStatus::Unsupported));
+    }
+
+    #[test]
+    fn given_own_replacement_whose_edit_arrives_later_when_a_jump_waits_then_it_stays_until_the_user_types() {
+        // Given
+        let mut replacing = 0;
+        let mut pending = Some(kw_core::outline::Identity {
+            name: "run".to_owned(),
+            kind: kw_core::outline::Kind::Function,
+            signature: "same".to_owned(),
+            path: Vec::new(),
+            at: 0,
+            line: 1,
+        });
+
+        // When the replacement call has ended before its queued edit event arrives, and the user types next.
+        replacing += 1;
+        keep_pending_on_edit(&mut replacing, &mut pending);
+        let after_own = pending.is_some();
+        keep_pending_on_edit(&mut replacing, &mut pending);
+
+        // Then
+        assert!(after_own);
+        assert!(pending.is_none());
+        assert_eq!(replacing, 0);
+    }
+
+    #[test]
+    fn given_stale_choice_without_source_uniqueness_when_new_outline_has_one_match_then_no_goal() {
+        // Given
+        let outline = Outline {
+            symbols: [kw_core::outline::Symbol {
+                name: "run".to_owned(),
+                signature: "same".to_owned(),
+                kind: kw_core::outline::Kind::Function,
+                line: 2,
+                letter: 0,
+                letters: 3,
+                span: 10..20,
+                at: 10,
+                depth: 0,
+                parent: None,
+            }]
+            .into_iter()
+            .collect(),
+            ..Outline::default()
+        };
+        let identity = outline.identity(0).unwrap();
+
+        // When
+        let stale = outline_goal_for(Some(&outline), &identity, false, false);
+        let unique = outline_goal_for(Some(&outline), &identity, false, true);
+
+        // Then
+        assert!(stale.is_none());
+        assert!(unique.is_some());
     }
 }

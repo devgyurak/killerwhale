@@ -10,7 +10,8 @@ use kw_app::ports::{Gap, Git, GitError, SourceControl};
 use kw_core::git::{ChangeKind, Side};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
-    Area, ChangedFile, Comparison, Content, Digest, Discard, Distance, Exchange, LineCount, Operation, Scope, Versions,
+    Area, BaseState, ChangedFile, Comparison, Content, Digest, Discard, Distance, Exchange, LineCount, Operation,
+    Scope, Versions,
 };
 use kw_git::SystemGit;
 use rstest::rstest;
@@ -998,8 +999,27 @@ fn given_base_that_cannot_be_compared_with_when_digesting_then_the_rest_is_still
     let digest = repo.git.digest(&repo.dir(), Some(base)).unwrap();
 
     // Then
-    assert_eq!((digest.branch.as_deref(), digest.uncommitted, digest.distance), (Some("main"), 1, None));
+    assert_eq!(
+        (digest.branch.as_deref(), digest.uncommitted, digest.distance, digest.base),
+        (Some("main"), 1, None, BaseState::Unknown)
+    );
     assert!(!repo.root.join("stolen").exists());
+}
+
+#[test]
+fn given_repository_without_commits_when_digesting_then_its_base_has_no_commits() {
+    // Given
+    let world = World::new();
+    let root = world.path("empty");
+    write(&root.join("README.md"), "hello\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let dir = canonical(&root);
+
+    // When
+    let digest = git_adapter().digest(&dir, None).unwrap();
+
+    // Then
+    assert_eq!((digest.base, digest.distance.is_none()), (BaseState::NoCommits, true));
 }
 
 #[test]

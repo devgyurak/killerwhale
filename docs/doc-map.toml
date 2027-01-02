@@ -323,6 +323,7 @@ code = [
     "crates/kw-core/src/buffer.rs",
     "crates/kw-core/src/explorer.rs",
     "crates/kw-core/src/languages.rs",
+    "crates/kw-core/src/outline.rs",
     "crates/kw-core/src/markdown.rs",
     "crates/kw-core/src/markdown/diagram.rs",
     "crates/kw-core/src/markdown/github.rs",
@@ -346,10 +347,12 @@ code = [
     "crates/kw-gui/src/reading.rs",
     "crates/kw-gui/src/web.rs",
     "crates/kw-gui/src/languages.rs",
+    "crates/kw-gui/src/outline.rs",
     "crates/kw-gui/src/trees.rs",
     "crates/kw-gui/src/review.rs",
     "crates/kw-gui/src/notes.rs",
     "crates/kw-gui/src/syntax.rs",
+    "crates/kw-gui/tests/outline.rs",
 ]
 docs = ["docs/design/editor.md"]
 

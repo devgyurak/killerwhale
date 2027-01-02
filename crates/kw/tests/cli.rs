@@ -381,7 +381,7 @@ fn given_client_of_another_version_when_connecting_then_it_learns_ours_and_the_d
     socket.read_to_end(&mut answer).unwrap();
 
     // Then
-    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":2"#));
+    assert!(String::from_utf8_lossy(&answer).contains(r#""protocol":3"#));
     assert!(world.kw("", &["daemon", "status"]).starts_with("running"));
 }
 
@@ -563,7 +563,7 @@ fn given_unreadable_request_when_received_then_it_is_refused_and_the_connection_
     world.kw("", &["daemon", "start"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     receive(&mut socket);
-    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
 
     // When
     send(&mut socket, br#"{"do":"no_such_thing"}"#);
@@ -2700,7 +2700,7 @@ fn given_client_that_only_listens_when_the_terminal_ends_then_its_connection_is_
     let id = world.id("app", &["terminal", "create", "--", "sh", "-c", "read x"]);
     let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    send(&mut socket, br#"{"protocol":2,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
     send(&mut socket, format!(r#"{{"do":"attach","session":"{id}","size":null}}"#).as_bytes());
 
     // When

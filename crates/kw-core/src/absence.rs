@@ -54,6 +54,11 @@ impl Presence {
         self.last_input
     }
 
+    /// Whether the window is in front.
+    pub fn is_front(&self) -> bool {
+        self.is_front
+    }
+
     /// Would what happens now be seen?
     pub fn is_there(&self, now: Millis) -> bool {
         self.is_front && !self.is_gone(now)
@@ -61,6 +66,15 @@ impl Presence {
 
     fn is_gone(&self, now: Millis) -> bool {
         self.is_locked || self.has_left || self.last_input.is_some_and(|last| now.saturating_sub(last) >= AWAY)
+    }
+
+    /// The window is open now and has already accounted for the time it was closed. A locked screen has not
+    /// returned yet.
+    pub(crate) fn arrived(&mut self, now: Millis) {
+        if self.is_locked {
+            return;
+        }
+        (self.last_input, self.has_left) = (Some(now), false);
     }
 
     /// Since when the user was away, when this is how they come back.
@@ -202,6 +216,16 @@ pub struct Event {
 }
 
 impl Event {
+    /// Whether two events are the same result. Agent and decision results can move to another worktree; checks,
+    /// conflicts, and pull requests belong to theirs.
+    pub fn same_result(&self, other: &Self) -> bool {
+        let is_anywhere = matches!(self.subject, Subject::Agent(_) | Subject::Decision(_));
+        self.subject == other.subject
+            && self.what == other.what
+            && self.at == other.at
+            && (is_anywhere || self.workspace == other.workspace)
+    }
+
     /// One that is later than now is from before the clock was set back, and says nothing about what happens since then.
     fn counts_for(&self, other: &Self, now: Millis) -> bool {
         self.at <= now || other.at > now

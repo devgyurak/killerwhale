@@ -32,6 +32,9 @@ const OTHERS: Duration = Duration::from_secs(120);
 /// For those that rarely change, and the longest rest after failures.
 const RARELY: Duration = Duration::from_secs(15 * 60);
 
+type PullEvents = (Vec<kw_core::absence::Event>, u64);
+type PullReply = (PullAnswer, Option<u64>, Option<PullEvents>);
+
 struct Pull {
     /// None when it could not be read yet.
     answer: Option<PullAnswer>,
@@ -153,8 +156,15 @@ impl Outcomes {
 
     /// Why nobody knows about this one. What was wrong with another one may have nothing to do with it.
     pub fn trouble_with(&self, workspace: &WorkspaceId) -> Option<String> {
-        let own = self.pulls.get(workspace).and_then(|pull| pull.refused.clone());
-        own.or_else(|| Some(t!("not asked yet, because another question failed: {why}", why = self.trouble()?)))
+        if let Some(pull) = self.pulls.get(workspace) {
+            if let Some(why) = &pull.refused {
+                return Some(why.clone());
+            }
+            if pull.answer.is_some() && self.asked_since.contains(workspace) {
+                return None;
+            }
+        }
+        Some(t!("not asked yet, because another question failed: {why}", why = self.trouble()?))
     }
 
     pub fn set_active(&mut self, is_window_active: bool, cx: &mut Context<Self>) {
@@ -338,20 +348,33 @@ impl Outcomes {
                     Next::End => return,
                 };
                 let request = Request::Look { workspace: workspace.clone(), look: Look::PullRequest };
-                let Ok((reply, back)) = outcomes.update(cx, |outcomes, cx| {
+                let Ok((reply, back, epoch)) = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = true;
-                    (outcomes.store.read(cx).request(request, cx), outcomes.back)
+                    let store = outcomes.store.read(cx);
+                    (store.request(request, cx), outcomes.back, store.connection_epoch)
                 }) else {
                     return;
                 };
                 let answer = match reply.await {
-                    Ok(Reply::PullRequest(answer)) => Ok(answer),
+                    Ok(Reply::PullRequest(answer)) => {
+                        let fresh =
+                            outcomes.update(cx, |outcomes, cx| outcomes.store.read(cx).request(Request::State, cx));
+                        let fresh = match fresh {
+                            Ok(request) => match request.await {
+                                Ok(Reply::State(state)) => Some((state.news.events.clone(), state.revision)),
+                                _ => None,
+                            },
+                            Err(_) => None,
+                        };
+                        Ok((answer, None, fresh))
+                    }
+                    Ok(Reply::PullRequestAt { answer, revision }) => Ok((answer, Some(revision), None)),
                     Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                     Err(failure) => Err(failure.message),
                 };
                 let is_heard = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = false;
-                    outcomes.receive(workspace, answer, back, cx);
+                    outcomes.receive(workspace, answer, back, epoch, cx);
                 });
                 if is_heard.is_err() {
                     return;
@@ -392,15 +415,32 @@ impl Outcomes {
         let shown = self.shown(cx);
         // Also those that nobody can see, as long as the user is told what has become of them.
         let hidden = self.unheard(&shown, cx);
-        let own: Vec<_> = shown
+        let mut own: Vec<WorkspaceId> = shown
             .iter()
             .chain(&hidden)
             .filter(|(workspace, project)| {
                 workspace.branch.is_some() && project.forge.as_ref().is_some_and(Forge::is_github)
             })
-            .map(|(workspace, _)| &workspace.id)
+            .map(|(workspace, _)| workspace.id.clone())
             .collect();
-        if let Some(urgent) = self.urgent.take().filter(|urgent| own.contains(&urgent)) {
+        // Saved unknown pull requests are asked at the usual rests even when their project is folded.
+        for id in self.store.read(cx).attendance.put_off_unknown() {
+            if own.contains(id) {
+                continue;
+            }
+            let works_in_github = self.store.read(cx).state.workspaces.iter().any(|workspace| {
+                workspace.id == *id
+                    && workspace.present
+                    && workspace.branch.is_some()
+                    && self.store.read(cx).state.projects.iter().any(|project| {
+                        project.id == workspace.project && project.forge.as_ref().is_some_and(Forge::is_github)
+                    })
+            });
+            if works_in_github {
+                own.push(id.clone());
+            }
+        }
+        if let Some(urgent) = self.urgent.take().filter(|urgent| own.contains(urgent)) {
             return Next::Ask(urgent);
         }
         let rest = self.rests_until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
@@ -420,7 +460,7 @@ impl Outcomes {
         // When several are due, first those that the user is told about, and then the one they look at.
         let next = own
             .iter()
-            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), *id))
+            .map(|id| (wait(id), (!is_awaited(id), self.selected.as_ref() != Some(id)), id))
             .min_by_key(|(wait, turn, _)| (*wait, *turn));
         match next {
             Some((Duration::ZERO, _, id)) => Next::Ask(id.clone()),
@@ -433,10 +473,15 @@ impl Outcomes {
     fn receive(
         &mut self,
         workspace: WorkspaceId,
-        answer: Result<PullAnswer, String>,
+        answer: Result<PullReply, String>,
         back: Option<Millis>,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) {
+        // An answer from a daemon that is already gone says nothing about the one that is there now.
+        if self.store.read(cx).connection_epoch != epoch {
+            return;
+        }
         // Somebody who does not want to be told is still there.
         let is_since = self.store.read(cx).attendance.back().is_none_or(|now| Some(now) == back);
         let asked = cx.background_executor().now();
@@ -452,9 +497,32 @@ impl Outcomes {
         let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
         let has_changed = had != known.refused;
         let rest = match answer {
-            Ok(answer) => {
+            Ok((answer, revision, fresh)) => {
                 if is_since {
-                    self.store.update(cx, |store, _| store.attendance.hear(&workspace, now()));
+                    let events = self.store.read(cx).state.news.events.clone();
+                    self.store.update(cx, |store, cx| {
+                        let seen = store.state.revision;
+                        let (mut changed, resolve) = match (revision, fresh) {
+                            (Some(revision), _) => {
+                                (store.attendance.hear_pull(&workspace, Some(revision), now()), Some((events, seen)))
+                            }
+                            // An old daemon does not give a revision, so ask for a state built after its answer.
+                            (None, Some((fresh_events, fresh_revision))) => (
+                                store.attendance.hear_pull(&workspace, Some(fresh_revision), now()),
+                                Some((fresh_events, fresh_revision)),
+                            ),
+                            (None, None) => (store.attendance.hear_pull(&workspace, None, now()), None),
+                        };
+                        if let Some((events, revision)) = resolve {
+                            let agents = &store.state.agents;
+                            let decisions = &store.state.teams.decisions;
+                            changed |=
+                                store.attendance.resolve_answered_pulls_with(&events, revision, agents, decisions);
+                        }
+                        if changed {
+                            store.save(cx);
+                        }
+                    });
                 }
                 let was_asked = matches!(answer, PullAnswer::None | PullAnswer::Found(_));
                 known.answer = Some(answer);
@@ -472,6 +540,18 @@ impl Outcomes {
             Err(why) => {
                 self.fails += 1;
                 self.trouble = Some(why);
+                let is_unheard = {
+                    let store = self.store.read(cx);
+                    let pulls = self.pulls_to_hear_of(store);
+                    store.attendance.unheard(&pulls).iter().any(|id| **id == workspace)
+                };
+                if is_unheard {
+                    self.store.update(cx, |store, cx| {
+                        if store.attendance.keep_walk_unknown(&workspace) {
+                            store.save(cx);
+                        }
+                    });
+                }
                 rest_after(self.fails)
             }
         };

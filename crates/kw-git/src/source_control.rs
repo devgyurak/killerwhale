@@ -11,8 +11,9 @@ use kw_core::forge::Remote;
 use kw_core::git::{ChangeKind, FileChange};
 use kw_core::path::CanonicalPath;
 use kw_core::source_control::{
-    Area, Branch, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Digest, Discard, Distance, Exchange,
-    LineCount, Operation, Scope, Versions, WorkingTree, by_number, parse_line_counts, parse_log, parse_raw_diff, stamp,
+    Area, BaseState, Branch, ChangeSet, ChangedFile, Commit, Comparison, Content, Counts, Digest, Discard, Distance,
+    Exchange, LineCount, Operation, Scope, Versions, WorkingTree, by_number, parse_line_counts, parse_log,
+    parse_raw_diff, stamp,
 };
 
 use crate::run::Invocation;
@@ -658,11 +659,19 @@ impl SourceControl for SystemGit {
             Some(base) if self.commit_of(dir, base)?.is_some() => self.distance(worktree, base, &new)?,
             _ => None,
         };
+        let base = if status.head.is_none() {
+            BaseState::NoCommits
+        } else if base.is_some() && distance.is_some() {
+            BaseState::Known
+        } else {
+            BaseState::Unknown
+        };
         Ok(Digest {
             uncommitted: count(|change| change.unstaged != Some(ChangeKind::Ignored)),
             conflicts: count(|change| change.conflict.is_some()),
             operation: self.operation(dir)?,
             distance,
+            base,
             branch: status.branch,
             upstream: status.upstream,
             ahead: status.ahead,

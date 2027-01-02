@@ -10,11 +10,12 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, App, AppContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, Hsla, Image,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px, relative,
 };
 use kw_app::api::{Failure, FailureKind, NewAgent, NewSession, Reply, Request};
 use kw_core::absence::{Sign, Subject};
 use kw_core::agent::Agent;
+use kw_core::attendance::Entry;
 use kw_core::awake::AwakeMode;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ArchiveId, ProjectId, SessionId, WorkspaceId};
@@ -103,6 +104,7 @@ actions!(
         NextWaiting,
         GoBack,
         ShowNews,
+        NextNews,
         NextWorkspace,
         PreviousWorkspace,
         ShowAgents,
@@ -134,6 +136,7 @@ actions!(
         ShowFiles,
         SearchFiles,
         OpenFileByName,
+        GoToSymbol,
         SaveAll,
         TogglePreviewFirst,
         ToggleWebPictures,
@@ -343,6 +346,10 @@ pub struct Shell {
     brought_back: HashSet<(SessionId, Millis, u64)>,
     /// Archive that is deleted by the next click.
     pub(crate) discarding: Option<ArchiveId>,
+    /// Counts how far the user moved through the return, so that late answers for an older step are ignored.
+    pub(crate) news_travel: u64,
+    /// The entry that could not open on this walk's last attempt, so the next step leaves it behind.
+    pub(crate) news_failed: Option<Entry>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -586,6 +593,8 @@ impl Shell {
             is_chosen: false,
             brought_back: HashSet::new(),
             discarding: None,
+            news_travel: 0,
+            news_failed: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1283,6 +1292,7 @@ impl Shell {
 
     /// Goes to the terminal of an agent.
     pub(crate) fn show_agent(&mut self, id: &AgentId, window: &mut Window, cx: &mut Context<Self>) {
+        self.news_failed = None;
         let store = self.store.read(cx);
         let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id).cloned() else { return };
         self.see(&agent, cx);
@@ -1827,6 +1837,11 @@ impl Shell {
         Fits::new(window.viewport_size().width, sidebar, self.side(cx).map(|(_, width)| width), least)
     }
 
+    /// Is the sidebar on the screen now?
+    pub(crate) fn sidebar_shown(&self, window: &Window, cx: &App) -> bool {
+        if self.fits(window, cx).sidebar { self.has_sidebar } else { self.is_sidebar_over }
+    }
+
     /// In a narrow window it lies over the content until the user goes somewhere.
     pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.has_sidebar && !self.fits(window, cx).sidebar {
@@ -1852,6 +1867,11 @@ impl Shell {
         let panel = if fits { panel.relative() } else { panel.absolute().right_0().top_0().max_w(OVER).shadow_lg() };
         let panel = panel.border_color(palette.line).child(self.side_bar(side, cx));
         Some(panel.child(div().flex_1().min_h_0().child(content)).child(edge))
+    }
+
+    /// Does the user allow motion? It is the same answer for everything in the window.
+    pub(crate) fn moves(&self) -> bool {
+        self.moves
     }
 
     /// From now on working agents breathe, unless the user wants less motion.
@@ -2102,7 +2122,7 @@ impl Render for Shell {
         if fits.sidebar {
             self.is_sidebar_over = false;
         }
-        let shows_sidebar = if fits.sidebar { self.has_sidebar } else { self.is_sidebar_over };
+        let shows_sidebar = self.sidebar_shown(window, cx);
         let sidebar = shows_sidebar.then(|| {
             let edge = div()
                 .id("sidebar-edge")
@@ -2201,6 +2221,7 @@ impl Render for Shell {
             .on_action(Self::unless_asked(cx, |shell, _: &NextDecision, window, cx| shell.next_decision(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &GoBack, window, cx| shell.go_back(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowNews, window, cx| shell.show_news(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &NextNews, window, cx| shell.next_news(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &CheckWorktree, window, cx| shell.check_selected(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &HandOver, window, cx| shell.ask_handover(None, window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &ShowCosts, window, cx| shell.show_costs(window, cx)))
@@ -2227,6 +2248,7 @@ impl Render for Shell {
                 shell.toggle_side(Side::Search, window, cx)
             }))
             .on_action(Self::unless_asked(cx, |shell, _: &OpenFileByName, window, cx| shell.ask_file(window, cx)))
+            .on_action(Self::unless_asked(cx, |shell, _: &GoToSymbol, window, cx| shell.ask_outline(window, cx)))
             .on_action(Self::unless_asked(cx, |shell, _: &editor::Save, window, cx| {
                 shell.save_files(false, window, cx)
             }))
@@ -2368,7 +2390,25 @@ impl Render for Shell {
                             .when(!has_beside, |sheet| sheet.ml(GAP))
                             .mr(GAP)
                             .bg(palette.ground)
-                            .child(div().flex_1().min_w_0().h_full().child(content))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .relative()
+                                    .child(content)
+                                    .children(self.news_card(cx))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right_0()
+                                            .w(dp(320.0))
+                                            .max_w(relative(0.9))
+                                            .h(dp(140.0))
+                                            .child(self.spots.mark(Stop::Away)),
+                                    ),
+                            )
                             .children(self.side_panel(fits.side, cx))
                             .child(rounded_off(palette)),
                     )

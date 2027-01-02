@@ -762,6 +762,7 @@ impl Shell {
     }
 
     pub(crate) fn close_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, _| store.view_turn = store.view_turn.wrapping_add(1));
         let store = self.store.read(cx);
         if store.state.sessions.iter().any(|s| s.id == session && s.is_running()) {
             // The daemon knows whether something would be lost. Only then the user is asked.

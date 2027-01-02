@@ -490,6 +490,12 @@ fn returns(folder: PathBuf) {
     film.shows_all_worktrees(LINE);
     film.take("shape");
     film.desk.does(ReviewChanges);
+    // Choosing Classes in All changes left the shared setting on classes; show the lines for the next part.
+    let classes = |film: &Film| film.desk.shell().read_with(&film.desk.cx, |shell, cx| shell.shows_classes(cx));
+    if classes(&film) {
+        film.desk.press("alt-c", "alt-c");
+    }
+    assert!(!classes(&film), "the film must show the lines of the review");
     // Colors of the code come from another thread.
     film.desk.pass(1000);
     film.desk.settle();
