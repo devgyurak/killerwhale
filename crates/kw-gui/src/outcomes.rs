@@ -465,8 +465,11 @@ impl Outcomes {
                     let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
                         let seen = store.state.revision;
-                        let mut changed = store.attendance.hear_pull(&workspace, &events, revision, now());
-                        changed |= store.attendance.resolve_answered_pulls(&events, seen);
+                        let mut changed = store.attendance.hear_pull(&workspace, revision, now());
+                        // A reply without a revision waits for the next state, which follows after the answer.
+                        if revision.is_some() {
+                            changed |= store.attendance.resolve_answered_pulls(&events, seen);
+                        }
                         if changed {
                             store.save(cx);
                         }

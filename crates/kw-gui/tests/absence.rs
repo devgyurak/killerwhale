@@ -3719,3 +3719,83 @@ fn given_permission_from_a_gone_agent_when_going_through_then_it_is_over() {
     assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
     assert_eq!(desk.selected(), "ws_2");
 }
+
+#[test]
+fn given_saved_put_off_with_a_stale_question_when_the_app_starts_in_front_then_the_new_card_drops_it() {
+    // Given
+    let stale: kw_core::absence::Event =
+        serde_json::from_value(event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::PutOff, told: vec![stale], told_unknown: Vec::new(), going: None, over: Vec::new() };
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk(ui, value);
+
+    // When
+    desk.settle();
+    front(&mut desk);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "notes / main".to_owned())]);
+}
+
+#[test]
+fn given_saved_put_off_with_a_stale_question_when_new_news_promotes_it_then_the_card_drops_it() {
+    // Given
+    let stale: kw_core::absence::Event =
+        serde_json::from_value(event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 30)).unwrap();
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::PutOff, told: vec![stale], told_unknown: Vec::new(), going: None, over: Vec::new() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+    front(&mut desk);
+    let before = (stage(&desk), listed(&desk));
+
+    // When
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    desk.learns(value);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(before.0, Stage::PutOff);
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "notes / main".to_owned())]);
+}
+
+#[test]
+fn given_put_off_unknown_pull_when_an_old_reply_has_no_revision_then_the_next_state_settles_it() {
+    // Given
+    let pull = WorkspaceId::new("ws_3");
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told_unknown: vec![pull], ..Reminder::default() };
+    let mut value = with_pull();
+    value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
+    let mut desk = desk_with(ui, value.clone(), |request| {
+        is_about_pull(request).then_some(Ok(Reply::PullRequest(PullAnswer::None)))
+    });
+    front(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
+    desk.pass(100);
+
+    // When
+    let while_waiting = (stage(&desk), unlooked(&desk), listed(&desk));
+    let merged = event("ws_3", json!({"pull": 1}), json!({"pull": "merged"}), 1);
+    value["news"] = json!({"events": [merged], "open_pulls": []});
+    desk.learns(value);
+
+    // Then
+    assert_eq!(
+        while_waiting,
+        (Stage::PutOff, Some(1), vec![("Pull request not known".to_owned(), "shop / checkout".to_owned())])
+    );
+    let rows = listed(&desk);
+    assert!(
+        rows.iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout"),
+        "{rows:?}"
+    );
+}

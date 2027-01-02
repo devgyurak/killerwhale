@@ -427,8 +427,8 @@ impl Store {
                 let at = now();
                 self.attendance.resume(self.ui.last_input, at);
                 let saved = self.ui.reminder.clone();
-                self.attendance.restore(saved, &self.state.news.events, at);
-                if self.settle_missing_put_off() {
+                let dropped = self.attendance.restore(saved, &self.state.news.events, at);
+                if self.settle_missing_put_off() || dropped {
                     self.save(cx);
                 }
                 self.awaiting_front = !self.attendance.is_front();
