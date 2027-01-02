@@ -221,6 +221,7 @@ impl Store {
         let mut restored_closed = false;
         if sign == Sign::Closed {
             self.closed_reminder = saved_closed;
+            self.closed_idle_return = false;
         } else if returned && self.closed_reminder.take().is_some() {
             restored_closed = true;
             if before.stage == Stage::Idle {
@@ -228,6 +229,7 @@ impl Store {
                     || !self.attendance.unheard(&self.state.news.open_pulls).is_empty();
                 if !has_news {
                     self.attendance.put_off(&[], &[]);
+                    self.closed_idle_return = true;
                     self.save(cx);
                 }
             } else {
@@ -923,13 +925,23 @@ impl Shell {
                 }
                 Subject::Conflict(other) => {
                     let is_there = store.state.news.events.contains(event);
-                    let is_clash = store.state.conflicts.iter().any(|findings| {
-                        findings.clashes.iter().any(|clash| {
-                            clash.one == event.workspace && clash.other.as_ref() == other.as_ref()
-                                || clash.other.as_ref() == Some(&event.workspace) && other.as_ref() == Some(&clash.one)
-                        })
-                    });
-                    is_there || is_clash
+                    let findings =
+                        store.state.workspaces.iter().find(|workspace| workspace.id == event.workspace).and_then(
+                            |workspace| {
+                                store.state.conflicts.iter().find(|findings| findings.project == workspace.project)
+                            },
+                        );
+                    is_there
+                        || match findings {
+                            None => true,
+                            Some(findings) => {
+                                let is_blind =
+                                    |id: &WorkspaceId| findings.blind.iter().any(|blind| blind.workspace == *id);
+                                is_blind(&event.workspace)
+                                    || other.as_ref().is_some_and(is_blind)
+                                    || findings.between(&event.workspace, other.as_ref()).is_some()
+                            }
+                        }
                 }
                 Subject::Pull(_) => {
                     let replaced = store.state.news.events.iter().any(|live| {

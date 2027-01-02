@@ -2923,6 +2923,10 @@ fn given_put_off_conflict_when_resolved_elsewhere_then_opening_it_says_it_is_gon
     desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
     desk.settle();
     value["news"] = json!({"events": []});
+    value["conflicts"] = json!([{
+        "project": "pr_1", "base": "refs/remotes/origin/main", "looked_at": ["ws_2", "ws_3"], "blind": [],
+        "clashes": [],
+    }]);
     desk.learns(value);
     desk.does(ShowNews);
     desk.is_asked();
@@ -2935,6 +2939,58 @@ fn given_put_off_conflict_when_resolved_elsewhere_then_opening_it_says_it_is_gon
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
     assert!(!desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
+}
+
+#[test]
+fn given_put_off_conflict_when_findings_are_missing_then_opening_it_keeps_the_step() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_2", json!({"conflict": "ws_3"}), json!("conflict"), 10)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["news"] = json!({"events": []});
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble, None);
+    assert!(desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
+}
+
+#[test]
+fn given_put_off_conflict_when_a_side_is_blind_then_opening_it_keeps_the_step() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_2", json!({"conflict": "ws_3"}), json!("conflict"), 10)]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    value["news"] = json!({"events": []});
+    value["conflicts"] = json!([{
+        "project": "pr_1", "base": "refs/remotes/origin/main", "looked_at": ["ws_2"],
+        "blind": [{"workspace": "ws_3", "why": "the folder is gone"}], "clashes": [],
+    }]);
+    desk.learns(value);
+    desk.does(ShowNews);
+    desk.is_asked();
+
+    // When
+    desk.press("enter", "enter");
+    desk.settle();
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble, None);
+    assert!(desk.tabs().iter().any(|tab| tab == "merges"), "{:?}", desk.tabs());
 }
 
 #[test]
@@ -4500,7 +4556,7 @@ fn given_restored_finished_walk_when_seen_fails_and_daemon_reconnects_then_handl
     wait_for(&mut desk.cx, "the new connection", |cx| {
         desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
     });
-    desk.pass(1_000);
+    (0..3).for_each(|_| desk.pass(1_000));
     wait_for(&mut desk.cx, "the seen told again", |_| daemon.count(tells_handled_check) >= 2);
 
     // Then
@@ -4526,7 +4582,7 @@ fn given_restored_finished_walk_when_seen_fails_while_live_then_it_retries_until
     wait_for(&mut desk.cx, "the failed seen", |_| daemon.count(tells_handled_check) >= 1);
 
     // When the connection stays live and time passes:
-    desk.pass(1_000);
+    (0..3).for_each(|_| desk.pass(1_000));
     wait_for(&mut desk.cx, "the seen told again", |_| daemon.count(tells_handled_check) >= 2);
 
     // Then
@@ -4693,7 +4749,7 @@ fn given_opened_entry_when_its_first_seen_request_fails_while_live_then_it_is_re
         store.look_at_news(&kw_core::absence::Subject::Agent(kw_core::id::AgentId::new("ag_2")), cx);
     });
     wait_for(&mut desk.cx, "the failed seen", |_| daemon.count(tells_handled) >= 1);
-    desk.pass(1_000);
+    (0..3).for_each(|_| desk.pass(1_000));
     wait_for(&mut desk.cx, "the retried seen", |_| daemon.count(tells_handled) >= 2);
 
     // Then
@@ -4752,4 +4808,58 @@ fn given_closed_window_whose_entries_were_answered_when_new_news_comes_while_clo
     // Then
     assert_eq!(stage(&desk), Stage::Card);
     assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}
+
+#[test]
+fn given_closed_window_drained_idle_when_news_arrives_after_front_then_the_card_still_comes() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_3"), cx));
+    desk.settle();
+    note(&mut desk, Sign::Front, 3);
+    assert_eq!(stage(&desk), Stage::Idle);
+
+    // When the news state arrives after the front sign:
+    value["news"] = json!({"events": [
+        event("ws_2", json!("check"), json!("check_failed"), 5),
+    ]});
+    desk.learns(value);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}
+
+#[test]
+fn given_closed_window_drained_idle_when_an_open_pull_is_unheard_then_the_card_stays() {
+    // Given
+    let mut value = busy();
+    value["projects"][0]["forge"] = json!({"host": "github.com", "owner": "acme", "repo": "shop"});
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+    ], "open_pulls": ["ws_3"]});
+    let mut desk = desk_with(left(42), value.clone(), |_| None);
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_3"), cx));
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::Idle);
+
+    // When
+    note(&mut desk, Sign::Front, 3);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
 }

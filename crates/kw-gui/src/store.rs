@@ -127,6 +127,8 @@ pub struct Store {
     pending_handled: Vec<Event>,
     /// Whether the task sending pending handled steps is running.
     handling_handled: bool,
+    /// A closed window returned with nothing left, but news may still arrive for its first state.
+    pub(crate) closed_idle_return: bool,
     /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
     pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
@@ -301,6 +303,7 @@ impl Store {
             pending_seen: HashMap::new(),
             pending_handled: Vec::new(),
             handling_handled: false,
+            closed_idle_return: false,
             awaiting_front: false,
             put_off: None,
             version_check: None,
@@ -372,6 +375,13 @@ impl Store {
                 crate::words::follow(self.settings.language, cx);
                 self.remember();
                 if self.is_ready && self.settle_missing_put_off() {
+                    self.save(cx);
+                }
+                if self.is_ready
+                    && self.closed_idle_return
+                    && self.attendance.show_return_card(&self.state.news.events, &self.state.news.open_pulls, now())
+                {
+                    self.closed_idle_return = false;
                     self.save(cx);
                 }
                 if self.is_ready {
