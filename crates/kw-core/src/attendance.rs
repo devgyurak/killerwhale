@@ -97,9 +97,16 @@ impl Going {
 
     fn cap(&mut self) {
         self.fit();
-        self.entries.truncate(MOST_STEPS);
-        self.done.truncate(MOST_STEPS);
-        self.skipped.truncate(MOST_STEPS);
+        while self.entries.len() > MOST_STEPS {
+            if !self.drop_oldest_handled() {
+                break;
+            }
+        }
+        if self.entries.len() > MOST_STEPS {
+            self.entries.truncate(MOST_STEPS);
+            self.done.truncate(MOST_STEPS);
+            self.skipped.truncate(MOST_STEPS);
+        }
     }
 
     fn fit(&mut self) {
@@ -3089,5 +3096,25 @@ mod tests {
 
         // Then
         assert_eq!(opened.going().map(Going::len), Some(MOST_STEPS));
+    }
+    #[test]
+    fn given_legacy_saved_walk_with_handled_prefix_when_restored_then_pending_tail_stays() {
+        // Given
+        let entries: Vec<Entry> =
+            (0..MOST_STEPS + 50).map(|at| Entry::Event(check("ws_1", at as Millis + 1))).collect();
+        let len = entries.len();
+        let done = (0..len).map(|at| at < MOST_STEPS).collect();
+        let going = Going { entries, done, skipped: vec![false; len], is_over: false };
+        let saved = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        let going = opened.going().unwrap();
+        assert_eq!((going.len(), going.is_finished(), going.left().count()), (MOST_STEPS, false, 50));
     }
 }

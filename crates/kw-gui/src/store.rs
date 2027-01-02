@@ -114,6 +114,8 @@ pub struct Store {
     pub(crate) view_turn: u64,
     /// The reminder of a window that closed while the application stayed in the menu bar.
     pub(crate) closed_reminder: Option<Reminder>,
+    /// Counts losses of the daemon, so an answer from an older one is not taken for the new one.
+    pub(crate) connection_epoch: u64,
     /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
     pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
@@ -147,7 +149,7 @@ impl EventEmitter<Trouble> for Store {}
 struct Look {
     ui: Box<Ui>,
     revision: u64,
-    done: mpsc::Sender<()>,
+    done: mpsc::Sender<bool>,
 }
 
 /// One after the other, so an older look never replaces a newer one. Of those that came in the meantime only the newest is
@@ -156,13 +158,18 @@ fn save_looks(backend: Shared, kept: Arc<AtomicU64>) -> mpsc::Sender<Look> {
     let (saver, looks) = mpsc::channel::<Look>();
     std::thread::spawn(move || {
         while let Ok(first) = looks.recv() {
-            let newest = looks.try_iter().last().unwrap_or(first);
+            let mut batch = vec![first];
+            batch.extend(looks.try_iter());
+            let Some(newest) = batch.last() else { continue };
             // After a failure the store sends it again.
-            if backend.request(Request::SaveUi { ui: newest.ui }).is_ok() {
+            let stored = backend.request(Request::SaveUi { ui: newest.ui.clone() }).is_ok();
+            if stored {
                 kept.store(newest.revision, Ordering::SeqCst);
             }
-            // Nobody waits for it, unless the application ends.
-            let _ = newest.done.send(());
+            // Nobody waits for it, unless the application ends or a worktree is told after the save.
+            for look in batch {
+                let _ = look.done.send(stored);
+            }
         }
     });
     saver
@@ -279,6 +286,7 @@ impl Store {
             attendance: Attendance::default(),
             view_turn: 0,
             closed_reminder: None,
+            connection_epoch: 0,
             awaiting_front: false,
             put_off: None,
             version_check: None,
@@ -368,6 +376,7 @@ impl Store {
             }
             Update::Lost(why) => {
                 self.connection = Connection::Lost(why.message);
+                self.connection_epoch = self.connection_epoch.wrapping_add(1);
                 self.attendance.doubt();
                 // The next daemon counts from the beginning.
                 self.settings_revision = 0;
@@ -614,7 +623,7 @@ impl Store {
         let wait = moment(&mut self.waits_since, SAVE_AFTER, cx);
         self.saving = Some(cx.spawn(async move |store, cx| {
             cx.background_executor().timer(wait).await;
-            let mut on_its_way: Option<mpsc::Receiver<()>> = None;
+            let mut on_its_way: Option<mpsc::Receiver<bool>> = None;
             // An error means that the application ends, which has stored it itself.
             while let Ok(true) = store.update(cx, |store, _| {
                 let is_waiting =
@@ -629,13 +638,33 @@ impl Store {
         }));
     }
 
-    fn send_ui(&mut self) -> mpsc::Receiver<()> {
+    fn send_ui(&mut self) -> mpsc::Receiver<bool> {
         self.waits_since = None;
         self.ui.reminder = self.attendance.reminder().clone();
         let (done, is_done) = mpsc::channel();
         // The thread lives as long as the sender.
         let _ = self.saver.send(Look { ui: Box::new(self.ui.clone()), revision: self.revision, done });
         is_done
+    }
+
+    /// Saves the look in the background, then tells the daemon about a worktree seen only once it was stored.
+    pub(crate) fn save_then_tell(&mut self, seen: kw_core::absence::LookedAt, cx: &mut Context<Self>) {
+        if !self.is_ready || self.connection != Connection::Live {
+            self.request(Request::SeeNews { seen }, cx).detach();
+            return;
+        }
+        self.save(cx);
+        let done = self.send_ui();
+        cx.spawn(async move |store, cx| {
+            let stored = off_thread(move || done.recv().unwrap_or(false));
+            if !stored.recv().await.unwrap_or(false) {
+                return;
+            }
+            let _ = store.update(cx, |store, cx| {
+                store.request(Request::SeeNews { seen }, cx).detach();
+            });
+        })
+        .detach();
     }
 
     /// Stores what has not been stored yet, before the application ends.

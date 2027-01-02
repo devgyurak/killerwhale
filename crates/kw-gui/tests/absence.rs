@@ -1007,6 +1007,14 @@ fn is_digest_for(request: &Request, workspace: &str) -> bool {
     matches!(request, Request::Look { look: Look::Digest, workspace: own } if own.as_str() == workspace)
 }
 
+fn is_pull_request(request: &Request) -> bool {
+    matches!(request, Request::Look { look: Look::PullRequest, .. })
+}
+
+fn is_pull_of(request: &Request, workspace: &str) -> bool {
+    matches!(request, Request::Look { look: Look::PullRequest, workspace: own } if own.as_str() == workspace)
+}
+
 fn answers_old_pull_until_released(
     fresh: kw_app::api::State,
     held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -3919,10 +3927,35 @@ fn given_two_steps_in_one_worktree_when_next_opens_it_then_the_walk_is_saved_bef
 
     // When
     next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
 
     // Then
     let requests = desk.daemon.requests.lock().unwrap();
     let saved = requests.iter().rposition(saves_walk_with_two_steps);
     let seen = requests.iter().position(sees_worktree_ws2);
     assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
+}
+
+#[test]
+fn given_missing_folder_with_a_put_off_unknown_pull_when_network_returns_then_it_is_not_asked() {
+    // Given
+    let mut ui = left(42);
+    ui.reminder =
+        Reminder { stage: Stage::PutOff, told_unknown: vec![WorkspaceId::new("ws_3")], ..Reminder::default() };
+    let mut value = with_pull();
+    value["revision"] = json!(1);
+    value["news"] = json!({"events": [], "open_pulls": ["ws_1", "ws_3"]});
+    value["workspaces"][2]["present"] = json!(false);
+    let mut desk = desk_with(ui, value, |request| {
+        is_pull_request(request).then_some(Ok(Reply::PullRequestAt { answer: PullAnswer::None, revision: 1 }))
+    });
+
+    // When
+    front(&mut desk);
+    desk.pass(600_000);
+
+    // Then
+    assert!(desk.daemon.asked(|request| is_pull_of(request, "ws_1")));
+    assert!(!desk.daemon.asked(|request| is_pull_of(request, "ws_3")));
 }

@@ -275,13 +275,14 @@ impl Store {
         let now = now();
         let agents = self.agent_workspaces();
         self.attendance.open_with(workspace, &self.state.news.events, &agents, now);
+        let seen = LookedAt::Worktree { workspace: workspace.clone(), until: now };
         // The daemon may drop the other news of this worktree, so save a walk that still has steps there first.
         if self.attendance.going().is_some_and(|going| going.left().any(|entry| entry.workspace() == workspace)) {
-            self.save(cx);
-            self.save_now();
+            self.save_then_tell(seen, cx);
+            return;
         }
         // Also without any news here: some may be on their way, and the window may be closed before they arrive.
-        self.tell_seen(LookedAt::Worktree { workspace: workspace.clone(), until: now }, cx);
+        self.tell_seen(seen, cx);
     }
 
     /// The daemon still has something that has happened before the user has looked there.

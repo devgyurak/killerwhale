@@ -348,9 +348,10 @@ impl Outcomes {
                     Next::End => return,
                 };
                 let request = Request::Look { workspace: workspace.clone(), look: Look::PullRequest };
-                let Ok((reply, back)) = outcomes.update(cx, |outcomes, cx| {
+                let Ok((reply, back, epoch)) = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = true;
-                    (outcomes.store.read(cx).request(request, cx), outcomes.back)
+                    let store = outcomes.store.read(cx);
+                    (store.request(request, cx), outcomes.back, store.connection_epoch)
                 }) else {
                     return;
                 };
@@ -373,7 +374,7 @@ impl Outcomes {
                 };
                 let is_heard = outcomes.update(cx, |outcomes, cx| {
                     outcomes.is_asking = false;
-                    outcomes.receive(workspace, answer, back, cx);
+                    outcomes.receive(workspace, answer, back, epoch, cx);
                 });
                 if is_heard.is_err() {
                     return;
@@ -429,6 +430,7 @@ impl Outcomes {
             }
             let works_in_github = self.store.read(cx).state.workspaces.iter().any(|workspace| {
                 workspace.id == *id
+                    && workspace.present
                     && workspace.branch.is_some()
                     && self.store.read(cx).state.projects.iter().any(|project| {
                         project.id == workspace.project && project.forge.as_ref().is_some_and(Forge::is_github)
@@ -473,6 +475,7 @@ impl Outcomes {
         workspace: WorkspaceId,
         answer: Result<PullReply, String>,
         back: Option<Millis>,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) {
         // Somebody who does not want to be told is still there.
@@ -491,7 +494,7 @@ impl Outcomes {
         let has_changed = had != known.refused;
         let rest = match answer {
             Ok((answer, revision, fresh)) => {
-                if is_since {
+                if is_since && self.store.read(cx).connection_epoch == epoch {
                     let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
                         let seen = store.state.revision;
