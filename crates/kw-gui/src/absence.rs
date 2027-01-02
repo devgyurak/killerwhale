@@ -1115,7 +1115,8 @@ impl Shell {
                 Ok(Reply::Digest(digest)) => {
                     let scope = digest.review_scope();
                     let unknown_base = scope.is_none() && digest.has_unknown_base();
-                    Ok((scope, unknown_base))
+                    let failed_base = scope.is_none() && digest.has_failed_base();
+                    Ok((scope, unknown_base, failed_base))
                 }
                 Err(failure) => Err(failure.message),
                 Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
@@ -1137,7 +1138,7 @@ impl Shell {
                 if !still_there {
                     return;
                 }
-                let Some((scope, unknown_base)) = (match answer {
+                let Some((scope, unknown_base, failed_base)) = (match answer {
                     Ok(outcome) => Some(outcome),
                     Err(why) => {
                         shell.news_failed = Some(entry.clone());
@@ -1148,6 +1149,12 @@ impl Shell {
                 }) else {
                     return;
                 };
+                if failed_base {
+                    shell.news_failed = Some(entry.clone());
+                    shell.trouble = Some(t!("Its branch could not be compared with its base").into());
+                    cx.notify();
+                    return;
+                }
                 if unknown_base {
                     shell.trouble = Some(t!("Its branch has no base to compare its commits with").into());
                     cx.notify();

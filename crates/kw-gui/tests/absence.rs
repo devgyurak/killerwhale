@@ -18,7 +18,7 @@ use kw_core::pull_request::PullAnswer;
 use kw_core::source_control::{BaseState, Digest, Scope};
 use kw_core::ui::Ui;
 use kw_gui::shell::{NextNews, ShowNews, ShowSettings, SplitRight, ToggleSidebar};
-use kw_gui::store::{Store, now};
+use kw_gui::store::{Connection, Store, now};
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -1030,6 +1030,21 @@ fn answers_old_pull_until_released(
         } else {
             None
         }
+    }
+}
+
+fn held_pull_then(
+    answer: fn() -> Result<Reply, Failure>,
+    held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| {
+        if !is_about_pull(request) {
+            return None;
+        }
+        if let Some(held) = held.lock().unwrap().take() {
+            let _ = held.recv();
+        }
+        Some(answer())
     }
 }
 
@@ -3204,6 +3219,12 @@ fn unknown_base_digest(request: &Request) -> Option<Result<Reply, Failure>> {
         .then(|| Ok(Reply::Digest(Digest { base: BaseState::Unknown, ..Digest::default() })))
 }
 
+/// Looking up the base failed, while the rest of the digest is there.
+fn failed_base_digest(request: &Request) -> Option<Result<Reply, Failure>> {
+    matches!(request, Request::Look { look: Look::Digest, .. })
+        .then(|| Ok(Reply::Digest(Digest { base: BaseState::Failed, ..Digest::default() })))
+}
+
 /// A repository that has no commits yet.
 fn no_commits_digest(request: &Request) -> Option<Result<Reply, Failure>> {
     matches!(request, Request::Look { look: Look::Digest, .. }).then(|| {
@@ -3305,6 +3326,30 @@ fn given_finished_agent_whose_base_is_unknown_when_opened_without_terminal_then_
     // Then
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble.as_deref(), Some("Its branch has no base to compare its commits with"));
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
+    assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+}
+
+#[test]
+fn given_finished_agent_when_base_lookup_failed_then_entry_stays_unopened_and_says_so() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk_with(left(42), value, failed_base_digest);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble.as_deref(), Some("Its branch could not be compared with its base"));
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main"));
     assert!(!seen(&desk).iter().any(|one| one.contains("done")), "{:?}", seen(&desk));
     desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
@@ -3958,4 +4003,72 @@ fn given_missing_folder_with_a_put_off_unknown_pull_when_network_returns_then_it
     // Then
     assert!(desk.daemon.asked(|request| is_pull_of(request, "ws_1")));
     assert!(!desk.daemon.asked(|request| is_pull_of(request, "ws_3")));
+}
+
+#[test]
+fn given_pull_question_in_flight_when_daemon_is_lost_then_a_stale_answer_does_not_stop_the_new_question() {
+    // Given
+    let pull = WorkspaceId::new("ws_3");
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told_unknown: vec![pull], ..Reminder::default() };
+    let mut value = with_pull();
+    value["revision"] = json!(1);
+    value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let answer = || Ok(Reply::PullRequestAt { answer: PullAnswer::None, revision: 5 });
+    let mut desk = desk_with(ui, value.clone(), held_pull_then(answer, held));
+    desk.pass(100);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
+
+    // When the daemon goes, its old answer arrives, and a new daemon answers the next question:
+    daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.states.send(state(value.clone())).unwrap();
+    wait_for(&mut desk.cx, "the lost connection", |cx| {
+        desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+    drop(release);
+    desk.pass(100);
+    desk.states.send(state(value)).unwrap();
+    wait_for(&mut desk.cx, "the new connection", |cx| {
+        desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
+    });
+    wait_for(&mut desk.cx, "the next question", |_| daemon.count(is_about_pull) >= 2);
+
+    // Then
+    assert_eq!(daemon.count(is_about_pull), 2);
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble, None);
+}
+
+#[test]
+fn given_pull_question_in_flight_when_daemon_is_lost_then_a_stale_failure_is_ignored() {
+    // Given
+    let pull = WorkspaceId::new("ws_3");
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told_unknown: vec![pull], ..Reminder::default() };
+    let mut value = with_pull();
+    value["revision"] = json!(1);
+    value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let answer = || Err(Failure::new(FailureKind::Unavailable, "the old daemon failed"));
+    let mut desk = desk_with(ui, value.clone(), held_pull_then(answer, held));
+    desk.pass(100);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
+
+    // When
+    daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
+    desk.states.send(state(value)).unwrap();
+    wait_for(&mut desk.cx, "the lost connection", |cx| {
+        desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
+    });
+    drop(release);
+    desk.pass(100);
+
+    // Then
+    let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
+    assert_eq!(trouble, None);
 }

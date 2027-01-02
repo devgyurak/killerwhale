@@ -293,6 +293,7 @@
   "It is private: only those with access to it can read it.": "It is private: only those with access to it can read it.",
   "It waits for a review": "It waits for a review",
   "Its branch has no base to compare its commits with": "Its branch has no base to compare its commits with",
+  "Its branch could not be compared with its base": "Its branch could not be compared with its base",
   "Its checks have ended": "Its checks have ended",
   "Its checks have failed": "Its checks have failed",
   "Its checks have passed": "Its checks have passed",

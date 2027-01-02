@@ -195,6 +195,8 @@ pub struct FakeDaemon {
     pub watch_gate: Mutex<Option<mpsc::Receiver<()>>>,
     pub watch_blocked: AtomicBool,
     pub watch_attempts: AtomicUsize,
+    /// Ends the state connection after the next state, as a daemon that has gone.
+    pub end_follow: AtomicBool,
     next_watch: AtomicUsize,
 }
 
@@ -332,8 +334,10 @@ impl Backend for FakeDaemon {
     }
 
     fn follow(&self, _: bool, each: &mut dyn FnMut(State) -> bool) -> Failure {
-        let states = self.states.lock().unwrap().take();
-        for mut state in states.into_iter().flatten() {
+        let Some(states) = self.states.lock().unwrap().take() else {
+            return Failure::new(FailureKind::Unavailable, "the daemon is not running");
+        };
+        while let Ok(mut state) = states.recv() {
             // Most tests are not about them, and do not have to repeat them.
             let mut own = self.settings.lock().unwrap();
             if state.settings != SettingsView::default() {
@@ -343,6 +347,10 @@ impl Backend for FakeDaemon {
             state.settings = own.clone();
             drop(own);
             if !each(state) {
+                break;
+            }
+            if self.end_follow.swap(false, Ordering::SeqCst) {
+                *self.states.lock().unwrap() = Some(states);
                 break;
             }
         }

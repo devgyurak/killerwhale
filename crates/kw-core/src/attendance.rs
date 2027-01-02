@@ -3117,4 +3117,24 @@ mod tests {
         let going = opened.going().unwrap();
         assert_eq!((going.len(), going.is_finished(), going.left().count()), (MOST_STEPS, false, 50));
     }
+    #[test]
+    fn given_put_off_reminder_when_restored_while_locked_then_unlock_still_returns_with_new_news() {
+        // Given
+        let old = check("ws_1", 10);
+        let new = check("ws_2", 20);
+        let saved = Reminder { stage: Stage::PutOff, told: vec![old.clone()], ..Reminder::default() };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.note(Sign::Locked, MINUTE);
+        opened.resume(Some(42 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
+
+        // When
+        let returned = opened.note(Sign::Unlocked, 41 * MINUTE);
+
+        // Then
+        assert!(returned);
+        assert_eq!(opened.stage(), Stage::Card);
+        assert!(opened.news(&[old, new.clone()]).contains(&new));
+    }
 }

@@ -478,6 +478,10 @@ impl Outcomes {
         epoch: u64,
         cx: &mut Context<Self>,
     ) {
+        // An answer from a daemon that is already gone says nothing about the one that is there now.
+        if self.store.read(cx).connection_epoch != epoch {
+            return;
+        }
         // Somebody who does not want to be told is still there.
         let is_since = self.store.read(cx).attendance.back().is_none_or(|now| Some(now) == back);
         let asked = cx.background_executor().now();
@@ -494,7 +498,7 @@ impl Outcomes {
         let has_changed = had != known.refused;
         let rest = match answer {
             Ok((answer, revision, fresh)) => {
-                if is_since && self.store.read(cx).connection_epoch == epoch {
+                if is_since {
                     let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
                         let seen = store.state.revision;

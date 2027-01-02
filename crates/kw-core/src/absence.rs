@@ -68,8 +68,12 @@ impl Presence {
         self.is_locked || self.has_left || self.last_input.is_some_and(|last| now.saturating_sub(last) >= AWAY)
     }
 
-    /// The window is open now and has already accounted for the time it was closed.
+    /// The window is open now and has already accounted for the time it was closed. A locked screen has not
+    /// returned yet.
     pub(crate) fn arrived(&mut self, now: Millis) {
+        if self.is_locked {
+            return;
+        }
         (self.last_input, self.has_left) = (Some(now), false);
     }
 

@@ -161,6 +161,8 @@ pub enum BaseState {
     NoCommits,
     /// There are commits, but no base could be resolved or compared.
     Unknown,
+    /// Looking up or naming the base failed.
+    Failed,
 }
 
 /// What a worktree has come to, in a few numbers for a list of many.
@@ -202,6 +204,11 @@ impl Digest {
     /// The commits cannot be counted because their base is missing or unrelated.
     pub fn has_unknown_base(&self) -> bool {
         self.distance.is_none() && self.base == BaseState::Unknown
+    }
+
+    /// Looking up the base failed, while the rest of the digest is still there.
+    pub fn has_failed_base(&self) -> bool {
+        self.distance.is_none() && self.base == BaseState::Failed
     }
 }
 
@@ -766,5 +773,13 @@ mod tests {
 
         // Then
         assert_eq!((digest.has_unknown_base(), known.has_unknown_base()), (true, false));
+    }
+    #[test]
+    fn given_digest_with_a_failed_base_when_choosing_what_to_review_then_it_is_told_apart_and_opens_none() {
+        // Given
+        let failed = Digest { base: BaseState::Failed, branch: Some("topic".into()), ..Digest::default() };
+
+        // When / Then
+        assert_eq!((failed.has_failed_base(), failed.has_unknown_base(), failed.review_scope()), (true, false, None));
     }
 }
