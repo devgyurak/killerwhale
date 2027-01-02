@@ -127,7 +127,6 @@ const RUST: &str = r#"
 (macro_definition name: (identifier) @name) @decl
 (impl_item type: (_) @name) @decl
 (field_declaration name: (field_identifier) @field) @decl
-(enum_variant name: (identifier) @field) @decl
 "#;
 
 const JAVA: &str = r#"
@@ -1204,6 +1203,7 @@ fn collect(
     let mut hidden = HashSet::new();
     let mut retained = Retained::default();
     let mut active: Vec<Active> = Vec::new();
+    let mut implementations: HashMap<(usize, usize, &'static str), HashSet<String>> = HashMap::new();
     let (mut primary_count, mut field_count, mut omitted) = (0usize, 0usize, 0usize);
     let mut matches = cursor.matches_with_options(query, root, |_: Node| std::iter::empty::<&[u8]>(), options);
     while let Some(matched) = matches.next() {
@@ -1292,7 +1292,7 @@ fn collect(
                 continue;
             }
             if matches!(decl.kind(), "function_signature" | "method_signature")
-                && is_overload_signature(decl, root, rope)
+                && is_overload_signature(decl, root, rope, limit, &mut implementations)?
             {
                 continue;
             }
@@ -1571,7 +1571,6 @@ fn classify(language: Language, decl: Node<'_>, is_field: bool, rope: &Rope, nam
     if is_field {
         let kind = match language {
             Language::Kotlin if decl.kind() == "enum_entry" => Kind::Constant,
-            Language::Rust if decl.kind() == "enum_variant" => Kind::Constant,
             Language::Swift if decl.kind() == "enum_entry" => Kind::Constant,
             _ => Kind::Property,
         };
@@ -1730,7 +1729,7 @@ fn signature_of(
         let holder = owner(language, decl);
         segments.push((holder, holder.start_byte()..decl.end_byte().min(rope.len())));
     } else if language == Language::Cpp && matches!(decl.kind(), "declaration" | "field_declaration") {
-        if let Some(template) = ancestor(decl, &["template_declaration"])
+        if let Some(template) = decl.parent().filter(|parent| parent.kind() == "template_declaration")
             && template.start_byte() < decl.start_byte()
         {
             segments.push((template, template.start_byte()..decl.start_byte()));
@@ -1770,7 +1769,7 @@ fn signature_of(
         }
     } else {
         if language == Language::Cpp
-            && let Some(template) = ancestor(decl, &["template_declaration"])
+            && let Some(template) = decl.parent().filter(|parent| parent.kind() == "template_declaration")
             && template.start_byte() < decl.start_byte()
         {
             segments.push((template, template.start_byte()..decl.start_byte()));
@@ -1907,12 +1906,71 @@ impl Signer {
     }
 }
 
-fn is_overload_signature(decl: Node<'_>, root: Node<'_>, rope: &Rope) -> bool {
+fn implementation_names(
+    scope: Node<'_>,
+    implementation: &'static str,
+    rope: &Rope,
+    limit: &Limit<'_>,
+) -> Result<HashSet<String>, Stuck> {
+    let mut names = HashSet::new();
+    let mut stack = vec![scope];
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        still_allowed(limit, &mut visited)?;
+        if node.id() != scope.id()
+            && matches!(
+                node.kind(),
+                "class_body"
+                    | "interface_body"
+                    | "statement_block"
+                    | "internal_module"
+                    | "module"
+                    | "ambient_declaration"
+            )
+        {
+            continue;
+        }
+        if node.kind() == implementation {
+            if let Some(name) = node.child_by_field_name("name") {
+                names.insert(text_of(rope, name.byte_range()));
+            }
+            continue;
+        }
+        if matches!(
+            node.kind(),
+            "function_declaration"
+                | "function_expression"
+                | "arrow_function"
+                | "generator_function_declaration"
+                | "method_definition"
+                | "class"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "class_expression"
+        ) {
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(names)
+}
+
+fn is_overload_signature(
+    decl: Node<'_>,
+    root: Node<'_>,
+    rope: &Rope,
+    limit: &Limit<'_>,
+    cache: &mut HashMap<(usize, usize, &'static str), HashSet<String>>,
+) -> Result<bool, Stuck> {
     if !matches!(decl.kind(), "function_signature" | "method_signature") {
-        return false;
+        return Ok(false);
     }
     let Some(name) = decl.child_by_field_name("name").map(|node| text_of(rope, node.byte_range())) else {
-        return false;
+        return Ok(false);
     };
     let scope = {
         let mut here = decl.parent();
@@ -1935,20 +1993,12 @@ fn is_overload_signature(decl: Node<'_>, root: Node<'_>, rope: &Rope) -> bool {
         found
     };
     let implementation = if decl.kind() == "function_signature" { "function_declaration" } else { "method_definition" };
-    let mut stack = vec![scope];
-    while let Some(node) = stack.pop() {
-        if node.kind() == implementation
-            && node.child_by_field_name("name").is_some_and(|other| text_of(rope, other.byte_range()) == name)
-        {
-            return true;
-        }
-        let mut cursor = node.walk();
-        let children: Vec<_> = node.children(&mut cursor).collect();
-        for child in children.into_iter().rev() {
-            stack.push(child);
-        }
+    let key = (scope.start_byte(), scope.end_byte(), implementation);
+    if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key) {
+        let names = implementation_names(scope, implementation, rope, limit)?;
+        entry.insert(names);
     }
-    false
+    Ok(cache.get(&key).is_some_and(|names| names.contains(&name)))
 }
 
 fn classify_python(decl: Node<'_>, name: &str) -> Kind {
@@ -4282,5 +4332,48 @@ mod tests {
 
         // Then
         assert_eq!(names(&outline), ["A:Constant", "B:Constant", "alpha:Variable", "beta:Variable"]);
+    }
+
+    #[test]
+    fn given_cpp_class_template_member_when_another_member_changes_then_identity_stays() {
+        // Given
+        let before =
+            outline_of("box.hpp", "template<class T> class Box { int x = 1; void run() { x = 1; } int y; };\n");
+        let y = before.symbols.iter().position(|symbol| symbol.name == "y").unwrap();
+        let wanted = before.identity(y).unwrap();
+        let after_body =
+            outline_of("box.hpp", "template<class T> class Box { int x = 1; void run() { x = 2; } int y; };\n");
+        let after_init =
+            outline_of("box.hpp", "template<class T> class Box { int x = 2; void run() { x = 1; } int y; };\n");
+
+        // When
+        let found = (after_body.find_after_change(&wanted), after_init.find_after_change(&wanted));
+
+        // Then
+        assert_eq!(found, (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn given_typescript_signature_with_implementation_in_another_scope_when_reading_then_both_are_listed() {
+        // Given
+        let code = "export function run(x: string): void;\nnamespace N { export function run(x: any) {} }\n";
+
+        // When
+        let outline = outline_of("scopes.ts", code);
+
+        // Then
+        assert_eq!(names(&outline), ["run:Function", "N:Module", " run:Function"]);
+    }
+
+    #[test]
+    fn given_rust_enum_with_variants_when_reading_then_only_the_enum_is_listed() {
+        // Given
+        let code = "enum E { One, Two(u32) }\n";
+
+        // When
+        let outline = outline_of("kind.rs", code);
+
+        // Then
+        assert_eq!(names(&outline), ["E:Enum"]);
     }
 }
