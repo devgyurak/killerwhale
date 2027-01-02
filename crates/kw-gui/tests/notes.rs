@@ -2899,3 +2899,88 @@ fn given_open_note_on_a_file_that_is_also_staged_when_its_lines_are_read_again_t
     let after = view.read_with(&desk.cx, |review, cx| review.note_fields_shown(Path::new(CAPPED), 3, cx));
     assert_eq!((while_read, after), (1, 1));
 }
+
+fn ended_after_start_answers(request: &Request, new: &Session) -> Option<Result<Reply, Failure>> {
+    match request {
+        Request::DeliverStartNotes { .. } => {
+            Some(Err(Failure { terminal_ended: true, ..Failure::new(FailureKind::Unavailable, "it did not appear") }))
+        }
+        _ => cut_off_after_start_answers(request, new),
+    }
+}
+
+/// The user has typed no task, so only the notes are to be sent again.
+#[test]
+fn given_notes_without_a_task_when_their_terminal_is_ended_then_the_start_dialog_is_offered_again() {
+    // Given
+    let answers = ended_after_start_answers;
+
+    // When
+    let desk = after_start_desk(answers);
+
+    // Then
+    let tabs: Vec<String> = desk.parts().into_iter().flatten().collect();
+    assert!(!tabs.iter().any(|tab| tab == "se_9"), "{tabs:?}");
+    assert!(desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking()));
+    assert_eq!(notes(&desk), [note(3, 3, "Once")]);
+}
+
+/// Answers about the changed file come only after the gate is open.
+fn held_back(
+    gate: std::sync::mpsc::Receiver<()>,
+    answers: impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    let gate = std::sync::Mutex::new(gate);
+    move |request| {
+        if let Request::Look { look: Look::Versions { path, comparison: Comparison::Unstaged, .. }, .. } = request
+            && path == Path::new(CAPPED)
+        {
+            let _ = gate.lock().unwrap().recv();
+        }
+        answers(request)
+    }
+}
+
+/// Both are read again at the same time, and the other one is there first.
+#[test]
+fn given_open_note_when_another_file_is_read_again_first_then_the_note_still_follows_its_line() {
+    // Given
+    let changed = Arc::new(AtomicBool::new(false));
+    let (open, gate) = std::sync::mpsc::channel();
+    let other = |stamp| ChangedFile { stamp, ..file("a.rs", Area::Changes, ChangeKind::Modified, 1, 0) };
+    let tree = |files| WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files,
+        ..WorkingTree::default()
+    };
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 0, 0);
+    let answers = held_back(gate, staged_then_unstaged_answers(changed.clone()));
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy(), answers);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    review(&mut desk);
+    let view = shown(&mut desk);
+    view.update(&mut desk.cx, |review, cx| review.follow(&Arc::new(tree(vec![other(1), staged.clone()])), cx));
+    let eight = place_when_ready(&mut desk, CAPPED, 8);
+    click_at(&mut desk, eight, false);
+    desk.write("Keep");
+    changed.store(true, Ordering::SeqCst);
+    let newer = tree(vec![other(2), staged, file(CAPPED, Area::Changes, ChangeKind::Modified, 2, 0)]);
+
+    // When
+    view.update(&mut desk.cx, |review, cx| review.follow(&Arc::new(newer), cx));
+    desk.settle();
+    drop(open);
+    let _ = place_when_ready(&mut desk, CAPPED, 10);
+    desk.settle();
+    collect(&mut desk);
+    desk.settle();
+
+    // Then
+    assert_eq!(
+        notes(&desk),
+        [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into(), unverified: false }]
+    );
+}

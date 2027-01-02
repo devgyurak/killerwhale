@@ -1514,7 +1514,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (window, shell) = (window.window_handle(), cx.weak_entity());
-        let unsent = briefing.filter(|briefing| !briefing.prompt.is_empty());
+        let unsent = briefing;
         let owner = shell.clone();
         let kind = new.kind;
         self.store.update(cx, |store, cx| {
@@ -1522,8 +1522,9 @@ impl Shell {
             let taken_back = store.starts_taken_back();
             let done_held = held.clone();
             let fail_held = held.clone();
+            let typed = unsent.as_ref().filter(|briefing| !briefing.prompt.is_empty());
             let kept_prompt =
-                unsent.as_ref().map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
+                typed.map(|briefing| (briefing.kind, briefing.workspace.clone(), briefing.prompt.clone()));
             let otherwise = move |cx: &mut Context<Store>| {
                 let Some(unsent) = unsent else { return };
                 cx.defer(move |cx| {

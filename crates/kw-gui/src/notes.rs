@@ -177,6 +177,12 @@ fn place(note: &Note) -> String {
     }
 }
 
+/// Where a note belongs, or that it is on its way, and whether its lines could not be looked at again.
+fn state_of(note: &Note, is_sending: bool) -> String {
+    let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
+    if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state }
+}
+
 fn lines_label(lines: &Lines) -> String {
     let (first, last) = lines.ordered();
     if first == last {
@@ -313,6 +319,11 @@ impl Notes {
     /// What is written in the open field now.
     pub fn draft_text(&self, cx: &App) -> Option<String> {
         self.draft.as_ref().map(|draft| draft.text(cx))
+    }
+
+    /// Does the user type into the open field?
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Holds or releases the open note while its row is looked up again.
@@ -998,7 +1009,7 @@ impl Notes {
             let id = self.known_ids[at];
             let is_sending = self.store.read(cx).is_note_sending(&self.workspace, id);
             let waits_for = self.store.read(cx).start_delivery_of(&self.workspace, id).filter(|_| is_sending).cloned();
-            let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
+            let state = state_of(note, is_sending);
             let edit_lines = Lines { path: note.path.clone(), from: note.first, to: note.last };
             let edit_note = note.clone();
             let edit_available = available.clone();
@@ -1006,7 +1017,6 @@ impl Notes {
                 view.write(edit_lines.clone(), Some((id, edit_note.clone())), (*edit_available).clone(), window, cx);
             });
             let foot = div().flex().items_center().gap(dp(6.0)).text_size(theme::SMALL).text_color(palette.faint);
-            let state = if note.unverified { format!("{state} · {}", t!("Not checked")) } else { state };
             let foot =
                 foot.child(div().flex_1().min_w_0().truncate().child(state))
                     .when_some(waits_for, |foot, session| {
@@ -1389,7 +1399,7 @@ impl Notes {
             let (path, line) = (note.path.clone(), note.last);
             let text = note.text.lines().next().unwrap_or_default().to_owned();
             let is_sending = self.store.read(cx).is_note_sending(&self.workspace, self.known_ids[at]);
-            let state = if is_sending { t!("Sending\u{2026}").to_owned() } else { place(note) };
+            let state = state_of(note, is_sending);
             div()
                 .id(("note", at))
                 .flex()
@@ -1432,6 +1442,25 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::waiting(false, false, "a.rs:3")]
+    #[case::not_checked(true, false, "a.rs:3 · Not checked")]
+    #[case::not_checked_and_on_its_way(true, true, "Sending\u{2026} · Not checked")]
+    fn given_note_when_telling_its_state_then_it_says_whether_its_lines_were_looked_at(
+        #[case] unverified: bool,
+        #[case] is_sending: bool,
+        #[case] expected: &str,
+    ) {
+        // Given
+        let note = Note { path: "src/a.rs".into(), first: 3, last: 3, text: "Once".into(), unverified };
+
+        // When
+        let state = state_of(&note, is_sending);
+
+        // Then
+        assert_eq!(state, expected);
+    }
 
     #[rstest]
     #[case::inside(100.0, 400.0, 200.0, 16.0, 0.0)]

@@ -140,8 +140,9 @@ In short:
 - Chosen lines have their own ground and left bar in light and dark windows, and none of the orange, green, and red of agents and changes.
 - Notes belong to the version in the working tree, so commits, incoming changes, removed lines, and an older staged version beside newer changes take none. <!-- sync: crates/kw-gui/src/notes.rs::Notes -->
 - When the list of changes is capped, a staged row takes notes only after the daemon has confirmed that no unstaged entry of its path is hidden. Each poll looks again, and the answer to an older look is ignored.
-- During that look an open field and the notes of the last answer stay visible, and everything that would write or send one waits. A review with such a field is not evicted. Leaving it saves the text as a note marked "Not checked".
+- During that look an open field and the notes of the last answer stay visible, and everything that would write or send one waits. A review with such a field is not evicted. Leaving it saves the text as a note marked "Not checked". The shelf and the card of the note show that mark.
 - An open note follows its line through a refresh as Orca's draft remap does, and its range is clamped as `clampDiffCommentDraft` does. When nothing is left there, its text becomes a note.
+- The field that the user types into stays at its place on the screen when rows above it come or go, because what is not drawn loses the keyboard. <!-- sync: crates/kw-gui/src/review.rs::keep_draft_in_place -->
 - A field that was opened on a saved note and not changed writes nothing. One that was changed while another view saved that note becomes a note of its own.
 - Line numbers of finished notes do not follow later changes of the file, as in Orca.
 - The field is a framed card below the last chosen line, with the range, the hint for the keys, Cancel, Collect, and Send. It stays in view while the keyboard extends the range.

@@ -172,6 +172,10 @@ pub struct Review {
     _released: Subscription,
     /// The focus goes back to the review after its note field closed without a window.
     refocus_home: bool,
+    /// The lines around the open note were read again, which can push it out of sight.
+    draft_moves: bool,
+    /// The field that the user types into, and how many rows below the first one in sight it is.
+    draft_place: Option<(gpui::EntityId, usize)>,
     /// The line under the mouse, whose number shows the button for a new note.
     hover_line: Option<(PathBuf, u32)>,
     /// False until the files are known.
@@ -393,6 +397,8 @@ impl Review {
                 store.update(cx, |store, _| store.hold_review(&workspace, token, false));
             }),
             refocus_home: false,
+            draft_moves: false,
+            draft_place: None,
             hover_line: None,
             is_listed: false,
             error: None,
@@ -2053,6 +2059,25 @@ impl Review {
         self.sheet.at_line(&key, line, false)
     }
 
+    /// Keeps the field that the user types into where it is on the screen when other rows come before it. What is not
+    /// drawn loses the keyboard. The new rows have no height yet, so they are counted.
+    fn keep_draft_in_place(&mut self, window: &Window, cx: &App) {
+        let moves = std::mem::take(&mut self.draft_moves);
+        let notes = self.notes.read(cx);
+        let Some(field) = notes.draft_input().filter(|_| notes.has_keyboard(window, cx)) else {
+            self.draft_place = None;
+            return;
+        };
+        let Some(at) = notes.draft_end().and_then(|(path, line)| self.note_item(&path, line, cx)) else { return };
+        let top = self.list.logical_scroll_top();
+        let now = (field.entity_id(), at.saturating_sub(top.item_ix));
+        let before = self.draft_place.filter(|(known, _)| moves && *known == now.0).unwrap_or(now);
+        if before != now {
+            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(before.1), ..top });
+        }
+        self.draft_place = Some(before);
+    }
+
     /// Keeps the open note's last line and its card in view while it grows or the keyboard moves it.
     fn reveal_draft(&mut self, cx: &App) {
         let Some((path, line)) = self.notes.read(cx).draft_end() else { return };
@@ -2127,6 +2152,7 @@ impl Review {
             self.hold_unverified = None;
             return;
         };
+        self.draft_moves = true;
         let pending = self.capped_pending.contains(&path) && self.capped_staged_only_paths().contains(&path);
         if pending {
             self.hold_unverified = Some(path.clone());
@@ -2172,7 +2198,11 @@ impl Review {
     /// In how many versions of the file they are shown, for tests.
     pub fn note_fields_shown(&self, path: &Path, line: u32, cx: &App) -> usize {
         let sections = self.sheet.sections();
-        let has = |section: &usize| sections[*section].file.path == path && self.has_notes_below(*section, line, cx);
+        let has = |section: &usize| {
+            let own = &sections[*section];
+            let is_drawn = own.file.path == path && matches!(own.load, Load::Ready(_));
+            is_drawn && self.has_notes_below(*section, line, cx)
+        };
         (0..sections.len()).filter(has).count()
     }
 
@@ -2245,8 +2275,11 @@ impl Review {
                     let takes = review.takes_notes(section);
                     let path = key.1.clone();
                     let base = review.draft_base.as_ref().filter(|(own, _)| *own == path).map(|(_, text)| text.clone());
+                    // Another file says nothing about the lines of the open note.
+                    let is_noted = review.notes.read(cx).draft_span().is_some_and(|(own, ..)| own == path);
                     if let (Some(old), Some(new)) = (old_after.or(base), new_after.clone())
                         && takes
+                        && is_noted
                     {
                         let unverified = review.hold_unverified.as_ref() == Some(&path);
                         review.notes.update(cx, |notes, cx| notes.remap_draft(&path, &old, &new, unverified, cx));
@@ -2782,6 +2815,7 @@ impl Render for Review {
         if std::mem::take(&mut self.refocus_home) {
             window.focus(&self.focus, cx);
         }
+        self.keep_draft_in_place(window, cx);
         let palette = Palette::get(cx);
         if self.is_dark != palette.is_dark {
             self.is_dark = palette.is_dark;

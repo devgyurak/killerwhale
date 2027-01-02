@@ -2082,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn given_harness_kinds_when_checking_idle_reporting_then_injected_or_installed_hooks_are_needed() {
+    fn given_harness_kinds_when_checking_idle_reporting_then_only_codex_needs_no_hooks() {
         // Given
         let cases = [
             (AgentKind::Claude, true, false),
@@ -2090,6 +2090,7 @@ mod tests {
             (AgentKind::Grok, false, false),
             (AgentKind::Grok, false, true),
             (AgentKind::Opencode, true, true),
+            (AgentKind::Codex, false, false),
         ];
 
         // When
@@ -2097,6 +2098,6 @@ mod tests {
             cases.iter().map(|(kind, reporting, hooked)| reports_idle_at_start(*kind, *reporting, *hooked)).collect();
 
         // Then
-        assert_eq!(allowed, [true, true, false, true, false]);
+        assert_eq!(allowed, [true, true, false, true, false, true]);
     }
 }
