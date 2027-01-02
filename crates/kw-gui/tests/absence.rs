@@ -4432,7 +4432,8 @@ fn given_lost_connection_when_opening_a_walk_worktree_then_seen_waits_for_reconn
     let mut ui = left(42);
     ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
     let value = busy();
-    let mut desk = desk(ui, value.clone());
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(ui, value.clone(), fails_first_save(failures.clone()));
     desk.settle();
     let daemon = desk.daemon.clone();
     daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4441,20 +4442,21 @@ fn given_lost_connection_when_opening_a_walk_worktree_then_seen_waits_for_reconn
         desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
     });
 
-    // When
+    // When the first save fails while the connection is lost:
     desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
     wait_for(&mut desk.cx, "the save on its way", |_| daemon.asked(saves_skipped_step));
-    desk.cx.run_until_parked();
+    desk.pass(100);
     let before = daemon.count(sees_worktree_ws2);
     desk.states.send(state(value)).unwrap();
     wait_for(&mut desk.cx, "the new connection", |cx| {
         desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
     });
-    desk.pass(1_000);
+    (0..3).for_each(|_| desk.pass(1_000));
     wait_for(&mut desk.cx, "the worktree seen", |_| daemon.count(sees_worktree_ws2) > before);
 
     // Then
     assert_eq!(before, 0);
+    assert!(failures.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     assert!(daemon.asked(saves_skipped_step));
 }
 
@@ -4487,8 +4489,88 @@ fn given_restored_finished_walk_when_seen_fails_and_daemon_reconnects_then_handl
     wait_for(&mut desk.cx, "the new connection", |cx| {
         desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
     });
+    desk.pass(1_000);
     wait_for(&mut desk.cx, "the seen told again", |_| daemon.count(tells_handled_check) >= 2);
 
     // Then
     assert_eq!(daemon.count(tells_handled_check), 2);
+}
+
+#[test]
+fn given_restored_finished_walk_when_seen_fails_while_live_then_it_retries_until_told() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old_json = event_at("ws_2", json!("check"), json!("check_failed"), at);
+    let old = serde_json::from_value(old_json.clone()).unwrap();
+    let mut going = Going::new(vec![Entry::Event(old)]);
+    going.advance();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [old_json]});
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(ui, value, fails_first_handled_seen(failures));
+    desk.settle();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed seen", |_| daemon.count(tells_handled_check) >= 1);
+
+    // When the connection stays live and time passes:
+    desk.pass(1_000);
+    wait_for(&mut desk.cx, "the seen told again", |_| daemon.count(tells_handled_check) >= 2);
+
+    // Then
+    assert_eq!(daemon.count(tells_handled_check), 2);
+}
+
+#[test]
+fn given_carried_put_off_question_when_answered_while_the_card_is_shown_then_it_is_dropped() {
+    // Given
+    let at = now() - 2 * MINUTE;
+    let asked =
+        serde_json::from_value(event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![asked], ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    value["agents"][1]["status"]["since"] = json!(at);
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+    front(&mut desk);
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+    assert_eq!(stage(&desk), Stage::Card);
+
+    // When
+    value["agents"][1]["status"]["activity"] = json!("working");
+    desk.learns(value);
+
+    // Then
+    assert_eq!(listed(&desk), Vec::new());
+}
+
+#[test]
+fn given_carried_put_off_question_when_answered_while_the_line_is_shown_then_it_is_dropped() {
+    // Given
+    let at = now() - 2 * MINUTE;
+    let asked =
+        serde_json::from_value(event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![asked], ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    value["agents"][1]["status"]["since"] = json!(at);
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+    front(&mut desk);
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+    note(&mut desk, Sign::Input, 10);
+    assert_eq!(stage(&desk), Stage::Line);
+
+    // When
+    value["agents"][1]["status"]["activity"] = json!("working");
+    desk.learns(value);
+
+    // Then
+    assert_eq!(listed(&desk), Vec::new());
 }

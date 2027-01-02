@@ -1382,7 +1382,9 @@ impl Attendance {
     }
 
     fn drop_answered(&mut self, events: &[Event], current: Option<(&[Agent], &[Decision])>) -> bool {
-        if self.reminder.stage != Stage::Card {
+        let shown =
+            self.reminder.stage == Stage::Card || self.reminder.stage == Stage::Line && self.reminder.going.is_none();
+        if !shown {
             return false;
         }
         let before = self.reminder.told.len();

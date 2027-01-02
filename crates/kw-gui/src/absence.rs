@@ -307,8 +307,8 @@ impl Store {
         let late = self.attendance.late(&self.state.news.events, now());
         for seen in late {
             let is_pending = match &seen {
-                LookedAt::Worktree { workspace, .. } => self.pending_seen.contains(workspace),
-                LookedAt::These(events) => events.iter().any(|event| self.pending_seen.contains(&event.workspace)),
+                LookedAt::Worktree { workspace, .. } => self.has_pending_seen(workspace),
+                LookedAt::These(events) => events.iter().any(|event| self.has_pending_seen(&event.workspace)),
             };
             if !is_pending {
                 self.tell_seen(seen, cx);

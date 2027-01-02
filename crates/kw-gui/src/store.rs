@@ -58,6 +58,11 @@ enum Update {
     Lost(Failure),
 }
 
+struct PendingSeen {
+    revision: u64,
+    seen: LookedAt,
+}
+
 /// What the background connection has ready for the window. A loss stays before a later state, so a restart is never
 /// missed while the window was busy.
 #[derive(Default)]
@@ -117,9 +122,11 @@ pub struct Store {
     /// Counts losses of the daemon, so an answer from an older one is not taken for the new one.
     pub(crate) connection_epoch: u64,
     /// Worktrees whose saved look is on its way before the daemon is told that they were seen.
-    pub(crate) pending_seen: HashSet<WorkspaceId>,
+    pending_seen: HashMap<WorkspaceId, PendingSeen>,
     /// Handled walk steps the daemon has not accepted as seen yet.
     pending_handled: Vec<Event>,
+    /// Whether the task sending pending handled steps is running.
+    handling_handled: bool,
     /// The window was loaded before it ever came to the front, so its first front preserves a saved put-off list or walk.
     pub(crate) awaiting_front: bool,
     /// The user wants to start a daemon of this version later.
@@ -291,8 +298,9 @@ impl Store {
             view_turn: 0,
             closed_reminder: None,
             connection_epoch: 0,
-            pending_seen: HashSet::new(),
+            pending_seen: HashMap::new(),
             pending_handled: Vec::new(),
+            handling_handled: false,
             awaiting_front: false,
             put_off: None,
             version_check: None,
@@ -383,6 +391,15 @@ impl Store {
                         self.attendance.review_put_off_with(events, agents, decisions)
                     };
                     if review {
+                        self.save(cx);
+                    }
+                    let dropped = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.drop_answered_questions_with(events, agents, decisions)
+                    };
+                    if dropped {
                         self.save(cx);
                     }
                 }
@@ -671,46 +688,69 @@ impl Store {
     }
 
     /// Saves the look in the background, then tells the daemon about a worktree seen only once it was stored.
-    pub(crate) fn save_then_tell(
-        &mut self,
-        workspace: WorkspaceId,
-        seen: kw_core::absence::LookedAt,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn save_then_tell(&mut self, workspace: WorkspaceId, seen: LookedAt, cx: &mut Context<Self>) {
         if !self.is_ready {
             self.request(Request::SeeNews { seen }, cx).detach();
             return;
         }
-        self.pending_seen.insert(workspace.clone());
         self.save(cx);
         let wanted = self.revision;
+        self.pending_seen
+            .entry(workspace.clone())
+            .and_modify(|pending| {
+                if wanted >= pending.revision {
+                    pending.revision = wanted;
+                    pending.seen = seen.clone();
+                }
+            })
+            .or_insert(PendingSeen { revision: wanted, seen });
         let done = self.send_ui();
         cx.spawn(async move |store, cx| {
             let stored = off_thread(move || done.recv().unwrap_or(false));
-            if !stored.recv().await.unwrap_or(false) {
-                loop {
-                    let state = store.update(cx, |store, _| {
-                        if store.connection == Connection::Live && store.kept.load(Ordering::SeqCst) >= wanted {
-                            2
-                        } else if store.connection == Connection::Live {
-                            1
-                        } else {
-                            0
-                        }
-                    });
-                    match state {
-                        Ok(2) => break,
-                        Ok(_) => cx.background_executor().timer(TRY_AGAIN).await,
-                        Err(_) => return,
+            let _ = stored.recv().await;
+            loop {
+                let next = store.update(cx, |store, cx| {
+                    let Some(pending) = store.pending_seen.get(&workspace) else {
+                        return (3, None, None);
+                    };
+                    if store.connection != Connection::Live {
+                        return (0, None, None);
                     }
+                    if store.kept.load(Ordering::SeqCst) < pending.revision {
+                        return (1, None, None);
+                    }
+                    let (needed, seen) = (pending.revision, pending.seen.clone());
+                    let request = store.request(Request::SeeNews { seen }, cx);
+                    (2, Some(needed), Some(request))
+                });
+                let Ok((code, needed, request)) = next else { return };
+                match code {
+                    3 => return,
+                    0 | 1 => cx.background_executor().timer(TRY_AGAIN).await,
+                    2 => {
+                        let Some(request) = request else { continue };
+                        if request.await.is_ok() {
+                            let Some(needed) = needed else { continue };
+                            let _ = store.update(cx, |store, _| {
+                                if store.pending_seen.get(&workspace).is_some_and(|pending| pending.revision <= needed)
+                                {
+                                    store.pending_seen.remove(&workspace);
+                                }
+                            });
+                        } else {
+                            cx.background_executor().timer(TRY_AGAIN).await;
+                        }
+                    }
+                    _ => return,
                 }
             }
-            let _ = store.update(cx, |store, cx| {
-                store.pending_seen.remove(&workspace);
-                store.request(Request::SeeNews { seen }, cx).detach();
-            });
         })
         .detach();
+    }
+
+    /// Whether the daemon has not yet been told that a worktree was seen because its look is still being saved.
+    pub(crate) fn has_pending_seen(&self, workspace: &WorkspaceId) -> bool {
+        self.pending_seen.contains_key(workspace)
     }
 
     /// Restores a saved reminder with the current agents and decisions, and tells the daemon about handled steps
@@ -751,14 +791,43 @@ impl Store {
     }
 
     fn send_pending_handled(&mut self, cx: &mut Context<Self>) {
-        if self.pending_handled.is_empty() || self.connection != Connection::Live {
+        if self.pending_handled.is_empty() || self.handling_handled || self.connection != Connection::Live {
             return;
         }
-        let events = std::mem::take(&mut self.pending_handled);
-        let reply = self.request(Request::SeeNews { seen: LookedAt::These(events.clone()) }, cx);
+        self.handling_handled = true;
         cx.spawn(async move |store, cx| {
-            if reply.await.is_err() {
-                let _ = store.update(cx, |store, _| store.queue_handled(events));
+            loop {
+                let next = store.update(cx, |store, cx| {
+                    if store.pending_handled.is_empty() {
+                        store.handling_handled = false;
+                        return None;
+                    }
+                    if store.connection != Connection::Live {
+                        return None;
+                    }
+                    let events = store.pending_handled.clone();
+                    let request = store.request(Request::SeeNews { seen: LookedAt::These(events.clone()) }, cx);
+                    Some((events, request))
+                });
+                match next {
+                    Ok(Some((events, request))) => {
+                        if request.await.is_ok() {
+                            let _ = store.update(cx, |store, _| {
+                                store.pending_handled.retain(|own| !events.iter().any(|sent| sent.same_result(own)));
+                            });
+                        } else {
+                            cx.background_executor().timer(TRY_AGAIN).await;
+                        }
+                    }
+                    Ok(None) => {
+                        let empty = store.update(cx, |store, _| store.pending_handled.is_empty()).unwrap_or(true);
+                        if empty {
+                            return;
+                        }
+                        cx.background_executor().timer(TRY_AGAIN).await;
+                    }
+                    Err(_) => return,
+                }
             }
         })
         .detach();
