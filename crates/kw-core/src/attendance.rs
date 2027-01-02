@@ -478,6 +478,14 @@ impl Attendance {
         let mut told = previous.told;
         let mut told_unknown = previous.told_unknown;
         if let Some(going) = &previous.going {
+            let handled: Vec<&Event> = going
+                .handled()
+                .filter_map(|entry| match entry {
+                    Entry::Event(event) => Some(event),
+                    Entry::Unknown(_) => None,
+                })
+                .collect();
+            told.retain(|own| !handled.iter().any(|event| Self::is_same(event, own)));
             for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
@@ -1063,6 +1071,8 @@ impl Attendance {
         {
             found.push(event.clone());
         }
+        self.kept.retain(|own| !Self::is_same(own, event));
+        self.reminder.told.retain(|own| !Self::is_same(own, event));
         self.know(found)
     }
 
@@ -3422,5 +3432,38 @@ mod tests {
         // Then
         assert!(folded);
         assert_eq!(user.stage(), Stage::Line);
+    }
+    #[test]
+    fn given_put_off_completion_after_worktree_was_seen_when_opening_exact_entry_then_it_leaves_the_list() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Claude), 10);
+        let mut user = back();
+        user.open(&WorkspaceId::new("ws_1"), &[], 31 * MINUTE);
+        user.begin_going(vec![Entry::Event(old.clone())]);
+        user.put_off(&[], &[]);
+
+        // When
+        let looked = user.look_at_event(&old, &[]);
+
+        // Then
+        assert!(looked.is_none());
+        assert_eq!((user.stage(), user.reminder().told.len()), (Stage::Idle, 0));
+    }
+
+    #[test]
+    fn given_handled_walk_step_in_told_when_returning_then_it_does_not_come_back() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Claude), 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&old), &[]);
+        user.begin_going(vec![Entry::Event(old)]);
+        user.going_mut().unwrap().advance();
+
+        // When
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // Then
+        assert_eq!(user.news(&[]), Vec::new());
     }
 }

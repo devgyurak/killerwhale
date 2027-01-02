@@ -761,10 +761,10 @@ fn given_open_dialog_when_the_card_comes_then_the_dialog_stays_and_escape_closes
     desk.does(ShowSettings);
     desk.is_asked();
     note(&mut desk, Sign::Input, 0);
-    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Locked, 0);
 
     // When
-    note(&mut desk, Sign::Unlocked, 2);
+    note(&mut desk, Sign::Unlocked, 0);
     let card = words(&desk);
     let stays = desk.shell().read_with(&desk.cx, |shell, _| shell.is_asking());
     desk.press("escape", "escape");
@@ -4602,4 +4602,34 @@ fn given_put_off_agent_entry_with_no_live_event_when_going_to_it_then_the_saved_
     let requests = desk.daemon.requests.lock().unwrap();
     let saved = requests.iter().rev().find_map(saved_reminder);
     assert_eq!(saved, Some((Stage::Idle, 0)));
+}
+
+#[test]
+fn given_finished_agent_when_double_clicked_before_git_answers_then_the_answer_still_opens_it() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(held)));
+    let mut ui = left(42);
+    ui.collapsed.insert(kw_core::id::ProjectId::new("pr_2"));
+    let digest = Digest { uncommitted: 1, ..Digest::default() };
+    let mut desk = desk_with(ui, value, held_digest(gate, digest));
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+
+    // When the second click of a double click arrives before git answers:
+    desk.clicks(MouseButton::Left, 500.0, 500.0, 2);
+    drop(release);
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
 }

@@ -919,7 +919,15 @@ impl Shell {
                     });
                     is_there || is_clash
                 }
-                Subject::Pull(_) => store.state.workspaces.iter().any(|own| own.id == event.workspace),
+                Subject::Pull(_) => {
+                    let replaced = store.state.news.events.iter().any(|live| {
+                        live.subject == event.subject
+                            && live.workspace == event.workspace
+                            && live.at >= event.at
+                            && !live.same_result(event)
+                    });
+                    !replaced && store.state.workspaces.iter().any(|own| own.id == event.workspace)
+                }
             },
         }
     }
