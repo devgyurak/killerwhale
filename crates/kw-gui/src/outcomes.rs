@@ -352,7 +352,8 @@ impl Outcomes {
                     return;
                 };
                 let answer = match reply.await {
-                    Ok(Reply::PullRequest(answer)) => Ok(answer),
+                    Ok(Reply::PullRequest(answer)) => Ok((answer, None)),
+                    Ok(Reply::PullRequestAt { answer, revision }) => Ok((answer, Some(revision))),
                     Ok(_) => Err(t!("the daemon gave an unexpected answer").to_owned()),
                     Err(failure) => Err(failure.message),
                 };
@@ -440,7 +441,7 @@ impl Outcomes {
     fn receive(
         &mut self,
         workspace: WorkspaceId,
-        answer: Result<PullAnswer, String>,
+        answer: Result<(PullAnswer, Option<u64>), String>,
         back: Option<Millis>,
         cx: &mut Context<Self>,
     ) {
@@ -459,11 +460,14 @@ impl Outcomes {
         let had = std::mem::replace(&mut known.refused, answer.as_ref().err().cloned());
         let has_changed = had != known.refused;
         let rest = match answer {
-            Ok(answer) => {
+            Ok((answer, revision)) => {
                 if is_since {
                     let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
-                        if store.attendance.hear_pull(&workspace, &events, now()) {
+                        let seen = store.state.revision;
+                        let mut changed = store.attendance.hear_pull(&workspace, &events, revision, now());
+                        changed |= store.attendance.resolve_answered_pulls(&events, seen);
+                        if changed {
                             store.save(cx);
                         }
                     });

@@ -290,6 +290,14 @@ fn look(world: &World, workspace: &WorkspaceId, look: Look) -> Reply {
     world.client().request(&Request::Look { workspace: workspace.clone(), look }).unwrap()
 }
 
+fn pull_answer(reply: Reply) -> PullAnswer {
+    match reply {
+        Reply::PullRequest(answer) => answer,
+        Reply::PullRequestAt { answer, .. } => answer,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn create(world: &World, workspace: &WorkspaceId, base: &str) -> Result<Reply, String> {
     create_called(world, workspace, base, "Fix it")
 }
@@ -440,8 +448,8 @@ fn given_pushed_branch_when_creating_a_pull_request_then_there_is_one_and_never_
     let found = look(&world, &id, Look::PullRequest);
 
     // Then
-    let nothing = [PullAnswer::Unpublished, PullAnswer::None].map(Reply::PullRequest);
-    assert_eq!([unpublished, none], nothing);
+    let nothing = [PullAnswer::Unpublished, PullAnswer::None];
+    assert_eq!([unpublished, none].map(pull_answer), nothing);
     assert!(dirty.contains("commit or discard") && unpushed.contains("push the branch first"), "{dirty} {unpushed}");
     assert!(into_itself.contains("into itself"), "{into_itself}");
     let head = Some(git(&world, &dir, &["rev-parse", "HEAD"]));
@@ -671,7 +679,7 @@ fn given_project_elsewhere_when_asking_for_its_pull_request_then_gh_is_not_asked
     let answer = look(&world, &id, Look::PullRequest);
 
     // Then
-    assert_eq!(answer, Reply::PullRequest(PullAnswer::Elsewhere));
+    assert_eq!(pull_answer(answer), PullAnswer::Elsewhere);
     assert!(!world.path("asked").exists());
 }
 
@@ -777,7 +785,7 @@ fn given_open_pull_request_when_the_worktree_goes_to_a_new_branch_and_back_then_
     let back = look(&world, &id, Look::PullRequest);
 
     // Then
-    assert_eq!([next, none], [PullAnswer::Unpublished, PullAnswer::Unpublished].map(Reply::PullRequest));
+    assert_eq!([next, none].map(pull_answer), [PullAnswer::Unpublished, PullAnswer::Unpublished]);
     assert!(format!("{back:?}").contains("state: Open"), "{back:?}");
     assert_eq!(news(&world), serde_json::json!([]));
 }

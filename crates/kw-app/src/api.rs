@@ -778,6 +778,9 @@ pub enum Request {
 /// Everything a client shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// The daemon change count at the start of this state, so answers can wait for a newer state.
+    #[serde(default)]
+    pub revision: u64,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
     pub archives: Vec<Archive>,
@@ -911,6 +914,11 @@ pub enum Reply {
     Digest(Digest),
     Branches(Vec<Branch>),
     PullRequest(PullAnswer),
+    /// Like `PullRequest`, with the daemon change count after noting its answer.
+    PullRequestAt {
+        answer: PullAnswer,
+        revision: u64,
+    },
     PullDraft(PullDraft),
     Classes(ClassAnswer),
     Conflicts(Findings),

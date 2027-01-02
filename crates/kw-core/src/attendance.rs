@@ -256,6 +256,35 @@ impl Going {
             .map(|(_, entry)| entry)
     }
 
+    fn forget_missing(
+        &mut self,
+        events: &[Event],
+        agents: &BTreeMap<AgentId, WorkspaceId>,
+        is_there: &impl Fn(&WorkspaceId) -> bool,
+    ) -> bool {
+        let mut changed = false;
+        for at in 0..self.entries.len() {
+            let workspace = match &self.entries[at] {
+                Entry::Event(event) => Attendance::resolve_event(event, events, agents).workspace,
+                Entry::Unknown(id) => id.clone(),
+            };
+            if is_there(&workspace) {
+                continue;
+            }
+            let was_current = self.outstanding() == Some(at);
+            self.fit();
+            if !self.done[at] || self.skipped[at] {
+                self.done[at] = true;
+                self.skipped[at] = false;
+                changed = true;
+            }
+            if was_current {
+                self.is_over = false;
+            }
+        }
+        changed
+    }
+
     /// Adds entries that came after the snapshot, at the end.
     pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
@@ -340,8 +369,8 @@ pub struct Attendance {
     seen: BTreeMap<WorkspaceId, Millis>,
     /// Which live results were in the state when a worktree was opened, to tell a moved result from one seen there.
     seen_events: BTreeMap<WorkspaceId, Vec<Event>>,
-    /// Put-off unknown pull requests that GitHub answered before the daemon's state arrived.
-    answered_pulls: Vec<WorkspaceId>,
+    /// Put-off unknown pull requests that GitHub answered before the daemon's state arrived, with the needed state revision.
+    answered_pulls: Vec<(WorkspaceId, u64)>,
     reminder: Reminder,
 }
 
@@ -813,7 +842,10 @@ impl Attendance {
         self.reminder.told.retain(|event| is_there(&Self::resolve_event(event, events, agents).workspace));
         let before_unknown = self.reminder.told_unknown.len();
         self.reminder.told_unknown.retain(is_there);
-        let changed = before_told != self.reminder.told.len() || before_unknown != self.reminder.told_unknown.len();
+        let mut changed = before_told != self.reminder.told.len() || before_unknown != self.reminder.told_unknown.len();
+        if let Some(going) = &mut self.reminder.going {
+            changed |= going.forget_missing(events, agents, &is_there);
+        }
         if changed {
             self.settle_put_off();
         }
@@ -1087,11 +1119,19 @@ impl Attendance {
 
     /// GitHub has answered about a worktree; a put-off unknown entry becomes the pull request news it brought, or
     /// waits for the next state when the reply arrives before the daemon's news.
-    pub fn hear_pull(&mut self, workspace: &WorkspaceId, events: &[Event], now: Millis) -> bool {
+    pub fn hear_pull(&mut self, workspace: &WorkspaceId, events: &[Event], revision: Option<u64>, now: Millis) -> bool {
         let was_put_off =
             self.reminder.stage == Stage::PutOff && self.reminder.told_unknown.iter().any(|id| id == workspace);
         let mut changed = self.hear(workspace, now);
         if !was_put_off {
+            return changed;
+        }
+        if let Some(revision) = revision {
+            if let Some((_, needed)) = self.answered_pulls.iter_mut().find(|(id, _)| id == workspace) {
+                *needed = (*needed).max(revision);
+            } else {
+                self.answered_pulls.push((workspace.clone(), revision));
+            }
             return changed;
         }
         let fresh: Vec<Event> = events
@@ -1106,8 +1146,8 @@ impl Attendance {
             .cloned()
             .collect();
         if fresh.is_empty() {
-            if !self.answered_pulls.contains(workspace) {
-                self.answered_pulls.push(workspace.clone());
+            if !self.answered_pulls.iter().any(|(id, _)| id == workspace) {
+                self.answered_pulls.push((workspace.clone(), 0));
             }
             return changed;
         }
@@ -1120,13 +1160,18 @@ impl Attendance {
     }
 
     /// Resolves put-off unknown pulls whose answers arrived before the daemon state that contains their news.
-    pub fn resolve_answered_pulls(&mut self, events: &[Event]) -> bool {
+    pub fn resolve_answered_pulls(&mut self, events: &[Event], revision: u64) -> bool {
         if self.answered_pulls.is_empty() {
             return false;
         }
         let pending = std::mem::take(&mut self.answered_pulls);
+        let mut waiting = Vec::new();
         let mut changed = false;
-        for workspace in pending {
+        for (workspace, needed) in pending {
+            if needed > revision {
+                waiting.push((workspace, needed));
+                continue;
+            }
             let had_unknown = self.reminder.told_unknown.contains(&workspace);
             if self.reminder.stage != Stage::PutOff {
                 if had_unknown {
@@ -1154,6 +1199,7 @@ impl Attendance {
                 changed = true;
             }
         }
+        self.answered_pulls = waiting;
         changed
     }
 
@@ -2678,9 +2724,9 @@ mod tests {
         with_news.put_off(&[], std::slice::from_ref(&pull));
 
         // When the answer arrives before the state:
-        assert!(!with_news.hear_pull(&pull, &[], 40 * MINUTE));
+        assert!(!with_news.hear_pull(&pull, &[], None, 40 * MINUTE));
         assert_eq!(with_news.put_off_unknown(), &[pull.clone()][..]);
-        assert!(with_news.resolve_answered_pulls(std::slice::from_ref(&merged)));
+        assert!(with_news.resolve_answered_pulls(std::slice::from_ref(&merged), 0));
 
         // Then
         assert_eq!(
@@ -2690,8 +2736,8 @@ mod tests {
 
         let mut without_news = back();
         without_news.put_off(&[], std::slice::from_ref(&pull));
-        assert!(!without_news.hear_pull(&pull, &[], 40 * MINUTE));
-        assert!(without_news.resolve_answered_pulls(&[]));
+        assert!(!without_news.hear_pull(&pull, &[], None, 40 * MINUTE));
+        assert!(without_news.resolve_answered_pulls(&[], 0));
         assert_eq!((without_news.stage(), without_news.put_off_unknown()), (Stage::Idle, &[][..]));
     }
 
@@ -2749,5 +2795,41 @@ mod tests {
         opened.resume(Some(30 * MINUTE), 31 * MINUTE);
         opened.restore(saved, std::slice::from_ref(&newer), 31 * MINUTE);
         assert_eq!(opened.news(&[newer]), Vec::new());
+    }
+    #[test]
+    fn given_put_off_unknown_pull_when_state_is_older_than_answer_then_it_waits_for_newer_state() {
+        // Given
+        let pull = WorkspaceId::new("ws_2");
+        let merged = event("ws_2", Subject::Pull(7), What::Pull(PullNews::Merged), 20);
+        let mut user = back();
+        user.put_off(&[], std::slice::from_ref(&pull));
+
+        // When the reply needs revision 5 and a stale state at 4 arrives:
+        assert!(!user.hear_pull(&pull, &[], Some(5), 40 * MINUTE));
+        assert!(!user.resolve_answered_pulls(&[], 4));
+
+        // Then it stays unknown until state 5 arrives and then becomes the news.
+        assert_eq!(user.put_off_unknown(), &[pull.clone()][..]);
+        assert!(user.resolve_answered_pulls(std::slice::from_ref(&merged), 5));
+        assert_eq!(
+            (user.stage(), user.news(std::slice::from_ref(&merged)), user.put_off_unknown()),
+            (Stage::PutOff, vec![merged], &[][..])
+        );
+    }
+    #[test]
+    fn given_skipped_step_when_its_worktree_is_gone_then_it_is_not_counted() {
+        // Given
+        let old = check("ws_1", 10);
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(old)]);
+        user.going_mut().unwrap().skip();
+
+        // When
+        let changed = user.forget_missing_workspaces(&[], &BTreeMap::new(), &[]);
+
+        // Then
+        assert!(changed);
+        assert_eq!(user.going().unwrap().skipped_count(), 0);
+        assert_eq!(user.news(&[]), Vec::new());
     }
 }

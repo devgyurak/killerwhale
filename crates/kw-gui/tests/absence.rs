@@ -3629,3 +3629,93 @@ fn given_two_entries_in_one_worktree_when_the_daemon_drops_them_after_opening_th
     assert_eq!(stage(&desk), Stage::Card);
     assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "notes / main".to_owned())]);
 }
+
+#[test]
+fn given_finished_walk_with_a_skipped_step_when_next_is_pressed_then_it_retries_and_opens() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    let mut desk = desk_with(left(42), value, digest_fails);
+    front(&mut desk);
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the failed digest", |_| daemon.asked(is_digest_of_ws4));
+    desk.pass(100);
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("1 step left to look at again"));
+    assert_eq!(listed(&desk), [("Claude Code is done".to_owned(), "notes / main".to_owned())]);
+
+    // When
+    desk.answers(answers_any_digest(Digest::default()));
+    next(&mut desk);
+    wait_for(&mut desk.cx, "the terminal", |cx| desk.store.read_with(cx, |store, _| shows_terminal(store, "se_4")));
+
+    // Then
+    assert_eq!(daemon.count(is_digest_of_ws4), 2);
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Terminal(kw_core::id::SessionId::new("se_4"))));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
+fn given_put_off_unknown_pull_when_reply_precedes_state_then_a_stale_state_keeps_it_until_the_new_state() {
+    // Given
+    let pull = WorkspaceId::new("ws_3");
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told_unknown: vec![pull], ..Reminder::default() };
+    let mut value = with_pull();
+    value["revision"] = json!(1);
+    value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
+    let answer = |request: &Request| {
+        is_about_pull(request).then_some(Ok(Reply::PullRequestAt { answer: PullAnswer::None, revision: 5 }))
+    };
+    let mut desk = desk_with(ui, value.clone(), answer);
+    front(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
+    desk.pass(100);
+    assert_eq!(unlooked(&desk), Some(1));
+
+    // When a state older than the reply arrives:
+    let mut stale = value.clone();
+    stale["revision"] = json!(4);
+    desk.learns(stale);
+    let while_stale = (stage(&desk), unlooked(&desk), listed(&desk));
+
+    // Then it waits, and the newer state replaces the unknown with the merge news.
+    assert_eq!(
+        while_stale,
+        (Stage::PutOff, Some(1), vec![("Pull request not known".to_owned(), "shop / checkout".to_owned())])
+    );
+    let merged = event("ws_3", json!({"pull": 1}), json!({"pull": "merged"}), 1);
+    value["revision"] = json!(5);
+    value["news"] = json!({"events": [merged], "open_pulls": []});
+    desk.learns(value);
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(1)));
+    let rows = listed(&desk);
+    assert!(
+        rows.iter().any(|(what, place)| what.starts_with("Pull request merged") && place == "shop / checkout"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn given_permission_from_a_gone_agent_when_going_through_then_it_is_over() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 10),
+    ]});
+    value["agents"].as_array_mut().unwrap().remove(1);
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+
+    // Then
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Codex asks for permission · checkout · no longer there"));
+    next(&mut desk);
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+    assert_eq!(desk.selected(), "ws_2");
+}

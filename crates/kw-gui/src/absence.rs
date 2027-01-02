@@ -788,7 +788,8 @@ impl Shell {
         if let Entry::Event(event) = entry {
             if let Subject::Agent(id) = &event.subject {
                 let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id) else {
-                    return store.state.workspaces.iter().any(|own| own.id == event.workspace && own.present);
+                    return matches!(event.what, What::Done(_) | What::Failed(_))
+                        && store.state.workspaces.iter().any(|own| own.id == event.workspace && own.present);
                 };
                 let has_terminal = self.has_terminal(id, cx);
                 let is_present = |workspace: &WorkspaceId| {
