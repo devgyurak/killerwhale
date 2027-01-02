@@ -221,18 +221,23 @@ impl Store {
         let mut restored_closed = false;
         if sign == Sign::Closed {
             self.closed_reminder = saved_closed;
-        } else if returned && let Some(reminder) = self.closed_reminder.take() {
-            let dropped = self.restore_reminder(reminder, now, cx);
+        } else if returned && self.closed_reminder.take().is_some() {
             restored_closed = true;
-            if self.settle_missing_put_off() || dropped {
+            if before.stage == Stage::Idle {
+                self.attendance.put_off(&[], &[]);
                 self.save(cx);
+            } else {
+                let dropped = self.restore_reminder(before.clone(), now, cx);
+                if self.settle_missing_put_off() || dropped {
+                    self.save(cx);
+                }
             }
         }
         let keeps_saved = before.stage == Stage::PutOff || before.stage == Stage::Line && before.going.is_some();
         if returned && preserve_background && keeps_saved && !restored_closed {
             // A window opened in the background keeps its put-off list or saved walk until the first front sign, then
             // shows a card only for put-off news that came meanwhile; without news it stays as it was.
-            let dropped = self.restore_reminder(before, now, cx);
+            let dropped = self.restore_reminder(before.clone(), now, cx);
             if self.settle_missing_put_off() || dropped {
                 self.save(cx);
             }

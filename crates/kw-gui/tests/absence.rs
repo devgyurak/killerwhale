@@ -1076,6 +1076,10 @@ fn saves_walk_with_two_steps(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.entries().len() == 2))
 }
 
+fn tells_handled(request: &Request) -> bool {
+    matches!(request, Request::SeeNews { seen: LookedAt::These(events) } if !events.is_empty())
+}
+
 fn tells_handled_check(request: &Request) -> bool {
     matches!(
         request,
@@ -4632,4 +4636,91 @@ fn given_finished_agent_when_double_clicked_before_git_answers_then_the_answer_s
     // Then
     assert_eq!(desk.selected(), "ws_4");
     assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+}
+
+#[test]
+fn given_closed_window_with_put_off_news_when_answering_from_notification_before_front_then_count_stays_lower() {
+    // Given
+    let mut desk = desk(left(42), eventful());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(3)));
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+
+    // When the user answers from a notification while the window is not in front yet:
+    from_a_notification(&mut desk);
+    note(&mut desk, Sign::Front, 3);
+
+    // Then
+    assert_eq!((stage(&desk), unlooked(&desk)), (Stage::PutOff, Some(2)));
+}
+
+#[test]
+fn given_closed_window_whose_put_off_entries_were_all_answered_when_front_comes_then_idle_stays() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+    ]});
+    let mut desk = desk(left(42), value);
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+    from_a_notification(&mut desk);
+    assert_eq!(stage(&desk), Stage::Idle);
+
+    // When
+    note(&mut desk, Sign::Front, 3);
+
+    // Then
+    assert_eq!((stage(&desk), words(&desk)), (Stage::Idle, None));
+}
+
+#[test]
+fn given_opened_entry_when_its_first_seen_request_fails_while_live_then_it_is_retried() {
+    // Given
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(left(42), eventful(), fails_first_handled_seen(failures));
+    front(&mut desk);
+    let daemon = desk.daemon.clone();
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.look_at_news(&kw_core::absence::Subject::Agent(kw_core::id::AgentId::new("ag_2")), cx);
+    });
+    wait_for(&mut desk.cx, "the failed seen", |_| daemon.count(tells_handled) >= 1);
+    desk.pass(1_000);
+    wait_for(&mut desk.cx, "the retried seen", |_| daemon.count(tells_handled) >= 2);
+
+    // Then
+    assert_eq!(daemon.count(tells_handled), 2);
+}
+
+#[test]
+fn given_late_news_when_its_first_seen_request_fails_while_live_then_it_is_retried() {
+    // Given
+    let value = busy();
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(left(42), value.clone(), fails_first_handled_seen(failures));
+    front(&mut desk);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    desk.settle();
+    let daemon = desk.daemon.clone();
+    let mut late = value;
+    late["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), now() - MINUTE),
+    ]});
+
+    // When
+    desk.learns(late);
+    wait_for(&mut desk.cx, "the failed late seen", |_| daemon.count(tells_handled_check) >= 1);
+    (0..3).for_each(|_| desk.pass(1_000));
+    wait_for(&mut desk.cx, "the retried late seen", |_| daemon.count(tells_handled_check) >= 2);
+
+    // Then
+    assert_eq!(daemon.count(tells_handled_check), 2);
 }
