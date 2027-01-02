@@ -514,7 +514,10 @@ impl Outcomes {
                             (None, None) => (store.attendance.hear_pull(&workspace, None, now()), None),
                         };
                         if let Some((events, revision)) = resolve {
-                            changed |= store.attendance.resolve_answered_pulls(&events, revision);
+                            let agents = &store.state.agents;
+                            let decisions = &store.state.teams.decisions;
+                            changed |=
+                                store.attendance.resolve_answered_pulls_with(&events, revision, agents, decisions);
                         }
                         if changed {
                             store.save(cx);

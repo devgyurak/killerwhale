@@ -222,7 +222,7 @@ impl Store {
         if sign == Sign::Closed {
             self.closed_reminder = saved_closed;
         } else if returned && let Some(reminder) = self.closed_reminder.take() {
-            let dropped = self.attendance.restore(reminder, &self.state.news.events, now);
+            let dropped = self.restore_reminder(reminder, now, cx);
             restored_closed = true;
             if self.settle_missing_put_off() || dropped {
                 self.save(cx);
@@ -232,13 +232,21 @@ impl Store {
         if returned && preserve_background && keeps_saved && !restored_closed {
             // A window opened in the background keeps its put-off list or saved walk until the first front sign, then
             // shows a card only for put-off news that came meanwhile; without news it stays as it was.
-            let dropped = self.attendance.restore(before, &self.state.news.events, now);
+            let dropped = self.restore_reminder(before, now, cx);
             if self.settle_missing_put_off() || dropped {
                 self.save(cx);
             }
         }
-        if returned && self.attendance.drop_answered_questions(&self.state.news.events) {
-            self.save(cx);
+        if returned {
+            let changed = {
+                let events = &self.state.news.events;
+                let agents = &self.state.agents;
+                let decisions = &self.state.teams.decisions;
+                self.attendance.drop_answered_questions_with(events, agents, decisions)
+            };
+            if changed {
+                self.save(cx);
+            }
         }
         if sign == Sign::Front || (sign == Sign::Input && !was_front) {
             self.awaiting_front = false;

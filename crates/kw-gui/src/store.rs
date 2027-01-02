@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
-use kw_core::absence::{LookedAt, Subject};
+use kw_core::absence::{Event, LookedAt, Subject};
 use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
 use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
@@ -336,6 +336,7 @@ impl Store {
                 // The window shows what runs in it. The daemon knows also the others, for example before it removes a worktree.
                 self.state.agents.retain(|agent| agent.session.is_some());
                 self.remember_repo_roots(cx);
+                let was_live = self.connection == Connection::Live;
                 self.connection = Connection::Live;
                 let skip_on_screen = self.attendance.going().is_some_and(|going| going.is_finished());
                 let selected = self.ui.selected.clone();
@@ -362,15 +363,31 @@ impl Store {
                 if self.is_ready && self.settle_missing_put_off() {
                     self.save(cx);
                 }
-                if self.is_ready && self.attendance.resolve_answered_pulls(&self.state.news.events, self.state.revision)
-                {
-                    self.save(cx);
-                }
-                if self.is_ready && self.attendance.review_put_off(&self.state.news.events) {
-                    self.save(cx);
+                if self.is_ready {
+                    let resolve = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.resolve_answered_pulls_with(events, self.state.revision, agents, decisions)
+                    };
+                    if resolve {
+                        self.save(cx);
+                    }
+                    let review = {
+                        let events = &self.state.news.events;
+                        let agents = &self.state.agents;
+                        let decisions = &self.state.teams.decisions;
+                        self.attendance.review_put_off_with(events, agents, decisions)
+                    };
+                    if review {
+                        self.save(cx);
+                    }
                 }
                 self.tell_news(cx);
                 if self.is_ready {
+                    if !was_live {
+                        self.confirm_handled(cx);
+                    }
                     self.tell_late_news(cx);
                     self.arrange(&projects, cx);
                 } else {
@@ -468,25 +485,7 @@ impl Store {
                 let at = now();
                 self.attendance.resume(self.ui.last_input, at);
                 let saved = self.ui.reminder.clone();
-                let handled: Vec<_> = saved
-                    .going
-                    .as_ref()
-                    .map(|going| {
-                        going
-                            .handled()
-                            .filter_map(|entry| match entry {
-                                Entry::Event(event) => {
-                                    self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
-                                }
-                                Entry::Unknown(_) => None,
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let dropped = self.attendance.restore(saved, &self.state.news.events, at);
-                if !handled.is_empty() {
-                    self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
-                }
+                let dropped = self.restore_reminder(saved, at, cx);
                 if self.settle_missing_put_off() || dropped {
                     self.save(cx);
                 }
@@ -685,27 +684,82 @@ impl Store {
         let done = self.send_ui();
         cx.spawn(async move |store, cx| {
             let stored = off_thread(move || done.recv().unwrap_or(false));
-            let mut stored = stored.recv().await.unwrap_or(false);
-            while !stored {
-                let keep_waiting = store
-                    .update(cx, |store, _| {
-                        store.connection == Connection::Live && store.kept.load(Ordering::SeqCst) < wanted
-                    })
-                    .unwrap_or(false);
-                if !keep_waiting {
-                    break;
+            if !stored.recv().await.unwrap_or(false) {
+                loop {
+                    let state = store.update(cx, |store, _| {
+                        if store.kept.load(Ordering::SeqCst) >= wanted {
+                            2
+                        } else if store.connection == Connection::Live {
+                            1
+                        } else {
+                            0
+                        }
+                    });
+                    match state {
+                        Ok(2) => break,
+                        Ok(_) => cx.background_executor().timer(TRY_AGAIN).await,
+                        Err(_) => return,
+                    }
                 }
-                cx.background_executor().timer(TRY_AGAIN).await;
-                stored = store.update(cx, |store, _| store.kept.load(Ordering::SeqCst) >= wanted).unwrap_or(false);
             }
             let _ = store.update(cx, |store, cx| {
                 store.pending_seen.remove(&workspace);
-                if stored {
-                    store.request(Request::SeeNews { seen }, cx).detach();
-                }
+                store.request(Request::SeeNews { seen }, cx).detach();
             });
         })
         .detach();
+    }
+
+    /// Restores a saved reminder with the current agents and decisions, and tells the daemon about handled steps
+    /// of a restored walk that it still lists.
+    pub(crate) fn restore_reminder(&mut self, saved: Reminder, now: Millis, cx: &mut Context<Self>) -> bool {
+        let handled: Vec<Event> = saved
+            .going
+            .as_ref()
+            .map(|going| {
+                going
+                    .handled()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => {
+                            self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
+                        }
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dropped = {
+            let events = &self.state.news.events;
+            let agents = &self.state.agents;
+            let decisions = &self.state.teams.decisions;
+            self.attendance.restore_with(saved, events, agents, decisions, now)
+        };
+        if !handled.is_empty() {
+            self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
+        }
+        dropped
+    }
+
+    /// Tells the daemon again about handled walk steps it still lists, after a lost connection or a restore.
+    fn confirm_handled(&mut self, cx: &mut Context<Self>) {
+        let handled: Vec<Event> = self
+            .attendance
+            .going()
+            .map(|going| {
+                going
+                    .handled()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => {
+                            self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
+                        }
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !handled.is_empty() {
+            self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
+        }
     }
 
     /// Stores what has not been stored yet, before the application ends.

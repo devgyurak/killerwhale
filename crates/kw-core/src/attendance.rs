@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::absence::{Event, LookedAt, Presence, Sign, Subject, What};
+use crate::agent::{Activity, Agent, Need};
 use crate::id::{AgentId, WorkspaceId};
+use crate::orchestration::Decision;
 use crate::project::Millis;
 
 /// The user was away, and is there again.
@@ -542,8 +544,30 @@ impl Attendance {
     /// Takes over what the window had kept when it was closed, and whether it still applies. Tells whether saved
     /// questions that are no longer asked were dropped from a resulting card.
     pub fn restore(&mut self, saved: Reminder, events: &[Event], now: Millis) -> bool {
+        self.restore_in(saved, events, now, None)
+    }
+
+    /// The same, with the agents and open decisions that say whether a told question still waits.
+    pub fn restore_with(
+        &mut self,
+        saved: Reminder,
+        events: &[Event],
+        agents: &[Agent],
+        decisions: &[Decision],
+        now: Millis,
+    ) -> bool {
+        self.restore_in(saved, events, now, Some((agents, decisions)))
+    }
+
+    fn restore_in(
+        &mut self,
+        saved: Reminder,
+        events: &[Event],
+        now: Millis,
+        current: Option<(&[Agent], &[Decision])>,
+    ) -> bool {
         self.restore_saved(saved, events, now);
-        self.reminder.stage == Stage::Card && self.drop_answered_questions(events)
+        self.reminder.stage == Stage::Card && self.drop_answered(events, current)
     }
 
     fn restore_saved(&mut self, saved: Reminder, events: &[Event], now: Millis) {
@@ -1103,14 +1127,29 @@ impl Attendance {
     /// Later. What the return told stays in the sidebar until it was looked at. What happens later comes the next time.
     /// Entries the walk has not opened yet stay as well, even when their worktree was already opened through another one.
     pub fn put_off(&mut self, events: &[Event], unknown: &[WorkspaceId]) {
-        let mut told = self.news(events);
+        let handled: Vec<Event> = self
+            .reminder
+            .going
+            .as_ref()
+            .map(|going| {
+                going
+                    .handled()
+                    .filter_map(|entry| match entry {
+                        Entry::Event(event) => Some(event.clone()),
+                        Entry::Unknown(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_handled_step = |event: &Event| handled.iter().any(|own| Self::is_same(own, event));
+        let mut told: Vec<Event> = self.news(events).into_iter().filter(|event| !is_handled_step(event)).collect();
         let mut unknown = unknown.to_vec();
         let is_handled = |known: &[Event], told: &[Event], event: &Event| {
             known.iter().any(|own| Self::is_same(own, event)) || told.iter().any(|own| Self::is_same(own, event))
         };
         if self.reminder.going.is_some() {
             for event in self.unread(events) {
-                if !is_handled(&self.known, &told, &event) {
+                if !is_handled_step(&event) && !is_handled(&self.known, &told, &event) {
                     told.push(event);
                 }
             }
@@ -1119,7 +1158,8 @@ impl Attendance {
             for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
-                        if !is_handled(&self.known, &told, event)
+                        if !is_handled_step(event)
+                            && !is_handled(&self.known, &told, event)
                             && !Self::superseded_in(&self.known, event)
                             && !Self::superseded_in(&told, event)
                         {
@@ -1153,6 +1193,15 @@ impl Attendance {
     /// Shows the card again when a put-off return is still there and new hinted news arrives, such as a pull request
     /// answer from the absence when the window opens again.
     pub fn review_put_off(&mut self, events: &[Event]) -> bool {
+        self.review_put_off_in(events, None)
+    }
+
+    /// The same, with the agents and open decisions that say whether a told question still waits.
+    pub fn review_put_off_with(&mut self, events: &[Event], agents: &[Agent], decisions: &[Decision]) -> bool {
+        self.review_put_off_in(events, Some((agents, decisions)))
+    }
+
+    fn review_put_off_in(&mut self, events: &[Event], current: Option<(&[Agent], &[Decision])>) -> bool {
         if self.reminder.stage != Stage::PutOff {
             return false;
         }
@@ -1165,7 +1214,7 @@ impl Attendance {
         });
         if has_new {
             self.reminder.stage = Stage::Card;
-            self.drop_answered_questions(events);
+            self.drop_answered(events, current);
         }
         has_new
     }
@@ -1248,6 +1297,26 @@ impl Attendance {
 
     /// Resolves put-off unknown pulls whose answers arrived before the daemon state that contains their news.
     pub fn resolve_answered_pulls(&mut self, events: &[Event], revision: u64) -> bool {
+        self.resolve_answered_pulls_in(events, revision, None)
+    }
+
+    /// The same, with the agents and open decisions that say whether a told question still waits.
+    pub fn resolve_answered_pulls_with(
+        &mut self,
+        events: &[Event],
+        revision: u64,
+        agents: &[Agent],
+        decisions: &[Decision],
+    ) -> bool {
+        self.resolve_answered_pulls_in(events, revision, Some((agents, decisions)))
+    }
+
+    fn resolve_answered_pulls_in(
+        &mut self,
+        events: &[Event],
+        revision: u64,
+        current: Option<(&[Agent], &[Decision])>,
+    ) -> bool {
         if self.answered_pulls.is_empty() {
             return false;
         }
@@ -1289,7 +1358,7 @@ impl Attendance {
                 self.reminder.told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
                 if promotes {
                     self.reminder.stage = Stage::Card;
-                    self.drop_answered_questions(events);
+                    self.drop_answered(events, current);
                 }
                 self.settle_put_off();
                 changed = true;
@@ -1301,6 +1370,15 @@ impl Attendance {
 
     /// When a put-off list becomes a card, questions that the daemon no longer has or replaced do not return.
     pub fn drop_answered_questions(&mut self, events: &[Event]) -> bool {
+        self.drop_answered(events, None)
+    }
+
+    /// The same, with the agents and open decisions that say whether a told question still waits.
+    pub fn drop_answered_questions_with(&mut self, events: &[Event], agents: &[Agent], decisions: &[Decision]) -> bool {
+        self.drop_answered(events, Some((agents, decisions)))
+    }
+
+    fn drop_answered(&mut self, events: &[Event], current: Option<(&[Agent], &[Decision])>) -> bool {
         if self.reminder.stage != Stage::Card {
             return false;
         }
@@ -1316,7 +1394,16 @@ impl Attendance {
             if !is_question {
                 return true;
             }
-            events.iter().any(|live| live.workspace == event.workspace && live.same_result(event))
+            match current {
+                None => events.iter().any(|live| live.workspace == event.workspace && live.same_result(event)),
+                Some((agents, decisions)) => match &event.subject {
+                    Subject::Agent(id) => {
+                        agents.iter().find(|agent| agent.id == *id).is_some_and(|agent| asks_event(agent, event))
+                    }
+                    Subject::Decision(id) => decisions.iter().any(|decision| decision.id == *id),
+                    _ => false,
+                },
+            }
         });
         self.reminder.told.len() != before
     }
@@ -1377,6 +1464,24 @@ impl Attendance {
     }
 }
 
+fn asks_event(agent: &Agent, event: &Event) -> bool {
+    if agent.status.since != event.at {
+        return false;
+    }
+    let waits = (matches!(agent.status.activity, Activity::NeedsYou(_)) && agent.is_alive()) || agent.cut_off;
+    if !waits {
+        return false;
+    }
+    match event.what {
+        What::Permission(_) => matches!(agent.status.activity, Activity::NeedsYou(Need::Permission)),
+        What::Question(_) => {
+            matches!(agent.status.activity, Activity::NeedsYou(_))
+                && !matches!(agent.status.activity, Activity::NeedsYou(Need::Permission))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -1422,6 +1527,16 @@ mod tests {
     fn full_open_walk() -> (Going, Event) {
         let going = Going::new((0..MOST_STEPS).map(|at| Entry::Event(check("ws_1", at as Millis + 1))).collect());
         (going, check("ws_1", 2000))
+    }
+
+    fn waiting_agent(id: &str, workspace: &str, activity: Activity, since: Millis) -> Agent {
+        let mut status = crate::agent::Status::found(since);
+        status.activity = activity;
+        let value = serde_json::json!({
+            "id": id, "kind": "codex", "session": format!("se_{id}"), "workspace": workspace, "cwd": "/w",
+            "conversation": null, "pid": null, "status": status, "started_at": 0, "ended_at": null,
+        });
+        serde_json::from_value(value).unwrap()
     }
 
     fn places(news: &[Event]) -> Vec<&str> {
@@ -3222,5 +3337,38 @@ mod tests {
         // Then
         assert!(looked.is_some());
         assert_eq!((user.stage(), user.news(std::slice::from_ref(&new))), (Stage::Idle, Vec::new()));
+    }
+    #[test]
+    fn given_told_question_missing_from_seen_events_when_card_returns_then_a_still_asking_agent_keeps_it() {
+        // Given
+        let asked = event("ws_3", Subject::Agent(AgentId::new("ag_2")), What::Permission(AgentKind::Codex), 10);
+        let mut user = back();
+        user.put_off(std::slice::from_ref(&asked), &[]);
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+        let agent = waiting_agent("ag_2", "ws_3", Activity::NeedsYou(Need::Permission), 10 * MINUTE);
+
+        // When
+        let changed = user.drop_answered_questions_with(&[], &[agent], &[]);
+
+        // Then
+        assert!(!changed);
+        assert_eq!((user.stage(), user.news(&[])), (Stage::Card, vec![asked]));
+    }
+
+    #[test]
+    fn given_handled_walk_step_after_doubt_when_put_off_then_it_is_not_told_again() {
+        // Given
+        let old = check("ws_1", 10);
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(old.clone())]);
+        user.going_mut().unwrap().advance();
+        user.doubt();
+
+        // When
+        user.put_off(&[old], &[]);
+
+        // Then
+        assert_eq!((user.stage(), user.reminder().told.len()), (Stage::Idle, 0));
     }
 }

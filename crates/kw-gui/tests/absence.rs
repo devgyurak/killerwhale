@@ -4297,3 +4297,88 @@ fn given_moved_walk_step_in_the_opened_worktree_when_selecting_it_then_the_walk_
     let seen = requests.iter().position(sees_worktree_ws2);
     assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
 }
+
+#[test]
+fn given_put_off_question_missing_from_seen_events_when_card_returns_then_a_still_asking_agent_keeps_it() {
+    // Given
+    let at = now() - 2 * MINUTE;
+    let asked =
+        serde_json::from_value(event_at("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![asked], ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    value["agents"][1]["status"]["since"] = json!(at);
+    let mut desk = desk(ui, value);
+    desk.settle();
+    front(&mut desk);
+
+    // When
+    note(&mut desk, Sign::Locked, 1);
+    note(&mut desk, Sign::Unlocked, 2);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("Codex asks for permission".to_owned(), "shop / checkout".to_owned())]);
+}
+
+#[test]
+fn given_closed_window_with_a_handled_walk_step_when_reopened_then_the_daemon_is_told_it_was_opened() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old_json = event_at("ws_2", json!("check"), json!("check_failed"), at);
+    let old = serde_json::from_value(old_json.clone()).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_failed"), at)).unwrap();
+    let mut going = Going::new(vec![Entry::Event(old), Entry::Event(other)]);
+    going.advance();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": []});
+    let mut desk = desk(ui, value.clone());
+    desk.settle();
+
+    // When
+    note(&mut desk, Sign::Closed, 1);
+    value["news"] = json!({"events": [old_json]});
+    desk.learns(value);
+    note(&mut desk, Sign::Front, 2);
+    let daemon = desk.daemon.clone();
+
+    // Then
+    wait_for(&mut desk.cx, "the handled check told again", |_| daemon.asked(tells_handled_check));
+}
+
+#[test]
+fn given_first_save_fails_and_another_save_succeeds_when_retry_checks_then_seen_is_told() {
+    // Given
+    let failed_at = now() - 25 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), 20),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_2", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(left(42), value, fails_first_save(failures.clone()));
+    front(&mut desk);
+    next(&mut desk);
+
+    // When a later save stores the look before the retry timer runs:
+    desk.store.update(&mut desk.cx, |store, _| store.save_now());
+    desk.pass(1_000);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+
+    // Then
+    assert!(failures.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    let requests = desk.daemon.requests.lock().unwrap();
+    assert!(requests.iter().any(saves_walk_with_two_steps), "{requests:?}");
+}
