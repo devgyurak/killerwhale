@@ -1307,12 +1307,14 @@ impl Agents {
                 agent.status.subagent_started(id);
             }
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
-            changed |= agent.crew.began_in(agent.conversation.as_deref());
             if agent.kind == AgentKind::Grok && agent.crew.has_subagents() && agent.crew.alive_subagents() == 0 {
                 changed |= agent.status.subagents_ended(now);
             }
         }
-        let update = record(agent).filter(|_| moved);
+        // Also when this event is not about one: it can be the first that tells the conversation.
+        let has_noted = agent.crew.began_in(agent.conversation.as_deref());
+        changed |= has_noted;
+        let update = record(agent).filter(|_| moved || has_noted);
         let now_known = agent.clone();
         self.save(update);
         drop(table);

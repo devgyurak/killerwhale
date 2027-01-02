@@ -158,7 +158,9 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
             let recent = about.len().saturating_sub(RECENT);
             let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
             let (mut task, mut first, mut is_first) = (None, 0, true);
-            let after = records(&mut file, 0, HEAD, &mut |began, record| {
+            // What its agent did before can be of any length, and is not what a fork has done.
+            let most = if teller.is_fork() { about.len() } else { HEAD };
+            let after = records(&mut file, 0, most, &mut |began, record| {
                 let told = if is_first { teller.begin(&record) } else { teller.read(&record) };
                 is_first = false;
                 task = told.into_iter().find(|entry| matches!(entry, Entry::Asked(_)));
@@ -240,7 +242,8 @@ fn noted(folders: &Folders<'_>, member: &Member, own: Option<&Path>) -> std::io:
     // Another subagent may have started it, and has the note then.
     let others = lines_below(&path.with_extension("").join("subagents"), 3);
     for other in others.iter().filter(|other| Some(other.as_path()) != own && is_record(other)) {
-        if let Some(ending) = last_in(other)? {
+        // One that cannot be read has only no note for us.
+        if let Ok(Some(ending)) = last_in(other) {
             return Ok(Some(ending));
         }
     }
@@ -356,10 +359,10 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
                 .unwrap_or_default();
             let task = task.iter().flat_map(|task| task.message.told(true).0).flatten();
             let task: Vec<_> = task.take(1).collect();
-            // Otherwise it is in what is shown, and nothing of the subagent comes before it.
-            if !task.is_empty() {
-                story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
-            }
+            let bare = Questions { parts: None, ..questions };
+            let before = messages(&database, &bare, id, i64::MIN, 2)?;
+            let has_more = before.iter().filter(|one| one.at < start).count() > task.len();
+            story.entries.extend(task.into_iter().chain(has_more.then_some(Entry::LeftOut)));
         }
         page = messages(&database, &questions, id, start, MESSAGES + 1)?;
     }
@@ -694,6 +697,22 @@ mod tests {
         assert_eq!(story.ending, Some(Ending::Stopped));
     }
 
+    #[test]
+    fn given_other_subagent_whose_file_cannot_be_read_when_looking_for_an_end_then_the_rest_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &asked("find it"));
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &asked("mend it"));
+        let other = write(home.path(), ".claude/projects/-w-app/talk-1/subagents/agent-a0.jsonl", DONE);
+        std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!((words(&story), story.ending), (vec!["asked find it".to_owned()], None));
+    }
+
     #[rstest]
     #[case::empty("")]
     #[case::half_a_line("{\"type\":")]
@@ -713,6 +732,7 @@ mod tests {
     #[rstest]
     #[case::short(1)]
     #[case::long(70)]
+    #[case::longer_than_where_a_task_is_looked_for(230)]
     fn given_fork_when_reading_then_the_last_turn_of_its_agent_is_not_told(#[case] times: usize) {
         // Given
         let home = tempfile::tempdir().unwrap();
@@ -928,6 +948,21 @@ mod tests {
 
         // Then
         assert_eq!(story.entries[..2], [Entry::Asked("find it".into()), Entry::Summed]);
+    }
+
+    /// What OpenCode adds by itself is no task, and is not told.
+    #[test]
+    fn given_long_opencode_session_without_a_task_when_reading_then_something_is_said_to_be_left_out() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let database = database(home.path());
+        (1..=300).for_each(|seq| add(&database, seq, "compaction", &json!({})));
+
+        // When
+        let story = read_session(home.path(), None);
+
+        // Then
+        assert_eq!(story.entries[..2], [Entry::LeftOut, Entry::Summed]);
     }
 
     #[test]

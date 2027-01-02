@@ -12,6 +12,7 @@ use gpui::{
 use kw_app::api::{Reply, Request};
 use kw_core::agent::Subagent;
 use kw_core::graph::NodeState;
+use kw_core::project::Millis;
 use kw_core::session::GridSize;
 use kw_core::story::{Ending, Entry, Member, Place, Story, Unseen};
 
@@ -250,6 +251,8 @@ pub struct Watching {
     /// As it was written down last. Nothing came after it.
     ending: Option<Ending>,
     tries: u8,
+    /// Since when its agent does what it did at the last look.
+    agent_since: Option<Millis>,
     has_looked: bool,
     /// Nothing more was to be read the last time.
     is_read: bool,
@@ -299,6 +302,7 @@ impl Watching {
             place: None,
             ending: None,
             tries: 0,
+            agent_since: None,
             has_looked: false,
             is_read: false,
             has_shown: false,
@@ -349,7 +353,7 @@ impl Watching {
     }
 
     fn ask(&self, cx: &App) -> (bool, Task<Result<Reply, kw_app::api::Failure>>) {
-        let asks_end = self.is_read && self.ending.is_none() && !self.is_alive(cx);
+        let asks_end = self.is_read && self.ending.is_none() && self.tries < TRIES && !self.is_alive(cx);
         let request = Request::ReadSubagent { member: self.member.clone(), from: self.place, asks_end };
         (asks_end, self.store.read(cx).request(request, cx))
     }
@@ -367,8 +371,12 @@ impl Watching {
         self.trouble = None;
         self.has_looked = true;
         let is_alive = self.is_alive(cx);
+        // Its agent notes an end at the latest when it does something else. The whole conversation is read for that.
+        let agent = self.store.read(cx).state.agents.iter().find(|agent| agent.id == self.member.agent);
+        let agent_since = agent.map(|agent| agent.status.since);
+        let has_turned = std::mem::replace(&mut self.agent_since, agent_since) != agent_since;
         // One that writes works, also when nobody has told that it does.
-        if is_alive || !story.entries.is_empty() {
+        if is_alive || has_turned || !story.entries.is_empty() {
             self.tries = 0;
         }
         self.is_read = !story.has_more;
@@ -408,7 +416,7 @@ impl Watching {
     /// Takes what its agent has noted about the end. Returns how long to wait.
     fn rest(&mut self, asks_end: bool, noted: Option<Ending>, is_alive: bool) -> Duration {
         if asks_end {
-            self.tries = self.tries.saturating_add(1);
+            self.tries += 1;
             self.ending = self.ending.or(noted);
         }
         if is_alive || (self.ending.is_none() && self.tries < TRIES) { PULSE } else { REST }

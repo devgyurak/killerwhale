@@ -104,10 +104,10 @@ The daemon reads it from what the agent writes down by itself, and stores nothin
 | Programs | It is not known which conversation is theirs |
 
 - A place in the record is given back with each part, and the next question goes on from there. A file that was replaced, shortened, or changed in place since is told from the start. <!-- sync: crates/kw-core/src/story.rs::Place -->
-- Only whole lines are read, 512 KiB at a time. Of a longer file than 4 MiB the task and the end are shown, and that something is left out. <!-- sync: crates/kw-agents/src/stories.rs::PAGE -->
+- Only whole lines are read, 512 KiB at a time. Of a longer file than 4 MiB only the task and the end are shown, and that something is left out, unless the end begins before the task is over. The task is looked for in the first 2 MiB, and that of a fork in all of the file. <!-- sync: crates/kw-agents/src/stories.rs::PAGE -->
 - A long answer keeps its beginning and its end. <!-- sync: crates/kw-core/src/story.rs::Entry -->
 - Only a file is read, and neither a pipe nor a link that stands in its place. <!-- sync: crates/kw-agents/src/stories.rs::is_record -->
-- The task is shown however it begins, because another agent has written it. Before the task of a fork stands the last turn of its agent, which is left out.
+- The task in a file of Claude Code is shown however it begins, because another agent has written it. Before the task of a fork stands the last turn of its agent, which is left out.
 - A message of OpenCode is over when it says so, or when a later one of the subagent shows it. Then also a command counts as over that OpenCode was ended in, and what follows is told. <!-- sync: crates/kw-core/src/story.rs::told -->
-- What the agent has noted about an end is looked for in its whole conversation, and then in the files of its other subagents. A note from before the last thing the subagent did is about an earlier end, and does not count. An agent can note it late, so it is asked for as long as somebody sees the tab. <!-- sync: crates/kw-agents/src/stories.rs::noted -->
+- What the agent has noted about an end is looked for in its whole conversation, and then in the files of its other subagents. A note from before the last thing the subagent did is about an earlier end, and does not count. It is looked for five times, and again when the agent begins or ends something, because it can note an end late. <!-- sync: crates/kw-agents/src/stories.rs::noted -->
 - Only the user can ask for it. An agent does not get to read what the subagents of others were told. <!-- sync: crates/kw-app/src/engine/ledger.rs::read_subagent -->

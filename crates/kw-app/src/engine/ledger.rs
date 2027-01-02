@@ -104,7 +104,8 @@ impl Engine {
         }
     }
 
-    /// The window asks again and again while somebody watches, and nobody looks for new agents for it.
+    /// An agent that nobody has found yet is not taken for the user, so agents are looked for when somebody asks from a
+    /// terminal. The window asks again and again while somebody watches, and is in none.
     pub(super) fn read_subagent(
         &self,
         caller: &Caller,
@@ -112,10 +113,11 @@ impl Engine {
         from: Option<Stop>,
         asks_end: bool,
     ) -> Result<Story, Failure> {
-        if caller.session.is_some() {
+        let is_user = || self.speaker(caller) == Address::User;
+        if is_user() && caller.session.is_some() {
             self.find_agents();
         }
-        if self.speaker(caller) != Address::User {
+        if !is_user() {
             return Err(Failure::new(FailureKind::Conflict, "only the user can see what a subagent does"));
         }
         self.programs.story(member, from, asks_end).map_err(|why| Failure::new(FailureKind::Unavailable, why))

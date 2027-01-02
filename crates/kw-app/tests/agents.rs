@@ -411,6 +411,26 @@ fn given_agent_that_begins_another_conversation_when_it_starts_subagents_then_ea
     assert_eq!(began, [("a1", Some("talk-1")), ("a2", Some("talk-2"))]);
 }
 
+/// Events of a subagent do not tell the conversation of its agent, and the next one of the agent is about a tool.
+#[test]
+fn given_subagent_that_began_before_the_conversation_was_known_when_its_agent_uses_a_tool_then_it_gets_it() {
+    // Given
+    let s = setup();
+    s.processes.run(200, LEADER, LEADER, "claude", "/w/app/packages/web");
+    s.scan();
+    s.report(
+        200,
+        &json!({"hook_event_name": "SubagentStart", "session_id": "talk-1", "agent_id": "a1", "agent_type": "Explore"}),
+    );
+    let before = s.only().crew.members()[0].conversation.clone();
+
+    // When
+    s.report(200, &json!({"hook_event_name": "PostToolUse", "session_id": "talk-1", "tool_name": "Read"}));
+
+    // Then
+    assert_eq!((before, s.only().crew.members()[0].conversation.as_deref()), (None, Some("talk-1")));
+}
+
 /// Installed with npm it is a launcher and the program.
 #[rstest]
 #[case::reports_after_a_look(true)]

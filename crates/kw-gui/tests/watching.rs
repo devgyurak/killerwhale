@@ -277,12 +277,29 @@ fn given_subagent_that_has_ended_when_its_agent_forgets_it_then_its_tab_still_kn
     assert_eq!(last.kind.as_deref(), Some("Explore"));
 }
 
+/// The whole conversation of the agent is read for it.
+#[test]
+fn given_subagent_whose_end_nobody_notes_when_time_passes_then_it_is_not_asked_for_again_and_again() {
+    // Given
+    let mut value = known("claude");
+    value["agents"][0]["crew"][0]["ended_at"] = value["agents"][0]["crew"][0]["started_at"].clone();
+    let mut desk = watching(value, &Record::of([story(1, vec![said("one")])]));
+
+    // When
+    desk.pass(60_000);
+
+    // Then
+    assert_eq!(desk.daemon.count(|request| matches!(request, Request::ReadSubagent { asks_end: true, .. })), 5);
+}
+
 /// An agent can note it only with its next turn.
 #[test]
 fn given_subagent_that_has_ended_when_its_agent_notes_that_late_then_the_tab_still_hears_it() {
     // Given
     let mut value = known("claude");
     value["agents"][0]["crew"][0]["ended_at"] = value["agents"][0]["crew"][0]["started_at"].clone();
+    let mut turned = value.clone();
+    turned["agents"][0]["status"]["since"] = json!(1);
     let mut desk = window(value);
     desk.answers(|request| matches!(request, Request::ReadSubagent { .. }).then(|| Ok(Reply::Story(Story::default()))));
     desk.click(MouseButton::Left, SUBAGENT.0, SUBAGENT.1);
@@ -292,7 +309,8 @@ fn given_subagent_that_has_ended_when_its_agent_notes_that_late_then_the_tab_sti
 
     // When
     desk.answers(only_failed);
-    desk.pass(5_100);
+    desk.learns(turned);
+    desk.pass(6_200);
 
     // Then
     assert_eq!((before, end(&desk, "a")), (Some("It has ended. Nobody has noted how."), Some("It has failed.")));

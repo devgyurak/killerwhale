@@ -276,7 +276,10 @@ impl AgentPrograms for Programs {
         if story.place.is_some() {
             return Ok(story);
         }
-        stories::read(&Folders { home, variable: &self.theirs() }, member, from, asks_end)
+        // The one of the agent can be there when that of the subagent is not.
+        let noted = story.ending;
+        let story = stories::read(&Folders { home, variable: &self.theirs() }, member, from, asks_end)?;
+        Ok(Story { ending: story.ending.or(noted), ..story })
     }
 
     fn transcript_state(&self, kind: AgentKind, conversation: &str) -> Option<u64> {
