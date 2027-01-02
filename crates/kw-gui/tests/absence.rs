@@ -1496,11 +1496,15 @@ fn given_finished_agent_whose_agent_is_gone_when_going_through_then_it_is_over_a
     let mut value = busy();
     value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
     value["agents"].as_array_mut().unwrap().pop();
-    let mut desk = desk(left(42), value);
+    let mut desk = desk_with(left(42), value, answers_any_digest(Digest::default()));
     front(&mut desk);
 
     // When
     next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.settle();
 
     // Then
     assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
@@ -1511,12 +1515,37 @@ fn given_finished_agent_whose_agent_is_gone_when_going_through_then_it_is_over_a
 }
 
 #[test]
+fn given_finished_agent_whose_agent_is_gone_when_its_worktree_has_changes_then_its_changes_are_reviewed() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
+    value["agents"].as_array_mut().unwrap().pop();
+    let mut desk = desk_with(left(42), value, answers_any_digest(Digest { uncommitted: 2, ..Digest::default() }));
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    wait_for(&mut desk.cx, "the review", |cx| {
+        desk.store.read_with(cx, |store, _| {
+            store.layout().is_some_and(|layout| layout.tabs().any(|tab| matches!(tab.content, Content::Review(_))))
+        })
+    });
+
+    // Then
+    assert_eq!(desk.selected(), "ws_4");
+    assert_eq!(shown(&desk), Some(Content::Review(Scope::Uncommitted)));
+    assert_eq!(words(&desk).as_deref(), Some("You have looked at everything"));
+}
+
+#[test]
 fn given_finished_agent_whose_agent_is_gone_when_opened_from_list_then_it_is_told_to_be_gone() {
     // Given
     let mut value = busy();
     value["news"] = json!({"events": [event("ws_4", json!({"agent": "ag_3"}), json!({"done": "claude"}), 10)]});
     value["agents"].as_array_mut().unwrap().pop();
-    let mut desk = desk(left(42), value);
+    let mut desk = desk_with(left(42), value, answers_any_digest(Digest::default()));
     front(&mut desk);
     desk.does(ShowNews);
     desk.is_asked();
@@ -1524,10 +1553,15 @@ fn given_finished_agent_whose_agent_is_gone_when_opened_from_list_then_it_is_tol
     // When
     desk.press("enter", "enter");
     desk.settle();
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the digest question", |_| daemon.asked(is_digest_of_ws4));
+    wait_for(&mut desk.cx, "the answer", |_| daemon.open_requests.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    desk.settle();
 
     // Then
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
-    assert_eq!(trouble.as_deref(), Some("That entry is no longer there"));
+    assert_eq!(trouble, None);
+    assert_eq!(words(&desk).as_deref(), Some("1 of 1 · Claude Code is done · main · no longer there"));
     assert_eq!(desk.selected(), "ws_2");
     assert!(!has_review(&desk));
 }
@@ -3160,7 +3194,13 @@ fn given_finished_agent_when_a_failed_step_is_left_behind_then_a_later_walk_asks
     let after_skip = (words(&desk), listed(&desk));
 
     // Then
-    assert_eq!(after_skip, (Some("1 step left to look at again".to_owned()), Vec::new()));
+    assert_eq!(
+        after_skip,
+        (
+            Some("1 step left to look at again".to_owned()),
+            vec![("Claude Code is done".to_owned(), "notes / main".to_owned())]
+        )
+    );
     assert_eq!(daemon.count(is_digest_of_ws4), 1);
     desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
     desk.settle();

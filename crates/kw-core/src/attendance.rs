@@ -184,10 +184,11 @@ impl Going {
         let Some(at) = self.entries.iter().position(|own| own.same(entry)) else {
             return false;
         };
+        let was_current = self.outstanding() == Some(at);
         self.fit();
         self.done[at] = true;
         self.skipped[at] = true;
-        if self.outstanding() == Some(at) {
+        if was_current {
             self.is_over = false;
         }
         true
@@ -275,15 +276,17 @@ impl Going {
             }
             let replacement = match &entry {
                 Entry::Event(new) if matches!(new.subject, Subject::Agent(_) | Subject::Decision(_)) => {
-                    self.entries.iter().enumerate().find_map(|(at, own)| match own {
-                        Entry::Event(old)
-                            if old.subject == new.subject
-                                && new.at >= old.at
-                                && !self.done.get(at).copied().unwrap_or(false) =>
-                        {
-                            Some(at)
+                    self.entries.iter().enumerate().find_map(|(at, own)| {
+                        let is_skipped = self.skipped.get(at).copied().unwrap_or(false);
+                        let is_done = self.done.get(at).copied().unwrap_or(false);
+                        match own {
+                            Entry::Event(old)
+                                if old.subject == new.subject && new.at >= old.at && (!is_done || is_skipped) =>
+                            {
+                                Some(at)
+                            }
+                            _ => None,
                         }
-                        _ => None,
                     })
                 }
                 _ => None,
@@ -291,6 +294,7 @@ impl Going {
             if let Some(at) = replacement {
                 self.entries[at] = entry;
                 self.fit();
+                self.done[at] = false;
                 self.skipped[at] = false;
                 if self.outstanding() == Some(at) {
                     self.is_over = false;
@@ -380,7 +384,8 @@ impl Attendance {
             for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
-                        let is_known = self.known.iter().any(|own| Self::is_same(own, event));
+                        let is_known = self.known.iter().any(|own| Self::is_same(own, event))
+                            || Self::superseded_in(&self.known, event);
                         let is_told = told.iter().any(|own| Self::is_same(own, event));
                         if !is_known && !is_told {
                             told.push(event.clone());
@@ -554,7 +559,10 @@ impl Attendance {
                     has_news |= !told_unknown.is_empty();
                     for entry in going.skipped() {
                         match entry {
-                            Entry::Event(event) => told.push(event.clone()),
+                            Entry::Event(event) if !is_handled(event) && !self.skipped_is_superseded(event) => {
+                                told.push(event.clone());
+                            }
+                            Entry::Event(_) => {}
                             Entry::Unknown(workspace) if !told_unknown.contains(workspace) => {
                                 told_unknown.push(workspace.clone());
                             }
@@ -578,9 +586,10 @@ impl Attendance {
                 let in_snapshot = |event: &Event| {
                     going.entries().iter().any(|entry| matches!(entry, Entry::Event(own) if own.same_result(event)))
                 };
+                let snapshot_entries = going.entries().to_vec();
                 let superseded = |event: &Event| {
                     matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
-                        && going.entries().iter().any(|entry| {
+                        && snapshot_entries.iter().any(|entry| {
                             matches!(entry, Entry::Event(own) if own.subject == event.subject && own.at >= event.at)
                         })
                 };
@@ -632,7 +641,13 @@ impl Attendance {
                 let mut told_unknown = Vec::new();
                 for entry in going.skipped() {
                     match entry {
-                        Entry::Event(event) if !Self::has_same(&self.known, event) => told.push(event.clone()),
+                        Entry::Event(event)
+                            if !Self::has_same(&self.known, event)
+                                && !Self::superseded_in(&self.known, event)
+                                && !superseded(event) =>
+                        {
+                            told.push(event.clone());
+                        }
                         Entry::Event(_) => {}
                         Entry::Unknown(workspace) => told_unknown.push(workspace.clone()),
                     }
@@ -836,6 +851,15 @@ impl Attendance {
         list.iter().any(|own| Self::is_same(own, event))
     }
 
+    fn superseded_in(list: &[Event], event: &Event) -> bool {
+        matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
+            && list.iter().any(|own| own.subject == event.subject && own.at >= event.at && !Self::is_same(own, event))
+    }
+
+    fn skipped_is_superseded(&self, event: &Event) -> bool {
+        Self::has_same(&self.known, event) || Self::superseded_in(&self.known, event)
+    }
+
     fn resolve_event(event: &Event, events: &[Event], agents: &BTreeMap<AgentId, WorkspaceId>) -> Event {
         if let Some(live) = events.iter().find(|live| Self::is_same(live, event)) {
             return live.clone();
@@ -952,7 +976,10 @@ impl Attendance {
             for entry in going.left().chain(going.skipped()) {
                 match entry {
                     Entry::Event(event) => {
-                        if !is_handled(&self.known, &told, event) {
+                        if !is_handled(&self.known, &told, event)
+                            && !Self::superseded_in(&self.known, event)
+                            && !Self::superseded_in(&told, event)
+                        {
                             told.push(event.clone());
                         }
                     }
@@ -1053,6 +1080,32 @@ impl Attendance {
                 self.settle_put_off();
             }
         }
+        changed
+    }
+
+    /// GitHub has answered about a worktree; a put-off unknown entry becomes the pull request news it brought, or
+    /// drops when it brought none.
+    pub fn hear_pull(&mut self, workspace: &WorkspaceId, events: &[Event], now: Millis) -> bool {
+        let was_put_off =
+            self.reminder.stage == Stage::PutOff && self.reminder.told_unknown.iter().any(|id| id == workspace);
+        let mut changed = self.hear(workspace, now);
+        if !was_put_off {
+            return changed;
+        }
+        self.reminder.told_unknown.retain(|id| id != workspace);
+        for event in events {
+            let is_pull = event.workspace == *workspace && matches!(event.subject, Subject::Pull(_));
+            if is_pull
+                && self.is_unseen(event)
+                && !Self::has_same(&self.reminder.told, event)
+                && !Self::has_same(&self.known, event)
+            {
+                self.reminder.told.push(event.clone());
+            }
+        }
+        self.reminder.told.sort_by_key(|event| (event.what.group(), Reverse(event.at)));
+        self.settle_put_off();
+        changed = true;
         changed
     }
 
@@ -2547,5 +2600,66 @@ mod tests {
 
         // Then
         assert_eq!(opened.going().unwrap().entries(), [Entry::Event(newer)]);
+    }
+    #[test]
+    fn given_put_off_unknown_pull_when_github_answers_then_it_becomes_the_news_or_drops() {
+        // Given
+        let pull = WorkspaceId::new("ws_2");
+        let merged = event("ws_2", Subject::Pull(7), What::Pull(PullNews::Merged), 20);
+        let mut with_news = back();
+        with_news.put_off(&[], std::slice::from_ref(&pull));
+
+        // When
+        let changed = with_news.hear_pull(&pull, std::slice::from_ref(&merged), 40 * MINUTE);
+
+        // Then
+        assert!(changed);
+        assert_eq!(
+            (with_news.stage(), with_news.news(std::slice::from_ref(&merged)), with_news.put_off_unknown()),
+            (Stage::PutOff, vec![merged], &[][..])
+        );
+
+        let mut without_news = back();
+        without_news.put_off(&[], std::slice::from_ref(&pull));
+        assert!(without_news.hear_pull(&pull, &[], 40 * MINUTE));
+        assert_eq!((without_news.stage(), without_news.put_off_unknown()), (Stage::Idle, &[][..]));
+    }
+    #[test]
+    fn given_skipped_agent_step_when_newer_event_comes_then_it_is_replaced() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 20);
+        let mut going = Going::new(vec![Entry::Event(old)]);
+        going.skip();
+
+        // When
+        let changed = going.extend_late([Entry::Event(newer.clone())]);
+
+        // Then
+        assert!(changed);
+        assert_eq!((going.current(), going.left().count(), going.skipped_count()), (Some(&Entry::Event(newer)), 1, 0));
+    }
+
+    #[test]
+    fn given_skipped_agent_step_and_newer_handled_event_when_later_or_restored_then_skipped_is_not_carried() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Permission(AgentKind::Claude), 10);
+        let newer = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Claude), 20);
+        let mut user = back();
+        user.begin_going(vec![Entry::Event(old.clone()), Entry::Event(newer.clone())]);
+        user.going_mut().unwrap().skip();
+        user.look_at_event(&newer, std::slice::from_ref(&newer));
+
+        // When
+        let saved = user.reminder().clone();
+        user.put_off(&[], &[]);
+
+        // Then
+        assert_eq!(user.news(&[]), Vec::new());
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+        opened.restore(saved, std::slice::from_ref(&newer), 31 * MINUTE);
+        assert_eq!(opened.news(&[newer]), Vec::new());
     }
 }

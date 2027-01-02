@@ -394,7 +394,7 @@ impl Shell {
             }
         });
         let done: Vec<Entry> =
-            store.attendance.going().map(|going| going.done().cloned().collect()).unwrap_or_default();
+            store.attendance.going().map(|going| going.handled().cloned().collect()).unwrap_or_default();
         let is_done = |entry: &Entry| done.iter().any(|own| own.same(entry));
         let mut events: Vec<Event> = Vec::new();
         let raw: Vec<_> = if store.attendance.going().is_some() {
@@ -423,7 +423,7 @@ impl Shell {
         let mut rows = self.rows_now(cx);
         let store = self.store.read(cx);
         if let Some(going) = store.attendance.going() {
-            for entry in going.left() {
+            for entry in going.left().chain(going.skipped()) {
                 let row = Row::from_entry(&self.live_entry(entry, cx));
                 let is_there = store.state.workspaces.iter().any(|own| own.id == *row.workspace());
                 if is_there && !rows.iter().any(|own| own.entry().same(&row.entry())) {
@@ -674,7 +674,10 @@ impl Shell {
     /// Goes on to the next entry, or starts going through them.
     pub(crate) fn next_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.news_travel = self.news_travel.wrapping_add(1);
-        if self.store.read(cx).attendance.going().is_none() {
+        let before_walk = self.store.read(cx).attendance.going().cloned();
+        let retries_skipped =
+            before_walk.as_ref().is_some_and(|going| going.is_finished() && going.skipped_count() > 0);
+        if before_walk.is_none() || retries_skipped {
             self.news_failed = None;
             let rows = self.news_rows(cx);
             if rows.is_empty() {
@@ -784,7 +787,7 @@ impl Shell {
         if let Entry::Event(event) = entry {
             if let Subject::Agent(id) = &event.subject {
                 let Some(agent) = store.state.agents.iter().find(|agent| agent.id == *id) else {
-                    return false;
+                    return store.state.workspaces.iter().any(|own| own.id == event.workspace && own.present);
                 };
                 let has_terminal = self.has_terminal(id, cx);
                 let is_present = |workspace: &WorkspaceId| {
@@ -811,15 +814,24 @@ impl Shell {
         self.rows_now(cx).iter().any(|row| row.entry().same(entry)) || self.entry_is_live(entry, cx)
     }
 
-    /// A registered worktree whose folder is not there now may come back with its disk; do not mark it over.
+    /// A finished agent in a registered git worktree whose folder is not there now may come back with its disk.
     fn entry_folder_missing(&self, entry: &Entry, cx: &App) -> bool {
         let Entry::Event(event) = self.live_entry(entry, cx) else { return false };
-        self.store
-            .read(cx)
+        if !matches!(&event.subject, Subject::Agent(_)) || !matches!(event.what, What::Done(_) | What::Failed(_)) {
+            return false;
+        }
+        let store = self.store.read(cx);
+        let Some(workspace) =
+            store.state.workspaces.iter().find(|workspace| workspace.id == event.workspace && !workspace.present)
+        else {
+            return false;
+        };
+        store
             .state
-            .workspaces
+            .projects
             .iter()
-            .any(|workspace| workspace.id == event.workspace && !workspace.present)
+            .find(|project| project.id == workspace.project)
+            .is_some_and(|project| project.kind == ProjectKind::Git)
     }
 
     fn entry_is_live(&self, entry: &Entry, cx: &App) -> bool {
@@ -1038,7 +1050,14 @@ impl Shell {
         let (workspace, goes_to_terminal) = {
             let state = &self.store.read(cx).state;
             let agent = state.agents.iter().find(|agent| agent.id == *id);
-            let workspace = agent.and_then(|agent| agent.workspace.clone());
+            let workspace = match agent {
+                Some(agent) => agent.workspace.clone(),
+                None => state
+                    .workspaces
+                    .iter()
+                    .any(|own| own.id == event.workspace && own.present)
+                    .then(|| event.workspace.clone()),
+            };
             let is_present = workspace
                 .as_ref()
                 .and_then(|workspace| state.workspaces.iter().find(|own| own.id == *workspace))
@@ -1054,6 +1073,7 @@ impl Shell {
         let id = id.clone();
         let event = event.clone();
         let entry = row.entry();
+        let had_agent = self.store.read(cx).state.agents.iter().any(|agent| agent.id == id);
         let token = self.news_travel;
         let view = self.store.read(cx).view_turn;
         let workspace = match workspace {
@@ -1094,14 +1114,11 @@ impl Shell {
                 {
                     return;
                 }
-                let still_there = shell
-                    .store
-                    .read(cx)
-                    .state
-                    .agents
-                    .iter()
-                    .find(|agent| agent.id == id)
-                    .is_some_and(|agent| agent.workspace.as_ref() == Some(&workspace));
+                let store = shell.store.read(cx);
+                let still_there = match store.state.agents.iter().find(|agent| agent.id == id) {
+                    Some(agent) => agent.workspace.as_ref() == Some(&workspace),
+                    None => !had_agent && store.state.workspaces.iter().any(|own| own.id == workspace && own.present),
+                };
                 if !still_there {
                     return;
                 }

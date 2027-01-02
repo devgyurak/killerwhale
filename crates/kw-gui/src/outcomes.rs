@@ -461,8 +461,9 @@ impl Outcomes {
         let rest = match answer {
             Ok(answer) => {
                 if is_since {
+                    let events = self.store.read(cx).state.news.events.clone();
                     self.store.update(cx, |store, cx| {
-                        if store.attendance.hear(&workspace, now()) {
+                        if store.attendance.hear_pull(&workspace, &events, now()) {
                             store.save(cx);
                         }
                     });
