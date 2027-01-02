@@ -280,7 +280,11 @@ impl Store {
         self.attendance.open_with(workspace, &self.state.news.events, &agents, now);
         let seen = LookedAt::Worktree { workspace: workspace.clone(), until: now };
         // The daemon may drop the other news of this worktree, so save a walk that still has steps there first.
-        if self.attendance.going().is_some_and(|going| going.left().any(|entry| entry.workspace() == workspace)) {
+        let has_steps = self
+            .attendance
+            .going()
+            .is_some_and(|going| going.left().chain(going.skipped()).any(|entry| entry.workspace() == workspace));
+        if has_steps {
             self.save_then_tell(workspace.clone(), seen, cx);
             return;
         }

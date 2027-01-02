@@ -72,8 +72,8 @@ impl Client {
     pub fn connect(endpoint: &Endpoint, caller: Caller) -> Result<Self, ClientError> {
         let (mut client, welcome) = Self::greet(endpoint)?;
         // Protocol 1 lacks the path-filtered look requests and the fixed-set class query, which answer as unreadable and ask
-        // for a restart; protocol 2 has no state revision on pull request answers, which this client reads by asking for a
-        // fresh state after an old answer. Each bump decides explicitly which older protocols stay compatible.
+        // for a restart; protocols 1 and 2 have no state revision on pull request answers, which this client reads by
+        // asking for a fresh state after an old answer. Each bump decides explicitly which older protocols stay compatible.
         if !matches!(welcome.protocol, 1..=3) {
             return Err(ClientError::OtherVersion(welcome.version));
         }

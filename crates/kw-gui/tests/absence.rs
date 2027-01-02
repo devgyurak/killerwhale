@@ -1050,19 +1050,34 @@ fn held_pull_then(
     answer: fn() -> Result<Reply, Failure>,
     held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 ) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    held_pull_then_after(answer, answer, held)
+}
+
+fn held_pull_then_after(
+    first: fn() -> Result<Reply, Failure>,
+    later: fn() -> Result<Reply, Failure>,
+    held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
     move |request| {
         if !is_about_pull(request) {
             return None;
         }
-        if let Some(held) = held.lock().unwrap().take() {
+        let was_first = held.lock().unwrap().take().map(|held| {
             let _ = held.recv();
-        }
-        Some(answer())
+        });
+        Some(match was_first {
+            Some(()) => first(),
+            None => later(),
+        })
     }
 }
 
 fn saves_walk_with_two_steps(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.entries().len() == 2))
+}
+
+fn saves_skipped_step(request: &Request) -> bool {
+    matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.skipped_count() == 1))
 }
 
 fn sees_worktree_ws2(request: &Request) -> bool {
@@ -4035,21 +4050,22 @@ fn given_pull_question_in_flight_when_daemon_is_lost_then_a_stale_answer_does_no
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
 
-    // When the daemon goes, its old answer arrives, and a new daemon answers the next question:
+    // When the daemon goes, a new one connects, and only then the old answer arrives:
     daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
     desk.states.send(state(value.clone())).unwrap();
     wait_for(&mut desk.cx, "the lost connection", |cx| {
         desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
     });
-    drop(release);
-    desk.pass(100);
     desk.states.send(state(value)).unwrap();
     wait_for(&mut desk.cx, "the new connection", |cx| {
         desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
     });
-    wait_for(&mut desk.cx, "the next question", |_| daemon.count(is_about_pull) >= 2);
+    let before = daemon.count(is_about_pull);
+    drop(release);
+    wait_for(&mut desk.cx, "the next question", |_| daemon.count(is_about_pull) > before);
 
     // Then
+    assert_eq!(before, 1);
     assert_eq!(daemon.count(is_about_pull), 2);
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
     assert_eq!(trouble, None);
@@ -4066,20 +4082,25 @@ fn given_pull_question_in_flight_when_daemon_is_lost_then_a_stale_failure_is_ign
     value["news"] = json!({"events": [], "open_pulls": ["ws_3"]});
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(Some(held));
-    let answer = || Err(Failure::new(FailureKind::Unavailable, "the old daemon failed"));
-    let mut desk = desk_with(ui, value.clone(), held_pull_then(answer, held));
+    let stale = || Err(Failure::new(FailureKind::Unavailable, "the old daemon failed"));
+    let fresh = || Ok(Reply::PullRequestAt { answer: PullAnswer::None, revision: 5 });
+    let mut desk = desk_with(ui, value.clone(), held_pull_then_after(stale, fresh, held));
     desk.pass(100);
     let daemon = desk.daemon.clone();
     wait_for(&mut desk.cx, "the pull request question", |_| daemon.asked(is_about_pull));
 
     // When
     daemon.end_follow.store(true, std::sync::atomic::Ordering::SeqCst);
-    desk.states.send(state(value)).unwrap();
+    desk.states.send(state(value.clone())).unwrap();
     wait_for(&mut desk.cx, "the lost connection", |cx| {
         desk.store.read_with(cx, |store, _| matches!(store.connection, Connection::Lost(_)))
     });
+    desk.states.send(state(value)).unwrap();
+    wait_for(&mut desk.cx, "the new connection", |cx| {
+        desk.store.read_with(cx, |store, _| store.connection == Connection::Live)
+    });
     drop(release);
-    desk.pass(100);
+    wait_for(&mut desk.cx, "the next question", |_| daemon.count(is_about_pull) >= 2);
 
     // Then
     let trouble = desk.shell().read_with(&desk.cx, |shell, _| shell.trouble().cloned());
@@ -4144,4 +4165,29 @@ fn given_walk_waiting_for_its_save_when_a_state_arrives_then_late_news_is_not_se
     assert_eq!(daemon.count(|request| matches!(request, Request::SeeNews { .. })), 0);
     drop(release);
     wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+}
+
+#[test]
+fn given_only_a_skipped_step_in_a_worktree_when_opening_it_then_its_walk_is_saved_before_seen() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old = serde_json::from_value(event_at("ws_2", json!("check"), json!("check_failed"), at)).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_passed"), at)).unwrap();
+    let mut going = Going::new(vec![Entry::Event(old), Entry::Event(other)]);
+    going.skip();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rposition(saves_skipped_step);
+    let seen = requests.iter().position(sees_worktree_ws2);
+    assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
 }

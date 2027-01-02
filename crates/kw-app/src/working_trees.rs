@@ -369,3 +369,149 @@ impl WorkingTrees {
         Ok(result?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use kw_core::classes::ClassAnswer;
+    use kw_core::source_control::{Branch, ChangeSet, Commit, Comparison, Digest, Discard, Versions, WorkingTree};
+
+    use super::*;
+    use crate::ports::Gap;
+
+    struct FailingBase;
+
+    fn unused<T>() -> Result<T, GitError> {
+        Err(GitError::Unavailable("unused".into()))
+    }
+
+    impl SourceControl for FailingBase {
+        fn working_tree(&self, _: &CanonicalPath) -> Result<WorkingTree, GitError> {
+            unused()
+        }
+        fn versions(
+            &self,
+            _: &CanonicalPath,
+            _: &std::path::Path,
+            _: Option<&std::path::Path>,
+            _: &Comparison,
+        ) -> Result<Versions, GitError> {
+            unused()
+        }
+        fn stage(&self, _: &CanonicalPath, _: &[std::path::PathBuf]) -> Result<(), GitError> {
+            unused()
+        }
+        fn unstage(&self, _: &CanonicalPath, _: &[std::path::PathBuf]) -> Result<(), GitError> {
+            unused()
+        }
+        fn resolve(&self, _: &CanonicalPath, _: &[std::path::PathBuf]) -> Result<(), GitError> {
+            unused()
+        }
+        fn discard(&self, _: &CanonicalPath, _: &[Discard]) -> Result<(), GitError> {
+            unused()
+        }
+        fn commit(&self, _: &CanonicalPath, _: &str) -> Result<(), GitError> {
+            unused()
+        }
+        fn exchange(&self, _: &CanonicalPath, _: Exchange) -> Result<(), GitError> {
+            unused()
+        }
+        fn changes_since(&self, _: &CanonicalPath, _: &str) -> Result<ChangeSet, GitError> {
+            unused()
+        }
+        fn changes_of(&self, _: &CanonicalPath, _: &str) -> Result<ChangeSet, GitError> {
+            unused()
+        }
+        fn changes_in(&self, _: &CanonicalPath, _: &str) -> Result<ChangeSet, GitError> {
+            unused()
+        }
+        fn ignored(
+            &self,
+            _: &CanonicalPath,
+            _: &[std::path::PathBuf],
+        ) -> Result<HashSet<std::path::PathBuf>, GitError> {
+            unused()
+        }
+        fn log(&self, _: &CanonicalPath, _: u32) -> Result<Vec<Commit>, GitError> {
+            unused()
+        }
+        fn digest(&self, _: &CanonicalPath, base: Option<&str>) -> Result<Digest, GitError> {
+            let base = if base.is_some() { BaseState::Known } else { BaseState::Unknown };
+            Ok(Digest { branch: Some("topic".into()), uncommitted: 2, conflicts: 1, base, ..Digest::default() })
+        }
+        fn full_name(&self, _: &CanonicalPath, name: &str) -> Result<String, GitError> {
+            Ok(name.to_owned())
+        }
+        fn branches(&self, _: &CanonicalPath) -> Result<Vec<Branch>, GitError> {
+            unused()
+        }
+        fn merge(&self, _: &CanonicalPath, _: &str) -> Result<(), GitError> {
+            unused()
+        }
+        fn push_place(&self, _: &CanonicalPath) -> Result<PushPlace, GitError> {
+            unused()
+        }
+        fn push_to(&self, _: &CanonicalPath, _: &PushPlace, _: Option<&str>) -> Result<(), GitError> {
+            unused()
+        }
+        fn sources(&self, _: &CanonicalPath) -> Result<Vec<Remote>, GitError> {
+            unused()
+        }
+        fn gap_to(&self, _: &CanonicalPath, _: &str, _: &str) -> Result<Option<Gap>, GitError> {
+            unused()
+        }
+        fn followed(&self, _: &CanonicalPath, _: &str) -> Result<Option<(String, String)>, GitError> {
+            unused()
+        }
+        fn messages(&self, _: &CanonicalPath, _: &str) -> Result<Vec<String>, GitError> {
+            unused()
+        }
+        fn pull_template(&self, _: &CanonicalPath) -> Option<String> {
+            None
+        }
+    }
+
+    struct NoPulls;
+
+    impl PullRequests for NoPulls {
+        fn of_branch(&self, _: &Forge, _: &Forge, _: &str, _: Option<&str>) -> Result<Option<PullRequest>, PullError> {
+            Err(PullError::Offline)
+        }
+        fn create(&self, _: &CanonicalPath, _: &Forge, _: &NewPull) -> Result<String, PullError> {
+            Err(PullError::Offline)
+        }
+    }
+
+    struct NoClasses;
+
+    impl ClassReader for NoClasses {
+        fn classes(&self, _: &CanonicalPath, _: &ClassQuery) -> Result<ClassAnswer, String> {
+            Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn given_digest_with_failing_base_lookup_when_looking_then_counts_stay_and_base_is_failed() {
+        // Given
+        let trees = WorkingTrees::new(Arc::new(FailingBase), Arc::new(NoPulls), Arc::new(NoClasses));
+        let path = CanonicalPath::new("/w/fix").unwrap();
+
+        // When
+        let reply = trees
+            .look(
+                &path,
+                Look::Digest,
+                || Err(Failure::new(FailureKind::Unavailable, "the base could not be looked up")),
+                None,
+            )
+            .unwrap();
+
+        // Then
+        let Reply::Digest(digest) = reply else { panic!("{reply:?}") };
+        assert_eq!(
+            (digest.base, digest.uncommitted, digest.conflicts, digest.review_scope()),
+            (BaseState::Failed, 2, 1, Some(Scope::Uncommitted))
+        );
+    }
+}

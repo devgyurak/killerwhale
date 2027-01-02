@@ -3126,11 +3126,11 @@ mod tests {
         let mut opened = Attendance::default();
         opened.note(Sign::Front, 0);
         opened.note(Sign::Locked, MINUTE);
-        opened.resume(Some(42 * MINUTE), 31 * MINUTE);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
         opened.restore(saved, std::slice::from_ref(&old), 31 * MINUTE);
 
         // When
-        let returned = opened.note(Sign::Unlocked, 41 * MINUTE);
+        let returned = opened.note(Sign::Unlocked, 40 * MINUTE);
 
         // Then
         assert!(returned);
