@@ -11,7 +11,7 @@ In short:
 - Away is who has closed the window, locked the screen or left it to its saver, or has not touched the window for ten minutes. <!-- sync: crates/kw-core/src/absence.rs::AWAY -->
 - Touching is a key, a click, or scrolling in the window. The time counts from the last one, and is kept to the minute, also over a crash. <!-- sync: crates/kw-gui/src/absence.rs::EXACT -->
 - Back is who opens the window or brings it to the front. When it was in front all the time, it is who unlocks the screen or touches the window. <!-- sync: crates/kw-core/src/absence.rs::Presence -->
-- The return starts with the card. Typing ten seconds or more after the return turns it into the line, but the first key that brings the user back never folds it, and a click or scroll does not. <!-- sync: crates/kw-core/src/attendance.rs::CARD_TIME -->
+- The return starts with the card. Typing ten seconds or more after the return turns it into the line, also when the clock was set back, but the first key that brings the user back never folds it, and a click or scroll does not. <!-- sync: crates/kw-core/src/attendance.rs::CARD_TIME -->
 - macOS tells every application when the screen is locked or shows its saver. It does so by names that Apple has not written down. <!-- sync: crates/kw-gui/src/screen.rs::Covers -->
 - On Linux the desktop tells it on the session bus, or `systemd-logind` on that of the system, which also says whether it is locked already when the window starts. Where neither does, the ten minutes count. <!-- sync: crates/kw-gui/src/screen.rs::follow -->
 

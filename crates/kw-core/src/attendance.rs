@@ -804,7 +804,7 @@ impl Attendance {
             return false;
         }
         let Some(back) = self.back() else { return false };
-        if now.saturating_sub(back) < CARD_TIME {
+        if now >= back && now - back < CARD_TIME {
             return false;
         }
         self.reminder.stage = Stage::Line;
@@ -3410,5 +3410,17 @@ mod tests {
         // Then
         assert!(looked.is_none());
         assert_eq!((user.stage(), user.news(&[])), (Stage::Idle, Vec::new()));
+    }
+    #[test]
+    fn given_card_when_the_clock_was_set_back_then_typing_still_folds_it() {
+        // Given
+        let mut user = back();
+
+        // When
+        let folded = user.touch(20 * MINUTE);
+
+        // Then
+        assert!(folded);
+        assert_eq!(user.stage(), Stage::Line);
     }
 }

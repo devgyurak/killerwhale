@@ -322,9 +322,13 @@ impl Store {
     }
 
     /// The user has gone to what this is about.
-    pub(crate) fn look_at_news(&mut self, subject: &Subject, cx: &Context<Self>) {
+    pub fn look_at_news(&mut self, subject: &Subject, cx: &mut Context<Self>) {
+        let before = self.attendance.reminder().clone();
         if let Some(seen) = self.attendance.look_at(subject, &self.state.news.events) {
             self.tell_seen(seen, cx);
+        }
+        if self.attendance.reminder() != &before {
+            self.save(cx);
         }
     }
 
@@ -384,7 +388,11 @@ impl Shell {
         };
         let paint = move |_, (), window: &mut Window, _: &mut App| {
             let own = hear.clone();
-            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| own(phase, window, cx));
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if event.click_count <= 1 {
+                    own(phase, window, cx);
+                }
+            });
             window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| hear(phase, window, cx));
         };
         canvas(|_, _, _| (), paint).absolute().size_0()
@@ -726,7 +734,7 @@ impl Shell {
         if let Some(current) = going.current().cloned() {
             let current = self.live_entry(&current, cx);
             let failed = self.news_failed.as_ref().map(|failed| self.live_entry(failed, cx));
-            if failed.is_some_and(|failed| failed.same(&current)) {
+            if failed.as_ref().is_some_and(|failed| failed.same(&current)) {
                 self.news_failed = None;
                 self.store.update(cx, |store, cx| {
                     if let Some(going) = store.attendance.going_mut() {
@@ -735,6 +743,8 @@ impl Shell {
                     store.save(cx);
                 });
                 going = self.store.read(cx).attendance.going().cloned().unwrap_or_default();
+            } else if failed.is_some() {
+                self.news_failed = None;
             }
         }
         let extra: Vec<_> = self

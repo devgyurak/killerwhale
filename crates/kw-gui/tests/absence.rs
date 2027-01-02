@@ -1109,6 +1109,13 @@ fn fails_first_save(
     }
 }
 
+fn saved_reminder(request: &Request) -> Option<(Stage, usize)> {
+    match request {
+        Request::SaveUi { ui } => Some((ui.reminder.stage, ui.reminder.told.len())),
+        _ => None,
+    }
+}
+
 fn saves_skipped_step(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.skipped_count() == 1))
 }
@@ -4573,4 +4580,26 @@ fn given_carried_put_off_question_when_answered_while_the_line_is_shown_then_it_
 
     // Then
     assert_eq!(listed(&desk), Vec::new());
+}
+
+#[test]
+fn given_put_off_agent_entry_with_no_live_event_when_going_to_it_then_the_saved_reminder_drops_it() {
+    // Given
+    let old = serde_json::from_value(event("ws_1", json!({"agent": "ag_1"}), json!({"done": "claude"}), 10)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::PutOff, told: vec![old], ..Reminder::default() };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| {
+        store.look_at_news(&kw_core::absence::Subject::Agent(kw_core::id::AgentId::new("ag_1")), cx);
+    });
+    desk.pass(1_000);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Idle);
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rev().find_map(saved_reminder);
+    assert_eq!(saved, Some((Stage::Idle, 0)));
 }
