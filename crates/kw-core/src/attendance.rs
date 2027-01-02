@@ -743,7 +743,9 @@ impl Attendance {
                 let carried_unknown: Vec<_> = saved
                     .told_unknown
                     .into_iter()
-                    .filter(|workspace| !going.entries().iter().any(|entry| entry.workspace() == workspace))
+                    .filter(|workspace| {
+                        !going.entries().iter().any(|entry| entry.same(&Entry::Unknown(workspace.clone())))
+                    })
                     .map(Entry::Unknown)
                     .collect();
                 let extra: Vec<_> =
@@ -3465,5 +3467,26 @@ mod tests {
 
         // Then
         assert_eq!(user.news(&[]), Vec::new());
+    }
+    #[test]
+    fn given_saved_walk_and_unknown_pull_in_same_worktree_when_restored_then_the_unknown_step_stays() {
+        // Given
+        let check = check("ws_1", 10);
+        let going = Going::new(vec![Entry::Event(check)]);
+        let saved = Reminder {
+            stage: Stage::Line,
+            going: Some(going),
+            told_unknown: vec![WorkspaceId::new("ws_1")],
+            ..Reminder::default()
+        };
+        let mut opened = Attendance::default();
+        opened.note(Sign::Front, 0);
+        opened.resume(Some(30 * MINUTE), 31 * MINUTE);
+
+        // When
+        opened.restore(saved, &[], 31 * MINUTE);
+
+        // Then
+        assert!(opened.going().unwrap().entries().contains(&Entry::Unknown(WorkspaceId::new("ws_1"))));
     }
 }

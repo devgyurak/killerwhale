@@ -303,7 +303,7 @@ impl Store {
     }
 
     /// The daemon still has something that has happened before the user has looked there.
-    pub(crate) fn tell_late_news(&mut self, cx: &Context<Self>) {
+    pub(crate) fn tell_late_news(&mut self, cx: &mut Context<Self>) {
         let late = self.attendance.late(&self.state.news.events, now());
         for seen in late {
             let is_pending = match &seen {
@@ -317,8 +317,11 @@ impl Store {
     }
 
     /// When the daemon does not hear of it, it tells these again. That is no trouble for anybody who opens a worktree.
-    fn tell_seen(&self, seen: LookedAt, cx: &Context<Self>) {
-        self.request(Request::SeeNews { seen }, cx).detach();
+    fn tell_seen(&mut self, seen: LookedAt, cx: &mut Context<Self>) {
+        match seen {
+            LookedAt::These(events) => self.queue_seen_events(events, cx),
+            other => self.request(Request::SeeNews { seen: other }, cx).detach(),
+        }
     }
 
     /// The user has gone to what this is about.
@@ -333,7 +336,7 @@ impl Store {
     }
 
     /// The user has opened one exact entry.
-    pub(crate) fn look_at_event(&mut self, event: &Event, cx: &Context<Self>) {
+    pub(crate) fn look_at_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         if let Some(seen) = self.attendance.look_at_event(event, &self.state.news.events) {
             self.tell_seen(seen, cx);
         }

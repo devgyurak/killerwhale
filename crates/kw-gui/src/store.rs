@@ -833,6 +833,12 @@ impl Store {
         .detach();
     }
 
+    /// Queues seen events to be told until the daemon accepts them.
+    pub(crate) fn queue_seen_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        self.queue_handled(events);
+        self.send_pending_handled(cx);
+    }
+
     /// Tells the daemon again about handled walk steps it still lists, after a lost connection or a restore.
     fn confirm_handled(&mut self, cx: &mut Context<Self>) {
         let handled: Vec<Event> = self

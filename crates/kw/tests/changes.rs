@@ -7,6 +7,7 @@ mod support;
 use std::process::Command;
 
 use kw_app::api::{Edit, FileName, Look, Reply, Request};
+use kw_core::absence::{PullNews, What};
 use kw_core::classes::{ClassAnswer, ClassQuery};
 use kw_core::id::WorkspaceId;
 use kw_core::pull_request::{Agreed, PullAnswer, PullDraft, PullPlan};
@@ -769,6 +770,25 @@ fn given_open_pull_request_when_it_is_merged_and_its_branch_deleted_then_github_
     // Then
     assert!(answers.iter().all(|answer| format!("{answer:?}").contains("state: Merged")), "{answers:?}");
     assert_eq!(news(&world), serde_json::json!([{"pull": "merged"}]));
+}
+
+#[test]
+fn given_pull_request_answer_with_news_when_asking_then_its_revision_covers_the_new_state_event() {
+    // Given
+    let (world, id, dir) = world_with_pull();
+    merge_there(&world, &dir);
+    git(&world, &dir, &["push", "-q", "origin", "--delete", "fix"]);
+    let Reply::State(before) = world.client().request(&Request::State).unwrap() else { panic!() };
+
+    // When
+    let answer = look(&world, &id, Look::PullRequest);
+    let Reply::State(after) = world.client().request(&Request::State).unwrap() else { panic!() };
+
+    // Then
+    let Reply::PullRequestAt { revision, .. } = answer else { panic!("{answer:?}") };
+    assert!(revision > before.revision);
+    assert!(after.revision >= revision);
+    assert!(after.news.events.iter().any(|event| matches!(event.what, What::Pull(PullNews::Merged))));
 }
 
 #[test]
