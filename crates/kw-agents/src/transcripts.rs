@@ -136,9 +136,10 @@ impl Folders<'_> {
     pub fn databases(&self) -> Vec<PathBuf> {
         let folder = self.own("XDG_DATA_HOME", ".local/share").join("opencode");
         if let Some(set) = (self.variable)("OPENCODE_DB").filter(|path| !path.is_empty()) {
-            return vec![folder.join(set)];
+            return [folder.join(set)].into_iter().filter(|path| path.is_file()).collect();
         }
-        let is_it = |path: &PathBuf| extension_is(path, "db") && stem(path).starts_with("opencode");
+        // Opening a pipe would wait for somebody who writes to it.
+        let is_it = |path: &PathBuf| extension_is(path, "db") && stem(path).starts_with("opencode") && path.is_file();
         let mut all: Vec<_> = entries(&folder).filter(is_it).collect();
         all.sort_by_key(|path| (stem(path) != "opencode", path.clone()));
         all

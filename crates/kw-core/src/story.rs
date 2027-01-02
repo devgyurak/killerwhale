@@ -361,9 +361,13 @@ fn codex_item(item: &Value) -> Vec<Entry> {
         "UserMessage" => asked(&words()).into_iter().collect(),
         "AgentMessage" => said(&words()).into_iter().collect(),
         "Reasoning" => {
-            let summary = item.get("summary_text").and_then(Value::as_array).into_iter().flatten();
-            let summary: Vec<_> = summary.filter_map(Value::as_str).collect();
-            thought(&summary.join("\n")).into_iter().collect()
+            // A text, or a part with one in it.
+            let words = |name: &str| {
+                let parts = item.get(name).and_then(Value::as_array).into_iter().flatten();
+                let parts: Vec<_> = parts.filter_map(|part| part.as_str().or_else(|| text(part, "/text"))).collect();
+                thought(&parts.join("\n"))
+            };
+            words("summary_text").or_else(|| words("raw_content")).into_iter().collect()
         }
         "ContextCompaction" => vec![Entry::Summed],
         "CommandExecution" => {
@@ -431,8 +435,13 @@ fn claude(record: &Value) -> Vec<Entry> {
         }
         "attachment" => {
             let attachment = &record["attachment"];
-            let is_human = text(attachment, "/origin/kind").is_none_or(|kind| kind == "human");
-            let is_prompt = attachment["type"] == "queued_command" && attachment["commandMode"] == "prompt" && is_human;
+            let is_prompt = attachment["type"] == "queued_command"
+                && match text(attachment, "/origin/kind") {
+                    // What its agent tells it while it works.
+                    Some("coordinator") => true,
+                    Some("human") | None => attachment["commandMode"] == "prompt",
+                    Some(_) => false,
+                };
             asked(&blocks(attachment.get("prompt").filter(|_| is_prompt), &["text"])).into_iter().collect()
         }
         "assistant" => {
@@ -530,6 +539,11 @@ fn grok(record: &Value) -> Vec<Entry> {
                 _ => content.and_then(Value::as_array).into_iter().flatten().filter_map(part).collect(),
             };
             words.into_iter().chain(calls).collect()
+        }
+        "tool_call" | "backend_tool_call" => {
+            let name = ["/name", "/kind/tool_type", "/tool"].iter().find_map(|place| text(record, place));
+            let input = ["kind", "arguments", "input"].iter().find_map(|key| record.get(key));
+            vec![called(text(record, "/id"), name.unwrap_or("tool"), input.unwrap_or(&Value::Null))]
         }
         "tool_result" => {
             let has_failed = record.get("is_error").or_else(|| record.get("isError")) == Some(&Value::Bool(true));
@@ -1152,6 +1166,52 @@ mod tests {
 
         // Then
         assert_eq!(entries, expected);
+    }
+
+    #[rstest]
+    #[case::texts(json!({"summary_text": ["a", "b"]}), &[Entry::Thought("a\nb".into())])]
+    #[case::parts(json!({"summary_text": [{"type": "summary_text", "text": "a"}]}), &[Entry::Thought("a".into())])]
+    #[case::without_a_summary(json!({"summary_text": [], "raw_content": ["c"]}), &[Entry::Thought("c".into())])]
+    fn given_thought_of_codex_when_reading_then_it_is_told_in_every_form(
+        #[case] mut item: Value,
+        #[case] expected: &[Entry],
+    ) {
+        // Given
+        item["type"] = json!("Reasoning");
+
+        // When
+        let entries = codex_item(&item);
+
+        // Then
+        assert_eq!(entries, expected);
+    }
+
+    #[rstest]
+    #[case::own(json!({"type": "tool_call", "name": "Shell", "arguments": {"command": "rg it"}}))]
+    #[case::of_the_service(json!({"type": "backend_tool_call", "kind": {"tool_type": "Shell", "command": "rg it"}}))]
+    fn given_call_of_grok_in_a_record_of_its_own_when_reading_then_it_is_told(#[case] record: Value) {
+        // Given
+        let records = [record];
+
+        // When
+        let entries = told(AgentKind::Grok, &records);
+
+        // Then
+        assert_eq!(entries, [Entry::Called { call: None, tool: None, what: "rg it".into() }]);
+    }
+
+    /// Claude Code writes it down in another form than what the user says.
+    #[test]
+    fn given_word_of_the_agent_to_its_subagent_at_work_when_reading_then_it_is_told() {
+        // Given
+        let word =
+            json!({"type": "queued_command", "prompt": "stop", "origin": {"kind": "coordinator"}, "isMeta": true});
+
+        // When
+        let entries = told(AgentKind::Claude, &[json!({"type": "attachment", "attachment": word})]);
+
+        // Then
+        assert_eq!(entries, [asked("stop")]);
     }
 
     fn note(text: &str) -> Value {

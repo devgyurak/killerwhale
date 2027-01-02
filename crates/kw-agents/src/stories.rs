@@ -145,8 +145,12 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     let teller = Teller::new(kind, first.as_ref());
     let mut story = Story::default();
     let changed = nanos(&about);
-    // Nothing was added to one that is as long as before, so another time means that it was written anew.
-    let is_rewritten = |from: Place| from.length == Some(about.len()) && from.changed != Some(changed);
+    // Nothing is ever taken out of it. Nothing was added to one that is as long as before, so another time means that it
+    // was written anew.
+    let is_rewritten = |from: Place| {
+        from.length
+            .is_some_and(|length| about.len() < length || (about.len() == length && from.changed != Some(changed)))
+    };
     let is_same = match from {
         Some(from) if from.source == source && from.at <= about.len() && !is_rewritten(from) => {
             mark(&mut file, from.at)? == from.mark
@@ -221,7 +225,8 @@ fn last_time(path: &Path) -> std::io::Result<Option<String>> {
 /// subagent has written down itself: when that went on after the note, the note is about an earlier end.
 fn noted(folders: &Folders<'_>, member: &Member, own: Option<&Path>) -> std::io::Result<Option<Ending>> {
     let conversation = member.conversation.as_deref().filter(|id| member.kind == AgentKind::Claude && is_name(id));
-    let Some(path) = conversation.and_then(|id| folders.files(member.kind, id).into_iter().next()) else {
+    let files = conversation.map(|id| folders.files(member.kind, id)).unwrap_or_default();
+    let Some(path) = files.into_iter().next().filter(|path| is_record(path)) else {
         return Ok(None);
     };
     let last = own.map(last_time).transpose()?.flatten();
@@ -282,10 +287,10 @@ const MOST_PARTS: usize = 16 << 20;
 
 // Nobody writes as much as two million letters into one part, and pictures are not shown.
 const NEW: Questions = Questions {
-    messages: "SELECT seq, id, type, iif(length(data) <= 2097152, data, '{}') FROM session_message \
+    messages: "SELECT seq, id, type, iif(length(CAST(data AS BLOB)) <= 2097152, data, '{}') FROM session_message \
         WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
     parts: Some(
-        "SELECT iif(length(data) <= 2097152 AND sum(length(data)) OVER (ORDER BY ordinal) <= 16777216, data, '{}') \
+        "SELECT iif(length(CAST(data AS BLOB)) <= 2097152 AND sum(length(CAST(data AS BLOB))) OVER (ORDER BY ordinal) <= 16777216, data, '{}') \
             FROM session_part WHERE message_id = ?1 ORDER BY ordinal",
     ),
     recent: "SELECT seq FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
@@ -293,10 +298,10 @@ const NEW: Questions = Questions {
     turn: "SELECT max(seq) FROM session_message WHERE session_id = ?1 AND type IN ('assistant', 'idle')",
 };
 const OLD: Questions = Questions {
-    messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(data) <= 2097152, data, '{}') \
+    messages: "SELECT rowid, id, coalesce(json_extract(data, '$.role'), ''), iif(length(CAST(data AS BLOB)) <= 2097152, data, '{}') \
         FROM message WHERE session_id = ?1 AND rowid >= ?2 ORDER BY rowid LIMIT ?3",
     parts: Some(
-        "SELECT iif(length(data) <= 2097152 AND sum(length(data)) OVER (ORDER BY id) <= 16777216, data, '{}') \
+        "SELECT iif(length(CAST(data AS BLOB)) <= 2097152 AND sum(length(CAST(data AS BLOB))) OVER (ORDER BY id) <= 16777216, data, '{}') \
             FROM part WHERE message_id = ?1 ORDER BY id",
     ),
     recent: "SELECT rowid FROM message WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2",
@@ -414,7 +419,9 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         }
     }
     // Behind one that still grows nothing is told, so whoever comes back at once would get the same again.
-    story.has_more = page.len() > MESSAGES as usize && (is_whole || place != from);
+    let newest: Option<i64> = database.query_row(questions.recent, (id, 0), |row| row.get(0)).optional()?;
+    let is_behind = place.is_some_and(|place| newest.is_some_and(|newest| place.at.cast_signed() < newest));
+    story.has_more = is_behind && (is_whole || place != from);
     story.place = place;
     Ok(Some(story))
 }
@@ -620,14 +627,18 @@ mod tests {
         assert_eq!((words(&story)[0].as_str(), story.is_anew), ("asked look at me", true));
     }
 
-    #[test]
-    fn given_record_that_was_written_anew_while_it_was_read_in_pieces_when_going_on_then_all_of_it_is_told_again() {
+    #[rstest]
+    #[case::as_long(100)]
+    #[case::shorter(60)]
+    fn given_record_that_was_written_anew_while_it_was_read_in_pieces_when_going_on_then_all_of_it_is_told_again(
+        #[case] times: usize,
+    ) {
         // Given
         let home = tempfile::tempdir().unwrap();
-        let rest = said(&"x".repeat(10_000)).repeat(100);
-        let path = write(home.path(), CHILD, &(asked("look at it") + &rest));
+        let line = said(&"x".repeat(10_000));
+        let path = write(home.path(), CHILD, &(asked("look at it") + &line.repeat(100)));
         let first = read_child(home.path(), None);
-        std::fs::write(&path, asked("look at me") + &rest).unwrap();
+        std::fs::write(&path, asked("look at me") + &line.repeat(times)).unwrap();
         File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
 
         // When
@@ -661,6 +672,21 @@ mod tests {
         let long = at("09", &said(&"x".repeat(2_500_000)));
         write(home.path(), CHILD, &(at("01", &asked("find it")) + &long));
         write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &at("05", DONE));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, None);
+    }
+
+    #[test]
+    fn given_link_in_place_of_the_conversation_when_looking_for_an_end_then_it_is_not_followed() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &asked("find it"));
+        let other = write(home.path(), "other.jsonl", DONE);
+        std::os::unix::fs::symlink(other, home.path().join(".claude/projects/-w-app/talk-1.jsonl")).unwrap();
 
         // When
         let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
@@ -1153,12 +1179,13 @@ mod tests {
         // Given
         let home = tempfile::tempdir().unwrap();
         let database = database(home.path());
-        let long = json!({"type": "text", "text": "\u{e9}".repeat(1_900_000)});
+        let long = json!({"type": "text", "text": "x".repeat(1_900_000)});
         add(&database, 1, "user", &json!({"text": "find it"}));
         add(&database, 2, "assistant", &json!({"time": {"completed": 1}}));
         (0..8).for_each(|at| add_part(&database, 2, at, &long));
-        add(&database, 3, "user", &json!({"text": "go on"}));
-        add(&database, 4, "user", &json!({"text": "and on"}));
+        add(&database, 3, "assistant", &json!({"time": {"completed": 1}}));
+        (0..8).for_each(|at| add_part(&database, 3, at, &long));
+        add(&database, 4, "user", &json!({"text": "go on"}));
 
         // When
         let first = read_session(home.path(), None);
@@ -1166,8 +1193,24 @@ mod tests {
         let third = read_session(home.path(), second.place);
 
         // Then
-        assert_eq!(first.entries.len(), 9);
-        assert_eq!([words(&second), words(&third)].concat(), ["asked go on", "asked and on"]);
+        assert_eq!((first.entries.len(), first.has_more, third.has_more), (17, true, false));
+        assert_eq!([words(&second), words(&third)].concat(), ["asked go on"]);
+    }
+
+    /// Opening a pipe waits for somebody who writes to it.
+    #[test]
+    fn given_pipe_in_place_of_the_database_when_reading_then_nobody_waits_for_it() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".local/share/opencode");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::process::Command::new("mkfifo").arg(folder.join("opencode.db")).status().unwrap();
+
+        // When
+        let story = read_session(home.path(), None);
+
+        // Then
+        assert_eq!(story, Story::default());
     }
 
     #[test]
