@@ -4724,3 +4724,32 @@ fn given_late_news_when_its_first_seen_request_fails_while_live_then_it_is_retri
     // Then
     assert_eq!(daemon.count(tells_handled_check), 2);
 }
+
+#[test]
+fn given_closed_window_whose_entries_were_answered_when_new_news_comes_while_closed_then_card_returns() {
+    // Given
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event("ws_3", json!({"agent": "ag_2"}), json!({"permission": "codex"}), 20),
+    ]});
+    let mut desk = desk(left(42), value.clone());
+    front(&mut desk);
+    desk.shell().update(&mut desk.cx, |shell, cx| shell.put_off_news(cx));
+    desk.settle();
+    note(&mut desk, Sign::Closed, 1);
+    note(&mut desk, Sign::Back, 2);
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_3"), cx));
+    desk.settle();
+    assert_eq!(stage(&desk), Stage::Idle);
+
+    // When another worktree's result comes while the window is still closed:
+    value["news"] = json!({"events": [
+        event("ws_2", json!("check"), json!("check_failed"), 5),
+    ]});
+    desk.learns(value);
+    note(&mut desk, Sign::Front, 3);
+
+    // Then
+    assert_eq!(stage(&desk), Stage::Card);
+    assert_eq!(listed(&desk), [("The check has failed".to_owned(), "shop / fix-login".to_owned())]);
+}

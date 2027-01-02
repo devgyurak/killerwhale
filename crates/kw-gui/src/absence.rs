@@ -224,8 +224,12 @@ impl Store {
         } else if returned && self.closed_reminder.take().is_some() {
             restored_closed = true;
             if before.stage == Stage::Idle {
-                self.attendance.put_off(&[], &[]);
-                self.save(cx);
+                let has_news = !self.attendance.news(&self.state.news.events).is_empty()
+                    || !self.attendance.unheard(&self.state.news.open_pulls).is_empty();
+                if !has_news {
+                    self.attendance.put_off(&[], &[]);
+                    self.save(cx);
+                }
             } else {
                 let dropped = self.restore_reminder(before.clone(), now, cx);
                 if self.settle_missing_put_off() || dropped {
