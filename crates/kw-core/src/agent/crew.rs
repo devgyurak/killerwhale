@@ -265,11 +265,15 @@ impl Crew {
         self.add(id, parent, kind, task.or(asked), now)
     }
 
-    /// Notes in which conversation those began of whom that is not known yet.
-    pub fn began_in(&mut self, conversation: Option<&str>) {
+    /// Notes in which conversation those began of whom that is not known yet. Tells whether there were any.
+    pub fn began_in(&mut self, conversation: Option<&str>) -> bool {
+        let Some(conversation) = conversation else { return false };
+        let mut has_noted = false;
         for member in self.members.iter_mut().filter(|member| member.conversation.is_none()) {
-            member.conversation = conversation.map(str::to_owned);
+            member.conversation = Some(conversation.to_owned());
+            has_noted = true;
         }
+        has_noted
     }
 
     /// An id for one that has none.
@@ -552,6 +556,20 @@ mod tests {
 
         // Then
         assert_eq!(parents(&crew), [("a1", Parent::Agent, Some("look")), ("a2", Parent::Unknown, Some("think"))]);
+    }
+
+    /// Whoever looks has to hear of it once, and can read what the subagent does only then.
+    #[test]
+    fn given_subagent_that_began_early_when_the_conversation_gets_known_then_that_is_news_once() {
+        // Given
+        let mut crew = after([started("a1", "Explore")]);
+
+        // When
+        let news = [crew.began_in(None), crew.began_in(Some("main")), crew.began_in(Some("other"))];
+
+        // Then
+        assert_eq!(news, [false, true, false]);
+        assert_eq!(crew.members()[0].conversation.as_deref(), Some("main"));
     }
 
     #[test]

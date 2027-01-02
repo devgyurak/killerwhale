@@ -68,9 +68,9 @@ fn mark(file: &mut File, at: u64) -> std::io::Result<u64> {
     Ok(hashed(bytes))
 }
 
-/// Calls `each` with the records of whole lines from `start`, and returns where the next one begins. Stops after `most`
-/// bytes, or when `each` returns false.
-fn records(file: &mut File, start: u64, most: u64, each: &mut dyn FnMut(Value) -> bool) -> std::io::Result<u64> {
+/// Calls `each` with the records of whole lines from `start` and where they begin, and returns where the next one does.
+/// Stops after `most` bytes, or when `each` returns false.
+fn records(file: &mut File, start: u64, most: u64, each: &mut dyn FnMut(u64, Value) -> bool) -> std::io::Result<u64> {
     file.seek(SeekFrom::Start(start))?;
     let mut lines = BufReader::new(file);
     let (mut at, mut line) = (start, Vec::new());
@@ -86,9 +86,10 @@ fn records(file: &mut File, start: u64, most: u64, each: &mut dyn FnMut(Value) -
         if !is_whole {
             break;
         }
+        let began = at;
         at += read;
         if let Ok(record) = serde_json::from_slice(&line)
-            && !each(record)
+            && !each(began, record)
         {
             break;
         }
@@ -125,19 +126,29 @@ fn is_record(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|about| about.is_file())
 }
 
+/// When it was written to last.
+fn nanos(about: &std::fs::Metadata) -> i64 {
+    about.mtime().wrapping_mul(1_000_000_000).wrapping_add(about.mtime_nsec())
+}
+
 fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Result<Story> {
     let mut file = File::open(path)?;
     let about = file.metadata()?;
     let source = hashed((path, about.dev(), about.ino()));
     let mut first = None;
-    records(&mut file, 0, 1, &mut |record| {
+    records(&mut file, 0, 1, &mut |_, record| {
         first = Some(record);
         false
     })?;
     let teller = Teller::new(kind, first.as_ref());
     let mut story = Story::default();
+    let changed = nanos(&about);
+    // Nothing was added to one that is as long as what was read of it, so another time means that it was written anew.
+    let is_rewritten = |from: Place| from.at == about.len() && from.changed.is_some_and(|known| known != changed);
     let is_same = match from {
-        Some(from) if from.source == source && from.at <= about.len() => mark(&mut file, from.at)? == from.mark,
+        Some(from) if from.source == source && from.at <= about.len() && !is_rewritten(from) => {
+            mark(&mut file, from.at)? == from.mark
+        }
         _ => false,
     };
     let start = match from.filter(|_| is_same) {
@@ -146,16 +157,19 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
             story.is_anew = from.is_some();
             let recent = about.len().saturating_sub(RECENT);
             let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
-            let (mut task, mut is_first) = (None, true);
-            let after = records(&mut file, 0, HEAD, &mut |record| {
+            let (mut task, mut first, mut is_first) = (None, 0, true);
+            let after = records(&mut file, 0, HEAD, &mut |began, record| {
                 let told = if is_first { teller.begin(&record) } else { teller.read(&record) };
                 is_first = false;
                 task = told.into_iter().find(|entry| matches!(entry, Entry::Asked(_)));
+                if task.is_some() && teller.is_fork() {
+                    first = began;
+                }
                 task.is_none()
             })?;
             // A task in what is shown anyway would be there twice.
             if start == 0 || start < after {
-                0
+                first
             } else {
                 story.entries.extend(task.into_iter().chain([Entry::LeftOut]));
                 start
@@ -164,17 +178,14 @@ fn read_file(path: &Path, kind: AgentKind, from: Option<Place>) -> std::io::Resu
     };
     let entries = &mut story.entries;
     let mut is_first = start == 0;
-    let at = records(&mut file, start, PAGE, &mut |record| {
+    let at = records(&mut file, start, PAGE, &mut |_, record| {
         entries.extend(if is_first { teller.begin(&record) } else { teller.read(&record) });
         is_first = false;
         true
     })?;
-    if start == 0 && teller.is_fork() {
-        let task = entries.iter().position(|entry| matches!(entry, Entry::Asked(_)));
-        entries.drain(..task.unwrap_or_default());
-    }
     story.has_more = at - start >= PAGE;
-    story.place = Some(Place { source, at, mark: mark(&mut file, at)? });
+    let changed = (at == about.len()).then_some(changed);
+    story.place = Some(Place { source, at, mark: mark(&mut file, at)?, changed });
     Ok(story)
 }
 
@@ -190,7 +201,7 @@ fn last_time(path: &Path) -> std::io::Result<Option<String>> {
     let start = if recent == 0 { 0 } else { next_line(&mut file, recent)? };
     let teller = Teller::new(AgentKind::Claude, None);
     let mut last = None;
-    records(&mut file, start, LONGEST_LINE, &mut |record| {
+    records(&mut file, start, LONGEST_LINE, &mut |_, record| {
         let time = time_of(&record).filter(|_| !teller.read(&record).is_empty());
         last = time.map(str::to_owned).or(last.take());
         true
@@ -211,16 +222,29 @@ fn noted(folders: &Folders<'_>, member: &Member, own: Option<&Path>) -> std::io:
         _ => true,
     };
     let finder = memchr::memmem::Finder::new(&member.id);
-    let (mut lines, mut line, mut ending) = (BufReader::new(File::open(path)?), Vec::new(), None);
     // The note can be anywhere in a conversation that went on for long, and only lines with its id are worth reading.
-    loop {
-        line.clear();
-        if (&mut lines).take(LONGEST_LINE).read_until(b'\n', &mut line)? == 0 {
-            return Ok(ending);
+    let last_in = |path: &Path| {
+        let (mut lines, mut line, mut ending) = (BufReader::new(File::open(path)?), Vec::new(), None);
+        loop {
+            line.clear();
+            if (&mut lines).take(LONGEST_LINE).read_until(b'\n', &mut line)? == 0 {
+                return Ok::<_, std::io::Error>(ending);
+            }
+            let record = finder.find(&line).and_then(|_| serde_json::from_slice::<Value>(&line).ok());
+            ending = record.and_then(|record| verdict(&record, &member.id).filter(|_| is_late(&record))).or(ending);
         }
-        let record = finder.find(&line).and_then(|_| serde_json::from_slice::<Value>(&line).ok());
-        ending = record.and_then(|record| verdict(&record, &member.id).filter(|_| is_late(&record))).or(ending);
+    };
+    if let Some(ending) = last_in(&path)? {
+        return Ok(Some(ending));
     }
+    // Another subagent may have started it, and has the note then.
+    let others = lines_below(&path.with_extension("").join("subagents"), 3);
+    for other in others.iter().filter(|other| Some(other.as_path()) != own && is_record(other)) {
+        if let Some(ending) = last_in(other)? {
+            return Ok(Some(ending));
+        }
+    }
+    Ok(None)
 }
 
 struct Kept {
@@ -345,7 +369,7 @@ fn read_database(path: &Path, id: &str, from: Option<Place>) -> rusqlite::Result
         let steps;
         (steps, is_whole) = one.message.told(turn.is_some_and(|turn| one.at < turn));
         let before = if at == 0 { told } else { 0 };
-        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len().max(before) as u64 });
+        place = Some(Place { source, at: one.at.cast_unsigned(), mark: steps.len().max(before) as u64, changed: None });
         story.entries.extend(steps.into_iter().skip(before).flatten());
         if !is_whole {
             break;
@@ -508,7 +532,8 @@ mod tests {
         let nothing = read_child(home.path(), finished.place);
 
         // Then
-        assert_eq!((words(&unfinished), unfinished.place), (vec![], first.place));
+        let at = |story: &Story| story.place.map(|place| (place.at, place.mark));
+        assert_eq!((words(&unfinished), at(&unfinished)), (vec![], at(&first)));
         assert_eq!(
             (words(&finished), finished.is_anew),
             (vec!["said there".to_owned(), "said done".to_owned()], false)
@@ -532,6 +557,24 @@ mod tests {
 
         // Then
         assert_eq!((story.entries.len(), story.is_anew), (new.len(), true));
+    }
+
+    /// What stands right before the place where the reader has stopped is the same.
+    #[test]
+    fn given_record_whose_beginning_was_changed_in_place_when_going_on_then_all_of_it_is_told_again() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        let end = said(&"x".repeat(200));
+        let path = write(home.path(), CHILD, &(asked("look at it") + &end));
+        let first = read_child(home.path(), None);
+        std::fs::write(&path, asked("look at me") + &end).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+
+        // When
+        let story = read_child(home.path(), first.place);
+
+        // Then
+        assert_eq!((words(&story)[0].as_str(), story.is_anew), ("asked look at me", true));
     }
 
     #[test]
@@ -635,6 +678,22 @@ mod tests {
         assert_eq!(story.ending, Some(Ending::Completed));
     }
 
+    #[test]
+    fn given_subagent_of_a_subagent_when_that_one_noted_how_it_ended_then_it_is_told() {
+        // Given
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), CHILD, &at("01", &asked("find it")));
+        write(home.path(), ".claude/projects/-w-app/talk-1.jsonl", &at("01", &asked("mend it")));
+        let note = DONE.replace("completed", "killed");
+        write(home.path(), ".claude/projects/-w-app/talk-1/subagents/agent-a0.jsonl", &at("05", &note));
+
+        // When
+        let story = read_as(home.path(), &member(AgentKind::Claude, "a1"), None, true);
+
+        // Then
+        assert_eq!(story.ending, Some(Ending::Stopped));
+    }
+
     #[rstest]
     #[case::empty("")]
     #[case::half_a_line("{\"type\":")]
@@ -650,14 +709,18 @@ mod tests {
         assert_eq!(story.entries, []);
     }
 
-    #[test]
-    fn given_fork_when_reading_then_the_last_turn_of_its_agent_is_not_told() {
+    /// Also when that turn is longer than what is read in one go.
+    #[rstest]
+    #[case::short(1)]
+    #[case::long(70)]
+    fn given_fork_when_reading_then_the_last_turn_of_its_agent_is_not_told(#[case] times: usize) {
         // Given
         let home = tempfile::tempdir().unwrap();
         let task = json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "started"},
             {"type": "text", "text": "<fork-boilerplate>x</fork-boilerplate>\n\nYour directive: find it"}]}});
-        let all = json!({"type": "fork-context-ref"}).to_string() + "\n" + &said("I send one.");
+        let all =
+            json!({"type": "fork-context-ref"}).to_string() + "\n" + &said(&"I send one.".repeat(900)).repeat(times);
         write(home.path(), CHILD, &(all + &task.to_string() + "\n" + &said("here")));
 
         // When

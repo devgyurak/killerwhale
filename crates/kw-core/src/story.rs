@@ -110,6 +110,9 @@ pub struct Place {
     pub at: u64,
     /// What was there just before, or how much of what follows was told already.
     pub mark: u64,
+    /// When a file was written to last, when all of it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<i64>,
 }
 
 /// A part of what a subagent has written down.

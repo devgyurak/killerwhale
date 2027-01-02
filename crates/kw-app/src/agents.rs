@@ -1307,7 +1307,7 @@ impl Agents {
                 agent.status.subagent_started(id);
             }
             changed |= agent.crew.apply(event.within(agent.conversation.as_deref()), now);
-            agent.crew.began_in(agent.conversation.as_deref());
+            changed |= agent.crew.began_in(agent.conversation.as_deref());
             if agent.kind == AgentKind::Grok && agent.crew.has_subagents() && agent.crew.alive_subagents() == 0 {
                 changed |= agent.status.subagents_ended(now);
             }

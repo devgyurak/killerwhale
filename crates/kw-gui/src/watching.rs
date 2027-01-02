@@ -378,7 +378,8 @@ impl Watching {
         }
         let mut shown = if story.is_anew { self.script.begins_anew() } else { String::new() };
         self.has_shown &= !story.is_anew;
-        if !self.has_shown && !story.entries.is_empty() && !self.member.keeps_answers() {
+        let has_answers = story.entries.iter().any(|entry| matches!(entry, Entry::Answered { .. }));
+        if !self.has_shown && !story.entries.is_empty() && !self.member.keeps_answers() && !has_answers {
             let note =
                 t!("{agent} writes down what it does, but not what comes back.", agent = self.member.kind.label());
             self.script.part(&mut shown);

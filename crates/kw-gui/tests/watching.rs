@@ -38,7 +38,7 @@ fn member(id: &str) -> Member {
 }
 
 fn place(at: u64) -> Option<Place> {
-    Some(Place { source: 1, at, mark: 0 })
+    Some(Place { source: 1, at, mark: 0, changed: None })
 }
 
 fn story(at: u64, entries: Vec<Entry>) -> Story {
@@ -342,6 +342,19 @@ fn given_subagent_that_cannot_be_watched_when_clicking_it_then_its_terminal_and_
     assert_eq!(desk.tabs(), ["agents", "se_1", "se_2"]);
     let front = desk.store.read_with(&desk.cx, |store, _| store.layout().unwrap().current().unwrap().content.clone());
     assert_eq!(front, Content::Terminal(SessionId::new("se_1")));
+}
+
+#[test]
+fn given_grok_that_writes_down_answers_when_showing_its_subagent_then_nothing_is_said_to_be_missing() {
+    // Given
+    let answer = Entry::Answered { call: None, text: "two".into(), has_failed: false };
+    let record = Record::of([story(1, vec![said("one"), answer])]);
+
+    // When
+    let mut desk = watching(known("grok"), &record);
+
+    // Then
+    assert!(copied(&mut desk).starts_with("one"));
 }
 
 #[test]
