@@ -1302,11 +1302,25 @@ fn agent_in(state: &State, terminal: &str) -> AgentId {
     state.agents.iter().find(is_there).unwrap().id.clone()
 }
 
-/// Until the daemon has noticed that the sender before has left, its note is still in the way.
-fn send_behind(world: &World, request: &Request) {
+/// Asks the daemon and does not wait for the answer.
+fn asked(world: &World, request: &Request) -> UnixStream {
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    receive(&mut socket);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, serde_json::to_string(request).unwrap().as_bytes());
+    socket
+}
+
+/// Asks until the request waits behind what the agent has not read. It is refused at once as long as another one does.
+fn waiting_alone(world: &World, request: &Request) -> UnixStream {
     let until = Instant::now() + Duration::from_secs(60);
-    while let Err(failure) = world.client().request(request) {
-        assert!(failure.to_string().contains("is busy") && Instant::now() < until, "{failure}");
+    loop {
+        let mut socket = asked(world, request);
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        if socket.read(&mut [0; 1]).is_err() {
+            return socket;
+        }
+        assert!(Instant::now() < until, "the one before is still in the way");
         std::thread::sleep(Duration::from_millis(30));
     }
 }
@@ -1341,19 +1355,16 @@ perl -e '$| = 1; while (sysread(STDIN, $b, 4096)) {{ $b =~ tr/x//d; $b =~ s/\r/\
         workspace: workspace.clone(),
     };
     world.kw("", &["terminal", "send", &terminal, &("x".repeat(20_000) + "typed before"), "--enter"]);
-    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
-    receive(&mut socket);
-    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
-    send(&mut socket, serde_json::to_string(&note("left behind")).unwrap().as_bytes());
+    let socket = asked(&world, &note("left behind"));
     // The daemon has it by the time it has answered several others.
     world.kw("", &["status"]);
     world.kw("", &["status"]);
 
     // When
     drop(socket);
+    let _next = waiting_alone(&world, &note("came after"));
     std::fs::write(&go, b"").unwrap();
     world.until_shown(&terminal, "typed before");
-    send_behind(&world, &note("came after"));
     world.until_shown(&terminal, "came after");
 
     // Then

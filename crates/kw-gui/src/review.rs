@@ -2209,6 +2209,11 @@ impl Review {
         self.capture_draft_base(&path);
     }
 
+    /// Whether the shelf offers to start an agent with the notes, for tests.
+    pub fn offers_start(&self, cx: &App) -> bool {
+        self.notes.read(cx).offers_start(cx)
+    }
+
     /// Whether the shelf asks which agent gets the notes, for tests.
     pub fn shelf_chooser_open(&self, cx: &App) -> bool {
         self.notes.read(cx).is_choosing_shelf()

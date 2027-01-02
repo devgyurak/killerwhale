@@ -35,7 +35,11 @@ pub(crate) struct Clash {
 
 impl Clash {
     pub(crate) fn reviews(&self) -> impl Iterator<Item = &Entity<Review>> {
-        self.sides.iter().map(|(_, _, review)| review)
+        self.reviews_of(|_| true)
+    }
+
+    pub(crate) fn reviews_of(&self, is_of: impl Fn(&WorkspaceId) -> bool) -> impl Iterator<Item = &Entity<Review>> {
+        self.sides.iter().filter(move |(_, workspace, _)| is_of(workspace)).map(|(_, _, review)| review)
     }
 
     pub(crate) fn sides(&self) -> impl Iterator<Item = (&WorkspaceId, &Entity<Review>)> {

@@ -634,6 +634,11 @@ impl Notes {
         });
     }
 
+    /// A new agent would get the notes that are on their way to another one, and would miss one that is held back.
+    pub fn offers_start(&self, cx: &App) -> bool {
+        !self.draft_held && !self.store.read(cx).any_note_sending(&self.workspace)
+    }
+
     fn start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft_held {
             return;
@@ -1338,8 +1343,7 @@ impl Notes {
             send
         };
         controls.push(send.into_any_element());
-        // A new agent would get the notes that are on their way to another one, and would miss one that is held back.
-        if !self.draft_held && !self.store.read(cx).any_note_sending(&self.workspace) {
+        if self.offers_start(cx) {
             let start = Self::chrome_button(
                 "notes-start",
                 t!("Start an agent\u{2026}"),

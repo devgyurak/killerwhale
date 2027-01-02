@@ -235,7 +235,7 @@ struct SidebarEdge;
 struct SideEdge;
 
 pub(crate) struct OpenReview {
-    workspace: WorkspaceId,
+    pub(crate) workspace: WorkspaceId,
     scope: Scope,
     pub(crate) view: Entity<Review>,
     _signals: Subscription,

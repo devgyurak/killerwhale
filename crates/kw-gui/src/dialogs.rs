@@ -670,6 +670,7 @@ impl Shell {
             self.trouble = Some(first.into());
             return cx.notify();
         }
+        self.keep_review_drafts_of(|own| *own == workspace, cx);
         let mode = RemovalMode::Archive;
         let modal = Modal::Removal {
             workspace: workspace.clone(),
@@ -694,7 +695,8 @@ impl Shell {
         if let (Some(known), Some(Modal::Removal { path, .. })) = (known, &mut self.modal) {
             *path = known.path.as_path().to_path_buf();
         }
-        let plans = off_thread(move || {
+        let saved = self.store.update(cx, |store, cx| store.saved_ack(cx));
+        let plans = move || {
             let plan = |mode| match backend.request(Request::PlanRemoval { workspace: id.clone(), mode })? {
                 Reply::Plan { facts, blockers } => Ok((facts, blockers)),
                 _ => Err(Failure::new(FailureKind::Unavailable, t!("unexpected answer"))),
@@ -702,9 +704,14 @@ impl Shell {
             let (facts, archive) = plan(RemovalMode::Archive)?;
             let (_, delete) = plan(RemovalMode::Delete)?;
             Ok::<_, Failure>(Plans { facts: *facts, archive, delete })
-        });
+        };
         cx.spawn(async move |shell, cx| {
-            let Ok(found) = plans.recv().await else { return };
+            // The daemon tells what would be lost by what it has been given.
+            let found = match saved.await {
+                Ok(()) => off_thread(plans).recv().await,
+                Err(failure) => Ok(Err(failure)),
+            };
+            let Ok(found) = found else { return };
             let _ = shell.update(cx, |shell, cx| {
                 let is_open = shell.is_open(asked);
                 let Some(Modal::Removal { plans, error, .. }) = shell.modal.as_mut().filter(|_| is_open) else {
@@ -1175,8 +1182,22 @@ impl Shell {
             Some(Modal::Forget(project)) => {
                 let project = project.clone();
                 self.dismiss(window, cx);
-                // The daemon refuses when text would be lost that nobody has saved, and says so.
-                self.ask(Request::ForgetProject { project, confirmed: Vec::new() }, cx);
+                let all = self.store.read(cx).state.workspaces.iter().filter(|workspace| workspace.project == project);
+                let own: Vec<_> = all.map(|workspace| workspace.id.clone()).collect();
+                self.keep_review_drafts_of(|workspace| own.contains(workspace), cx);
+                // The daemon refuses when text would be lost that nobody has saved, and says so. It hears of that first.
+                let saved = self.store.update(cx, |store, cx| store.saved_ack(cx));
+                cx.spawn(async move |shell, cx| {
+                    let saved = saved.await;
+                    let _ = shell.update(cx, |shell, cx| match saved {
+                        Ok(()) => shell.ask(Request::ForgetProject { project, confirmed: Vec::new() }, cx),
+                        Err(failure) => {
+                            shell.trouble = Some(failure.message.into());
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
             Some(Modal::Stop(session)) => {
                 let session = session.clone();

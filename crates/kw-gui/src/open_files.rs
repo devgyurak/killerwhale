@@ -372,11 +372,16 @@ impl Shell {
 
     /// Makes notes of what is open in ordinary reviews and both sides of a conflict comparison.
     pub(crate) fn keep_review_drafts(&mut self, cx: &mut Context<Self>) {
-        for open in &self.reviews {
+        self.keep_review_drafts_of(|_| true, cx);
+    }
+
+    /// The same for some worktrees only, before one of them goes away: the daemon counts what the window has saved.
+    pub(crate) fn keep_review_drafts_of(&mut self, is_of: impl Fn(&WorkspaceId) -> bool, cx: &mut Context<Self>) {
+        for open in self.reviews.iter().filter(|open| is_of(&open.workspace)) {
             open.view.update(cx, |review, cx| review.keep_draft(cx));
         }
         if let Some(clash) = &self.clash {
-            for review in clash.reviews() {
+            for review in clash.reviews_of(is_of) {
                 review.update(cx, |review, cx| review.keep_draft(cx));
             }
         }

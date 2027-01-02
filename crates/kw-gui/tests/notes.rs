@@ -22,7 +22,7 @@ use kw_core::session::Session;
 use kw_core::source_control::{Area, ChangedFile, Comparison, Content, LineCount, Versions, WorkingTree};
 use kw_core::ui::{Side, Ui};
 use kw_gui::review::Review;
-use kw_gui::shell::{ReviewChanges, StartWithNotes};
+use kw_gui::shell::{RemoveProject, RemoveWorktree, ReviewChanges, StartWithNotes};
 use kw_gui::store::Connection;
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -2695,11 +2695,12 @@ fn given_failed_recheck_with_open_note_on_staged_row_when_closed_then_it_stays_o
     click_at(&mut desk, two, false);
     desk.settle();
     let still_held = view.read_with(&desk.cx, |review, cx| (review.note_draft_text(cx), review.has_held_draft(cx)));
+    let offers_start = view.read_with(&desk.cx, |review, cx| review.offers_start(cx));
     desk.press("cmd-w", "ctrl-shift-w");
     desk.settle();
 
     // Then
-    assert_eq!(still_held, (Some("Keep".to_owned()), true));
+    assert_eq!((still_held, offers_start), ((Some("Keep".to_owned()), true), false));
     assert_eq!(notes(&desk), [Note { path: CAPPED.into(), first: 1, last: 1, text: "Keep".into(), unverified: true }]);
     assert!(!desk.tabs().iter().any(|tab| tab == "review"));
 }
@@ -3029,4 +3030,53 @@ fn given_start_dialog_when_the_agents_for_an_earlier_one_arrive_late_then_its_ow
 
     // Then
     desk.asked("the launch", starts_codex);
+}
+
+/// What the daemon had been given when it was first asked for something that can lose it.
+fn saved_before(desk: &Desk, is_it: impl Fn(&Request) -> bool) -> Option<Vec<Note>> {
+    let requests = desk.daemon.requests.lock().unwrap();
+    let at = requests.iter().position(is_it)?;
+    requests[..at].iter().rev().find_map(|request| match request {
+        Request::SaveUi { ui } => Some(ui.notes.get(&WorkspaceId::new("ws_2")).cloned().unwrap_or_default()),
+        _ => None,
+    })
+}
+
+#[test]
+fn given_open_note_when_removing_its_worktree_then_the_daemon_has_it_before_it_tells_what_is_lost() {
+    // Given
+    let mut desk = changed(selected("ws_2"), several());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("fix this");
+
+    // When
+    desk.does(RemoveWorktree);
+    desk.asked("the plan", |request| matches!(request, Request::PlanRemoval { .. }));
+
+    // Then
+    let saved = saved_before(&desk, |request| matches!(request, Request::PlanRemoval { .. }));
+    assert_eq!(saved, Some(vec![note(3, 3, "fix this")]));
+}
+
+#[test]
+fn given_open_note_when_removing_its_project_then_the_daemon_has_it_before_it_is_asked() {
+    // Given
+    let mut desk = changed(selected("ws_2"), several());
+    review(&mut desk);
+    open_note(&mut desk);
+    desk.write("fix this");
+
+    // When
+    desk.does(RemoveProject);
+    desk.is_asked();
+    // A key right after the question opened chooses nothing.
+    desk.pass(1_000);
+    desk.press("tab", "tab");
+    desk.press("enter", "enter");
+    desk.asked("the removal", |request| matches!(request, Request::ForgetProject { .. }));
+
+    // Then
+    let saved = saved_before(&desk, |request| matches!(request, Request::ForgetProject { .. }));
+    assert_eq!(saved, Some(vec![note(3, 3, "fix this")]));
 }
