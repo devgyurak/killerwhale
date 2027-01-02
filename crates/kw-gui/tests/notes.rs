@@ -2861,3 +2861,41 @@ fn given_draft_on_staged_row_when_an_unstaged_edit_appears_above_then_the_draft_
         [Note { path: CAPPED.into(), first: 10, last: 10, text: "Keep".into(), unverified: false }]
     );
 }
+
+/// Both versions have the same line, and only the newer one takes notes.
+#[test]
+fn given_open_note_on_a_file_that_is_also_staged_when_its_lines_are_read_again_then_its_field_is_there_once() {
+    // Given
+    let staged = file(CAPPED, Area::Staged, ChangeKind::Modified, 0, 0);
+    let tree = |added: u32| WorkingTree {
+        head: Some("a".repeat(40)),
+        branch: Some("fix-login".to_owned()),
+        files: vec![
+            staged.clone(),
+            ChangedFile { stamp: added.into(), ..file(CAPPED, Area::Changes, ChangeKind::Modified, added, 0) },
+        ],
+        ..WorkingTree::default()
+    };
+    let answers = staged_then_unstaged_answers(Arc::new(AtomicBool::new(false)));
+    let mut desk = desk_with(Ui { side: Some(Side::Changes), ..selected("ws_2") }, busy(), answers);
+    desk.opened("se_1");
+    let shell = desk.shell();
+    wait_for(&mut desk.cx, "the changes", |cx| shell.read_with(cx, |shell, cx| shell.knows_changes(cx)));
+    review(&mut desk);
+    let view = shown(&mut desk);
+    view.update(&mut desk.cx, |review, cx| review.follow(&Arc::new(tree(1)), cx));
+    let three = place_when_ready(&mut desk, CAPPED, 3);
+    click_at(&mut desk, three, false);
+    desk.write("Keep");
+
+    // When
+    let while_read = view.update(&mut desk.cx, |review, cx| {
+        review.follow(&Arc::new(tree(2)), cx);
+        review.note_fields_shown(Path::new(CAPPED), 3, cx)
+    });
+    desk.settle();
+
+    // Then
+    let after = view.read_with(&desk.cx, |review, cx| review.note_fields_shown(Path::new(CAPPED), 3, cx));
+    assert_eq!((while_read, after), (1, 1));
+}

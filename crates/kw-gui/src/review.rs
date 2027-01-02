@@ -2019,9 +2019,33 @@ impl Review {
         self.list.remeasure();
     }
 
+    /// Is an open field that waits below this line drawn in a version that takes no notes? Only when no
+    /// lines of a version that does are shown, because it would be there twice otherwise.
+    fn holds_draft_at(&self, path: &Path, line: u32, cx: &App) -> bool {
+        let sections = self.sheet.sections();
+        let takes = |section: usize| {
+            let own = &sections[section];
+            own.file.path == path && matches!(own.load, Load::Ready(_)) && self.takes_notes(section)
+        };
+        self.notes.read(cx).has_held_draft_at(path, line) && !(0..sections.len()).any(takes)
+    }
+
+    /// Whether this version of a file is the staged one of a list that was cut off, and is known to take its notes.
+    fn is_known_staged(&self, section: usize) -> bool {
+        let file = &self.sheet.sections()[section].file;
+        file.area == Area::Staged && self.capped_shown.contains(&file.path)
+    }
+
+    /// Are notes, or the open field, drawn below this line of this version?
+    fn has_notes_below(&self, section: usize, line: u32, cx: &App) -> bool {
+        let path = &self.sheet.sections()[section].file.path;
+        let is_host = self.takes_notes(section) || self.is_known_staged(section) || self.holds_draft_at(path, line, cx);
+        is_host && self.notes.read(cx).has_below(path, line)
+    }
+
     /// The row below which a note about this line is drawn, also for a held draft on a pending staged row.
     fn note_item(&self, path: &Path, line: u32, cx: &App) -> Option<usize> {
-        let held = self.notes.read(cx).has_held_draft_at(path, line);
+        let held = self.holds_draft_at(path, line, cx);
         let section = (0..self.sheet.sections().len()).find(|section| {
             (self.takes_notes(*section) || held) && self.sheet.sections()[*section].file.path == path
         })?;
@@ -2142,16 +2166,14 @@ impl Review {
 
     /// Whether a note field or notes of this row are shown, also while its staged row is checked again, for tests.
     pub fn note_field_shown(&self, path: &Path, line: u32, cx: &App) -> bool {
-        (0..self.sheet.sections().len()).any(|section| {
-            let own = &self.sheet.sections()[section];
-            if own.file.path != path {
-                return false;
-            }
-            let takes = self.takes_notes(section);
-            let held = self.notes.read(cx).has_held_draft_at(path, line);
-            let known = own.file.area == Area::Staged && self.capped_shown.contains(path);
-            (takes || held || known) && self.notes.read(cx).has_below(path, line)
-        })
+        self.note_fields_shown(path, line, cx) > 0
+    }
+
+    /// In how many versions of the file they are shown, for tests.
+    pub fn note_fields_shown(&self, path: &Path, line: u32, cx: &App) -> usize {
+        let sections = self.sheet.sections();
+        let has = |section: &usize| sections[*section].file.path == path && self.has_notes_below(*section, line, cx);
+        (0..sections.len()).filter(has).count()
     }
 
     /// Whether the open note's row and card fit in the list, for tests.
@@ -2420,16 +2442,10 @@ impl Review {
                 let row = self.line(at, section, &body.clone(), line, is_current, window, cx);
                 let Some(after) = line.after() else { return row };
                 let path = self.sheet.sections()[section].file.path.clone();
-                let takes = self.takes_notes(section);
-                let held_here = self.notes.read(cx).has_held_draft_at(&path, after + 1);
-                let known =
-                    self.sheet.sections()[section].file.area == Area::Staged && self.capped_shown.contains(&path);
-                if !takes && !held_here && !known {
+                if !self.has_notes_below(section, after + 1, cx) {
                     return row;
                 }
-                if !self.notes.read(cx).has_below(&path, after + 1) {
-                    return row;
-                }
+                let (takes, known) = (self.takes_notes(section), self.is_known_staged(section));
                 let available = self.commentable_lines(&path);
                 let below = self.notes.update(cx, |notes, cx| {
                     notes.below(&path, after + 1, window, available, !takes && !known, !takes, cx)

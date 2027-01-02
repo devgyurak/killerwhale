@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
-use kw_app::api::{Caller, NewAgent, NewSession, Reply, Request, StreamEvent};
-use kw_core::agent::AgentKind;
+use kw_app::api::{Caller, NewAgent, NewSession, Reply, Request, State, StreamEvent};
+use kw_core::agent::{Agent, AgentKind};
 use kw_core::id::{AgentId, SessionId, WorkspaceId};
 use kw_core::project::Workspace;
 use kw_core::session::Session;
@@ -884,6 +884,7 @@ fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal
     let world = World::new();
     // `/bin/sh` of Ubuntu edits no lines, so nobody can tell that it waits.
     world.starts_with_shell("/bin/bash");
+    world.function("claude", ":");
     world.kw("app", &["project", "add"]);
     let new = NewAgent {
         kind: AgentKind::Claude,
@@ -909,7 +910,7 @@ fn given_notes_for_agent_that_does_not_appear_when_starting_it_then_the_terminal
 fn given_busy_program_that_never_appears_when_starting_with_notes_then_the_terminal_and_notes_are_kept() {
     // Given
     let world = World::new();
-    world.tool("claude", "#!/bin/sh\nexec sleep 600\n");
+    world.function("claude", "sleep 600");
     world.kw("app", &["project", "add"]);
     let new = NewAgent {
         kind: AgentKind::Claude,
@@ -1141,7 +1142,6 @@ printf '\033]0;Ready | app\007'
 while read -r line; do echo "heard $line"; done
 "#;
     world.tool("codex", script);
-    world.kw("", &["hooks", "install", "codex"]);
     world.kw("app", &["project", "add"]);
 
     // When
@@ -1159,11 +1159,18 @@ fn given_agent_that_ends_at_once_when_starting_with_notes_then_its_terminal_stay
     // Given
     let world = World::new();
     world.starts_with_shell("/bin/bash");
-    world.tool("claude", "#!/bin/sh\necho 'settings rejected'\nsleep 2\nexit 1\n");
+    let seen = world.path("seen");
+    let script = "#!/bin/sh\necho 'settings rejected'\nwhile [ ! -f \"SEEN\" ]; do sleep 0.05; done\nexit 1\n";
+    world.tool("claude", &script.replace("SEEN", seen.to_str().unwrap()));
     world.kw("app", &["project", "add"]);
 
     // When
-    let refused = start_with_notes(&world, notes_for(&world, AgentKind::Claude)).unwrap_err().to_string();
+    let refused = std::thread::scope(|scope| {
+        let start = scope.spawn(|| start_with_notes(&world, notes_for(&world, AgentKind::Claude)).unwrap_err());
+        world.until_listed("claude");
+        std::fs::write(&seen, b"").unwrap();
+        start.join().unwrap().to_string()
+    });
 
     // Then
     assert!(refused.contains("has ended again"), "{refused}");
@@ -1287,6 +1294,91 @@ while read -r line; do echo "heard $line"; done
     assert!(!before.contains("fix it"), "{before}");
     assert!(after.contains("heard") && after.contains("fix it"), "{after}");
     assert_eq!(after.matches("heard").count(), 1, "{after}");
+}
+
+/// The daemon also knows the agents that run elsewhere on this computer.
+fn agent_in(state: &State, terminal: &str) -> AgentId {
+    let is_there = |agent: &&Agent| agent.session.as_ref().is_some_and(|session| session.as_str() == terminal);
+    state.agents.iter().find(is_there).unwrap().id.clone()
+}
+
+/// The note waits behind what was typed before and the agent has not read yet.
+#[test]
+fn given_review_note_that_waits_when_its_sender_leaves_then_it_is_never_typed() {
+    // Given
+    let world = World::new();
+    let go = world.path("go");
+    let script = format!(
+        r#"#!/bin/sh
+stty raw -echo
+printf '\033[?2004h'
+printf '{{"hook_event_name":"SessionStart","session_id":"talk-1"}}' | "$KILLERWHALE_CLI" hook claude >/dev/null
+while [ ! -f "{}" ]; do sleep 0.05; done
+perl -e '$| = 1; while (sysread(STDIN, $b, 4096)) {{ $b =~ tr/x//d; $b =~ s/\r/\r\n/g; print $b }}'
+"#,
+        go.display()
+    );
+    world.tool("claude", &script);
+    world.kw("app", &["project", "add"]);
+    let terminal = world.id("app", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_listed(&terminal);
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    let (agent, workspace) = (agent_in(&state, &terminal), Some(state.workspaces[0].id.clone()));
+    let note = |text: &str| Request::ReviewAgent {
+        agent: agent.clone(),
+        text: text.into(),
+        unsure: false,
+        workspace: workspace.clone(),
+    };
+    world.kw("", &["terminal", "send", &terminal, &("x".repeat(20_000) + "typed before"), "--enter"]);
+    let mut socket = UnixStream::connect(Endpoint::new(world.path("kw")).socket()).unwrap();
+    receive(&mut socket);
+    send(&mut socket, br#"{"protocol":3,"caller":{"session":null,"cwd":null}}"#);
+    send(&mut socket, serde_json::to_string(&note("left behind")).unwrap().as_bytes());
+    // The daemon has it by the time it has answered several others.
+    world.kw("", &["status"]);
+    world.kw("", &["status"]);
+
+    // When
+    drop(socket);
+    std::fs::write(&go, b"").unwrap();
+    world.until_shown(&terminal, "typed before");
+    world.client().request(&note("came after")).unwrap();
+    world.until_shown(&terminal, "came after");
+
+    // Then
+    let shown = world.kw("", &["terminal", "read", &terminal]);
+    assert!(!shown.contains("left behind"), "{shown}");
+}
+
+/// Nobody has looked at the worktrees since then.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_worktree_renamed_in_letter_case_only_when_sending_a_review_then_it_is_typed() {
+    // Given
+    let world = World::with_agent();
+    let project = world.id("app", &["project", "add", "."]);
+    world.git("app", &["worktree", "add", "-q", "-b", "fix", "trees/fix"]);
+    world.kw("", &["project", "refresh", &project]);
+    let terminal = world.id("app/trees/fix/packages/web", &["agent", "start", "claude"]);
+    world.until_listed("idle");
+    world.until_listed(&terminal);
+    let Reply::State(state) = world.client().request(&Request::State).unwrap() else { panic!("no state") };
+    let fix = state.workspaces.iter().find(|own| own.path.as_path().ends_with("trees/fix")).unwrap();
+    let note = Request::ReviewAgent {
+        agent: agent_in(&state, &terminal),
+        text: "fix it".into(),
+        unsure: false,
+        workspace: Some(fix.id.clone()),
+    };
+
+    // When
+    std::fs::rename(world.path("app/trees/fix"), world.path("app/trees/Fix")).unwrap();
+    world.client().request(&note).unwrap();
+
+    // Then
+    world.until_shown(&terminal, "fix it");
 }
 
 #[test]

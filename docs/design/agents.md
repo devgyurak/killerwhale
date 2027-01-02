@@ -99,13 +99,13 @@ Supported: Claude Code, Codex, Grok, Pi, Gemini, OpenCode, and Copilot. <!-- syn
 ## Starting
 
 - `kw agent start` runs the agent from the login shell, so it is found the way the user finds it, and leaves a shell behind when it ends.
-- An agent that is to carry notes is refused before a terminal starts when there are no notes, when its folder is in no workspace, or when the login shell does not find it in that folder. It is refused, too, when it cannot report that it is ready for notes: that takes injected or installed hooks, and OpenCode tells nothing from its home screen.
+- An agent that is to carry notes is refused before a terminal starts when there are no notes, when its folder is in no workspace, or when the login shell does not find it in that folder. It is refused, too, when it cannot report that it is ready for notes: that takes injected or installed hooks, except for Codex, and OpenCode tells nothing from its home screen.
 - It starts without the notes as its launch argument. The daemon waits up to ten seconds for a live instance of the harness in the expected worktree, and sends the notes as review notes.
 - While the harness is alive but has not reported what it does, as at a first-run dialog, the wait goes on until it reports or ends. Its title alone is no report, because most write one beside such a question, too. Then the ten seconds start again. Temporary refusals, such as an agent that is not in front yet, are tried again within them.
 - Codex tells nothing by its hooks before its first turn, but writes its title only when the questions of its start are over. So a title that shows it at rest counts for Codex. <!-- sync: crates/kw-core/src/agent.rs::has_settled -->
 - The window offers Cancel on the notes that a new agent waits for. Each terminal that waits has its own notes, so taking back those of one leaves the others on their way. Closing the window, quitting, and losing the connection take back all of them.
 - A window that closes before the agent has its terminal delivers nothing either: the agent starts, and the notes stay.
-- Two clients may send notes to the same new terminal. One that leaves takes back only its own.
+- Two clients may send notes to the same new terminal. One that leaves takes back only its own. Cancel is about the terminal, so it takes back all that waits there, and the window only asks for it for terminals that it has started itself.
 - Notes that are taken back while they wait behind other input are never written. Once some of them were written, the failure says that the text is in the terminal.
 - A harness that has appeared and ended again keeps its terminal, because what it has printed tells why.
 - Review notes for an agent that runs are taken back, too, when whoever sent them leaves before they are typed.

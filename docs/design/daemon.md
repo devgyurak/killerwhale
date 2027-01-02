@@ -88,7 +88,7 @@ A terminal gets `KILLERWHALE_SESSION`, `KILLERWHALE_CLI`, `KILLERWHALE_HOME`, an
 - The text of a paste counts as typed from the moment it is queued, so what the user types stays behind it. One that was rejected is taken out again. One that was written in part, or whose outcome is unknown, leaves the line unknown until the user clears it, also with the kitty encoding of a clearing key.
 - The lock of the sessions is free while the outcome is awaited. A prompt without a worktree check also lets go of the user's permit meanwhile, so that they can still say no.
 - Enter is sent, and a note is cleared, only after the whole paste was written.
-- The window starts an agent with notes in two requests: one returns the terminal, which it shows at once, and the other one delivers the notes there. The server watches the connection of the second one, and takes the notes back when it is lost.
+- The window starts an agent with notes in two requests: one returns the terminal, which it shows at once, and the other one delivers the notes there. The server watches the connection of the second one, and that of a review note for a running agent, and takes the notes back when it is lost.
 - After a restart the new program does not get it.
 - `kw terminal attach` removes the questions programs ask from what it shows (`kw_term::WithoutQueries`).
 - The terminal around it would answer them a second time.

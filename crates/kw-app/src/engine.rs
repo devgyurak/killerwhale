@@ -110,9 +110,9 @@ fn cached_owner_in(view: &View, files: &dyn Files, dir: &Path) -> Option<Workspa
 }
 
 /// A fresh agent can report that it is not asking only when its hooks or injected reporting extension can tell.
-/// OpenCode does not report from its home screen before a conversation exists.
+/// OpenCode does not report from its home screen before a conversation exists. Codex shows it with its title.
 fn reports_idle_at_start(kind: AgentKind, reporting: bool, hooked: bool) -> bool {
-    kind != AgentKind::Opencode && (reporting || hooked)
+    kind == AgentKind::Codex || kind != AgentKind::Opencode && (reporting || hooked)
 }
 
 impl WorkspaceOracle for LiveOwner {
@@ -157,10 +157,14 @@ impl WorkspaceOracle for LiveOwner {
             .filter(|workspace| workspace.path.may_have_contained(&real, workspace.ignores_case))
             .filter(is_stale)
             .collect();
+        // Also when only the letter case of a name on the way was changed since the last look.
+        let is_top = |workspace: &Workspace| {
+            workspace.path == top
+                || workspace.path.may_have_been(&top, workspace.ignores_case)
+                    && self.files.canonicalize(workspace.path.as_path()).is_ok_and(|now| now == top)
+        };
         let is_listed = |id: &ProjectId| {
-            view.workspaces
-                .iter()
-                .any(|workspace| workspace.present && workspace.path == top && workspace.project == *id)
+            view.workspaces.iter().any(|workspace| workspace.present && workspace.project == *id && is_top(workspace))
         };
         let unlisted = found_project.map(|project| &project.id).is_some_and(|id| !is_listed(id));
         if !stale.is_empty() || unlisted {

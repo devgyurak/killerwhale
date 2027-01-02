@@ -162,6 +162,13 @@ impl World {
         std::fs::write(self.path(".profile"), "PATH=\"$HOME/tools:$PATH\"\n").unwrap();
     }
 
+    /// The same as a function, which is no process that somebody could see for a moment.
+    pub fn function(&self, name: &str, body: &str) {
+        let profile = self.path(".profile");
+        let text = std::fs::read_to_string(&profile).unwrap();
+        std::fs::write(profile, format!("{text}{name}() {{ {body}; }}\n")).unwrap();
+    }
+
     pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {
         let until = Instant::now() + Duration::from_secs(60);
         while !is_so() {
