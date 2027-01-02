@@ -1076,6 +1076,26 @@ fn saves_walk_with_two_steps(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.entries().len() == 2))
 }
 
+fn tells_handled_check(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::SeeNews { seen: LookedAt::These(events) }
+            if events.iter().any(|event| matches!(event.subject, kw_core::absence::Subject::Check))
+    )
+}
+
+fn fails_first_save(
+    failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> impl Fn(&Request) -> Option<Result<Reply, Failure>> + Send + Sync + 'static {
+    move |request| {
+        if matches!(request, Request::SaveUi { .. }) && failures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            return Some(Err(Failure::new(FailureKind::Unavailable, "the store is busy")));
+        }
+        None
+    }
+}
+
 fn saves_skipped_step(request: &Request) -> bool {
     matches!(request, Request::SaveUi { ui } if ui.reminder.going.as_ref().is_some_and(|going| going.skipped_count() == 1))
 }
@@ -4188,6 +4208,92 @@ fn given_only_a_skipped_step_in_a_worktree_when_opening_it_then_its_walk_is_save
     // Then
     let requests = desk.daemon.requests.lock().unwrap();
     let saved = requests.iter().rposition(saves_skipped_step);
+    let seen = requests.iter().position(sees_worktree_ws2);
+    assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
+}
+
+#[test]
+fn given_saved_walk_with_a_handled_step_when_loading_again_then_the_daemon_is_told_it_was_opened() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let old_json = event_at("ws_2", json!("check"), json!("check_failed"), at);
+    let old = serde_json::from_value(old_json.clone()).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_failed"), at)).unwrap();
+    let mut going = Going::new(vec![Entry::Event(old), Entry::Event(other)]);
+    going.advance();
+    let mut ui = left(42);
+    ui.reminder = Reminder { stage: Stage::Line, going: Some(going), ..Reminder::default() };
+    let mut value = busy();
+    value["news"] = json!({"events": [old_json]});
+    let mut desk = desk(ui, value);
+    let daemon = desk.daemon.clone();
+
+    // When
+    desk.settle();
+
+    // Then
+    wait_for(&mut desk.cx, "the handled check told again", |_| daemon.asked(tells_handled_check));
+}
+
+#[test]
+fn given_walk_waiting_for_its_save_when_the_first_save_fails_then_it_is_retried_before_seen() {
+    // Given
+    let failed_at = now() - 25 * MINUTE;
+    let mut value = busy();
+    value["news"] = json!({"events": [
+        event_at("ws_2", json!("check"), json!("check_failed"), failed_at),
+        event("ws_2", json!({"agent": "ag_1"}), json!({"done": "claude"}), 20),
+    ]});
+    value["checks"] = json!([{
+        "workspace": "ws_2", "standing": "fresh", "stage": null,
+        "evidence": {
+            "workspace": "ws_2", "session": "se_2", "command": "npm test", "mark": {"head": "h", "tree": "t"},
+            "was_disturbed": false, "ending": {"failed": 1}, "began": failed_at - 1, "took": 1, "swap": null,
+            "tests": [],
+        },
+    }]);
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut desk = desk_with(left(42), value, fails_first_save(failures.clone()));
+    front(&mut desk);
+
+    // When
+    next(&mut desk);
+    (0..6).for_each(|_| desk.pass(1_000));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+
+    // Then
+    assert!(failures.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rposition(saves_walk_with_two_steps);
+    let seen = requests.iter().position(sees_worktree_ws2);
+    assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
+}
+
+#[test]
+fn given_moved_walk_step_in_the_opened_worktree_when_selecting_it_then_the_walk_is_saved_before_seen() {
+    // Given
+    let at = now() - 10 * MINUTE;
+    let moved =
+        serde_json::from_value(event_at("ws_4", json!({"agent": "ag_1"}), json!({"done": "claude"}), at)).unwrap();
+    let other = serde_json::from_value(event_at("ws_1", json!("check"), json!("check_failed"), at)).unwrap();
+    let mut ui = left(42);
+    ui.reminder = Reminder {
+        stage: Stage::Line,
+        going: Some(Going::new(vec![Entry::Event(moved), Entry::Event(other)])),
+        ..Reminder::default()
+    };
+    let mut desk = desk(ui, busy());
+    desk.settle();
+
+    // When
+    desk.store.update(&mut desk.cx, |store, cx| store.select(&WorkspaceId::new("ws_2"), cx));
+    let daemon = desk.daemon.clone();
+    wait_for(&mut desk.cx, "the worktree seen", |_| daemon.asked(sees_worktree_ws2));
+
+    // Then
+    let requests = desk.daemon.requests.lock().unwrap();
+    let saved = requests.iter().rposition(saves_walk_with_two_steps);
     let seen = requests.iter().position(sees_worktree_ws2);
     assert!(saved.is_some() && seen.is_some() && saved < seen, "{requests:?}");
 }

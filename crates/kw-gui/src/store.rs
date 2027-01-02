@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, EventEmitter, Subscription, Task};
 use kw_app::api::{Failure, FailureKind, Reply, Request, SettingsView, State};
-use kw_core::absence::Subject;
+use kw_core::absence::{LookedAt, Subject};
 use kw_core::agent::{Activity, Agent, AgentKind, Outcome, cut_off_in};
-use kw_core::attendance::{Attendance, Reminder};
+use kw_core::attendance::{Attendance, Entry, Reminder};
 use kw_core::closed::ClosedTabs;
 use kw_core::graph::NodeState;
 use kw_core::id::{AgentId, ProjectId, SessionId, WorkspaceId};
@@ -468,7 +468,25 @@ impl Store {
                 let at = now();
                 self.attendance.resume(self.ui.last_input, at);
                 let saved = self.ui.reminder.clone();
+                let handled: Vec<_> = saved
+                    .going
+                    .as_ref()
+                    .map(|going| {
+                        going
+                            .handled()
+                            .filter_map(|entry| match entry {
+                                Entry::Event(event) => {
+                                    self.state.news.events.iter().find(|live| live.same_result(event)).cloned()
+                                }
+                                Entry::Unknown(_) => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 let dropped = self.attendance.restore(saved, &self.state.news.events, at);
+                if !handled.is_empty() {
+                    self.request(Request::SeeNews { seen: LookedAt::These(handled) }, cx).detach();
+                }
                 if self.settle_missing_put_off() || dropped {
                     self.save(cx);
                 }
@@ -663,18 +681,28 @@ impl Store {
         }
         self.pending_seen.insert(workspace.clone());
         self.save(cx);
+        let wanted = self.revision;
         let done = self.send_ui();
         cx.spawn(async move |store, cx| {
             let stored = off_thread(move || done.recv().unwrap_or(false));
-            if !stored.recv().await.unwrap_or(false) {
-                let _ = store.update(cx, |store, _| {
-                    store.pending_seen.remove(&workspace);
-                });
-                return;
+            let mut stored = stored.recv().await.unwrap_or(false);
+            while !stored {
+                let keep_waiting = store
+                    .update(cx, |store, _| {
+                        store.connection == Connection::Live && store.kept.load(Ordering::SeqCst) < wanted
+                    })
+                    .unwrap_or(false);
+                if !keep_waiting {
+                    break;
+                }
+                cx.background_executor().timer(TRY_AGAIN).await;
+                stored = store.update(cx, |store, _| store.kept.load(Ordering::SeqCst) >= wanted).unwrap_or(false);
             }
             let _ = store.update(cx, |store, cx| {
                 store.pending_seen.remove(&workspace);
-                store.request(Request::SeeNews { seen }, cx).detach();
+                if stored {
+                    store.request(Request::SeeNews { seen }, cx).detach();
+                }
             });
         })
         .detach();

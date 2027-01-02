@@ -949,7 +949,15 @@ impl Attendance {
         }
         let is_it =
             |event: &&Event| event.subject == *subject && (self.is_unseen(event) || Self::has_same(&self.kept, event));
-        self.know(events.iter().filter(is_it).cloned().collect())
+        let looked = self.know(events.iter().filter(is_it).cloned().collect());
+        if let Some(at) = events.iter().filter(|event| event.subject == *subject).map(|event| event.at).max() {
+            let before = self.reminder.told.len();
+            self.reminder.told.retain(|own| !(own.subject == *subject && own.at <= at));
+            if self.reminder.told.len() != before {
+                self.settle_put_off();
+            }
+        }
+        looked
     }
 
     fn is_same(one: &Event, other: &Event) -> bool {
@@ -963,6 +971,30 @@ impl Attendance {
     fn superseded_in(list: &[Event], event: &Event) -> bool {
         matches!(event.subject, Subject::Agent(_) | Subject::Decision(_))
             && list.iter().any(|own| own.subject == event.subject && own.at >= event.at && !Self::is_same(own, event))
+    }
+
+    /// Whether a live event replaces this one: same agent or decision anywhere, or same place for other subjects.
+    fn replaced_in(events: &[Event], event: &Event) -> bool {
+        let is_anywhere = matches!(event.subject, Subject::Agent(_) | Subject::Decision(_));
+        events.iter().any(|own| {
+            own.subject == event.subject
+                && (is_anywhere || own.workspace == event.workspace)
+                && own.at >= event.at
+                && !Self::is_same(own, event)
+        })
+    }
+
+    /// Where an entry is shown and opened now, after its completion may have moved with its agent.
+    pub fn entry_workspace(
+        &self,
+        entry: &Entry,
+        events: &[Event],
+        agents: &BTreeMap<AgentId, WorkspaceId>,
+    ) -> WorkspaceId {
+        match entry {
+            Entry::Event(event) => Self::resolve_event(event, events, agents).workspace,
+            Entry::Unknown(workspace) => workspace.clone(),
+        }
     }
 
     fn skipped_is_superseded(&self, event: &Event, events: &[Event]) -> bool {
@@ -1274,6 +1306,9 @@ impl Attendance {
         }
         let before = self.reminder.told.len();
         self.reminder.told.retain(|event| {
+            if Self::replaced_in(events, event) {
+                return false;
+            }
             let is_question = matches!(
                 (&event.subject, &event.what),
                 (Subject::Agent(_), What::Permission(_) | What::Question(_)) | (Subject::Decision(_), What::Decision)
@@ -1281,8 +1316,7 @@ impl Attendance {
             if !is_question {
                 return true;
             }
-            let is_current = events.iter().any(|live| live.workspace == event.workspace && live.same_result(event));
-            is_current && !Self::superseded_in(events, event)
+            events.iter().any(|live| live.workspace == event.workspace && live.same_result(event))
         });
         self.reminder.told.len() != before
     }
@@ -3136,5 +3170,57 @@ mod tests {
         assert!(returned);
         assert_eq!(opened.stage(), Stage::Card);
         assert!(opened.news(&[old, new.clone()]).contains(&new));
+    }
+    #[test]
+    fn given_put_off_check_when_a_newer_live_check_replaced_it_then_the_card_drops_the_old_one() {
+        // Given
+        let old = check("ws_1", 10);
+        let new = check("ws_1", 20);
+        let mut user = back();
+        user.put_off(&[old], &[]);
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // When
+        let changed = user.drop_answered_questions(std::slice::from_ref(&new));
+
+        // Then
+        assert!(changed);
+        assert_eq!((user.stage(), user.news(std::slice::from_ref(&new))), (Stage::Card, vec![new]));
+    }
+
+    #[test]
+    fn given_put_off_completion_when_a_newer_live_completion_replaced_it_then_the_card_drops_the_old_one() {
+        // Given
+        let old = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Claude), 10);
+        let new = event("ws_1", Subject::Agent(AgentId::new("ag_1")), What::Done(AgentKind::Claude), 20);
+        let mut user = back();
+        user.put_off(&[old], &[]);
+        user.note(Sign::Locked, 40 * MINUTE);
+        user.note(Sign::Unlocked, 41 * MINUTE);
+
+        // When
+        let changed = user.drop_answered_questions(std::slice::from_ref(&new));
+
+        // Then
+        assert!(changed);
+        assert_eq!((user.stage(), user.news(std::slice::from_ref(&new))), (Stage::Card, vec![new]));
+    }
+
+    #[test]
+    fn given_put_off_completion_when_going_to_its_agent_with_a_newer_live_result_then_the_old_one_does_not_count() {
+        // Given
+        let id = AgentId::new("ag_1");
+        let old = event("ws_1", Subject::Agent(id.clone()), What::Done(AgentKind::Claude), 10);
+        let new = event("ws_1", Subject::Agent(id.clone()), What::Done(AgentKind::Claude), 20);
+        let mut user = back();
+        user.put_off(&[old], &[]);
+
+        // When
+        let looked = user.look_at(&Subject::Agent(id), std::slice::from_ref(&new));
+
+        // Then
+        assert!(looked.is_some());
+        assert_eq!((user.stage(), user.news(std::slice::from_ref(&new))), (Stage::Idle, Vec::new()));
     }
 }
